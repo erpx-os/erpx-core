@@ -14,14 +14,16 @@ use erpx_pms_product_ui::port::{
     can_night_resume, can_reservation_cancel, can_reservation_no_show, can_reservations,
     can_task_assign, can_task_complete, can_task_inspect, can_task_start, can_audit,
     can_cancel, can_cashier, can_change_guest, can_check_in, can_checkout, can_financial,
-    can_frontdesk, can_move_room, can_no_show, page_no, parse_minor, prev_cursor,
+    can_frontdesk, can_move_room, can_no_show, can_route_guest_account, page_no, parse_minor,
+    prev_cursor,
 };
 use erpx_pms_product_ui::screens::{
     Pick, account_due_line, active_maintenance, can_start_night, error_line, filter_tasks,
     find_room, find_stay, folio_due_line,
     linked_stays, money, next_intent, next_section_intent, pick_account, pick_night,
     pick_reservation, pick_room, pick_stay, pick_task, rates_for_type, reservation_rows,
-    retryable, room_label, room_rows, section_terms_changed, staff_label, stay_rows, task_kind_label,
+    retryable, room_label, room_rows, route_account_label, route_account_options,
+    section_terms_changed, staff_label, stay_rows, task_kind_label,
     task_rows, task_state_label, terms_changed, today_counts, today_stays,
 };
 
@@ -1830,7 +1832,7 @@ fn folio_lines_by_role_hold() {
 #[test]
 fn screens_lock_every_action_while_result_unknown() {
     let src = include_str!("../src/screens.rs");
-    assert_eq!(src.matches("disabled: submitting || uncertain").count(), 7);
+    assert_eq!(src.matches("disabled: submitting || uncertain").count(), 8);
     assert_eq!(
         src.matches("disabled: state.submitting || state.uncertain").count(),
         13
@@ -2450,4 +2452,129 @@ fn http_get_task_and_night_details() {
         r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
     ));
     assert_eq!(run(port.get_task("gone")).expect("missing"), None);
+}
+
+fn route_account(id: &str, reservation_id: &str, state: &str) -> GuestAccount {
+    GuestAccount {
+        id: id.to_owned(),
+        name: format!("Bill {id}"),
+        guest_id: "g1".to_owned(),
+        reservation_id: reservation_id.to_owned(),
+        state: state.to_owned(),
+        due_minor: Some(0),
+        advance_minor: Some(0),
+        deposit_minor: Some(0),
+        currency: "THB".to_owned(),
+    }
+}
+
+fn route_stay(state: &str, reservation_id: &str) -> Stay {
+    Stay {
+        id: "s1".to_owned(),
+        state: state.to_owned(),
+        guest_id: "g1".to_owned(),
+        reservation_id: reservation_id.to_owned(),
+        room_id: "r1".to_owned(),
+        arrival: "2026-01-01".to_owned(),
+        departure: "2026-01-03".to_owned(),
+        adults: 2,
+        total_minor: 0,
+        currency: "THB".to_owned(),
+        permissions: vec!["pms.frontdesk".to_owned()],
+    }
+}
+
+#[test]
+fn route_gate_matches_server_stay_states() {
+    assert!(can_route_guest_account("reserved"));
+    assert!(can_route_guest_account("in_house"));
+    for state in ["checked_out", "cancelled", "no_show", "completed", "arrivals", ""] {
+        assert!(!can_route_guest_account(state), "{state}");
+    }
+    assert_eq!(
+        StayAction::RouteGuestAccount {
+            guest_account_id: "ga2".to_owned()
+        }
+        .operation(),
+        "stay.route_guest_account"
+    );
+}
+
+#[test]
+fn route_account_options_keep_same_booking_open_bills() {
+    let stay = route_stay("in_house", "res1");
+    let accounts = vec![
+        route_account("ga1", "res1", "open"),
+        route_account("ga2", "res1", "credit"),
+        route_account("ga3", "res1", "closed"),
+        route_account("ga4", "res2", "open"),
+    ];
+    let options = route_account_options(&accounts, &stay);
+    let ids: Vec<&str> = options.iter().map(|account| account.id.as_str()).collect();
+    assert_eq!(ids, vec!["ga1", "ga2"]);
+    assert_eq!(route_account_label(&options[0]), "Bill ga1 · Open");
+    let mut unnamed = route_account("ga9", "res1", "open");
+    unnamed.name = String::new();
+    assert_eq!(route_account_label(&unnamed), "ga9 · Open");
+    assert!(route_account_options(&accounts, &route_stay("in_house", "")).is_empty());
+    assert!(route_account_options(&[], &stay).is_empty());
+}
+
+#[test]
+fn build_route_command_matches_server_wire_shape() {
+    let want = intent(StayAction::RouteGuestAccount {
+        guest_account_id: "ga2".to_owned(),
+    });
+    let command = build_stay_command("prop1", 3, Some(2), &want).expect("command");
+    assert_eq!(
+        command,
+        serde_json::json!({
+            "operation": "stay.route_guest_account",
+            "propertyId": "prop1",
+            "expectedVersion": 3,
+            "input": {"id": "s1", "guestAccountId": "ga2"},
+        })
+    );
+    for bad_id in ["", "ga\n2", "ga\u{1}2"] {
+        let bad = intent(StayAction::RouteGuestAccount {
+            guest_account_id: bad_id.to_owned(),
+        });
+        assert_eq!(
+            build_stay_command("prop1", 3, Some(2), &bad),
+            Err(PmsError::Invalid(
+                "choose a guest account for this stay".to_owned()
+            )),
+            "{bad_id:?}"
+        );
+    }
+    let long = intent(StayAction::RouteGuestAccount {
+        guest_account_id: "g".repeat(129),
+    });
+    assert_eq!(
+        build_stay_command("prop1", 3, Some(2), &long),
+        Err(PmsError::Invalid(
+            "choose a guest account for this stay".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn http_route_action_posts_guest_account_route() {
+    let detail = detail_body(&format!("[{}]", stay_row("s1", stay_data())), "[]");
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    let want = intent(StayAction::RouteGuestAccount {
+        guest_account_id: "ga2".to_owned(),
+    });
+    let data = run(port.stay_action(&want)).expect("action");
+    assert_eq!(data.get("ok").and_then(|value| value.as_bool()), Some(true));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[1].0.contains(r#""operation":"stay.route_guest_account""#));
+    assert!(calls[1].0.contains(r#""guestAccountId":"ga2""#));
+    assert!(calls[1].0.contains(r#""id":"s1""#));
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
 }

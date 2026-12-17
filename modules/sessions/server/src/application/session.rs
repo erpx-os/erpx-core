@@ -1,6 +1,6 @@
 use crate::domain::session::{
-    RenewPlan, RevokePlan, SessionRow, SessionView, plan_renewal, plan_revoke, plan_revoke_others,
-    project, session_not_found, validate_actor, view,
+    RenewPlan, RevokePlan, SessionRow, SessionView, plan_create, plan_renewal, plan_revoke,
+    plan_revoke_others, project, session_not_found, validate_actor, view,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use std::future::Future;
@@ -9,10 +9,23 @@ use std::pin::Pin;
 pub type SessionFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 pub trait SessionRepository: Send + Sync {
+    fn save_new<'a>(&'a self, row: &'a SessionRow) -> SessionFuture<'a, SessionRow>;
     fn list_by_user<'a>(&'a self, user_id: &'a str) -> SessionFuture<'a, Vec<SessionRow>>;
     fn load_by_id<'a>(&'a self, id: &'a str) -> SessionFuture<'a, Option<SessionRow>>;
     fn save_revoke<'a>(&'a self, plan: &'a RevokePlan) -> SessionFuture<'a, SessionRow>;
     fn save_renewal<'a>(&'a self, plan: &'a RenewPlan) -> SessionFuture<'a, SessionRow>;
+}
+
+pub async fn create_session(
+    repo: &dyn SessionRepository,
+    user_id: &str,
+    session_id: &str,
+    user_agent: Option<String>,
+    now: i64,
+) -> Result<SessionView, BusinessError> {
+    let row = plan_create(user_id, session_id, user_agent, now)?;
+    let saved = repo.save_new(&row).await?;
+    Ok(view(&saved, Some(session_id), now))
 }
 
 pub async fn list_sessions(

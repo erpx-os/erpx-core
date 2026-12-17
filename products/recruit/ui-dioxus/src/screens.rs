@@ -4,9 +4,9 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Application, ApplicationAction, ApplicationDetail, ApplicationPage, ApplicationReceipt,
-    CandidatePrivacy, OfferAction, OfferReceipt, Owner, PrivacyAction, PrivacyEvent,
-    PrivacyReceipt, ProposalAction, ProposalReceipt, Recommendation, RecruitError, RecruitPort,
-    Requisition, RequisitionAction, RequisitionPage, RequisitionReceipt,
+    CandidateReceipt, CandidatePrivacy, OfferAction, OfferReceipt, Owner, PrivacyAction,
+    PrivacyEvent, PrivacyReceipt, ProposalAction, ProposalReceipt, Recommendation, RecruitError,
+    RecruitPort, Requisition, RequisitionAction, RequisitionPage, RequisitionReceipt, Workspace,
 };
 
 const CSS: &str = include_str!("recruit.css");
@@ -625,6 +625,112 @@ pub fn privacy_change_key() -> Option<String> {
     mint_proposal_key("rec-privacy-change-")
 }
 
+pub fn candidate_create_key() -> Option<String> {
+    mint_proposal_key("rec-candidate-")
+}
+
+pub fn application_create_key() -> Option<String> {
+    mint_proposal_key("rec-application-create-")
+}
+
+pub fn can_create_candidate(workspace: &Workspace) -> bool {
+    workspace.can_write == Some(true)
+        && (!workspace.purchases_present || workspace.candidate_new_work)
+}
+
+pub fn can_create_application(workspace: &Workspace) -> bool {
+    workspace.can_write == Some(true)
+        && (!workspace.purchases_present || workspace.application_new_work)
+}
+
+pub fn email_ok(text: &str) -> bool {
+    let value = text.trim();
+    if value.is_empty() || value.chars().count() > 320 || value.chars().any(char::is_control) {
+        return false;
+    }
+    let mut parts = value.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    if local.is_empty()
+        || local.chars().count() > 64
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+        || !local.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~.".contains(&byte)
+        })
+    {
+        return false;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label.chars().count() <= 63
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+        && labels.last().is_some_and(|label| {
+            label.chars().count() >= 2 && label.bytes().all(|byte| byte.is_ascii_alphabetic())
+        })
+}
+
+pub fn candidate_draft_ok(
+    legal_name: &str,
+    email: &str,
+    phone: &str,
+    consent_evidence: &str,
+    retention_until: &str,
+) -> bool {
+    let legal_name = legal_name.trim();
+    let phone = phone.trim();
+    (2..=200).contains(&legal_name.chars().count())
+        && !legal_name.chars().any(char::is_control)
+        && email_ok(email)
+        && phone.chars().count() <= 60
+        && (3..=2000).contains(&consent_evidence.trim().chars().count())
+        && !consent_evidence
+            .trim()
+            .chars()
+            .any(char::is_control)
+        && date_ok(retention_until)
+}
+
+pub fn open_requisitions(workspace: &Workspace) -> Vec<&Requisition> {
+    workspace
+        .requisitions
+        .iter()
+        .filter(|req| req.state == "open")
+        .collect()
+}
+
+pub fn active_candidates(workspace: &Workspace) -> Vec<&crate::port::Candidate> {
+    workspace
+        .candidates
+        .iter()
+        .filter(|cand| cand.status == "active")
+        .collect()
+}
+
+pub fn application_create_ok(
+    workspace: &Workspace,
+    requisition_id: &str,
+    candidate_id: &str,
+    owner_id: &str,
+) -> bool {
+    open_requisitions(workspace)
+        .iter()
+        .any(|req| req.id == requisition_id)
+        && active_candidates(workspace)
+            .iter()
+            .any(|cand| cand.id == candidate_id)
+        && workspace.people.iter().any(|person| person.id == owner_id)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrivacyChangeDraft {
     pub id: String,
@@ -770,6 +876,45 @@ pub struct ChangeHandlers {
     pub pick: Callback<ApplicationAction>,
     pub owner: Callback<String>,
     pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub retry: Callback<()>,
+    pub refresh: Callback<()>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateCreateDraft {
+    pub legal_name: String,
+    pub email: String,
+    pub phone: Option<String>,
+    pub consent_evidence: String,
+    pub retention_until: String,
+    pub key: String,
+}
+
+pub struct CandidateCreateHandlers {
+    pub name: Callback<String>,
+    pub email: Callback<String>,
+    pub phone: Callback<String>,
+    pub consent: Callback<String>,
+    pub retention: Callback<String>,
+    pub submit: Callback<()>,
+    pub retry: Callback<()>,
+    pub refresh: Callback<()>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplicationCreateDraft {
+    pub requisition_id: String,
+    pub requisition_version: i64,
+    pub candidate_id: String,
+    pub owner_id: String,
+    pub key: String,
+}
+
+pub struct ApplicationCreateHandlers {
+    pub requisition: Callback<String>,
+    pub candidate: Callback<String>,
+    pub owner: Callback<String>,
     pub submit: Callback<()>,
     pub retry: Callback<()>,
     pub refresh: Callback<()>,
@@ -1969,6 +2114,285 @@ fn requisition_create_view(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn candidate_create_view(
+    workspace: Option<&Workspace>,
+    legal_name: &str,
+    email: &str,
+    phone: &str,
+    consent: &str,
+    retention: &str,
+    saving: bool,
+    saved: Option<&CandidateReceipt>,
+    error: Option<&RecruitError>,
+    h: CandidateCreateHandlers,
+) -> Element {
+    if let Some(receipt) = saved {
+        return rsx! {
+            section { class: "rec-card", aria_label: "New candidate",
+                div { class: "rec-done", role: "status",
+                    p { class: "rec-done-title", "Candidate recorded" }
+                    p { class: "rec-muted", "{privacy_status_label(&receipt.status)} · Version {receipt.version}" }
+                    button {
+                        class: "rec-btn rec-btn-ghost",
+                        onclick: move |_| h.refresh.call(()),
+                        "Refresh candidates"
+                    }
+                }
+            }
+        };
+    }
+    let Some(workspace) = workspace else {
+        return rsx! {};
+    };
+    if !can_create_candidate(workspace) {
+        let note = if workspace.can_write == Some(false) {
+            "View only — you do not have write access in this workspace, so a candidate cannot be recorded here."
+        } else if workspace.can_write != Some(true) {
+            "Refresh the workspace before recording a candidate."
+        } else {
+            "Recording a candidate needs the recruit.candidates new-work purchase in this workspace."
+        };
+        return rsx! {
+            section { class: "rec-card", aria_label: "New candidate",
+                h2 { class: "rec-h2", "Record candidate consent" }
+                p { class: "rec-muted", "{note}" }
+            }
+        };
+    }
+    let ready_ok = candidate_draft_ok(legal_name, email, phone, consent, retention);
+    rsx! {
+        section { class: "rec-card", aria_label: "New candidate",
+            h2 { class: "rec-h2", "Record candidate consent" }
+            p { class: "rec-muted", "Store a candidate privately with recorded consent before any application uses their contact details." }
+            div { class: "rec-filters",
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-candidate-name", "Legal name" }
+                    input {
+                        id: "rec-candidate-name",
+                        class: "rec-input",
+                        r#type: "text",
+                        placeholder: "Jane Doe",
+                        value: "{legal_name}",
+                        disabled: saving,
+                        oninput: move |event| h.name.call(event.value()),
+                    }
+                }
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-candidate-email", "Email" }
+                    input {
+                        id: "rec-candidate-email",
+                        class: "rec-input",
+                        r#type: "email",
+                        placeholder: "jane@example.test",
+                        value: "{email}",
+                        disabled: saving,
+                        oninput: move |event| h.email.call(event.value()),
+                    }
+                }
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-candidate-phone", "Phone (optional)" }
+                    input {
+                        id: "rec-candidate-phone",
+                        class: "rec-input",
+                        r#type: "tel",
+                        placeholder: "081-234-5678",
+                        value: "{phone}",
+                        disabled: saving,
+                        oninput: move |event| h.phone.call(event.value()),
+                    }
+                }
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-candidate-retention", "Retain until" }
+                    input {
+                        id: "rec-candidate-retention",
+                        class: "rec-input",
+                        r#type: "date",
+                        value: "{retention}",
+                        disabled: saving,
+                        oninput: move |event| h.retention.call(event.value()),
+                    }
+                }
+            }
+            div { class: "rec-filter",
+                label { class: "rec-label", r#for: "rec-candidate-consent", "Consent evidence" }
+                textarea {
+                    id: "rec-candidate-consent",
+                    class: "rec-input rec-area",
+                    rows: "3",
+                    placeholder: "How was consent recorded?",
+                    value: "{consent}",
+                    disabled: saving,
+                    oninput: move |event| h.consent.call(event.value()),
+                }
+            }
+            div { class: "rec-change-actions",
+                button {
+                    class: "rec-btn",
+                    disabled: saving || !ready_ok,
+                    onclick: move |_| h.submit.call(()),
+                    if saving {
+                        "Saving…"
+                    } else {
+                        "Create private candidate"
+                    }
+                }
+                if saving {
+                    span { class: "rec-muted", role: "status", "Saving…" }
+                }
+            }
+        }
+        if let Some(error) = error {
+            if matches!(error, RecruitError::Conflict(_)) {
+                div { class: "rec-load-error",
+                    p { class: "rec-error", role: "alert", "{error_line(error)}" }
+                    button {
+                        class: "rec-btn rec-btn-ghost",
+                        onclick: move |_| h.refresh.call(()),
+                        "Refresh candidates"
+                    }
+                }
+            } else {
+                {fail_block(error, h.retry)}
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn application_create_view(
+    workspace: Option<&Workspace>,
+    requisition_id: &str,
+    candidate_id: &str,
+    owner_id: &str,
+    saving: bool,
+    saved: Option<&ApplicationReceipt>,
+    error: Option<&RecruitError>,
+    h: ApplicationCreateHandlers,
+) -> Element {
+    if let Some(receipt) = saved {
+        return rsx! {
+            section { class: "rec-card", aria_label: "New application",
+                div { class: "rec-done", role: "status",
+                    p { class: "rec-done-title", "Application created" }
+                    p { class: "rec-muted", "{stage_label(&receipt.status)} · Version {receipt.version}" }
+                    button {
+                        class: "rec-btn rec-btn-ghost",
+                        onclick: move |_| h.refresh.call(()),
+                        "Open application"
+                    }
+                }
+            }
+        };
+    }
+    let Some(workspace) = workspace else {
+        return rsx! {};
+    };
+    if !can_create_application(workspace) {
+        let note = if workspace.can_write == Some(false) {
+            "View only — you do not have write access in this workspace, so an application cannot be created here."
+        } else if workspace.can_write != Some(true) {
+            "Refresh the workspace before creating an application."
+        } else {
+            "Creating an application needs the recruit.applications new-work purchase in this workspace."
+        };
+        return rsx! {
+            section { class: "rec-card", aria_label: "New application",
+                h2 { class: "rec-h2", "Create application" }
+                p { class: "rec-muted", "{note}" }
+            }
+        };
+    }
+    let requisitions = open_requisitions(workspace);
+    let candidates = active_candidates(workspace);
+    let ready_ok = application_create_ok(workspace, requisition_id, candidate_id, owner_id);
+    rsx! {
+        section { class: "rec-card", aria_label: "New application",
+            h2 { class: "rec-h2", "Create application" }
+            p { class: "rec-muted", "Assign a consenting candidate to an open requisition." }
+            div { class: "rec-filters",
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-application-requisition", "Open requisition" }
+                    select {
+                        id: "rec-application-requisition",
+                        class: "rec-input",
+                        value: "{requisition_id}",
+                        disabled: saving,
+                        onchange: move |event| h.requisition.call(event.value()),
+                        option { value: "", "Choose requisition" }
+                        for req in requisitions.clone() {
+                            option { key: "{req.id}", value: "{req.id}", "{req.title}" }
+                        }
+                    }
+                }
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-application-candidate", "Candidate" }
+                    select {
+                        id: "rec-application-candidate",
+                        class: "rec-input",
+                        value: "{candidate_id}",
+                        disabled: saving,
+                        onchange: move |event| h.candidate.call(event.value()),
+                        option { value: "", "Choose candidate" }
+                        for cand in candidates.clone() {
+                            option { key: "{cand.id}", value: "{cand.id}", "{cand.name}" }
+                        }
+                    }
+                }
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-application-owner", "Owner" }
+                    select {
+                        id: "rec-application-owner",
+                        class: "rec-input",
+                        value: "{owner_id}",
+                        disabled: saving,
+                        onchange: move |event| h.owner.call(event.value()),
+                        option { value: "", "Choose owner" }
+                        for person in workspace.people.clone() {
+                            option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                        }
+                    }
+                }
+            }
+            if requisitions.is_empty() {
+                p { class: "rec-muted", "No open requisitions are available in this workspace." }
+            }
+            if candidates.is_empty() {
+                p { class: "rec-muted", "No active candidates are available yet; record candidate consent first." }
+            }
+            div { class: "rec-change-actions",
+                button {
+                    class: "rec-btn",
+                    disabled: saving || !ready_ok,
+                    onclick: move |_| h.submit.call(()),
+                    if saving {
+                        "Saving…"
+                    } else {
+                        "Create application"
+                    }
+                }
+                if saving {
+                    span { class: "rec-muted", role: "status", "Saving…" }
+                }
+            }
+        }
+        if let Some(error) = error {
+            if matches!(error, RecruitError::Conflict(_)) {
+                div { class: "rec-load-error",
+                    p { class: "rec-error", role: "alert", "{error_line(error)}" }
+                    button {
+                        class: "rec-btn rec-btn-ghost",
+                        onclick: move |_| h.refresh.call(()),
+                        "Refresh pipeline"
+                    }
+                }
+            } else {
+                {fail_block(error, h.retry)}
+            }
+        }
+    }
+}
+
 fn not_found(title: &str) -> Element {
     rsx! {
         div { class: "rec-empty",
@@ -2622,6 +3046,62 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
             }
         }
     });
+    let mut cand_name = use_signal(String::new);
+    let mut cand_email = use_signal(String::new);
+    let mut cand_phone = use_signal(String::new);
+    let mut cand_consent = use_signal(String::new);
+    let mut cand_retention = use_signal(String::new);
+    let mut cand_draft = use_signal(|| None::<CandidateCreateDraft>);
+    let mut app_req_pick = use_signal(String::new);
+    let mut app_cand_pick = use_signal(String::new);
+    let mut app_owner_pick = use_signal(String::new);
+    let mut app_draft = use_signal(|| None::<ApplicationCreateDraft>);
+    let workspace_port = port.clone();
+    let workspace = use_resource(move || {
+        let p = workspace_port.clone();
+        async move { p.get_workspace().await }
+    });
+    let cand_port = port.clone();
+    let cand_create = use_resource(move || {
+        let p = cand_port.clone();
+        async move {
+            let current = cand_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .create_candidate(
+                        &want.legal_name,
+                        &want.email,
+                        want.phone.as_deref(),
+                        &want.consent_evidence,
+                        &want.retention_until,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let app_create_port = port.clone();
+    let app_create = use_resource(move || {
+        let p = app_create_port.clone();
+        async move {
+            let current = app_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .create_application(
+                        &want.requisition_id,
+                        want.requisition_version,
+                        &want.candidate_id,
+                        &want.owner_id,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
     let got = list.read();
     let waiting = (*got).is_none();
     let (page, list_error) = match view((*got).as_ref()) {
@@ -3112,6 +3592,265 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         retry: retry_change,
         refresh: refresh_change,
     };
+    let got_workspace = workspace.read();
+    let workspace_now = match view((*got_workspace).as_ref()) {
+        View::Ready(workspace) => Some(workspace.clone()),
+        _ => None,
+    };
+    let workspace_error = match view((*got_workspace).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let cand_draft_now = cand_draft.read().clone();
+    let got_cand_create = cand_create.read();
+    let cand_saved = match view((*got_cand_create).as_ref()) {
+        View::Ready(Some(receipt)) => cand_draft_now
+            .as_ref()
+            .filter(|draft| receipt.id == format!("talent-candidate-{}", draft.key))
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let cand_error = match view((*got_cand_create).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let cand_saving = held_locked(
+        cand_draft_now.is_some(),
+        (*got_cand_create).is_none(),
+        cand_error.as_ref(),
+    );
+    let cand_name_now = cand_name.read().clone();
+    let cand_email_now = cand_email.read().clone();
+    let cand_phone_now = cand_phone.read().clone();
+    let cand_consent_now = cand_consent.read().clone();
+    let cand_retention_now = cand_retention.read().clone();
+    let app_draft_now = app_draft.read().clone();
+    let got_app_create = app_create.read();
+    let app_saved = match view((*got_app_create).as_ref()) {
+        View::Ready(Some(receipt)) => app_draft_now
+            .as_ref()
+            .filter(|draft| receipt.id == format!("talent-application-{}", draft.key))
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let app_error = match view((*got_app_create).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let app_saving = held_locked(
+        app_draft_now.is_some(),
+        (*got_app_create).is_none(),
+        app_error.as_ref(),
+    );
+    let app_req_now = workspace_now.as_ref().map(|workspace| {
+        let pick = app_req_pick.read().clone();
+        open_requisitions(workspace)
+            .iter()
+            .find(|req| req.id == pick)
+            .map(|req| req.id.clone())
+            .or_else(|| {
+                open_requisitions(workspace)
+                    .first()
+                    .map(|req| req.id.clone())
+            })
+            .unwrap_or_default()
+    });
+    let app_cand_now = workspace_now.as_ref().map(|workspace| {
+        let pick = app_cand_pick.read().clone();
+        active_candidates(workspace)
+            .iter()
+            .find(|cand| cand.id == pick)
+            .map(|cand| cand.id.clone())
+            .or_else(|| {
+                active_candidates(workspace)
+                    .first()
+                    .map(|cand| cand.id.clone())
+            })
+            .unwrap_or_default()
+    });
+    let app_owner_now = workspace_now.as_ref().map(|workspace| {
+        let pick = app_owner_pick.read().clone();
+        workspace
+            .people
+            .iter()
+            .find(|person| person.id == pick)
+            .map(|person| person.id.clone())
+            .or_else(|| workspace.people.first().map(|person| person.id.clone()))
+            .unwrap_or_default()
+    });
+    let retry_workspace = Callback::new(move |_: ()| {
+        let mut r = workspace;
+        r.restart();
+    });
+    let retry_cand_create = Callback::new(move |_: ()| {
+        let mut r = cand_create;
+        r.restart();
+    });
+    let refresh_cand_create = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+        let mut c = cand_create;
+        c.restart();
+        cand_draft.set(None);
+        cand_name.set(String::new());
+        cand_email.set(String::new());
+        cand_phone.set(String::new());
+        cand_consent.set(String::new());
+        cand_retention.set(String::new());
+    });
+    let submit_cand_create = {
+        let workspace_for_submit = workspace_now.clone();
+        let cand_error_for_submit = cand_error.clone();
+        Callback::new(move |_: ()| {
+            if held_uncertain(
+                cand_draft.read().is_some(),
+                cand_error_for_submit.as_ref(),
+            ) {
+                return;
+            }
+            let Some(workspace) = &workspace_for_submit else {
+                return;
+            };
+            if !can_create_candidate(workspace) {
+                return;
+            }
+            let legal_name = cand_name.read().trim().to_owned();
+            let email = cand_email.read().trim().to_owned();
+            let phone_text = cand_phone.read().trim().to_owned();
+            let phone = if phone_text.is_empty() {
+                None
+            } else {
+                Some(phone_text)
+            };
+            let consent = cand_consent.read().trim().to_owned();
+            let retention = cand_retention.read().trim().to_owned();
+            if !candidate_draft_ok(
+                &legal_name,
+                &email,
+                phone.as_deref().unwrap_or(""),
+                &consent,
+                &retention,
+            ) {
+                return;
+            }
+            let key = match cand_draft.read().clone() {
+                Some(current)
+                    if current.legal_name == legal_name
+                        && current.email == email
+                        && current.phone == phone
+                        && current.consent_evidence == consent
+                        && current.retention_until == retention =>
+                {
+                    current.key.clone()
+                }
+                _ => match candidate_create_key() {
+                    Some(key) => key,
+                    None => return,
+                },
+            };
+            cand_draft.set(Some(CandidateCreateDraft {
+                legal_name,
+                email,
+                phone,
+                consent_evidence: consent,
+                retention_until: retention,
+                key,
+            }));
+        })
+    };
+    let cand_create_handlers = CandidateCreateHandlers {
+        name: Callback::new(move |value: String| cand_name.set(value)),
+        email: Callback::new(move |value: String| cand_email.set(value)),
+        phone: Callback::new(move |value: String| cand_phone.set(value)),
+        consent: Callback::new(move |value: String| cand_consent.set(value)),
+        retention: Callback::new(move |value: String| cand_retention.set(value)),
+        submit: submit_cand_create,
+        retry: retry_cand_create,
+        refresh: refresh_cand_create,
+    };
+    let retry_app_create = Callback::new(move |_: ()| {
+        let mut r = app_create;
+        r.restart();
+    });
+    let app_saved_id_now = app_saved.as_ref().map(|receipt| receipt.id.clone());
+    let refresh_app_create = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+        let mut l = list;
+        l.restart();
+        let mut c = app_create;
+        c.restart();
+        app_draft.set(None);
+        app_req_pick.set(String::new());
+        app_cand_pick.set(String::new());
+        app_owner_pick.set(String::new());
+        if let Some(id) = &app_saved_id_now {
+            picked.set(Some(id.clone()));
+        }
+    });
+    let submit_app_create = {
+        let workspace_for_submit = workspace_now.clone();
+        let req_for_submit = app_req_now.clone().unwrap_or_default();
+        let cand_for_submit = app_cand_now.clone().unwrap_or_default();
+        let owner_for_submit = app_owner_now.clone().unwrap_or_default();
+        let app_error_for_submit = app_error.clone();
+        Callback::new(move |_: ()| {
+            if held_uncertain(
+                app_draft.read().is_some(),
+                app_error_for_submit.as_ref(),
+            ) {
+                return;
+            }
+            let Some(workspace) = &workspace_for_submit else {
+                return;
+            };
+            if !can_create_application(workspace) {
+                return;
+            }
+            let requisition_id = req_for_submit.clone();
+            let candidate_id = cand_for_submit.clone();
+            let owner_id = owner_for_submit.clone();
+            if !application_create_ok(workspace, &requisition_id, &candidate_id, &owner_id) {
+                return;
+            }
+            let Some(requisition) = open_requisitions(workspace)
+                .iter()
+                .find(|req| req.id == requisition_id)
+            else {
+                return;
+            };
+            let requisition_version = requisition.version;
+            let key = match app_draft.read().clone() {
+                Some(current)
+                    if current.requisition_id == requisition_id
+                        && current.requisition_version == requisition_version
+                        && current.candidate_id == candidate_id
+                        && current.owner_id == owner_id =>
+                {
+                    current.key.clone()
+                }
+                _ => match application_create_key() {
+                    Some(key) => key,
+                    None => return,
+                },
+            };
+            app_draft.set(Some(ApplicationCreateDraft {
+                requisition_id,
+                requisition_version,
+                candidate_id,
+                owner_id,
+                key,
+            }));
+        })
+    };
+    let app_create_handlers = ApplicationCreateHandlers {
+        requisition: Callback::new(move |value: String| app_req_pick.set(value)),
+        candidate: Callback::new(move |value: String| app_cand_pick.set(value)),
+        owner: Callback::new(move |value: String| app_owner_pick.set(value)),
+        submit: submit_app_create,
+        retry: retry_app_create,
+        refresh: refresh_app_create,
+    };
     let clear_filters = Callback::new(move |_: ()| {
         stage_pick.set(None);
         job_pick.set(String::new());
@@ -3153,6 +3892,13 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         div { class: "rec-root",
             style { "{CSS}" }
             {head("Candidate pipeline", &holding_slug)}
+            if let Some(error) = &workspace_error {
+                section { class: "rec-card", aria_label: "Recruit workspace",
+                    {fail_block(error, retry_workspace)}
+                }
+            }
+            {candidate_create_view(workspace_now.as_ref(), &cand_name_now, &cand_email_now, &cand_phone_now, &cand_consent_now, &cand_retention_now, cand_saving, cand_saved.as_ref(), cand_error.as_ref(), cand_create_handlers)}
+            {application_create_view(workspace_now.as_ref(), app_req_now.as_deref().unwrap_or(""), app_cand_now.as_deref().unwrap_or(""), app_owner_now.as_deref().unwrap_or(""), app_saving, app_saved.as_ref(), app_error.as_ref(), app_create_handlers)}
             section { class: "rec-card", aria_label: "Candidate pipeline",
                 h2 { class: "rec-h2", "Candidate pipeline" }
                 if waiting {

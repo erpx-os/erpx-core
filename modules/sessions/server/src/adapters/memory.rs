@@ -1,5 +1,7 @@
 use crate::application::session::{SessionFuture, SessionRepository};
-use crate::domain::session::{RenewPlan, RevokePlan, SessionRow, session_changed, source_invalid};
+use crate::domain::session::{
+    RenewPlan, RevokePlan, SessionRow, session_changed, source_invalid, validate_row,
+};
 use erpx_platform_shared_server::public::BusinessError;
 use std::sync::Mutex;
 
@@ -26,6 +28,18 @@ impl MemorySessions {
 }
 
 impl SessionRepository for MemorySessions {
+    fn save_new<'a>(&'a self, row: &'a SessionRow) -> SessionFuture<'a, SessionRow> {
+        Box::pin(async move {
+            validate_row(row)?;
+            let mut rows = self.lock()?;
+            if rows.iter().any(|value| value.id == row.id) {
+                return Err(source_invalid());
+            }
+            rows.push(row.clone());
+            Ok(row.clone())
+        })
+    }
+
     fn list_by_user<'a>(&'a self, user_id: &'a str) -> SessionFuture<'a, Vec<SessionRow>> {
         Box::pin(async move {
             let rows = self.lock()?;

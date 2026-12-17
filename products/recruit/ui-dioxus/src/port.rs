@@ -326,6 +326,32 @@ pub struct ApplicationPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workspace {
+    pub requisitions: Vec<Requisition>,
+    pub candidates: Vec<Candidate>,
+    pub people: Vec<Owner>,
+    pub can_write: Option<bool>,
+    pub purchases_present: bool,
+    pub candidate_new_work: bool,
+    pub application_new_work: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecruitError {
     Unauthorized,
     NotFound,
@@ -485,6 +511,43 @@ pub trait RecruitPort: Send + Sync {
         Box::pin(async move {
             Err(RecruitError::Unavailable(
                 "Candidate privacy changes are unavailable here.".into(),
+            ))
+        })
+    }
+    fn get_workspace<'a>(&'a self) -> Fut<'a, Workspace> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Recruit workspace is unavailable here.".into(),
+            ))
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn create_candidate<'a>(
+        &'a self,
+        _legal_name: &'a str,
+        _email: &'a str,
+        _phone: Option<&'a str>,
+        _consent_evidence: &'a str,
+        _retention_until: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CandidateReceipt> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Candidate creation is unavailable here.".into(),
+            ))
+        })
+    }
+    fn create_application<'a>(
+        &'a self,
+        _requisition_id: &'a str,
+        _requisition_version: i64,
+        _candidate_id: &'a str,
+        _owner_id: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, ApplicationReceipt> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Application creation is unavailable here.".into(),
             ))
         })
     }
@@ -1636,6 +1699,264 @@ fn privacy_receipt_of(
     Ok(receipt)
 }
 
+fn candidate_of(row: &Value) -> Option<Candidate> {
+    let status = req_text(row, "status")?;
+    if !matches!(status.as_str(), "active" | "withdrawn" | "erased") {
+        return None;
+    }
+    let version = req_int(row, "version")?;
+    if version < 1 {
+        return None;
+    }
+    Some(Candidate {
+        id: req_text(row, "id")?,
+        name: req_text(row, "legal_name")?,
+        status,
+        version,
+    })
+}
+
+fn people_of(data: &Value) -> Result<Vec<Owner>, RecruitError> {
+    match data.get("people") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(rows)) => rows
+            .iter()
+            .map(|row| {
+                let id = req_text(row, "id")
+                    .ok_or_else(|| RecruitError::Unavailable("malformed person row".into()))?;
+                Ok(Owner {
+                    name: req_text(row, "name").unwrap_or_else(|| id.clone()),
+                    id,
+                })
+            })
+            .collect(),
+        Some(_) => Err(RecruitError::Unavailable("malformed people list".into())),
+    }
+}
+
+const PURCHASE_CAPABILITIES: [&str; 4] = [
+    "recruit.positions",
+    "recruit.candidates",
+    "recruit.applications",
+    "recruit.offers",
+];
+
+fn workspace_of(data: &Value) -> Result<Workspace, RecruitError> {
+    let malformed = || RecruitError::Unavailable("malformed workspace".into());
+    let requisitions = rows_of(data, "requisitions", "requisition")?
+        .iter()
+        .map(|row| {
+            requisition_of(row)
+                .ok_or_else(|| RecruitError::Unavailable("malformed requisition row".into()))
+        })
+        .collect::<Result<Vec<Requisition>, RecruitError>>()?;
+    let candidates = rows_of(data, "candidates", "candidate")?
+        .iter()
+        .map(|row| {
+            candidate_of(row)
+                .ok_or_else(|| RecruitError::Unavailable("malformed candidate row".into()))
+        })
+        .collect::<Result<Vec<Candidate>, RecruitError>>()?;
+    let people = people_of(data)?;
+    let (purchases_present, candidate_new_work, application_new_work) =
+        match data.get("purchases") {
+            None | Some(Value::Null) => (false, false, false),
+            Some(controls @ Value::Object(_)) => {
+                for key in controls.keys() {
+                    if !PURCHASE_CAPABILITIES.contains(&key.as_str()) {
+                        return Err(malformed());
+                    }
+                }
+                let new_work = |capability: &str| -> Result<bool, RecruitError> {
+                    match controls.get(capability) {
+                        None | Some(Value::Null) => Ok(false),
+                        Some(row @ Value::Object(_)) => {
+                            let revision = req_text(row, "revision").ok_or_else(malformed)?;
+                            if revision.chars().count() > 4096 {
+                                return Err(malformed());
+                            }
+                            for flag in ["newWork", "settleExisting", "history"] {
+                                row.get(flag)
+                                    .and_then(Value::as_bool)
+                                    .ok_or_else(malformed)?;
+                            }
+                            Ok(row
+                                .get("newWork")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false))
+                        }
+                        Some(_) => Err(malformed()),
+                    }
+                };
+                (
+                    true,
+                    new_work("recruit.candidates")?,
+                    new_work("recruit.applications")?,
+                )
+            }
+            Some(_) => return Err(malformed()),
+        };
+    Ok(Workspace {
+        requisitions,
+        candidates,
+        people,
+        can_write: opt_flag(data, "canWrite")?,
+        purchases_present,
+        candidate_new_work,
+        application_new_work,
+    })
+}
+
+fn valid_email(value: &str) -> bool {
+    if value.is_empty() || value.chars().count() > 320 || value.chars().any(char::is_control) {
+        return false;
+    }
+    let mut parts = value.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    if local.is_empty()
+        || local.chars().count() > 64
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+        || !local.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~.".contains(&byte)
+        })
+    {
+        return false;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label.chars().count() <= 63
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+        && labels.last().is_some_and(|label| {
+            label.chars().count() >= 2 && label.bytes().all(|byte| byte.is_ascii_alphabetic())
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn candidate_body(
+    legal_name: &str,
+    email: &str,
+    phone: Option<&str>,
+    consent_evidence: &str,
+    retention_until: &str,
+) -> Result<String, RecruitError> {
+    let legal_name = legal_name.trim();
+    if !(2..=200).contains(&legal_name.chars().count())
+        || legal_name.chars().any(char::is_control)
+    {
+        return Err(RecruitError::Invalid(
+            "Give the candidate legal name of at least 2 characters.".into(),
+        ));
+    }
+    let email = email.trim();
+    if !valid_email(email) {
+        return Err(RecruitError::Invalid(
+            "Give a valid candidate email address.".into(),
+        ));
+    }
+    let phone = phone.map(str::trim).filter(|value| !value.is_empty());
+    if phone.is_some_and(|value| value.chars().count() > 60) {
+        return Err(RecruitError::Invalid(
+            "Give a phone number of at most 60 characters.".into(),
+        ));
+    }
+    let consent_evidence = consent_evidence.trim();
+    if !(3..=2000).contains(&consent_evidence.chars().count())
+        || consent_evidence.chars().any(char::is_control)
+    {
+        return Err(RecruitError::Invalid(
+            "Give consent evidence of at least 3 characters.".into(),
+        ));
+    }
+    let retention_until = retention_until.trim();
+    if !valid_date(retention_until) {
+        return Err(RecruitError::Invalid(
+            "Give a valid retention date.".into(),
+        ));
+    }
+    let mut body = serde_json::json!({
+        "legalName": legal_name,
+        "email": email,
+        "consentEvidence": consent_evidence,
+        "retentionUntil": retention_until,
+    });
+    if let Some(phone) = phone {
+        body["phone"] = Value::String(phone.to_owned());
+    }
+    Ok(body.to_string())
+}
+
+fn candidate_receipt_of(data: &Value, key: &str) -> Result<CandidateReceipt, RecruitError> {
+    let receipt = CandidateReceipt {
+        id: req_text(data, "id")
+            .ok_or_else(|| RecruitError::Unavailable("malformed candidate receipt".into()))?,
+        status: req_text(data, "status")
+            .ok_or_else(|| RecruitError::Unavailable("malformed candidate receipt".into()))?,
+        version: req_int(data, "version")
+            .filter(|version| *version >= 1)
+            .ok_or_else(|| RecruitError::Unavailable("malformed candidate receipt".into()))?,
+    };
+    if receipt.id != format!("talent-candidate-{key}")
+        || receipt.status != "active"
+        || receipt.version != 1
+    {
+        return Err(RecruitError::Unavailable("malformed candidate receipt".into()));
+    }
+    Ok(receipt)
+}
+
+fn application_create_body(
+    requisition_id: &str,
+    requisition_version: i64,
+    candidate_id: &str,
+    owner_id: &str,
+) -> Result<String, RecruitError> {
+    for (value, message) in [
+        (requisition_id, "Refresh the requisition before continuing."),
+        (candidate_id, "Choose a candidate."),
+        (owner_id, "Choose an owner."),
+    ] {
+        if value.is_empty() || value.chars().count() > 200 {
+            return Err(RecruitError::Invalid(message.into()));
+        }
+    }
+    if requisition_version < 1 {
+        return Err(RecruitError::Invalid(
+            "Refresh the requisition before continuing.".into(),
+        ));
+    }
+    Ok(serde_json::json!({
+        "requisitionId": requisition_id,
+        "requisitionVersion": requisition_version,
+        "candidateId": candidate_id,
+        "ownerId": owner_id,
+    })
+    .to_string())
+}
+
+fn application_create_receipt_of(
+    data: &Value,
+    key: &str,
+) -> Result<ApplicationReceipt, RecruitError> {
+    let receipt = receipt_of(data, &format!("talent-application-{key}"))?;
+    if receipt.status != "applied" || receipt.version != 1 {
+        return Err(RecruitError::Unavailable(
+            "malformed application receipt".into(),
+        ));
+    }
+    Ok(receipt)
+}
+
 fn data_of(body: &str) -> Result<Value, RecruitError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| RecruitError::Unavailable(error.to_string()))?;
@@ -1951,6 +2272,65 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
             privacy_receipt_of(&data, id, action, expected_version)
         })
     }
+
+    fn get_workspace<'a>(&'a self) -> Fut<'a, Workspace> {
+        Box::pin(async move {
+            let reply = self.get("/workspace")?;
+            let data = data_of(&reply.body)?;
+            workspace_of(&data)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_candidate<'a>(
+        &'a self,
+        legal_name: &'a str,
+        email: &'a str,
+        phone: Option<&'a str>,
+        consent_evidence: &'a str,
+        retention_until: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CandidateReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(RecruitError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = candidate_body(
+                legal_name,
+                email,
+                phone,
+                consent_evidence,
+                retention_until,
+            )?;
+            let reply = self.post("/candidates", &body, key)?;
+            let data = data_of(&reply.body)?;
+            candidate_receipt_of(&data, key)
+        })
+    }
+
+    fn create_application<'a>(
+        &'a self,
+        requisition_id: &'a str,
+        requisition_version: i64,
+        candidate_id: &'a str,
+        owner_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ApplicationReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(RecruitError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body =
+                application_create_body(requisition_id, requisition_version, candidate_id, owner_id)?;
+            let reply = self.post("/applications", &body, key)?;
+            let data = data_of(&reply.body)?;
+            application_create_receipt_of(&data, key)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1959,12 +2339,13 @@ mod tests {
 
     use super::{
         ApplicationAction, OfferAction, PrivacyAction, ProposalAction, Recommendation,
-        RecruitError, RequisitionAction, change_body, detail_full, offer_body, offer_change_body,
-        offer_change_receipt_of, offer_create_receipt_of, privacy_change_body, privacy_of,
-        privacy_receipt_of, proposal_body, proposal_change_body, proposal_create_receipt_of,
-        proposal_review_receipt_of, application_change_receipt_of, receipt_of, requisition_body,
-        requisition_change_body, requisition_change_receipt_of, requisition_create_receipt_of,
-        requisition_of, valid_command_key,
+        RecruitError, RequisitionAction, application_create_body, application_create_receipt_of,
+        candidate_body, candidate_receipt_of, change_body, detail_full, offer_body,
+        offer_change_body, offer_change_receipt_of, offer_create_receipt_of, privacy_change_body,
+        privacy_of, privacy_receipt_of, proposal_body, proposal_change_body,
+        proposal_create_receipt_of, proposal_review_receipt_of, application_change_receipt_of,
+        receipt_of, requisition_body, requisition_change_body, requisition_change_receipt_of,
+        requisition_create_receipt_of, requisition_of, valid_command_key, workspace_of,
     };
 
     #[test]
@@ -2856,6 +3237,162 @@ mod tests {
                     Err(RecruitError::Unavailable(_))
                 ),
                 "row: {row} action: {action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn candidate_body_matches_create_contract() {
+        let body = candidate_body(
+            "  Jane Doe  ",
+            " Jane@Example.Test ",
+            Some(" 081-234-5678 "),
+            "Consented at the careers fair.",
+            "2028-01-01",
+        )
+        .expect("candidate body");
+        let parsed: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(parsed["legalName"], "Jane Doe");
+        assert_eq!(parsed["email"], "Jane@Example.Test");
+        assert_eq!(parsed["phone"], "081-234-5678");
+        assert_eq!(parsed["consentEvidence"], "Consented at the careers fair.");
+        assert_eq!(parsed["retentionUntil"], "2028-01-01");
+        let bare = candidate_body(
+            "Jane Doe",
+            "jane@example.test",
+            Some("   "),
+            "Consented at the careers fair.",
+            "2028-01-01",
+        )
+        .expect("bare candidate body");
+        let parsed: Value = serde_json::from_str(&bare).expect("json");
+        assert!(parsed.get("phone").is_none());
+        let long_phone = "x".repeat(61);
+        for (name, email, phone, consent, retention) in [
+            ("J", "jane@example.test", None, "Consented at the fair.", "2028-01-01"),
+            ("Jane Doe", "jane@example", None, "Consented at the fair.", "2028-01-01"),
+            ("Jane Doe", "jane@@example.test", None, "Consented at the fair.", "2028-01-01"),
+            ("Jane Doe", ".jane@example.test", None, "Consented at the fair.", "2028-01-01"),
+            ("Jane Doe", "jane@example.test", Some(long_phone.as_str()), "Consented at the fair.", "2028-01-01"),
+            ("Jane Doe", "jane@example.test", None, "ab", "2028-01-01"),
+            ("Jane Doe", "jane@example.test", None, "Consented at the fair.", "2028-02-30"),
+        ] {
+            assert!(
+                matches!(
+                    candidate_body(name, email, phone, consent, retention),
+                    Err(RecruitError::Invalid(_))
+                ),
+                "{name} {email} {retention}"
+            );
+        }
+        let receipt = candidate_receipt_of(
+            &json!({"id": "talent-candidate-key1", "status": "active", "version": 1}),
+            "key1",
+        )
+        .expect("candidate receipt");
+        assert_eq!(receipt.status, "active");
+        for row in [
+            json!({"id": "talent-candidate-other", "status": "active", "version": 1}),
+            json!({"id": "talent-candidate-key1", "status": "withdrawn", "version": 1}),
+            json!({"id": "talent-candidate-key1", "status": "active", "version": 2}),
+        ] {
+            assert!(matches!(
+                candidate_receipt_of(&row, "key1"),
+                Err(RecruitError::Unavailable(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn application_create_body_and_receipt_match_contract() {
+        let body = application_create_body("req1", 2, "cand1", "user-1").expect("body");
+        let parsed: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(parsed["requisitionId"], "req1");
+        assert_eq!(parsed["requisitionVersion"], 2);
+        assert_eq!(parsed["candidateId"], "cand1");
+        assert_eq!(parsed["ownerId"], "user-1");
+        let long_id = "r".repeat(201);
+        for (req, version, cand, owner) in [
+            ("", 1, "cand1", "user-1"),
+            ("req1", 0, "cand1", "user-1"),
+            ("req1", 1, "", "user-1"),
+            ("req1", 1, "cand1", ""),
+            (long_id.as_str(), 1, "cand1", "user-1"),
+        ] {
+            assert!(
+                matches!(
+                    application_create_body(req, version, cand, owner),
+                    Err(RecruitError::Invalid(_))
+                ),
+                "{req} {cand} {owner}"
+            );
+        }
+        let receipt = application_create_receipt_of(
+            &json!({"id": "talent-application-key1", "status": "applied", "version": 1}),
+            "key1",
+        )
+        .expect("application receipt");
+        assert_eq!(receipt.status, "applied");
+        for row in [
+            json!({"id": "talent-application-other", "status": "applied", "version": 1}),
+            json!({"id": "talent-application-key1", "status": "interview", "version": 1}),
+            json!({"id": "talent-application-key1", "status": "applied", "version": 2}),
+        ] {
+            assert!(matches!(
+                application_create_receipt_of(&row, "key1"),
+                Err(RecruitError::Unavailable(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn workspace_parses_lists_write_and_purchases() {
+        let data = json!({
+            "requisitions": [
+                {"id": "req1", "job_title": "Engineer", "openings": 3, "target_start_date": "2027-01-15", "status": "open", "version": 2}
+            ],
+            "candidates": [
+                {"id": "cand1", "legal_name": "Jane Doe", "email": "jane@example.test", "phone": null, "retention_until": "2028-01-01", "status": "active", "version": 1, "updated_at": 5},
+                {"id": "cand2", "legal_name": "John Smith", "email": "john@example.test", "phone": "081", "retention_until": "2028-01-01", "status": "withdrawn", "version": 3, "updated_at": 6}
+            ],
+            "people": [{"id": "user-1", "name": "Recruiter One"}],
+            "actorId": "user-1",
+            "canReview": true,
+            "canWrite": true,
+            "purchases": {
+                "recruit.candidates": {"newWork": true, "settleExisting": false, "history": true, "revision": "r1"},
+                "recruit.applications": {"newWork": false, "settleExisting": true, "history": true, "revision": "r2"}
+            }
+        });
+        let workspace = workspace_of(&data).expect("workspace");
+        assert_eq!(workspace.requisitions.len(), 1);
+        assert_eq!(workspace.candidates.len(), 2);
+        assert_eq!(workspace.candidates[0].name, "Jane Doe");
+        assert_eq!(workspace.candidates[1].status, "withdrawn");
+        assert_eq!(workspace.people.len(), 1);
+        assert_eq!(workspace.people[0].name, "Recruiter One");
+        assert_eq!(workspace.can_write, Some(true));
+        assert!(workspace.purchases_present);
+        assert!(workspace.candidate_new_work);
+        assert!(!workspace.application_new_work);
+        let bare = json!({
+            "requisitions": [],
+            "candidates": [],
+            "people": [],
+            "canWrite": false
+        });
+        let workspace = workspace_of(&bare).expect("bare workspace");
+        assert_eq!(workspace.can_write, Some(false));
+        assert!(!workspace.purchases_present);
+        for bad in [
+            json!({"requisitions": [], "candidates": [{"id": "c1", "legal_name": "Jane", "status": "pending", "version": 1}], "people": []}),
+            json!({"requisitions": [], "candidates": [], "people": [], "canWrite": "yes"}),
+            json!({"requisitions": [], "candidates": [], "people": [], "purchases": {"recruit.unknown": {"newWork": true, "settleExisting": true, "history": true, "revision": "r"}}}),
+            json!({"requisitions": [], "candidates": [], "people": [], "purchases": {"recruit.candidates": {"newWork": true}}}),
+        ] {
+            assert!(
+                matches!(workspace_of(&bad), Err(RecruitError::Unavailable(_))),
+                "{bad}"
             );
         }
     }

@@ -614,6 +614,20 @@ pub trait ItPort: Send + Sync {
         })
     }
 
+    fn revoke_executive_share<'a>(
+        &'a self,
+        report_id: &'a str,
+        share_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, String> {
+        let _ = (report_id, share_id, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "executive reports are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
     fn executive_scope_stamp(&self) -> String {
         String::new()
     }
@@ -2197,6 +2211,18 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
         })
     }
 
+    fn revoke_executive_share<'a>(
+        &'a self,
+        report_id: &'a str,
+        share_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, String> {
+        Box::pin(async move {
+            let port = self.executive_adapter();
+            port.revoke_share(report_id, share_id, key).await
+        })
+    }
+
     fn executive_scope_stamp(&self) -> String {
         self.scope_stamp()
     }
@@ -2385,6 +2411,15 @@ impl<T: Transport + Send + Sync> ExecutivePort for HttpItPort<T> {
 
     fn share<'a>(&'a self, request: &'a ShareRequest, key: &'a str) -> ExecutiveFut<'a, String> {
         self.share_executive_report(request, key)
+    }
+
+    fn revoke_share<'a>(
+        &'a self,
+        report_id: &'a str,
+        share_id: &'a str,
+        key: &'a str,
+    ) -> ExecutiveFut<'a, String> {
+        self.revoke_executive_share(report_id, share_id, key)
     }
 
     fn scope_stamp(&self) -> String {

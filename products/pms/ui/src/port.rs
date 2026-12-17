@@ -520,6 +520,7 @@ pub enum StayAction {
     AssignRoom { room_id: String, reason: String },
     MoveRoom { room_id: String, reason: String },
     ChangeGuest { guest_id: String },
+    RouteGuestAccount { guest_account_id: String },
 }
 
 impl StayAction {
@@ -533,6 +534,7 @@ impl StayAction {
             StayAction::AssignRoom { .. } => "stay.assign",
             StayAction::MoveRoom { .. } => "stay.move",
             StayAction::ChangeGuest { .. } => "stay.guest",
+            StayAction::RouteGuestAccount { .. } => "stay.route_guest_account",
         }
     }
 }
@@ -581,6 +583,10 @@ pub fn can_move_room(state: &str) -> bool {
 }
 
 pub fn can_change_guest(state: &str) -> bool {
+    state == "reserved" || state == "in_house"
+}
+
+pub fn can_route_guest_account(state: &str) -> bool {
     state == "reserved" || state == "in_house"
 }
 
@@ -788,6 +794,17 @@ pub fn build_stay_command(
             serde_json::json!({
                 "id": intent.stay_id,
                 "guestId": guest_id,
+            })
+        }
+        StayAction::RouteGuestAccount { guest_account_id } => {
+            if !valid_id(guest_account_id) {
+                return Err(PmsError::Invalid(
+                    "choose a guest account for this stay".into(),
+                ));
+            }
+            serde_json::json!({
+                "id": intent.stay_id,
+                "guestAccountId": guest_account_id,
             })
         }
         StayAction::Cancel { reason } => void_input(

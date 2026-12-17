@@ -4,18 +4,19 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_manufacturing_product_ui::port::{
-    CalculateScenario, CompleteOperation, CreateSpec, Fut, HttpManufacturingPort,
+    Access, CalculateScenario, CompleteOperation, CreateSpec, Fut, HttpManufacturingPort,
     ManufacturingError, ManufacturingPort, MaterialAllocation, OrderEvent, OrderEventPage,
     OutputAllocation, Recommendation, RecommendationPage, ReportOrder, Scenario, ScenarioPage,
     Spec, SpecLine, SpecOp, SpecPage,
 };
 use erpx_manufacturing_product_ui::screens::{
-    Pick, approved_specs, can_cancel, can_cancel_order, can_scrap_order, date_ok, draft_calculate,
-    draft_complete, draft_material_allocations, draft_output_allocations, draft_report,
-    draft_spec, error_line, find_scenario, find_spec, order_action_label, order_actions,
-    order_current, order_event_rows, order_expected_status, pick_scenario, pick_spec,
-    proposed_count, qty, qty_text_ok, reason_ok, rec_review_actions, reserve_expiry, retryable,
-    review_actions, scenario_rows, scenario_totals, spec_rows,
+    Pick, allowed_order_actions, approved_specs, can_cancel, can_cancel_order, can_scrap_order,
+    create_note, date_ok, draft_calculate, draft_complete, draft_material_allocations,
+    draft_output_allocations, draft_report, draft_spec, error_line, find_scenario, find_spec,
+    order_access_ok, order_action_label, order_actions, order_current, order_event_rows,
+    order_expected_status, order_note, pick_scenario, pick_spec, proposed_count, qty, qty_text_ok,
+    reason_ok, rec_review_actions, rec_review_note, reserve_expiry, retryable, review_actions,
+    scenario_cancel_note, scenario_rows, scenario_totals, spec_review_note, spec_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -117,6 +118,7 @@ struct Mock {
     specs: Vec<Spec>,
     scenarios: Vec<Scenario>,
     recommendations: Vec<Recommendation>,
+    access: Access,
     fail: Option<ManufacturingError>,
 }
 
@@ -182,15 +184,27 @@ impl Mock {
                     version: 1,
                 },
             ],
+            access: Access {
+                read: true,
+                write: true,
+                review: true,
+                role: Some("planner".to_owned()),
+            },
             fail: None,
         }
     }
 }
 
 impl ManufacturingPort for Mock {
+    fn access<'a>(&'a self) -> Fut<'a, Access> {
+        let access = self.access.clone();
+        Box::pin(async move { Ok(access) })
+    }
+
     fn list_specs<'a>(&'a self) -> Fut<'a, SpecPage> {
         let page = SpecPage {
             items: self.specs.clone(),
+            access: self.access.clone(),
         };
         let fail = self.fail.clone();
         Box::pin(async move {
@@ -215,6 +229,7 @@ impl ManufacturingPort for Mock {
     fn list_scenarios<'a>(&'a self) -> Fut<'a, ScenarioPage> {
         let page = ScenarioPage {
             items: self.scenarios.clone(),
+            access: self.access.clone(),
         };
         let fail = self.fail.clone();
         Box::pin(async move {
@@ -250,11 +265,12 @@ impl ManufacturingPort for Mock {
             .filter(|rec| rec.scenario_id == scenario_id)
             .cloned()
             .collect();
+        let access = self.access.clone();
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
-                None => Ok(RecommendationPage { items }),
+                None => Ok(RecommendationPage { items, access }),
             }
         })
     }
@@ -337,9 +353,11 @@ fn mock_scenario_recommendations_scope_to_scenario() {
 fn empty_pages_have_no_rows() {
     let specs = SpecPage {
         items: Vec::new(),
+        access: Access::none(),
     };
     let scenarios = ScenarioPage {
         items: Vec::new(),
+        access: Access::none(),
     };
     assert!(spec_rows(&specs).is_empty());
     assert!(scenario_rows(&scenarios).is_empty());
@@ -1110,6 +1128,7 @@ fn state_gating_helpers_match_server_transitions() {
                 operation_count: 0,
             },
         ],
+        access: Access::none(),
     };
     let approved = approved_specs(&page);
     assert_eq!(approved.len(), 1);
@@ -1143,6 +1162,7 @@ fn totals_and_order_event_helpers_use_loaded_rows() {
                 shortage_count: 1,
             },
         ],
+        access: Access::none(),
     };
     assert_eq!(scenario_totals(&page), (12_500, 3));
     let recs = RecommendationPage {
@@ -1168,6 +1188,7 @@ fn totals_and_order_event_helpers_use_loaded_rows() {
                 version: 2,
             },
         ],
+        access: Access::none(),
     };
     assert_eq!(proposed_count(&recs), 1);
     let events = OrderEventPage {
@@ -1193,6 +1214,7 @@ fn totals_and_order_event_helpers_use_loaded_rows() {
                 created_at: 10,
             },
         ],
+        access: Access::none(),
     };
     let current = order_current(&events).expect("current event");
     assert_eq!(current.id, "e2");
@@ -1854,4 +1876,134 @@ fn mock_default_execution_is_unavailable() {
         err,
         ManufacturingError::Invalid("work order issue is unavailable here".to_owned())
     );
+}
+
+#[test]
+fn http_pages_carry_context_permissions_and_role() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"specifications":[]},"context":{"permissions":["records.read","records.write"],"role":"planner"}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_specs()).expect("page");
+    assert!(page.access.read);
+    assert!(page.access.can_write());
+    assert!(!page.access.can_review());
+    assert_eq!(page.access.role.as_deref(), Some("planner"));
+    let seen = run(port.access()).expect("cached access");
+    assert_eq!(seen, page.access);
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"scenarios":[],"recommendations":[],"resources":[],"calendar":[],"allocations":[]},"context":{"permissions":["records.read","records.review"],"role":"reviewer"}}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_scenarios()).expect("scenario page");
+    assert!(page.access.can_review());
+    assert!(!page.access.can_write());
+    assert_eq!(page.access.role.as_deref(), Some("reviewer"));
+}
+
+#[test]
+fn http_access_defaults_to_none_without_permissions() {
+    let rec = Rec::new(200, r#"{"data":{"specifications":[]},"context":{}}"#);
+    let port = http(rec);
+    let page = run(port.list_specs()).expect("page");
+    assert_eq!(page.access, Access::none());
+    assert_eq!(run(port.access()).expect("cached none"), Access::none());
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"specifications":[]},"context":{"role":"planner"}}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_specs()).expect("page without permissions");
+    assert_eq!(page.access, Access::none());
+}
+
+#[test]
+fn http_access_does_not_leak_between_ports() {
+    let body = r#"{"data":{"specifications":[]},"context":{"permissions":["records.write"],"role":"planner"}}"#;
+    let rec_a = Rec::new(200, body);
+    let rec_b = Rec::new(200, body);
+    let port_a = http(rec_a);
+    let port_b = http(rec_b);
+    assert!(run(port_a.list_specs()).expect("page a").access.can_write());
+    assert_eq!(run(port_b.access()).expect("fresh port b"), Access::none());
+}
+
+#[test]
+fn access_gating_helpers_follow_server_permissions() {
+    let none = Access::none();
+    assert!(!none.can_write() && !none.can_review());
+    assert!(create_note(&none, "specifications").is_some());
+    assert!(spec_review_note(&none, "draft").is_some());
+    assert!(spec_review_note(&none, "retired").is_none());
+    assert!(spec_review_note(&none, "approved").is_some());
+    assert!(rec_review_note(&none, "proposed").is_some());
+    assert!(rec_review_note(&none, "approved").is_none());
+    assert!(scenario_cancel_note(&none, "calculated").is_some());
+    assert!(scenario_cancel_note(&none, "cancelled").is_none());
+    assert!(allowed_order_actions(&none, "planned").is_empty());
+    assert!(allowed_order_actions(&none, "awaiting_qc").is_empty());
+    assert!(order_note(&none, "pass-qc")
+        .expect("pass note")
+        .contains("records.review"));
+    assert!(order_note(&none, "reserve")
+        .expect("reserve note")
+        .contains("records.write"));
+    let writer = Access {
+        read: true,
+        write: true,
+        review: false,
+        role: None,
+    };
+    assert!(create_note(&writer, "specifications").is_none());
+    assert!(spec_review_note(&writer, "draft").is_none());
+    assert_eq!(
+        allowed_order_actions(&writer, "planned"),
+        vec!["reserve", "cancel"]
+    );
+    assert_eq!(allowed_order_actions(&writer, "awaiting_qc"), vec!["fail-qc"]);
+    assert!(allowed_order_actions(&writer, "qc_failed").contains(&"rework"));
+    assert!(!allowed_order_actions(&writer, "qc_failed").contains(&"scrap"));
+    assert!(order_access_ok(&writer, "issue"));
+    assert!(!order_access_ok(&writer, "pass-qc"));
+    assert!(!order_access_ok(&writer, "scrap"));
+    let reviewer = Access {
+        read: true,
+        write: false,
+        review: true,
+        role: None,
+    };
+    assert_eq!(
+        allowed_order_actions(&reviewer, "awaiting_qc"),
+        vec!["pass-qc"]
+    );
+    assert_eq!(allowed_order_actions(&reviewer, "qc_failed"), vec!["scrap"]);
+    assert!(allowed_order_actions(&reviewer, "planned").is_empty());
+    assert!(order_note(&reviewer, "reserve").is_some());
+    assert!(order_note(&reviewer, "pass-qc").is_none());
+    assert!(create_note(&reviewer, "planning scenarios").is_some());
+    let full = Access {
+        read: true,
+        write: true,
+        review: true,
+        role: Some("admin".to_owned()),
+    };
+    assert_eq!(
+        allowed_order_actions(&full, "in_progress"),
+        vec!["complete-operation", "report"]
+    );
+    assert!(order_note(&full, "scrap").is_none());
+    assert!(scenario_cancel_note(&full, "calculated").is_none());
+    assert!(rec_review_note(&full, "proposed").is_none());
+}
+
+#[test]
+fn mock_access_and_pages_carry_sample_access() {
+    let mock = Mock::sample();
+    let access = run(mock.access()).expect("mock access");
+    assert!(access.can_write() && access.can_review());
+    assert_eq!(access.role.as_deref(), Some("planner"));
+    let page = run(mock.list_specs()).expect("mock specs");
+    assert_eq!(page.access, access);
 }

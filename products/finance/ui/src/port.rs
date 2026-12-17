@@ -247,6 +247,54 @@ pub struct Reconciled {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refund {
+    pub id: String,
+    pub number: String,
+    pub counterparty: String,
+    pub amount_minor: i64,
+    pub outstanding_minor: i64,
+    pub currency: String,
+    pub status: String,
+    pub direction: String,
+    pub version: i64,
+    pub beneficiary_name: Option<String>,
+    pub beneficiary_account: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefundPage {
+    pub items: Vec<Refund>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefundInstruction {
+    pub id: String,
+    pub amount_minor: i64,
+    pub planned_date: String,
+    pub bank_account: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefundDetail {
+    pub refund: Refund,
+    pub instructions: Vec<RefundInstruction>,
+    pub can_approve: bool,
+    pub can_pay: bool,
+    pub can_review_exception: bool,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovedRefund {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FinanceError {
     Unauthorized,
     Forbidden(String),
@@ -414,6 +462,37 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "bank reconciliation is not available on this connection".into(),
+            ))
+        })
+    }
+    fn list_refunds<'a>(&'a self) -> Fut<'a, RefundPage> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "refund list is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_refund_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<RefundDetail>> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "refund detail is not available on this connection".into(),
+            ))
+        })
+    }
+    fn approve_refund<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        beneficiary_name: &'a str,
+        beneficiary_account: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ApprovedRefund> {
+        let _ = (id, expected_version, reason, beneficiary_name, beneficiary_account, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "refund approval is not available on this connection".into(),
             ))
         })
     }
@@ -685,6 +764,39 @@ impl<T: Transport> HttpFinancePort<T> {
         };
         let data = data_of(&reply.body)?;
         let mut detail = journal_detail_of(&data, id)?;
+        detail.access = access_of_body(&reply.body).unwrap_or_default();
+        Ok(Some(detail))
+    }
+
+    fn refund_page(&self) -> Result<RefundPage, FinanceError> {
+        let reply = self.get("/refunds")?;
+        let data = data_of(&reply.body)?;
+        let rows = data
+            .as_array()
+            .ok_or_else(|| FinanceError::Unavailable("missing refund list".into()))?;
+        let items = rows
+            .iter()
+            .map(|row| {
+                refund_of(row)
+                    .ok_or_else(|| FinanceError::Unavailable("malformed refund row".into()))
+            })
+            .collect::<Result<Vec<Refund>, FinanceError>>()?;
+        Ok(RefundPage {
+            items,
+            access: access_of_body(&reply.body).unwrap_or_default(),
+        })
+    }
+
+    fn refund_by_id(&self, id: &str) -> Result<Option<RefundDetail>, FinanceError> {
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("refund id is required".into()));
+        }
+        let suffix = format!("/refunds/{}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["REFUND_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        let mut detail = refund_detail_of(&data, id)?;
         detail.access = access_of_body(&reply.body).unwrap_or_default();
         Ok(Some(detail))
     }
@@ -1418,6 +1530,135 @@ pub fn reconcile_key(nonce: &str) -> Option<String> {
     Some(wire_command_key("finance-bank-reconcile", &[nonce]))
 }
 
+fn refund_of(row: &Value) -> Option<Refund> {
+    let id = req_text(row, "id").filter(|value| !value.is_empty())?;
+    let version = req_minor(row, "version").filter(|value| *value >= 1)?;
+    let amount_minor = req_minor(row, "amount_minor").filter(|value| *value > 0)?;
+    let outstanding_minor = req_minor(row, "outstanding_minor")
+        .filter(|value| *value >= 0 && *value <= amount_minor)?;
+    let direction = req_text(row, "direction")?;
+    if !matches!(direction.as_str(), "incoming" | "outgoing") {
+        return None;
+    }
+    Some(Refund {
+        id,
+        number: opt_text(row, "return_number")?.unwrap_or_default(),
+        counterparty: req_text(row, "party_name").filter(|value| !value.is_empty())?,
+        amount_minor,
+        outstanding_minor,
+        currency: req_text(row, "currency").filter(|value| !value.is_empty())?,
+        status: req_text(row, "status").filter(|value| !value.is_empty())?,
+        direction,
+        version,
+        beneficiary_name: opt_text(row, "beneficiary_name")?,
+        beneficiary_account: opt_text(row, "beneficiary_account")?,
+    })
+}
+
+fn instruction_of(row: &Value) -> Option<RefundInstruction> {
+    Some(RefundInstruction {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        amount_minor: req_minor(row, "amount_minor").filter(|value| *value > 0)?,
+        planned_date: req_text(row, "planned_date").filter(|value| !value.is_empty())?,
+        bank_account: req_text(row, "bank_account")?,
+        status: req_text(row, "status").filter(|value| !value.is_empty())?,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+    })
+}
+
+fn refund_detail_of(data: &Value, id: &str) -> Result<RefundDetail, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed refund workspace".into());
+    let raw = data
+        .get("owner")
+        .filter(|value| !value.is_null())
+        .ok_or_else(malformed)?;
+    let refund = refund_of(raw).ok_or_else(malformed)?;
+    if refund.id != id {
+        return Err(malformed());
+    }
+    let instructions = rows_of(data, "instructions", "refund instruction")?
+        .iter()
+        .map(|row| instruction_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<RefundInstruction>, FinanceError>>()?;
+    let flag = |key: &str| -> Result<bool, FinanceError> {
+        data.get(key)
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)
+    };
+    Ok(RefundDetail {
+        refund,
+        instructions,
+        can_approve: flag("canApprove")?,
+        can_pay: flag("canPay")?,
+        can_review_exception: flag("canReviewException")?,
+        access: Access::none(),
+    })
+}
+
+fn approved_of(data: &Value, id: &str, expected_version: i64) -> Result<ApprovedRefund, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed approved refund".into());
+    let approved = ApprovedRefund {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    if approved.id != id || approved.status != "approved" || approved.version != wanted {
+        return Err(malformed());
+    }
+    Ok(approved)
+}
+
+pub fn validate_approve(
+    expected_version: i64,
+    reason: &str,
+    beneficiary_name: &str,
+    beneficiary_account: &str,
+) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the refund, then approve it again.".into());
+    }
+    if !(3..=1000).contains(&reason.trim().encode_utf16().count()) {
+        return Err("Give an approval reason of at least 3 characters (at most 1,000).".into());
+    }
+    if !(2..=160).contains(&beneficiary_name.trim().encode_utf16().count()) {
+        return Err("Enter the beneficiary name (2 to 160 characters).".into());
+    }
+    if !(3..=160).contains(&beneficiary_account.trim().encode_utf16().count()) {
+        return Err("Enter the beneficiary account (3 to 160 characters).".into());
+    }
+    Ok(())
+}
+
+pub fn approve_body(
+    expected_version: i64,
+    reason: &str,
+    beneficiary_name: &str,
+    beneficiary_account: &str,
+) -> Result<String, String> {
+    validate_approve(expected_version, reason, beneficiary_name, beneficiary_account)?;
+    Ok(serde_json::json!({
+        "expectedVersion": expected_version,
+        "reason": reason.trim(),
+        "beneficiaryName": beneficiary_name.trim(),
+        "beneficiaryAccount": beneficiary_account.trim(),
+    })
+    .to_string())
+}
+
+pub fn approve_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-refund-approve", &[nonce]))
+}
+
 pub fn validate_journal_edit(
     input: &JournalDraftInput,
     chart_id: &str,
@@ -1873,6 +2114,42 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
                 expected_version,
                 matched_id.trim(),
             )
+        })
+    }
+
+    fn list_refunds<'a>(&'a self) -> Fut<'a, RefundPage> {
+        Box::pin(async move { self.refund_page() })
+    }
+
+    fn get_refund_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<RefundDetail>> {
+        Box::pin(async move { self.refund_by_id(id) })
+    }
+
+    fn approve_refund<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        beneficiary_name: &'a str,
+        beneficiary_account: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ApprovedRefund> {
+        Box::pin(async move {
+            if id.trim().is_empty() {
+                return Err(FinanceError::Invalid("refund id is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(FinanceError::Invalid("idempotency key is required".into()));
+            }
+            let body = approve_body(expected_version, reason, beneficiary_name, beneficiary_account)
+                .map_err(FinanceError::Invalid)?;
+            let extra = [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("idempotency-key".to_owned(), key.to_owned()),
+            ];
+            let suffix = format!("/refunds/{}/approve", escape(id.trim()));
+            let reply = self.post(&suffix, &body, &extra)?;
+            approved_of(&data_of(&reply.body)?, id.trim(), expected_version)
         })
     }
 }
@@ -3312,5 +3589,265 @@ mod detail_tests {
         let error = run(port.get_invoice_detail("")).expect_err("rejected");
         assert!(matches!(error, FinanceError::Invalid(_)));
         assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    fn refund_row(id: &str) -> Value {
+        serde_json::json!({
+            "id": id,
+            "direction": "outgoing",
+            "currency": "THB",
+            "amount_minor": 12500,
+            "outstanding_minor": 12500,
+            "status": "pending",
+            "version": 2,
+            "return_number": "RET-1",
+            "party_name": "Acme",
+            "beneficiary_name": null,
+            "beneficiary_account": null
+        })
+    }
+
+    fn refund_workspace_body(owner: Value) -> String {
+        serde_json::json!({
+            "data": {
+                "owner": owner,
+                "instructions": [{
+                    "id": "ins1",
+                    "amount_minor": 5000,
+                    "planned_date": "2026-02-01",
+                    "bank_account": "bank-1",
+                    "status": "prepared",
+                    "version": 1
+                }],
+                "accounts": [],
+                "periods": [],
+                "bank": [],
+                "fxAccounts": [],
+                "canApprove": true,
+                "canPay": false,
+                "canReviewException": true,
+                "userId": "user-9"
+            },
+            "context": {"role": "accountant", "permissions": ["finance.read", "finance.write", "finance.approve"]}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn refund_row_parses_strictly() {
+        let row = refund_of(&refund_row("rf1")).expect("refund");
+        assert_eq!(row.number, "RET-1");
+        assert_eq!(row.counterparty, "Acme");
+        assert_eq!(row.amount_minor, 12500);
+        assert_eq!(row.outstanding_minor, 12500);
+        assert_eq!(row.version, 2);
+        assert_eq!(row.beneficiary_name, None);
+        let mut no_number = refund_row("rf1");
+        no_number
+            .as_object_mut()
+            .expect("object")
+            .insert("return_number".to_owned(), Value::Null);
+        assert_eq!(refund_of(&no_number).expect("refund").number, "");
+        let mut zero_amount = refund_row("rf1");
+        zero_amount["amount_minor"] = serde_json::json!(0);
+        assert!(refund_of(&zero_amount).is_none());
+        let mut over_outstanding = refund_row("rf1");
+        over_outstanding["outstanding_minor"] = serde_json::json!(12501);
+        assert!(refund_of(&over_outstanding).is_none());
+        let mut no_version = refund_row("rf1");
+        no_version
+            .as_object_mut()
+            .expect("object")
+            .remove("version");
+        assert!(refund_of(&no_version).is_none());
+        let mut sideways = refund_row("rf1");
+        sideways["direction"] = serde_json::json!("sideways");
+        assert!(refund_of(&sideways).is_none());
+        let mut numeric_number = refund_row("rf1");
+        numeric_number["return_number"] = serde_json::json!(7);
+        assert!(refund_of(&numeric_number).is_none());
+    }
+
+    #[test]
+    fn refund_list_and_detail_read_real_shapes() {
+        let list_body = serde_json::json!({
+            "data": [refund_row("rf1"), refund_row("rf2")],
+            "context": {"role": "viewer", "permissions": ["finance.read"]}
+        })
+        .to_string();
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            GetFake {
+                status: 200,
+                body: list_body,
+            },
+        );
+        let page = run(port.list_refunds()).expect("refund page");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[1].id, "rf2");
+        assert!(page.access.read && !page.access.can_write());
+        let (port, seen) = get_port(vec![reply(&refund_workspace_body(refund_row("rf1")))]);
+        let detail = run(port.get_refund_detail("rf1"))
+            .expect("refund detail")
+            .expect("some refund");
+        assert_eq!(detail.refund.counterparty, "Acme");
+        assert_eq!(detail.instructions.len(), 1);
+        assert_eq!(detail.instructions[0].planned_date, "2026-02-01");
+        assert!(detail.can_approve && !detail.can_pay && detail.can_review_exception);
+        assert!(detail.access.can_approve());
+        assert_eq!(detail.access.role.as_deref(), Some("accountant"));
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn refund_detail_not_found_and_malformed_states() {
+        let (port, _seen) =
+            get_port(vec![err_reply(404, "REFUND_NOT_FOUND", "Refund obligation not found.")]);
+        assert_eq!(run(port.get_refund_detail("gone")).expect("missing"), None);
+        let (port, _seen) = get_port(vec![err_reply(404, "NOT_FOUND", "Not found.")]);
+        assert_eq!(
+            run(port.get_refund_detail("rf1")).expect_err("generic 404"),
+            FinanceError::NotFound
+        );
+        let mut bad_flags = refund_workspace_body(refund_row("rf1"));
+        bad_flags = bad_flags.replace("\"canApprove\":true", "\"canApprove\":\"yes\"");
+        let (port, _seen) = get_port(vec![reply(&bad_flags)]);
+        assert!(matches!(
+            run(port.get_refund_detail("rf1")).expect_err("bad flag"),
+            FinanceError::Unavailable(_)
+        ));
+        let (port, _seen) = get_port(vec![reply(&refund_workspace_body(refund_row("other")))]);
+        assert!(matches!(
+            run(port.get_refund_detail("rf1")).expect_err("mismatch"),
+            FinanceError::Unavailable(_)
+        ));
+        let (port, seen) = get_port(vec![]);
+        assert!(matches!(
+            run(port.get_refund_detail("")).expect_err("empty id"),
+            FinanceError::Invalid(_)
+        ));
+        assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn approved_parses_and_rejects_mismatch() {
+        let body = r#"{"id":"rf1","status":"approved","version":3}"#;
+        let parsed: Value = serde_json::from_str(body).expect("json");
+        let done = approved_of(&parsed, "rf1", 2).expect("approved");
+        assert_eq!(done.version, 3);
+        assert!(approved_of(&parsed, "rf1", 3).is_err());
+        assert!(approved_of(&parsed, "other", 2).is_err());
+        let pending = r#"{"id":"rf1","status":"pending","version":3}"#;
+        let parsed: Value = serde_json::from_str(pending).expect("json");
+        assert!(approved_of(&parsed, "rf1", 2).is_err());
+    }
+
+    #[test]
+    fn approve_body_and_validation_mirror_server() {
+        let body = approve_body(2, "  Verified return  ", " Acme Co ", " 123-456 ").expect("body");
+        let sent: Value = serde_json::from_str(&body).expect("sent json");
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "expectedVersion": 2,
+                "reason": "Verified return",
+                "beneficiaryName": "Acme Co",
+                "beneficiaryAccount": "123-456"
+            })
+        );
+        assert!(validate_approve(0, "Verified return", "Acme Co", "123-456").is_err());
+        assert!(validate_approve(2, "ab", "Acme Co", "123-456").is_err());
+        assert!(validate_approve(2, "Verified return", "A", "123-456").is_err());
+        assert!(validate_approve(2, "Verified return", "Acme Co", "12").is_err());
+        assert!(validate_approve(2, &"x".repeat(1001), "Acme Co", "123-456").is_err());
+        assert!(validate_approve(2, "Verified return", &"y".repeat(161), "123-456").is_err());
+        assert!(validate_approve(2, "\u{1f600}", "Acme Co", "123-456").is_err());
+        assert!(validate_approve(2, "\u{1f600}\u{1f600}", "Acme Co", "123-456").is_ok());
+    }
+
+    #[test]
+    fn approve_key_uses_nonce_shape() {
+        let key = approve_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert!(valid_command_key(&key));
+        assert_eq!(key, approve_key("0123456789abcdef0123456789abcdef").expect("key"));
+        assert_ne!(key, approve_key("fedcba9876543210fedcba9876543210").expect("key"));
+        assert_eq!(approve_key("short"), None);
+        assert_eq!(approve_key("0123456789abcdef0123456789abcdeg"), None);
+    }
+
+    #[test]
+    fn approve_posts_body_and_key() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"rf1","status":"approved","version":3},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = approve_key("0123456789abcdef0123456789abcdef").expect("key");
+        let done = run(port.approve_refund("rf1", 2, "Verified return", "Acme Co", "123-456", &key))
+            .expect("approved");
+        assert_eq!(done.status, "approved");
+        assert_eq!(done.version, 3);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/refunds/rf1/approve"));
+        let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+        assert_eq!(sent["expectedVersion"], 2);
+        assert_eq!(sent["beneficiaryName"], "Acme Co");
+        assert_eq!(calls[0].2, key);
+    }
+
+    #[test]
+    fn approve_rejects_bad_input_before_posting() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: String::new(),
+                seen: seen.clone(),
+            },
+        );
+        let key = approve_key("0123456789abcdef0123456789abcdef").expect("key");
+        let error = run(port.approve_refund("rf1", 0, "Verified return", "Acme Co", "123-456", &key))
+            .expect_err("rejected");
+        assert!(matches!(error, FinanceError::Invalid(_)));
+        let error = run(port.approve_refund("rf1", 2, "Verified return", "Acme Co", "123-456", "bad"))
+            .expect_err("rejected");
+        assert!(matches!(error, FinanceError::Invalid(_)));
+        assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn approve_denied_surfaces_as_forbidden() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 403,
+                body: r#"{"error":{"code":"INDEPENDENT_APPROVER_REQUIRED","message":"The refund requires independent review."},"context":{}}"#
+                    .to_owned(),
+                seen,
+            },
+        );
+        let key = approve_key("0123456789abcdef0123456789abcdef").expect("key");
+        let error = run(port.approve_refund("rf1", 2, "Verified return", "Acme Co", "123-456", &key))
+            .expect_err("denied");
+        assert_eq!(
+            error,
+            FinanceError::Forbidden("The refund requires independent review.".to_owned())
+        );
     }
 }

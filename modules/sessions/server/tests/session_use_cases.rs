@@ -1,7 +1,7 @@
 use erpx_sessions_server::public::session::{
-    FRESH_AGE_MS, MAX_ROWS, MemorySessions, RenewPlan, SessionRow, UPDATE_AGE_MS,
-    list_sessions, renew_session_if_due, renewal_due, renewed_expiry, revoke_other_sessions,
-    revoke_session,
+    ABSOLUTE_LIFETIME_MS, FRESH_AGE_MS, LIFETIME_MS, MAX_ROWS, MemorySessions, RenewPlan,
+    SessionRow, UPDATE_AGE_MS, create_session, list_sessions, plan_create, renew_session_if_due,
+    renewal_due, renewed_expiry, revoke_other_sessions, revoke_session,
 };
 
 const NOW: i64 = 1_700_000_000_000;
@@ -23,6 +23,76 @@ fn row(id: &str) -> SessionRow {
 
 fn repo(rows: Vec<SessionRow>) -> MemorySessions {
     MemorySessions::new(rows)
+}
+
+#[tokio::test]
+async fn create_starts_active_fresh_and_visible_only_to_owner() {
+    let store = repo(vec![]);
+    let view = create_session(&store, USER, "s-1", Some("agent".to_owned()), NOW)
+        .await
+        .unwrap();
+    assert_eq!(view.id, "s-1");
+    assert_eq!(view.status, "active");
+    assert!(view.current);
+    assert!(view.fresh);
+    assert!(!view.renewal_due);
+    assert_eq!(view.expires_at, NOW + LIFETIME_MS);
+    assert_eq!(view.created_at, NOW);
+    let mine = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(mine.len(), 1);
+    let theirs = list_sessions(&store, "user-2", None, NOW).await.unwrap();
+    assert!(theirs.is_empty());
+}
+
+#[tokio::test]
+async fn create_duplicate_id_fails_closed_for_any_owner() {
+    let store = repo(vec![]);
+    create_session(&store, USER, "s-1", None, NOW).await.unwrap();
+    let same_owner = create_session(&store, USER, "s-1", None, NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(same_owner.code, "SESSION_SOURCE_INVALID");
+    let other_owner = create_session(&store, "user-2", "s-1", None, NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(other_owner.code, "SESSION_SOURCE_INVALID");
+    let mine = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(mine.len(), 1);
+    let theirs = list_sessions(&store, "user-2", None, NOW).await.unwrap();
+    assert!(theirs.is_empty());
+}
+
+#[tokio::test]
+async fn create_invalid_actor_rejected() {
+    let store = repo(vec![]);
+    let error = create_session(&store, "", "s-1", None, NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "SESSION_ACTOR_INVALID");
+}
+
+#[test]
+fn plan_create_bounds_id_agent_now_and_lifetimes() {
+    let created = plan_create(USER, "s-1", Some("agent".to_owned()), NOW).unwrap();
+    assert_eq!(created.user_id, USER);
+    assert_eq!(created.version, 1);
+    assert_eq!(created.revoked_at, None);
+    assert_eq!(created.expires_at, NOW + LIFETIME_MS);
+    assert_eq!(created.absolute_expires_at, NOW + ABSOLUTE_LIFETIME_MS);
+    for (id, agent, now) in [
+        ("bad id", None, NOW),
+        ("", None, NOW),
+        ("s-1", Some("x".repeat(1025)), NOW),
+        ("s-1", None, 0),
+        ("s-1", None, i64::MAX),
+    ] {
+        let error = plan_create(USER, id, agent, now).unwrap_err();
+        assert_eq!(error.code, "SESSION_INVALID");
+    }
+    assert_eq!(
+        plan_create("", "s-1", None, NOW).unwrap_err().code,
+        "SESSION_ACTOR_INVALID"
+    );
 }
 
 #[tokio::test]

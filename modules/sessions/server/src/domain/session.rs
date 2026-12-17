@@ -3,6 +3,7 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 
 pub const LIFETIME_MS: i64 = 12 * 60 * 60 * 1000;
+pub const ABSOLUTE_LIFETIME_MS: i64 = 24 * 60 * 60 * 1000;
 pub const UPDATE_AGE_MS: i64 = 30 * 60 * 1000;
 pub const FRESH_AGE_MS: i64 = 24 * 60 * 60 * 1000;
 pub const MAX_ROWS: usize = 2000;
@@ -209,6 +210,40 @@ pub fn project(
 
 fn next_version(row: &SessionRow) -> Result<i64, BusinessError> {
     row.version.checked_add(1).ok_or_else(session_changed)
+}
+
+pub fn plan_create(
+    actor_user_id: &str,
+    session_id: &str,
+    user_agent: Option<String>,
+    now: i64,
+) -> Result<SessionRow, BusinessError> {
+    let actor = validate_actor(actor_user_id)?;
+    if !valid_id(session_id)
+        || now < 1
+        || user_agent
+            .as_ref()
+            .is_some_and(|value| value.len() > MAX_USER_AGENT_BYTES)
+    {
+        return Err(session_invalid());
+    }
+    let expires_at = now.checked_add(LIFETIME_MS).ok_or_else(session_invalid)?;
+    let absolute_expires_at = now
+        .checked_add(ABSOLUTE_LIFETIME_MS)
+        .ok_or_else(session_invalid)?;
+    let row = SessionRow {
+        id: session_id.to_owned(),
+        user_id: actor,
+        created_at: now,
+        updated_at: now,
+        expires_at,
+        absolute_expires_at,
+        revoked_at: None,
+        version: 1,
+        user_agent,
+    };
+    validate_row(&row)?;
+    Ok(row)
 }
 
 pub fn plan_revoke(

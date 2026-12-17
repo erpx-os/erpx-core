@@ -831,3 +831,197 @@ fn http_get_bank_match_not_found_and_denied_fail() {
         FinanceError::Unavailable("connection refused".to_owned())
     );
 }
+
+#[derive(Clone)]
+struct PostRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    status: u16,
+    body: String,
+}
+
+impl PostRec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status,
+            body: body.to_owned(),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for PostRec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Ok(TransportResponse {
+            status: self.status,
+            body: self.body.clone(),
+        })
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Ok(TransportResponse {
+            status: self.status,
+            body: self.body.clone(),
+        })
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by refunds".to_owned())
+    }
+}
+
+fn refund_body(id: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","direction":"outgoing","currency":"THB","amount_minor":12500,"outstanding_minor":12500,"status":"pending","version":2,"return_number":"RET-1","party_name":"Acme","beneficiary_name":null,"beneficiary_account":null}}"#
+    )
+}
+
+#[test]
+fn http_list_refunds_request_shape_and_parse() {
+    let body = format!(
+        r#"{{"data":[{},{}],"context":{{"role":"viewer","permissions":["finance.read"]}}}}"#,
+        refund_body("rf1"),
+        refund_body("rf2")
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let page = run(port.list_refunds()).expect("refund page");
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].number, "RET-1");
+    assert_eq!(page.items[0].amount_minor, 12_500);
+    assert!(page.access.read && !page.access.can_write());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/refunds"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_refund_detail_workspace_and_missing() {
+    let body = format!(
+        r#"{{"data":{{"owner":{},"instructions":[],"accounts":[],"periods":[],"bank":[],"fxAccounts":[],"canApprove":true,"canPay":false,"canReviewException":true,"userId":"user-9"}},"context":{{"permissions":[]}}}}"#,
+        refund_body("rf1")
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let detail = run(port.get_refund_detail("rf1"))
+        .expect("refund")
+        .expect("some refund");
+    assert_eq!(detail.refund.id, "rf1");
+    assert!(detail.can_approve && !detail.can_pay);
+    assert!(detail.instructions.is_empty());
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/refunds/rf1"
+    );
+    let missing = http(Rec::new(
+        404,
+        r#"{"error":{"code":"REFUND_NOT_FOUND","message":"Refund obligation not found."}}"#,
+    ));
+    assert_eq!(run(missing.get_refund_detail("gone")).expect("missing"), None);
+}
+
+#[test]
+fn http_approve_refund_posts_exact_shape() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"rf1","status":"approved","version":3},"context":{}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key = erpx_finance_product_ui::port::approve_key("0123456789abcdef0123456789abcdef")
+        .expect("key");
+    let approved = run(port.approve_refund(
+        "rf1",
+        2,
+        "Verified return",
+        "Acme Co",
+        "123-456",
+        &key,
+    ))
+    .expect("approved");
+    assert_eq!(approved.status, "approved");
+    assert_eq!(approved.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/refunds/rf1/approve"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    let sent: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("sent json");
+    assert_eq!(sent["expectedVersion"], 2);
+    assert_eq!(sent["beneficiaryName"], "Acme Co");
+    assert_eq!(sent["beneficiaryAccount"], "123-456");
+    assert_eq!(sent["reason"], "Verified return");
+}
+
+#[test]
+fn http_approve_refund_denied_and_bad_key() {
+    let rec = PostRec::new(
+        403,
+        r#"{"error":{"code":"INDEPENDENT_APPROVER_REQUIRED","message":"The refund requires independent review."}}"#,
+    );
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key = erpx_finance_product_ui::port::approve_key("0123456789abcdef0123456789abcdef")
+        .expect("key");
+    let err = run(port.approve_refund(
+        "rf1",
+        2,
+        "Verified return",
+        "Acme Co",
+        "123-456",
+        &key,
+    ))
+    .expect_err("denied must fail");
+    assert_eq!(
+        err,
+        FinanceError::Forbidden("The refund requires independent review.".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let err = run(port.approve_refund("rf1", 2, "Verified return", "Acme Co", "123-456", "bad"))
+        .expect_err("bad key must fail");
+    assert!(matches!(err, FinanceError::Invalid(_)));
+    assert_eq!(rec.calls().len(), 1);
+}

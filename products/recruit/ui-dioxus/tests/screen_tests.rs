@@ -4,11 +4,14 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_recruit_product_ui::port::{
-    Application, ApplicationDetail, ApplicationPage, CandidatePrivacy, Fut, HttpRecruitPort,
-    PrivacyAction, PrivacyReceipt, RecruitError, RecruitPort, Requisition, RequisitionAction,
-    RequisitionPage, RequisitionReceipt,
+    Application, ApplicationDetail, ApplicationPage, Candidate, CandidatePrivacy, Fut,
+    HttpRecruitPort, Owner, PrivacyAction, PrivacyReceipt, RecruitError, RecruitPort, Requisition,
+    RequisitionAction, RequisitionPage, RequisitionReceipt, Workspace,
 };
-use erpx_recruit_product_ui::screens::{application_rows, error_line, requisition_rows, retryable};
+use erpx_recruit_product_ui::screens::{
+    application_create_ok, application_rows, can_create_application, can_create_candidate,
+    candidate_draft_ok, error_line, requisition_rows, retryable,
+};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -1369,4 +1372,292 @@ fn http_change_candidate_privacy_receipt_and_local_validation() {
         assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
     }
     assert!(rec.calls().is_empty());
+}
+
+fn workspace_fixture() -> Workspace {
+    Workspace {
+        requisitions: vec![
+            Requisition {
+                id: "req1".to_owned(),
+                title: "Engineer".to_owned(),
+                openings: 1,
+                starts: "2027-01-15".to_owned(),
+                state: "open".to_owned(),
+                version: 2,
+                created_by: None,
+                can_approve: None,
+                can_reject: None,
+                can_open: None,
+                can_close: None,
+                can_cancel: None,
+            },
+            Requisition {
+                id: "req2".to_owned(),
+                title: "Designer".to_owned(),
+                openings: 1,
+                starts: "2027-02-01".to_owned(),
+                state: "draft".to_owned(),
+                version: 1,
+                created_by: None,
+                can_approve: None,
+                can_reject: None,
+                can_open: None,
+                can_close: None,
+                can_cancel: None,
+            },
+        ],
+        candidates: vec![
+            Candidate {
+                id: "cand1".to_owned(),
+                name: "Jane Doe".to_owned(),
+                status: "active".to_owned(),
+                version: 1,
+            },
+            Candidate {
+                id: "cand2".to_owned(),
+                name: "John Smith".to_owned(),
+                status: "withdrawn".to_owned(),
+                version: 3,
+            },
+        ],
+        people: vec![Owner {
+            id: "user-1".to_owned(),
+            name: "Recruiter One".to_owned(),
+        }],
+        can_write: Some(true),
+        purchases_present: false,
+        candidate_new_work: false,
+        application_new_work: false,
+    }
+}
+
+#[test]
+fn create_gating_requires_write_and_new_work() {
+    let mut workspace = workspace_fixture();
+    assert!(can_create_candidate(&workspace));
+    assert!(can_create_application(&workspace));
+    workspace.purchases_present = true;
+    assert!(!can_create_candidate(&workspace));
+    assert!(!can_create_application(&workspace));
+    workspace.candidate_new_work = true;
+    assert!(can_create_candidate(&workspace));
+    assert!(!can_create_application(&workspace));
+    workspace.application_new_work = true;
+    assert!(can_create_application(&workspace));
+    workspace.can_write = Some(false);
+    assert!(!can_create_candidate(&workspace));
+    assert!(!can_create_application(&workspace));
+    workspace.can_write = None;
+    assert!(!can_create_candidate(&workspace));
+    let workspace = workspace_fixture();
+    assert!(application_create_ok(&workspace, "req1", "cand1", "user-1"));
+    assert!(!application_create_ok(&workspace, "req2", "cand1", "user-1"));
+    assert!(!application_create_ok(&workspace, "req1", "cand2", "user-1"));
+    assert!(!application_create_ok(&workspace, "req1", "cand1", "gone"));
+    assert!(candidate_draft_ok(
+        "Jane Doe",
+        "jane@example.test",
+        "",
+        "Consented at the careers fair.",
+        "2028-01-01"
+    ));
+    assert!(!candidate_draft_ok(
+        "Jane Doe",
+        "jane@example",
+        "",
+        "Consented at the careers fair.",
+        "2028-01-01"
+    ));
+    assert!(!candidate_draft_ok(
+        "Jane Doe",
+        "jane@example.test",
+        "",
+        "ab",
+        "2028-01-01"
+    ));
+    assert!(!candidate_draft_ok(
+        "Jane Doe",
+        "jane@example.test",
+        "",
+        "Consented at the careers fair.",
+        "2028-02-30"
+    ));
+}
+
+#[test]
+fn http_get_workspace_request_and_parse() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"requisitions":[{"id":"req1","job_title":"Engineer","openings":3,"target_start_date":"2027-01-15","status":"open","version":2}],"candidates":[{"id":"cand1","legal_name":"Jane Doe","email":"jane@example.test","phone":null,"retention_until":"2028-01-01","status":"active","version":1,"updated_at":5}],"applications":[],"people":[{"id":"user-1","name":"Recruiter One"}],"actorId":"user-1","canReview":true,"canWrite":true,"purchases":{"recruit.candidates":{"newWork":true,"settleExisting":false,"history":true,"revision":"r1"},"recruit.applications":{"newWork":false,"settleExisting":true,"history":true,"revision":"r2"}}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let workspace = run(port.get_workspace()).expect("workspace");
+    assert_eq!(workspace.requisitions.len(), 1);
+    assert_eq!(workspace.candidates.len(), 1);
+    assert_eq!(workspace.candidates[0].name, "Jane Doe");
+    assert_eq!(workspace.people.len(), 1);
+    assert_eq!(workspace.can_write, Some(true));
+    assert!(workspace.purchases_present);
+    assert!(workspace.candidate_new_work);
+    assert!(!workspace.application_new_work);
+    assert!(can_create_candidate(&workspace));
+    assert!(!can_create_application(&workspace));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/workspace"
+    );
+}
+
+#[test]
+fn http_create_candidate_request_shape_and_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"talent-candidate-rec-candidate-test1","status":"active","version":1},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.create_candidate(
+        "Jane Doe",
+        "jane@example.test",
+        Some("081-234-5678"),
+        "Consented at the careers fair.",
+        "2028-01-01",
+        "rec-candidate-test1",
+    ))
+    .expect("candidate receipt");
+    assert_eq!(receipt.id, "talent-candidate-rec-candidate-test1");
+    assert_eq!(receipt.status, "active");
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "), "{}", calls[0].0);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/candidates"
+    );
+    assert!(calls[0].0.contains(r#""legalName":"Jane Doe""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""email":"jane@example.test""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""phone":"081-234-5678""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""consentEvidence":"Consented at the careers fair.""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""retentionUntil":"2028-01-01""#), "{}", calls[0].0);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-candidate-test1")
+    );
+}
+
+#[test]
+fn http_create_candidate_receipt_and_local_validation() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"talent-candidate-other","status":"active","version":1},"context":{}}"#,
+    ));
+    let err = run(port.create_candidate(
+        "Jane Doe",
+        "jane@example.test",
+        None,
+        "Consented at the careers fair.",
+        "2028-01-01",
+        "rec-candidate-test1",
+    ))
+    .expect_err("wrong id receipt must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed candidate receipt".to_owned())
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    for (name, email, consent, retention, key) in [
+        ("J", "jane@example.test", "Consented at the fair.", "2028-01-01", "rec-candidate-test1"),
+        ("Jane Doe", "jane@example", "Consented at the fair.", "2028-01-01", "rec-candidate-test1"),
+        ("Jane Doe", "jane@example.test", "ab", "2028-01-01", "rec-candidate-test1"),
+        ("Jane Doe", "jane@example.test", "Consented at the fair.", "2028-02-30", "rec-candidate-test1"),
+        ("Jane Doe", "jane@example.test", "Consented at the fair.", "2028-01-01", "short"),
+    ] {
+        let err = run(port.create_candidate(name, email, None, consent, retention, key))
+            .expect_err("invalid input must fail locally");
+        assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_create_application_request_shape_and_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"talent-application-rec-application-create-test1","status":"applied","version":1},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.create_application(
+        "req1",
+        2,
+        "cand1",
+        "user-1",
+        "rec-application-create-test1",
+    ))
+    .expect("application receipt");
+    assert_eq!(receipt.status, "applied");
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "), "{}", calls[0].0);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/applications"
+    );
+    assert!(calls[0].0.contains(r#""requisitionId":"req1""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""requisitionVersion":2"#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""candidateId":"cand1""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""ownerId":"user-1""#), "{}", calls[0].0);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-application-create-test1")
+    );
+}
+
+#[test]
+fn http_create_application_receipt_and_local_validation() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"talent-application-rec-application-create-test1","status":"interview","version":1},"context":{}}"#,
+    ));
+    let err = run(port.create_application(
+        "req1",
+        2,
+        "cand1",
+        "user-1",
+        "rec-application-create-test1",
+    ))
+    .expect_err("wrong status receipt must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed application receipt".to_owned())
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    for (req, version, cand, owner, key) in [
+        ("", 1, "cand1", "user-1", "rec-application-create-test1"),
+        ("req1", 0, "cand1", "user-1", "rec-application-create-test1"),
+        ("req1", 1, "", "user-1", "rec-application-create-test1"),
+        ("req1", 1, "cand1", "", "rec-application-create-test1"),
+        ("req1", 1, "cand1", "user-1", "short"),
+    ] {
+        let err = run(port.create_application(req, version, cand, owner, key))
+            .expect_err("invalid input must fail locally");
+        assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+    }
+    assert!(rec.calls().is_empty());
+    let mock = Mock::sample();
+    let err = run(mock.create_candidate(
+        "Jane Doe",
+        "jane@example.test",
+        None,
+        "Consented at the careers fair.",
+        "2028-01-01",
+        "rec-candidate-test1",
+    ))
+    .expect_err("mock without create support must stay unavailable");
+    assert!(matches!(err, RecruitError::Unavailable(_)), "{err}");
 }

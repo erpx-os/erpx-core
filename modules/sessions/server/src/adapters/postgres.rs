@@ -23,26 +23,11 @@ revoked_at BIGINT CHECK(revoked_at IS NULL OR revoked_at>0),\
 version BIGINT NOT NULL CHECK(version>=1 AND version<=9007199254740991),\
 user_agent TEXT CHECK(user_agent IS NULL OR char_length(user_agent)<=1024));\
 CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id,created_at DESC,id)";
-pub const SQL_LIST: &str = concat!(
-    "SELECT ",
-    COLUMNS,
-    " FROM sessions WHERE user_id=$1 ORDER BY created_at DESC,id ASC"
-);
-pub const SQL_LOAD: &str = concat!("SELECT ", COLUMNS, " FROM sessions WHERE id=$1");
-pub const SQL_INSERT: &str = concat!(
-    "INSERT INTO sessions(",
-    COLUMNS,
-    ") VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ",
-    COLUMNS
-);
-pub const SQL_REVOKE: &str = concat!(
-    "UPDATE sessions SET revoked_at=$3,version=$4 WHERE id=$1 AND user_id=$2 AND version=$5 AND revoked_at IS NULL RETURNING ",
-    COLUMNS
-);
-pub const SQL_RENEW: &str = concat!(
-    "UPDATE sessions SET expires_at=$2,updated_at=$3,version=$4 WHERE id=$1 AND version=$5 AND revoked_at IS NULL RETURNING ",
-    COLUMNS
-);
+pub const SQL_LIST: &str = "SELECT id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent FROM sessions WHERE user_id=$1 ORDER BY created_at DESC,id ASC";
+pub const SQL_LOAD: &str = "SELECT id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent FROM sessions WHERE id=$1";
+pub const SQL_INSERT: &str = "INSERT INTO sessions(id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent";
+pub const SQL_REVOKE: &str = "UPDATE sessions SET revoked_at=$3,version=$4 WHERE id=$1 AND user_id=$2 AND version=$5 AND revoked_at IS NULL RETURNING id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent";
+pub const SQL_RENEW: &str = "UPDATE sessions SET expires_at=$2,updated_at=$3,version=$4 WHERE id=$1 AND version=$5 AND revoked_at IS NULL RETURNING id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent";
 
 pub struct PgSessions {
     unit: PgUnitOfWork,
@@ -68,29 +53,7 @@ impl PgSessions {
     }
 
     pub async fn insert(&self, row: &SessionRow) -> Result<SessionRow, BusinessError> {
-        validate_row(row)?;
-        let row = row.clone();
-        self.unit
-            .run_once(TransactionOptions::default(), |connection| {
-                let row = row.clone();
-                Box::pin(async move {
-                    let stored = sqlx::query(SQL_INSERT)
-                        .bind(&row.id)
-                        .bind(&row.user_id)
-                        .bind(row.created_at)
-                        .bind(row.updated_at)
-                        .bind(row.expires_at)
-                        .bind(row.absolute_expires_at)
-                        .bind(row.revoked_at)
-                        .bind(row.version)
-                        .bind(&row.user_agent)
-                        .fetch_one(&mut *connection)
-                        .await?;
-                    from_row(&stored)
-                })
-            })
-            .await
-            .map_err(map)
+        SessionRepository::save_new(self, row).await
     }
 }
 
@@ -140,6 +103,34 @@ fn check_renewal(plan: &RenewPlan) -> Result<(), BusinessError> {
 }
 
 impl SessionRepository for PgSessions {
+    fn save_new<'a>(&'a self, row: &'a SessionRow) -> SessionFuture<'a, SessionRow> {
+        Box::pin(async move {
+            validate_row(row)?;
+            let row = row.clone();
+            self.unit
+                .run_once(TransactionOptions::default(), |connection| {
+                    let row = row.clone();
+                    Box::pin(async move {
+                        let stored = sqlx::query(SQL_INSERT)
+                            .bind(&row.id)
+                            .bind(&row.user_id)
+                            .bind(row.created_at)
+                            .bind(row.updated_at)
+                            .bind(row.expires_at)
+                            .bind(row.absolute_expires_at)
+                            .bind(row.revoked_at)
+                            .bind(row.version)
+                            .bind(&row.user_agent)
+                            .fetch_one(&mut *connection)
+                            .await?;
+                        from_row(&stored)
+                    })
+                })
+                .await
+                .map_err(map)
+        })
+    }
+
     fn list_by_user<'a>(&'a self, user_id: &'a str) -> SessionFuture<'a, Vec<SessionRow>> {
         let actor = validate_actor(user_id);
         Box::pin(async move {
@@ -300,6 +291,11 @@ mod tests {
 
     #[test]
     fn list_sql_scopes_to_owner_only() {
+        assert!(SQL_LIST.contains(COLUMNS));
+        assert!(SQL_LOAD.contains(COLUMNS));
+        assert!(SQL_INSERT.contains(COLUMNS));
+        assert!(SQL_REVOKE.contains(COLUMNS));
+        assert!(SQL_RENEW.contains(COLUMNS));
         assert_eq!(SQL_LIST.matches('$').count(), 1);
         assert!(SQL_LIST.contains("WHERE user_id=$1"));
         assert!(SQL_LIST.contains("ORDER BY created_at DESC,id ASC"));

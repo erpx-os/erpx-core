@@ -72,6 +72,19 @@ async fn renew_invalid_plan_never_reaches_store() {
 }
 
 #[tokio::test]
+async fn save_new_invalid_row_never_reaches_store() {
+    let store = store();
+    let mut bad = row();
+    bad.version = 0;
+    let error = store.save_new(&bad).await.unwrap_err();
+    assert_eq!(error.code, "SESSION_INVALID");
+    let mut bad = row();
+    bad.user_id = String::new();
+    let error = store.save_new(&bad).await.unwrap_err();
+    assert_eq!(error.code, "SESSION_INVALID");
+}
+
+#[tokio::test]
 async fn insert_invalid_row_never_reaches_store() {
     let store = store();
     let mut bad = row();

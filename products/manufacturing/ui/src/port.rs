@@ -33,14 +33,38 @@ pub struct Scenario {
     pub shortage_count: usize,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Access {
+    pub read: bool,
+    pub write: bool,
+    pub review: bool,
+    pub role: Option<String>,
+}
+
+impl Access {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn can_write(&self) -> bool {
+        self.write
+    }
+
+    pub fn can_review(&self) -> bool {
+        self.review
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpecPage {
     pub items: Vec<Spec>,
+    pub access: Access,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScenarioPage {
     pub items: Vec<Scenario>,
+    pub access: Access,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +144,7 @@ pub struct Recommendation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecommendationPage {
     pub items: Vec<Recommendation>,
+    pub access: Access,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,6 +170,7 @@ pub struct OrderEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrderEventPage {
     pub items: Vec<OrderEvent>,
+    pub access: Access,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,6 +240,10 @@ impl std::error::Error for ManufacturingError {}
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, ManufacturingError>> + Send + 'a>>;
 
 pub trait ManufacturingPort: Send + Sync {
+    fn access<'a>(&'a self) -> Fut<'a, Access> {
+        Box::pin(async { Ok(Access::none()) })
+    }
+
     fn list_specs<'a>(&'a self) -> Fut<'a, SpecPage>;
     fn get_spec<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Spec>>;
     fn list_scenarios<'a>(&'a self) -> Fut<'a, ScenarioPage>;
@@ -472,6 +502,7 @@ pub struct HttpManufacturingPort<T: Transport> {
     headers: Vec<(String, String)>,
     context: Option<Context>,
     transport: T,
+    seen: std::sync::Mutex<Access>,
 }
 
 impl<T: Transport> HttpManufacturingPort<T> {
@@ -487,6 +518,7 @@ impl<T: Transport> HttpManufacturingPort<T> {
             headers,
             context: None,
             transport,
+            seen: std::sync::Mutex::new(Access::none()),
         }
     }
 
@@ -553,6 +585,7 @@ impl<T: Transport> HttpManufacturingPort<T> {
             .get(&self.url(suffix), &self.send_headers())
             .map_err(ManufacturingError::Unavailable)?;
         if (200..300).contains(&reply.status) {
+            self.store_access(&reply.body);
             return Ok(reply);
         }
         Err(map_status(reply.status, &reply.body))
@@ -581,9 +614,18 @@ impl<T: Transport> HttpManufacturingPort<T> {
             .post(&self.url(suffix), &headers, &text)
             .map_err(ManufacturingError::Unavailable)?;
         if (200..300).contains(&reply.status) {
+            self.store_access(&reply.body);
             return Ok(reply);
         }
         Err(map_status(reply.status, &reply.body))
+    }
+
+    fn store_access(&self, body: &str) {
+        if let Some(found) = access_of_body(body) {
+            if let Ok(mut slot) = self.seen.lock() {
+                *slot = found;
+            }
+        }
     }
 
     fn check_record(&self, id: &str, missing: &str) -> Result<(), ManufacturingError> {
@@ -1169,6 +1211,23 @@ fn reason_ok(reason: &str) -> bool {
         && !trimmed.chars().any(char::is_control)
 }
 
+fn access_of_body(body: &str) -> Option<Access> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    let context = root.get("context")?;
+    let permissions = context.get("permissions")?.as_array()?;
+    let has = |name: &str| permissions.iter().any(|item| item.as_str() == Some(name));
+    Some(Access {
+        read: has("records.read"),
+        write: has("records.write"),
+        review: has("records.review"),
+        role: context
+            .get("role")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned),
+    })
+}
+
 fn data_of(body: &str) -> Result<Value, ManufacturingError> {
     let root: Value = serde_json::from_str(body)
         .map_err(|error| ManufacturingError::Unavailable(error.to_string()))?;
@@ -1178,12 +1237,23 @@ fn data_of(body: &str) -> Result<Value, ManufacturingError> {
 }
 
 impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> {
+    fn access<'a>(&'a self) -> Fut<'a, Access> {
+        Box::pin(async move {
+            Ok(self
+                .seen
+                .lock()
+                .map(|slot| slot.clone())
+                .unwrap_or_default())
+        })
+    }
+
     fn list_specs<'a>(&'a self) -> Fut<'a, SpecPage> {
         Box::pin(async move {
             let reply = self.get("/manufacturing/specifications")?;
+            let access = access_of_body(&reply.body).unwrap_or_default();
             let data = data_of(&reply.body)?;
             let items = specs_of(rows_of(data.get("specifications"), "specifications")?)?;
-            Ok(SpecPage { items })
+            Ok(SpecPage { items, access })
         })
     }
 
@@ -1205,9 +1275,10 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
     fn list_scenarios<'a>(&'a self) -> Fut<'a, ScenarioPage> {
         Box::pin(async move {
             let reply = self.get("/planning/workspace")?;
+            let access = access_of_body(&reply.body).unwrap_or_default();
             let data = data_of(&reply.body)?;
             let items = scenarios_of(rows_of(data.get("scenarios"), "scenarios")?)?;
-            Ok(ScenarioPage { items })
+            Ok(ScenarioPage { items, access })
         })
     }
 
@@ -1391,9 +1462,10 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
     fn list_recommendations<'a>(&'a self) -> Fut<'a, RecommendationPage> {
         Box::pin(async move {
             let reply = self.get("/planning/workspace")?;
+            let access = access_of_body(&reply.body).unwrap_or_default();
             let data = data_of(&reply.body)?;
             let items = recommendations_of(rows_of(data.get("recommendations"), "recommendations")?)?;
-            Ok(RecommendationPage { items })
+            Ok(RecommendationPage { items, access })
         })
     }
 
@@ -1405,6 +1477,7 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             self.check_record(scenario_id, "planning scenario id is required")?;
             let suffix = format!("/planning/workspace?scenario={}", escape(scenario_id));
             let reply = self.get(&suffix)?;
+            let access = access_of_body(&reply.body).unwrap_or_default();
             let data = data_of(&reply.body)?;
             let items =
                 recommendations_of(rows_of(data.get("recommendations"), "recommendations")?)?;
@@ -1413,7 +1486,7 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
                     "recommendation scenario mismatch".to_owned(),
                 ));
             }
-            Ok(RecommendationPage { items })
+            Ok(RecommendationPage { items, access })
         })
     }
 
@@ -1475,6 +1548,7 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             self.check_record(order_id, "work order id is required")?;
             let suffix = format!("/production/orders/{}/events", escape(order_id));
             let reply = self.get(&suffix)?;
+            let access = access_of_body(&reply.body).unwrap_or_default();
             let data = data_of(&reply.body)?;
             let rows = data
                 .as_array()
@@ -1485,7 +1559,7 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
                     "production event order mismatch".to_owned(),
                 ));
             }
-            Ok(OrderEventPage { items })
+            Ok(OrderEventPage { items, access })
         })
     }
 

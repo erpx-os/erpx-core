@@ -889,3 +889,119 @@ fn css_fallbacks_are_canonical_horizon_pulse_values() {
     assert!(css.contains("@media (prefers-reduced-motion:reduce)"));
     assert!(css.contains(":focus-visible"));
 }
+
+#[derive(Clone)]
+struct PostRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+    status: u16,
+    body: String,
+}
+
+impl PostRec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status,
+            body: body.to_owned(),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for PostRec {
+    fn get(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            String::new(),
+        ));
+        Err("get is not used by revoke".to_owned())
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "POST".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_owned(),
+        ));
+        Ok(TransportResponse {
+            status: self.status,
+            body: self.body.clone(),
+        })
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by revoke".to_owned())
+    }
+}
+
+#[test]
+fn http_it_port_revoke_executive_share_delegates() {
+    use erpx_it_product_ui::executive::share_revoke_key;
+    let rec = PostRec::new(200, r#"{"data":{"id":"share-9"},"context":{}}"#);
+    let port = HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let key = share_revoke_key("report-9", "share-9");
+    let got = run(port.revoke_executive_share("report-9", "share-9", &key)).expect("revoke");
+    assert_eq!(got, "share-9");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/executive/report-9/revoke"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("body");
+    assert_eq!(body, serde_json::json!({ "shareId": "share-9" }));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+}
+
+#[test]
+fn http_it_port_revoke_executive_share_denied_is_unauthorized() {
+    use erpx_it_product_ui::executive::share_revoke_key;
+    let rec = PostRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    );
+    let port = HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec,
+    )
+    .with_context(ctx());
+    let err = run(port.revoke_executive_share(
+        "report-9",
+        "share-9",
+        &share_revoke_key("report-9", "share-9"),
+    ))
+    .expect_err("denied must fail");
+    assert_eq!(err, ItError::Unauthorized);
+}

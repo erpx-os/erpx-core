@@ -13,7 +13,8 @@ use crate::port::{
     can_charge_add, can_check_in, can_change_guest, can_checkout, can_financial, can_frontdesk,
     can_housekeeping, can_inspect, can_maintenance, can_maintenance_close, can_move_room,
     can_night_resume, can_no_show, can_reservation_cancel, can_reservation_no_show,
-    can_reservations, can_task_assign, can_task_complete, can_task_inspect, can_task_start,
+    can_reservations, can_route_guest_account, can_task_assign, can_task_complete,
+    can_task_inspect, can_task_start,
     nights_between, page_no, parse_minor, prev_cursor,
 };
 
@@ -310,6 +311,27 @@ pub fn can_start_night(page: &NightAuditPage) -> bool {
             .items
             .iter()
             .any(|night| night.date == page.business_date)
+}
+
+pub fn route_account_options(accounts: &[GuestAccount], stay: &Stay) -> Vec<GuestAccount> {
+    if stay.reservation_id.trim().is_empty() {
+        return Vec::new();
+    }
+    accounts
+        .iter()
+        .filter(|account| account.reservation_id == stay.reservation_id)
+        .filter(|account| can_charge_add(&account.state))
+        .cloned()
+        .collect()
+}
+
+pub fn route_account_label(account: &GuestAccount) -> String {
+    let name = if account.name.trim().is_empty() {
+        account.id.as_str()
+    } else {
+        account.name.as_str()
+    };
+    format!("{name} · {}", account_state_label(&account.state))
 }
 
 pub fn linked_stays<'a>(reservation_id: &str, stays: &'a [Stay]) -> Vec<&'a Stay> {
@@ -1057,6 +1079,9 @@ fn held_line(action: &StayAction, currency: &str) -> String {
         StayAction::ChangeGuest { guest_id } => {
             format!("the original guest change to guest {guest_id}")
         }
+        StayAction::RouteGuestAccount { guest_account_id } => {
+            format!("the original billing route to guest account {guest_account_id}")
+        }
         StayAction::CheckIn => "the original check-in".to_owned(),
         StayAction::PreviewCheckout => "the original checkout preview".to_owned(),
     }
@@ -1256,6 +1281,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
     let mut d_room = use_signal(String::new);
     let mut d_room_reason = use_signal(String::new);
     let mut d_guest = use_signal(String::new);
+    let mut d_account = use_signal(String::new);
     let mut intent = use_signal(|| None::<StayIntent>);
     let mut validation = use_signal(|| None::<String>);
     let mut refreshed = use_signal(|| None::<String>);
@@ -1313,6 +1339,35 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
         let mut r = guests;
         r.restart();
     });
+    let route_gate = frontdesk_ok && can_route_guest_account(&stay.state);
+    let fifth = port.clone();
+    let route_stay = stay.clone();
+    let accounts = use_resource(move || {
+        let p = fifth.clone();
+        let route_stay = route_stay.clone();
+        async move {
+            if !route_gate {
+                return Ok(None);
+            }
+            let filter = AccountFilter::default();
+            let mut items: Vec<GuestAccount> = Vec::new();
+            let mut cursor: Option<String> = None;
+            for _ in 0..20 {
+                let page = p.list_guest_accounts_in(&filter, cursor.as_deref()).await?;
+                let done = page.next_cursor.is_none();
+                items.extend(page.items);
+                if done {
+                    break;
+                }
+                cursor = page.next_cursor;
+            }
+            Ok(Some(route_account_options(&items, &route_stay)))
+        }
+    });
+    let retry_accounts = Callback::new(move |_: ()| {
+        let mut r = accounts;
+        r.restart();
+    });
     let held = intent
         .read()
         .clone()
@@ -1347,7 +1402,8 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
         || can_checkout(&stay.state)
         || can_assign_room(&stay.state)
         || can_move_room(&stay.state)
-        || can_change_guest(&stay.state);
+        || can_change_guest(&stay.state)
+        || can_route_guest_account(&stay.state);
     let checkin_ok = frontdesk_ok && can_check_in(&stay.state);
     let cancel_ok = frontdesk_ok && can_cancel(&stay.state);
     let noshow_ok = frontdesk_ok && can_no_show(&stay.state);
@@ -1355,6 +1411,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
     let assign_ok = frontdesk_ok && can_assign_room(&stay.state);
     let move_ok = frontdesk_ok && can_move_room(&stay.state);
     let guest_ok = frontdesk_ok && can_change_guest(&stay.state);
+    let route_ok = frontdesk_ok && can_route_guest_account(&stay.state);
     let got_rooms = rooms.read();
     let (room_opts, rooms_error, rooms_waiting): (Vec<Room>, Option<PmsError>, bool) =
         match view((*got_rooms).as_ref()) {
@@ -1389,6 +1446,23 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
             ),
             View::Ready(None) => (Vec::new(), None, false),
         };
+    let got_accounts = accounts.read();
+    let (account_opts, accounts_error, accounts_waiting): (
+        Vec<GuestAccount>,
+        Option<PmsError>,
+        bool,
+    ) = match view((*got_accounts).as_ref()) {
+        View::Wait => (Vec::new(), None, true),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+        View::Ready(Some(list)) => (list.clone(), None, false),
+        View::Ready(None) => (Vec::new(), None, false),
+    };
+    let account_now = d_account.read().clone();
+    let account_btn = if submitting {
+        "Working…"
+    } else {
+        "Route charges"
+    };
     let guest_now = d_guest.read().clone();
     let guest_btn = if submitting {
         "Working…"
@@ -1455,6 +1529,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                 d_room_reason.set(String::new());
                 d_noshow.set(String::new());
                 d_guest.set(String::new());
+                d_account.set(String::new());
                 done.call(());
             }
         }
@@ -1692,6 +1767,47 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                             }
                         },
                         "{guest_btn}"
+                    }
+                }
+            }
+            if route_ok {
+                div { class: "pms-action-form",
+                    p { class: "pms-muted", "Routing moves this stay's charges to another open bill in the same booking. The hotel confirms the bill belongs to this booking before saving." }
+                    if accounts_waiting {
+                        p { class: "pms-muted", "Loading guest accounts…" }
+                    }
+                    if let Some(error) = &accounts_error {
+                        {fail_block(error, retry_accounts)}
+                    }
+                    if !accounts_waiting && accounts_error.is_none() && account_opts.is_empty() {
+                        p { class: "pms-muted", "No other open bill in this booking is available to route charges to right now." }
+                    }
+                    label { class: "pms-form-field", for: "pms-route-account",
+                        "Guest account"
+                        select {
+                            id: "pms-route-account",
+                            class: "pms-input",
+                            value: "{account_now}",
+                            disabled: locked || accounts_waiting || accounts_error.is_some(),
+                            onchange: move |event| d_account.set(event.value()),
+                            option { key: "pms-route-none", value: "", "Choose a guest account" }
+                            for account in account_opts.clone() {
+                                option { key: "{account.id}", value: "{account.id}", "{route_account_label(&account)}" }
+                            }
+                        }
+                    }
+                    button {
+                        class: "pms-btn",
+                        disabled: submitting || uncertain || accounts_waiting || accounts_error.is_some() || account_opts.is_empty(),
+                        onclick: move |_| {
+                            let guest_account_id = d_account.read().trim().to_owned();
+                            if guest_account_id.is_empty() {
+                                validation.set(Some("Choose a guest account first.".to_owned()));
+                            } else {
+                                queue.call(StayAction::RouteGuestAccount { guest_account_id });
+                            }
+                        },
+                        "{account_btn}"
                     }
                 }
             }

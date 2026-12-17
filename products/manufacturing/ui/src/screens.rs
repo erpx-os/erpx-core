@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    CalculateScenario, CompleteOperation, CreateSpec, ManufacturingError, ManufacturingPort,
+    Access, CalculateScenario, CompleteOperation, CreateSpec, ManufacturingError, ManufacturingPort,
     MaterialAllocation, OrderEvent, OrderEventPage, OutputAllocation, Recommendation,
     RecommendationCommand, RecommendationPage, ReportOrder, Scenario, ScenarioPage, Spec,
     SpecLine, SpecOp, SpecPage,
@@ -419,6 +419,80 @@ pub fn order_expected_status(action: &str) -> Option<&'static str> {
         "fail-qc" => Some("qc_failed"),
         "cancel" | "scrap" => Some("cancelled"),
         _ => None,
+    }
+}
+
+pub fn order_access_ok(access: &Access, action: &str) -> bool {
+    match action {
+        "pass-qc" | "scrap" => access.can_review(),
+        _ => access.can_write(),
+    }
+}
+
+pub fn allowed_order_actions(access: &Access, status: &str) -> Vec<&'static str> {
+    order_actions(status)
+        .into_iter()
+        .filter(|action| order_access_ok(access, action))
+        .collect()
+}
+
+pub fn create_note(access: &Access, label: &str) -> Option<String> {
+    if access.can_write() {
+        None
+    } else {
+        Some(format!(
+            "Your role can view {label} but cannot create one. Creating needs the records.write permission."
+        ))
+    }
+}
+
+pub fn spec_review_note(access: &Access, state: &str) -> Option<String> {
+    if review_actions(state).is_empty() || access.can_write() {
+        None
+    } else {
+        Some(
+            "Your role can view this specification but cannot review it. Reviewing needs the records.write permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn rec_review_note(access: &Access, state: &str) -> Option<String> {
+    if rec_review_actions(state).is_empty() || access.can_write() {
+        None
+    } else {
+        Some(
+            "Your role can view this recommendation but cannot review it. Reviewing needs the records.write permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn scenario_cancel_note(access: &Access, state: &str) -> Option<String> {
+    if !can_cancel(state) || access.can_write() {
+        None
+    } else {
+        Some(
+            "Your role can view this scenario but cannot cancel it. Cancelling needs the records.write permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn order_note(access: &Access, action: &str) -> Option<String> {
+    if order_access_ok(access, action) {
+        None
+    } else {
+        let permission = if matches!(action, "pass-qc" | "scrap") {
+            "records.review"
+        } else {
+            "records.write"
+        };
+        Some(format!(
+            "Your role cannot {} here. It needs the {} permission.",
+            order_action_label(action).to_lowercase(),
+            permission
+        ))
     }
 }
 
@@ -987,6 +1061,7 @@ fn exec_action(kind: &ExecKind) -> &'static str {
 #[allow(clippy::too_many_arguments)]
 fn recommendation_panel(
     rec: Recommendation,
+    access: Access,
     reason_signal: Signal<String>,
     intent_signal: Signal<Option<RecIntent>>,
     key_signal: Signal<String>,
@@ -1014,7 +1089,7 @@ fn recommendation_panel(
     let reject_version = rec.version;
     rsx! {
         {recommendation_detail(&rec)}
-        if !rec_review_actions(&rec.state).is_empty() {
+        if !rec_review_actions(&rec.state).is_empty() && access.can_write() {
             div { class: "mfg-review",
                 label { class: "mfg-label", for: "{input_id}",
                     "Review reason"
@@ -1144,6 +1219,9 @@ fn recommendation_panel(
                 }
             }
         }
+        if let Some(note) = rec_review_note(&access, &rec.state) {
+            p { class: "mfg-muted", "{note}" }
+        }
     }
 }
 
@@ -1222,10 +1300,10 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
         }
     });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (spec_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (rows, list_error, list_access) = match view((*got).as_ref()) {
+        View::Ready(page) => (spec_rows(page), None, page.access.clone()),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), Access::none()),
+        View::Wait => (Vec::new(), None, Access::none()),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
@@ -1329,6 +1407,10 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
             {head("Specifications", &holding_slug)}
             section { class: "mfg-card", aria_label: "Specifications",
                 h2 { class: "mfg-h2", "Specifications" }
+                if let Some(note) = create_note(&list_access, "specifications") {
+                    p { class: "mfg-muted", "{note}" }
+                }
+                if list_access.can_write() {
                 div { class: "mfg-actions",
                     button {
                         class: "mfg-btn",
@@ -1349,6 +1431,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         },
                         "New specification"
                     }
+                }
                 }
                 if waiting {
                     p { class: "mfg-muted", "Loading…" }
@@ -1386,7 +1469,10 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(spec)) => rsx! {
                             {spec_detail(spec)}
-                            if !review_actions(&spec.state).is_empty() {
+                            if let Some(note) = spec_review_note(&list_access, &spec.state) {
+                                p { class: "mfg-muted", "{note}" }
+                            }
+                            if !review_actions(&spec.state).is_empty() && list_access.can_write() {
                                 div { class: "mfg-review",
                                     label { class: "mfg-label", for: "mfg-review-reason",
                                         "Review reason"
@@ -1774,6 +1860,15 @@ pub fn SpecRecord(
             }
         }
     });
+    let access_record = record;
+    let access_port = port.clone();
+    let access = use_resource(move || {
+        let p = access_port.clone();
+        async move {
+            let _seen = (*access_record.read()).clone();
+            p.access().await
+        }
+    });
     let mut review_reason = use_signal(|| String::new());
     let mut review_intent = use_signal(|| None::<ReviewIntent>);
     let mut review_key = use_signal(|| String::new());
@@ -1830,6 +1925,11 @@ pub fn SpecRecord(
         let mut d = record;
         d.restart();
     });
+    let got_access = access.read();
+    let access_now = match (*got_access).as_ref() {
+        Some(Ok(access)) => access.clone(),
+        _ => Access::none(),
+    };
     rsx! {
         div { class: "mfg-root",
             style { "{CSS}" }
@@ -1840,7 +1940,10 @@ pub fn SpecRecord(
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(spec)) => rsx! {
                         {spec_detail(spec)}
-                        if !review_actions(&spec.state).is_empty() {
+                        if let Some(note) = spec_review_note(&access_now, &spec.state) {
+                            p { class: "mfg-muted", "{note}" }
+                        }
+                        if !review_actions(&spec.state).is_empty() && access_now.can_write() {
                             div { class: "mfg-review",
                                 label { class: "mfg-label", for: "mfg-record-reason",
                                     "Review reason"
@@ -1970,7 +2073,10 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         async move {
             match picked.read().clone() {
                 Some(id) => p.list_scenario_recommendations(&id).await,
-                None => Ok(RecommendationPage { items: Vec::new() }),
+                None => Ok(RecommendationPage {
+                    items: Vec::new(),
+                    access: Access::none(),
+                }),
             }
         }
     });
@@ -2207,10 +2313,10 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         }
     });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (scenario_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (rows, list_error, list_access) = match view((*got).as_ref()) {
+        View::Ready(page) => (scenario_rows(page), None, page.access.clone()),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), Access::none()),
+        View::Wait => (Vec::new(), None, Access::none()),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
@@ -2379,6 +2485,18 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         _ => (None, None),
     };
     let o_current = o_page.as_ref().and_then(order_current);
+    let o_access = o_page
+        .as_ref()
+        .map(|page| page.access.clone())
+        .unwrap_or_else(|| list_access.clone());
+    let reserve_note = order_note(&o_access, "reserve").unwrap_or_default();
+    let issue_note = order_note(&o_access, "issue").unwrap_or_default();
+    let exec_note = order_note(&o_access, "complete-operation").unwrap_or_default();
+    let pass_note = order_note(&o_access, "pass-qc").unwrap_or_default();
+    let fail_note = order_note(&o_access, "fail-qc").unwrap_or_default();
+    let rework_note = order_note(&o_access, "rework").unwrap_or_default();
+    let order_cancel_note = order_note(&o_access, "cancel").unwrap_or_default();
+    let scrap_note = order_note(&o_access, "scrap").unwrap_or_default();
     let o_loaded_id = o_order.read().clone();
     let got_o_cancel = o_cancel_done.read();
     let o_intent_now = o_intent.read().clone();
@@ -2591,6 +2709,10 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
             {head("Planning scenarios", &holding_slug)}
             section { class: "mfg-card", aria_label: "Planning scenarios",
                 h2 { class: "mfg-h2", "Planning scenarios" }
+                if let Some(note) = create_note(&list_access, "planning scenarios") {
+                    p { class: "mfg-muted", "{note}" }
+                }
+                if list_access.can_write() {
                 div { class: "mfg-actions",
                     button {
                         class: "mfg-btn",
@@ -2611,6 +2733,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                         },
                         "New planning scenario"
                     }
+                }
                 }
                 if waiting {
                     p { class: "mfg-muted", "Loading…" }
@@ -2653,14 +2776,17 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 View::Fail(error) => fail_block(error, retry_recs),
                                 View::Ready(page) => rsx! {
                                     for rec in page.items.clone() {
-                                        {recommendation_panel(rec, rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, reload_rec, retry_rec_review, rec_restart)}
+                                        {recommendation_panel(rec, list_access.clone(), rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, reload_rec, retry_rec_review, rec_restart)}
                                     }
                                     if page.items.is_empty() {
                                         p { class: "mfg-muted", "No recommendation for this scenario yet." }
                                     }
                                 },
                             }
-                            if can_cancel(&scenario.state) {
+                            if let Some(note) = scenario_cancel_note(&list_access, &scenario.state) {
+                                p { class: "mfg-muted", "{note}" }
+                            }
+                            if can_cancel(&scenario.state) && list_access.can_write() {
                                 div { class: "mfg-review",
                                     label { class: "mfg-label", for: "mfg-cancel-reason",
                                         "Cancellation reason"
@@ -2878,7 +3004,10 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 }
                             }
                         }
-                        if x_receipt.is_none() && current_event.status == "planned" {
+                        if x_receipt.is_none() && current_event.status == "planned" && !o_access.can_write() {
+                            p { class: "mfg-muted", "{reserve_note}" }
+                        }
+                        if x_receipt.is_none() && current_event.status == "planned" && o_access.can_write() {
                             div { class: "mfg-review",
                                 label { class: "mfg-label", for: "mfg-order-reserve-minutes",
                                     "Reservation hold (minutes)"
@@ -2971,7 +3100,10 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 }
                             }
                         }
-                        if x_receipt.is_none() && current_event.status == "reserved" {
+                        if x_receipt.is_none() && current_event.status == "reserved" && !o_access.can_write() {
+                            p { class: "mfg-muted", "{issue_note}" }
+                        }
+                        if x_receipt.is_none() && current_event.status == "reserved" && o_access.can_write() {
                             div { class: "mfg-review",
                                 label { class: "mfg-label", for: "mfg-order-issue-lots",
                                     "Material lots (one per line: product id, lot id, quantity, balance version)"
@@ -3054,7 +3186,10 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 }
                             }
                         }
-                        if x_receipt.is_none() && current_event.status == "in_progress" {
+                        if x_receipt.is_none() && current_event.status == "in_progress" && !o_access.can_write() {
+                            p { class: "mfg-muted", "{exec_note}" }
+                        }
+                        if x_receipt.is_none() && current_event.status == "in_progress" && o_access.can_write() {
                             div { class: "mfg-review",
                                 label { class: "mfg-label", for: "mfg-order-op-id",
                                     "Routing operation id"
@@ -3266,7 +3401,12 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 }
                             }
                         }
-                        if x_receipt.is_none() && current_event.status == "awaiting_qc" {
+                        if x_receipt.is_none() && current_event.status == "awaiting_qc" && !o_access.can_write() && !o_access.can_review() {
+                            p { class: "mfg-muted", "{pass_note}" }
+                            p { class: "mfg-muted", "{fail_note}" }
+                        }
+                        if x_receipt.is_none() && current_event.status == "awaiting_qc" && (o_access.can_write() || o_access.can_review()) {
+                            if o_access.can_review() {
                             div { class: "mfg-review",
                                 label { class: "mfg-label", for: "mfg-order-pass-lots",
                                     "Finished output (one per line: quantity, lot code, serial number, expiry date)"
@@ -3348,6 +3488,11 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                     }
                                 }
                             }
+                            }
+                            if !o_access.can_review() {
+                                p { class: "mfg-muted", "{pass_note}" }
+                            }
+                            if o_access.can_write() {
                             div { class: "mfg-review",
                                 label { class: "mfg-label", for: "mfg-order-fail-reason",
                                     "QC fail reason"
@@ -3411,8 +3556,15 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                     }
                                 }
                             }
+                            }
+                            if !o_access.can_write() {
+                                p { class: "mfg-muted", "{fail_note}" }
+                            }
                         }
-                        if x_receipt.is_none() && current_event.status == "qc_failed" {
+                        if x_receipt.is_none() && current_event.status == "qc_failed" && !o_access.can_write() {
+                            p { class: "mfg-muted", "{rework_note}" }
+                        }
+                        if x_receipt.is_none() && current_event.status == "qc_failed" && o_access.can_write() {
                             div { class: "mfg-review",
                                 label { class: "mfg-label", for: "mfg-order-rework-reason",
                                     "Rework reason"
@@ -3477,7 +3629,10 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 }
                             }
                         }
-                        if can_cancel_order(&current_event.status) {
+                        if can_cancel_order(&current_event.status) && !o_access.can_write() {
+                            p { class: "mfg-muted", "{order_cancel_note}" }
+                        }
+                        if can_cancel_order(&current_event.status) && o_access.can_write() {
                             div { class: "mfg-review",
                                 label { class: "mfg-label", for: "mfg-order-cancel-reason",
                                     "Cancellation reason"
@@ -3567,7 +3722,10 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 }
                             }
                         }
-                        if can_scrap_order(&current_event.status) {
+                        if can_scrap_order(&current_event.status) && !o_access.can_review() {
+                            p { class: "mfg-muted", "{scrap_note}" }
+                        }
+                        if can_scrap_order(&current_event.status) && o_access.can_review() {
                             div { class: "mfg-review",
                                 label { class: "mfg-label", for: "mfg-order-scrap-reason",
                                     "Scrap reason"
@@ -3921,6 +4079,15 @@ pub fn ScenarioRecord(
             }
         }
     });
+    let access_record = record;
+    let access_port = port.clone();
+    let access = use_resource(move || {
+        let p = access_port.clone();
+        async move {
+            let _seen = (*access_record.read()).clone();
+            p.access().await
+        }
+    });
     let rec_port = port.clone();
     let rec_want = id.clone();
     let recs = use_resource(move || {
@@ -3928,7 +4095,10 @@ pub fn ScenarioRecord(
         let rec_want = rec_want.clone();
         async move {
             if rec_want.is_empty() {
-                Ok(RecommendationPage { items: Vec::new() })
+                Ok(RecommendationPage {
+                    items: Vec::new(),
+                    access: Access::none(),
+                })
             } else {
                 p.list_scenario_recommendations(&rec_want).await
             }
@@ -4047,6 +4217,11 @@ pub fn ScenarioRecord(
         let mut e = record;
         e.restart();
     });
+    let got_access = access.read();
+    let access_now = match (*got_access).as_ref() {
+        Some(Ok(access)) => access.clone(),
+        _ => Access::none(),
+    };
     rsx! {
         div { class: "mfg-root",
             style { "{CSS}" }
@@ -4062,14 +4237,17 @@ pub fn ScenarioRecord(
                             View::Fail(error) => fail_block(error, retry_recs),
                             View::Ready(page) => rsx! {
                                 for rec in page.items.clone() {
-                                    {recommendation_panel(rec, rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, reload_rec, retry_rec_review, rec_restart)}
+                                    {recommendation_panel(rec, access_now.clone(), rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, reload_rec, retry_rec_review, rec_restart)}
                                 }
                                 if page.items.is_empty() {
                                     p { class: "mfg-muted", "No recommendation for this scenario yet." }
                                 }
                             },
                         }
-                        if can_cancel(&scenario.state) {
+                        if let Some(note) = scenario_cancel_note(&access_now, &scenario.state) {
+                            p { class: "mfg-muted", "{note}" }
+                        }
+                        if can_cancel(&scenario.state) && access_now.can_write() {
                             div { class: "mfg-review",
                                 label { class: "mfg-label", for: "mfg-record-cancel-reason",
                                     "Cancellation reason"

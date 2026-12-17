@@ -190,6 +190,19 @@ pub trait ExecutivePort: Send + Sync {
     fn create<'a>(&'a self, title: &'a str, key: &'a str) -> ExecutiveFut<'a, String>;
     fn preview<'a>(&'a self, request: &'a ShareRequest) -> ExecutiveFut<'a, SharePreview>;
     fn share<'a>(&'a self, request: &'a ShareRequest, key: &'a str) -> ExecutiveFut<'a, String>;
+    fn revoke_share<'a>(
+        &'a self,
+        report_id: &'a str,
+        share_id: &'a str,
+        key: &'a str,
+    ) -> ExecutiveFut<'a, String> {
+        let _ = (report_id, share_id, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "executive reports are not available on this access path".to_owned(),
+            ))
+        })
+    }
     fn scope_stamp(&self) -> String {
         String::new()
     }
@@ -394,6 +407,23 @@ impl<T: Transport + Send + Sync> ExecutivePort for HttpExecutivePort<T> {
             parse_shared(&reply.body, request)
         })
     }
+
+    fn revoke_share<'a>(
+        &'a self,
+        report_id: &'a str,
+        share_id: &'a str,
+        key: &'a str,
+    ) -> ExecutiveFut<'a, String> {
+        Box::pin(async move {
+            if !report_id_ok(report_id) || !ident(share_id) {
+                return Err(ItError::Invalid("share revoke is invalid".into()));
+            }
+            let body = json!({ "shareId": share_id }).to_string();
+            let suffix = format!("/{}/revoke", escape(report_id));
+            let reply = self.post(&suffix, &body, key)?;
+            parse_revoked(&reply.body, share_id)
+        })
+    }
 }
 
 fn bad() -> ItError {
@@ -435,6 +465,18 @@ pub fn share_key(request: &ShareRequest) -> String {
     let parts = key_parts(request);
     let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
     command_key("executive.report.share", &refs)
+}
+
+pub fn share_revoke_key(report_id: &str, share_id: &str) -> String {
+    command_key("executive.report.revoke", &[report_id, share_id])
+}
+
+pub fn revoke_shares(view: &ReportView) -> Vec<ShareRow> {
+    if view.owner {
+        view.shares.clone()
+    } else {
+        Vec::new()
+    }
 }
 
 fn key_parts(request: &ShareRequest) -> [String; 6] {
@@ -836,6 +878,15 @@ pub fn parse_shared(body: &str, request: &ShareRequest) -> Result<String, ItErro
     let data = data_of(body)?;
     let id = ident_of(&data, "id").ok_or_else(bad)?;
     if id != format!("share-{}-{}", request.report_id, request.recipient_id) {
+        return Err(bad());
+    }
+    Ok(id)
+}
+
+pub fn parse_revoked(body: &str, share_id: &str) -> Result<String, ItError> {
+    let data = data_of(body)?;
+    let id = ident_of(&data, "id").ok_or_else(bad)?;
+    if id != share_id {
         return Err(bad());
     }
     Ok(id)
@@ -1291,6 +1342,59 @@ fn ExecutiveSuite(
             }
         }
     });
+    let revoke_intent = use_signal(|| None::<(String, String, String)>);
+    let revoke_failed = use_signal(|| None::<ItError>);
+    let revoke_notice = use_signal(|| None::<String>);
+    let revoke_port = port.clone();
+    let revoke_r = use_resource(move || {
+        let p = revoke_port.clone();
+        async move {
+            let stamp = p.scope_stamp();
+            match revoke_intent.read().clone() {
+                Some((report_id, share_id, key)) => {
+                    let outcome = p.revoke_share(&report_id, &share_id, &key).await;
+                    if stamp != p.scope_stamp() {
+                        Some((key, Err(stale_text(STALE_TEXT))))
+                    } else {
+                        Some((key, outcome))
+                    }
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some((_, _, key)) = revoke_intent.read().clone() else {
+            return;
+        };
+        let outcome = (*revoke_r.read()).clone();
+        let Some(Some((came, result))) = outcome else {
+            return;
+        };
+        if came != key {
+            return;
+        }
+        let mut intent = revoke_intent;
+        intent.set(None);
+        match result {
+            Ok(id) => {
+                let mut failed = revoke_failed;
+                failed.set(None);
+                let mut note = revoke_notice;
+                note.set(Some(format!("Access revoked ({id}).")));
+                let mut view = view_r;
+                view.restart();
+                let mut data = data_r;
+                data.restart();
+                let mut lib = library_r;
+                lib.restart();
+            }
+            Err(error) => {
+                let mut failed = revoke_failed;
+                failed.set(Some(error));
+            }
+        }
+    });
     let got_library = library_r.read();
     let library: Option<ExecutiveLibrary> = (*got_library)
         .as_ref()
@@ -1384,6 +1488,14 @@ fn ExecutiveSuite(
     let share_busy = share_intent.read().is_some();
     let preview_error = preview_failed.read().clone();
     let share_error = share_failed.read().clone();
+    let revoke_busy = revoke_intent.read().is_some();
+    let revoking = revoke_intent
+        .read()
+        .clone()
+        .map(|(_, share_id, _)| share_id);
+    let revoke_error = revoke_failed.read().clone();
+    let revoke_notice_text = revoke_notice.read().clone();
+    let shares_now: Vec<ShareRow> = view.as_ref().map(revoke_shares).unwrap_or_default();
     let notice_text = notice.read().clone();
     let form_error_text = form_error.read().clone();
     let got_recipients = recipients_r.read();
@@ -1438,6 +1550,12 @@ fn ExecutiveSuite(
     });
     let check_share = Callback::new(move |_: ()| {
         let mut failed = share_failed;
+        failed.set(None);
+        let mut r = view_r;
+        r.restart();
+    });
+    let check_revoke = Callback::new(move |_: ()| {
+        let mut failed = revoke_failed;
         failed.set(None);
         let mut r = view_r;
         r.restart();
@@ -1631,6 +1749,12 @@ fn ExecutiveSuite(
                                             pin.set(None);
                                             let mut sin = share_intent;
                                             sin.set(None);
+                                            let mut rin = revoke_intent;
+                                            rin.set(None);
+                                            let mut rfail = revoke_failed;
+                                            rfail.set(None);
+                                            let mut rnote = revoke_notice;
+                                            rnote.set(None);
                                             let mut v = view_r;
                                             v.restart();
                                             let mut d = data_r;
@@ -1659,6 +1783,60 @@ fn ExecutiveSuite(
                     }
                     if let Some(found) = &view {
                         {view_detail(found)}
+                    }
+                }
+            }
+            if let Some(found) = &view {
+                if found.owner {
+                    section { class: "it-card", aria_label: "Active shares",
+                        h2 { class: "it-h2", "Active shares" }
+                        p { class: "it-muted", "Revoking removes this share's access. The report and its other shares stay in place." }
+                        if shares_now.is_empty() {
+                            p { class: "it-muted", "No active shares." }
+                        }
+                        div { class: "it-rows",
+                            for share in shares_now.clone() {
+                                {
+                                    let report_id = found.id.clone();
+                                    let share_id = share.id.clone();
+                                    let expires = match share.expires_at {
+                                        Some(at) => format_millis(at),
+                                        None => "No expiry".to_owned(),
+                                    };
+                                    let busy_this = revoking.as_ref() == Some(&share_id);
+                                    rsx! {
+                                        div { class: "it-row", key: "{share.id}",
+                                            span {
+                                                span { class: "it-row-title", "{share.name}" }
+                                                span { class: "it-row-sub", "{share.role} · {share.mode} · {share.widget_ids.len()} widget(s) · {expires}" }
+                                            }
+                                            button {
+                                                class: "it-btn it-btn-ghost",
+                                                disabled: revoke_busy,
+                                                onclick: move |_| {
+                                                    let key = share_revoke_key(&report_id, &share_id);
+                                                    let mut failed = revoke_failed;
+                                                    failed.set(None);
+                                                    let mut note = revoke_notice;
+                                                    note.set(None);
+                                                    let mut intent = revoke_intent;
+                                                    intent.set(Some((report_id.clone(), share_id.clone(), key)));
+                                                    let mut r = revoke_r;
+                                                    r.restart();
+                                                },
+                                                if busy_this { "Revoking…" } else { "Revoke access" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(error) = &revoke_error {
+                            {write_fail_block(error, check_revoke)}
+                        }
+                        if let Some(note) = &revoke_notice_text {
+                            p { class: "it-done", role: "status", "{note}" }
+                        }
                     }
                 }
             }
@@ -1902,31 +2080,6 @@ fn view_detail(found: &ReportView) -> Element {
                     }
                 }
             }
-            if found.owner {
-                p { class: "it-related-title", "Active shares" }
-                if found.shares.is_empty() {
-                    p { class: "it-muted", "No active shares." }
-                }
-                div { class: "it-rows",
-                    for share in found.shares.clone() {
-                        {
-                            let expires = match share.expires_at {
-                                Some(at) => format_millis(at),
-                                None => "No expiry".to_owned(),
-                            };
-                            rsx! {
-                                div { class: "it-row", key: "{share.id}",
-                                    span {
-                                        span { class: "it-row-title", "{share.name}" }
-                                        span { class: "it-row-sub", "{share.role} · {share.mode} · {share.widget_ids.len()} widget(s)" }
-                                    }
-                                    span { class: "it-row-amount", "{expires}" }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -1977,5 +2130,282 @@ fn preview_detail(page: &SharePreview) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_client::TransportResponse;
+    use std::sync::{Arc, Mutex};
+
+    fn run<T>(future: ExecutiveFut<'_, T>) -> Result<T, ItError> {
+        use std::task::{Context as TaskContext, Poll, Waker};
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct Rec {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+        post_body: String,
+        status: u16,
+        fail_post: bool,
+    }
+
+    impl Rec {
+        fn new(status: u16, post_body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                post_body: post_body.to_owned(),
+                status,
+                fail_post: false,
+            }
+        }
+
+        fn down() -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                post_body: String::new(),
+                status: 200,
+                fail_post: true,
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            Err("get is not used by revoke".to_owned())
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            if self.fail_post {
+                return Err("connection lost".to_owned());
+            }
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.post_body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by revoke".to_owned())
+        }
+    }
+
+    fn http(rec: Rec) -> HttpExecutivePort<Rec> {
+        let context =
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context");
+        HttpExecutivePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            ],
+            rec,
+        )
+        .with_context(context)
+    }
+
+    fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn sample_view(owner: bool) -> ReportView {
+        ReportView {
+            id: "report-1".to_owned(),
+            owner,
+            can_edit: owner,
+            can_share: owner,
+            version: 4,
+            definition: ReportDefinition {
+                title: "Sales".to_owned(),
+                description: String::new(),
+                theme: "midnight".to_owned(),
+                accent: String::new(),
+                density: String::new(),
+                widgets: Vec::new(),
+            },
+            filters: ReportFilters {
+                from: "2026-01-01".to_owned(),
+                to: "2026-12-31".to_owned(),
+                currency: "THB".to_owned(),
+            },
+            locked_filters: false,
+            updated_at: 99,
+            shares: vec![ShareRow {
+                id: "share-1".to_owned(),
+                recipient_id: "user-2".to_owned(),
+                name: "Bee".to_owned(),
+                role: "viewer".to_owned(),
+                mode: "recipient".to_owned(),
+                widget_ids: vec!["w1".to_owned()],
+                expires_at: None,
+                version: 1,
+            }],
+            revisions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn revoke_request_shape_and_receipt() {
+        let rec = Rec::new(200, r#"{"data":{"id":"share-1"},"context":{}}"#);
+        let port = http(rec.clone());
+        let key = share_revoke_key("report-1", "share-1");
+        let got = run(port.revoke_share("report-1", "share-1", &key)).expect("revoke");
+        assert_eq!(got, "share-1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/executive/report-1/revoke"
+        );
+        let body: Value = serde_json::from_str(&calls[0].3).expect("body");
+        assert_eq!(body, json!({ "shareId": "share-1" }));
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+        assert_eq!(
+            header(&calls[0].2, "content-type"),
+            Some("application/json")
+        );
+        assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+        assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    }
+
+    #[test]
+    fn revoke_receipt_mismatch_is_unavailable() {
+        let rec = Rec::new(200, r#"{"data":{"id":"share-2"},"context":{}}"#);
+        let port = http(rec);
+        let err = run(port.revoke_share(
+            "report-1",
+            "share-1",
+            &share_revoke_key("report-1", "share-1"),
+        ))
+        .expect_err("mismatch must fail");
+        assert_eq!(err, bad());
+        let bare = Rec::new(200, r#"{"context":{}}"#);
+        let err = run(http(bare).revoke_share(
+            "report-1",
+            "share-1",
+            &share_revoke_key("report-1", "share-1"),
+        ))
+        .expect_err("missing data must fail");
+        assert_eq!(
+            err,
+            ItError::Unavailable("missing data envelope".to_owned())
+        );
+    }
+
+    #[test]
+    fn revoke_denied_and_missing_map() {
+        let denied = Rec::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+        );
+        let err = run(http(denied).revoke_share(
+            "report-1",
+            "share-1",
+            &share_revoke_key("report-1", "share-1"),
+        ))
+        .expect_err("denied must fail");
+        assert_eq!(err, ItError::Unauthorized);
+        let missing = Rec::new(404, r#"{"error":{"code":"NOT_FOUND","message":"Gone"}}"#);
+        let err = run(http(missing).revoke_share(
+            "report-1",
+            "share-1",
+            &share_revoke_key("report-1", "share-1"),
+        ))
+        .expect_err("missing must fail");
+        assert_eq!(err, ItError::NotFound);
+    }
+
+    #[test]
+    fn revoke_transport_failure_is_uncertain() {
+        let err = run(http(Rec::down()).revoke_share(
+            "report-1",
+            "share-1",
+            &share_revoke_key("report-1", "share-1"),
+        ))
+        .expect_err("transport must fail");
+        assert_eq!(err, ItError::Uncertain("connection lost".to_owned()));
+    }
+
+    #[test]
+    fn revoke_validation_stays_local() {
+        let rec = Rec::new(200, r#"{"data":{"id":"share-1"}}"#);
+        let port = http(rec.clone());
+        let key = share_revoke_key("report-1", "share-1");
+        assert!(matches!(
+            run(port.revoke_share("", "share-1", &key)),
+            Err(ItError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.revoke_share("report-1", "bad id", &key)),
+            Err(ItError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.revoke_share("report-1", "share-1", "short")),
+            Err(ItError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn share_revoke_key_is_stable_scoped_and_valid() {
+        let key = share_revoke_key("report-1", "share-1");
+        assert_eq!(key, share_revoke_key("report-1", "share-1"));
+        assert_ne!(key, share_revoke_key("report-1", "share-2"));
+        assert_ne!(key, share_revoke_key("report-2", "share-1"));
+        assert!(key_ok(&key));
+    }
+
+    #[test]
+    fn revoke_shares_follow_owner_gate() {
+        let owned = revoke_shares(&sample_view(true));
+        assert_eq!(owned.len(), 1);
+        assert_eq!(owned[0].id, "share-1");
+        assert!(revoke_shares(&sample_view(false)).is_empty());
     }
 }

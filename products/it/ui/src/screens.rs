@@ -1305,6 +1305,15 @@ impl ExecutivePort for ExecutiveBridge {
         self.0.share_executive_report(request, key)
     }
 
+    fn revoke_share<'a>(
+        &'a self,
+        report_id: &'a str,
+        share_id: &'a str,
+        key: &'a str,
+    ) -> ExecutiveFut<'a, String> {
+        self.0.revoke_executive_share(report_id, share_id, key)
+    }
+
     fn scope_stamp(&self) -> String {
         self.0.executive_scope_stamp()
     }

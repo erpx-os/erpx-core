@@ -38,6 +38,13 @@ type Error = PgTransactionError<BusinessError>;
 const WORK_LIMIT: i64 = 2_000;
 const PLAN_LIMIT: i64 = 300;
 const HISTORY_LIMIT: i64 = 500;
+const OCCURRENCES_SQL: &str = "SELECT o.id,o.plan_id,o.plan_version,o.work_order_id,o.due_local,o.due_at,\
+ o.source_asset_version,o.generated_by,o.generated_at,o.definition_json,w.status,w.version work_version \
+ FROM maintenance_preventive_occurrences o \
+ JOIN maintenance_preventive_plans p ON p.id=o.plan_id AND p.company_id=$2 \
+ JOIN maintenance_work_orders w ON w.id=o.work_order_id AND w.company_id=p.company_id \
+ WHERE o.plan_id=$1 ORDER BY o.due_at DESC LIMIT $3";
+const CONSUMPTIONS_WORK_SCOPE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM maintenance_work_orders WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) AND ($4::text IS NULL OR department_id=$4))";
 
 fn read_limit(code: &'static str) -> BusinessError {
     BusinessError::new(
@@ -374,14 +381,7 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
         id: &'a str,
     ) -> MaintenanceReadFuture<'a, Vec<MaintenanceOccurrenceRow>, Error> {
         Box::pin(async move {
-            let rows = sqlx::query(
-                "SELECT o.id,o.plan_id,o.plan_version,o.work_order_id,o.due_local,o.due_at,\
-                 o.source_asset_version,o.generated_by,o.generated_at,o.definition_json,w.status,w.version work_version \
-                 FROM maintenance_preventive_occurrences o \
-                 JOIN maintenance_preventive_plans p ON p.id=o.plan_id AND p.company_id=$2 \
-                 JOIN maintenance_work_orders w ON w.id=o.work_order_id \
-                 WHERE o.plan_id=$1 ORDER BY o.due_at DESC LIMIT $3",
-            )
+            let rows = sqlx::query(OCCURRENCES_SQL)
             .bind(id)
             .bind(self.scope().0)
             .bind(HISTORY_LIMIT + 1)
@@ -585,6 +585,18 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
         id: &'a str,
     ) -> MaintenanceReadFuture<'a, Vec<Value>, Error> {
         Box::pin(async move {
+            let (company, branch, department) = self.scope();
+            let work_id = id.to_owned();
+            let scoped: bool = sqlx::query_scalar(CONSUMPTIONS_WORK_SCOPE_SQL)
+                .bind(work_id.clone())
+                .bind(&company)
+                .bind(&branch)
+                .bind(&department)
+                .fetch_one(&mut *self.connection)
+                .await?;
+            if !scoped {
+                return Ok(Vec::new());
+            }
             let statement = crate::adapters::native_read_sql::plan_statement(
                 crate::adapters::native_read_sql::MAINTENANCE_RD_WORK_CONSUMPTIONS,
             )
@@ -594,7 +606,7 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
                 "SELECT COALESCE(jsonb_agg(to_jsonb(__consumption) ORDER BY __consumption.created_at,__consumption.id),'[]'::jsonb)::text FROM ({numbered}) __consumption"
             );
             let text: String = sqlx::query_scalar(AssertSqlSafe(sql.as_str()))
-                .bind(id.to_owned())
+                .bind(work_id)
                 .fetch_one(&mut *self.connection)
                 .await?;
             serde_json::from_str(&text).map_err(|_| Error::from(unavailable()))
@@ -772,4 +784,23 @@ pub async fn read_maintenance_downtime_evidence(
         now,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn occurrences_sql_scopes_work_join_to_plan_company() {
+        assert!(OCCURRENCES_SQL.contains("p.id=o.plan_id AND p.company_id=$2"));
+        assert!(OCCURRENCES_SQL.contains("w.id=o.work_order_id AND w.company_id=p.company_id"));
+        assert!(!OCCURRENCES_SQL.contains("w.id=o.work_order_id WHERE"));
+    }
+
+    #[test]
+    fn consumptions_scope_sql_enforces_tenant_and_workspace_scope() {
+        assert!(CONSUMPTIONS_WORK_SCOPE_SQL.contains("company_id=$2"));
+        assert!(CONSUMPTIONS_WORK_SCOPE_SQL.contains("($3::text IS NULL OR branch_id=$3)"));
+        assert!(CONSUMPTIONS_WORK_SCOPE_SQL.contains("($4::text IS NULL OR department_id=$4)"));
+    }
 }

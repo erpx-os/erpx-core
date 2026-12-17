@@ -16,7 +16,9 @@ pub use approvals::{
     HttpApprovalPort, OutboxEvent, QueueRow, blocked_count, evidence_query_ok, find_row,
     kind_label, parse_evidence, parse_queue, visible_rows,
 };
-pub use executive::{ExecutiveList, ExecutivePort, ExecutiveRecord, HttpExecutivePort};
+pub use executive::{
+    ExecutiveList, ExecutivePort, ExecutiveRecord, HttpExecutivePort, revoke_shares, share_revoke_key,
+};
 pub use notifications::{HttpNotificationsPort, NotificationPort, Notifications};
 pub use port::{
     AccessPermission, AccessPreview, AccessReceipt, AccessRole, AccessSnapshot, AccessSubject,

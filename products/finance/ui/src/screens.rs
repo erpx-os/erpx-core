@@ -3,12 +3,13 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    command_key, create_key, draft_totals, edit_key, minor_text, parse_fx_micros, parse_minor,
-    post_command_key, reconcile_key, reverse_key, valid_date, validate_journal,
-    validate_journal_edit, Access, AccountRef, BankPage, BankTransaction, ChartRef, CreatedJournal,
-    EditedJournal, FinanceError, FinancePort, Invoice, InvoiceDetail, InvoicePage, Journal,
-    JournalDetail, JournalDraftInput, JournalLine, JournalLineDraft, JournalPage, PaymentCandidate,
-    PeriodRef, PostedJournal, Reconciled, ReversedJournal, Voided,
+    approve_key, command_key, create_key, draft_totals, edit_key, minor_text, parse_fx_micros,
+    parse_minor, post_command_key, reconcile_key, reverse_key, valid_date, validate_approve,
+    validate_journal, validate_journal_edit, Access, AccountRef, ApprovedRefund, BankPage,
+    BankTransaction, ChartRef, CreatedJournal, EditedJournal, FinanceError, FinancePort, Invoice,
+    InvoiceDetail, InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine,
+    JournalLineDraft, JournalPage, PaymentCandidate, PeriodRef, PostedJournal, Reconciled, Refund,
+    RefundDetail, RefundPage, ReversedJournal, Voided,
 };
 
 const CSS: &str = include_str!("finance.css");
@@ -1240,6 +1241,187 @@ pub fn confirm_reconcile(
         return Err("Confirmation mismatch: the bank record payment differs.".into());
     }
     Ok(())
+}
+
+pub fn refund_row(refund: &Refund) -> Row {
+    let title = if refund.number.trim().is_empty() {
+        refund.id.clone()
+    } else {
+        refund.number.clone()
+    };
+    Row {
+        id: refund.id.clone(),
+        title,
+        sub: join_bits(&[&refund.counterparty, &refund.status]),
+        amount: money(refund.amount_minor, &refund.currency),
+    }
+}
+
+pub fn refund_rows(page: &RefundPage) -> Vec<Row> {
+    page.items.iter().map(refund_row).collect()
+}
+
+pub fn approve_basis(detail: &RefundDetail) -> Option<i64> {
+    if detail.refund.status != "pending" || !detail.can_approve {
+        return None;
+    }
+    let version = detail.refund.version;
+    if !(1..=9_007_199_254_740_990).contains(&version) {
+        return None;
+    }
+    Some(version)
+}
+
+pub fn can_approve_refund(detail: &RefundDetail) -> bool {
+    approve_basis(detail).is_some() && detail.access.can_approve()
+}
+
+pub fn approve_note(detail: &RefundDetail) -> Option<String> {
+    if can_approve_refund(detail) {
+        None
+    } else if detail.refund.status == "approved" {
+        Some("This refund is already approved.".to_owned())
+    } else if detail.refund.status == "settled" {
+        Some("This refund is settled.".to_owned())
+    } else if detail.refund.status == "pending" && !detail.can_approve {
+        Some(
+            "Only a reviewer other than the refund creator or return requester can approve this refund."
+                .to_owned(),
+        )
+    } else if detail.refund.status == "pending" && !detail.access.can_approve() {
+        Some(
+            "Your role can view this refund but cannot approve it. Approving needs the finance.write and finance.approve permissions."
+                .to_owned(),
+        )
+    } else if detail.refund.status == "pending" {
+        Some("Only a pending refund with a recorded version can be approved here.".to_owned())
+    } else {
+        Some("Only pending refunds can be approved here.".to_owned())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApproveDraft {
+    pub refund_id: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub beneficiary_name: String,
+    pub beneficiary_account: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub number: String,
+}
+
+pub fn build_approve(
+    detail: &RefundDetail,
+    reason: &str,
+    beneficiary_name: &str,
+    beneficiary_account: &str,
+) -> Result<ApproveDraft, String> {
+    if !can_approve_refund(detail) {
+        return Err(approve_note(detail)
+            .unwrap_or_else(|| "Refresh the refund, then approve it again.".to_owned()));
+    }
+    let version = approve_basis(detail)
+        .ok_or_else(|| "Refresh the refund, then approve it again.".to_owned())?;
+    validate_approve(version, reason, beneficiary_name, beneficiary_account)?;
+    Ok(ApproveDraft {
+        refund_id: detail.refund.id.clone(),
+        expected_version: version,
+        reason: reason.trim().to_owned(),
+        beneficiary_name: beneficiary_name.trim().to_owned(),
+        beneficiary_account: beneficiary_account.trim().to_owned(),
+        amount_minor: detail.refund.amount_minor,
+        currency: detail.refund.currency.clone(),
+        number: detail.refund.number.clone(),
+    })
+}
+
+pub fn approve_notice(
+    approved: &ApprovedRefund,
+    number: &str,
+    amount_minor: i64,
+    currency: &str,
+) -> String {
+    format!(
+        "Refund {number} approved — server confirms status {} (version {}), amount {}.",
+        approved.status,
+        approved.version,
+        money(amount_minor, currency)
+    )
+}
+
+pub fn confirm_approve(
+    approved: &ApprovedRefund,
+    draft: &ApproveDraft,
+    found: &RefundDetail,
+) -> Result<(), String> {
+    if approved.id != draft.refund_id {
+        return Err(
+            "Confirmation mismatch: the confirmed approval is for a different refund.".into(),
+        );
+    }
+    if found.refund.id != draft.refund_id {
+        return Err("Confirmation mismatch: the refund record is a different refund.".into());
+    }
+    if found.refund.status != "approved" {
+        return Err("Confirmation mismatch: the refund record is not approved.".into());
+    }
+    let wanted_version = draft
+        .expected_version
+        .checked_add(1)
+        .ok_or("Confirmation mismatch: the refund version overflowed.")?;
+    if found.refund.version != wanted_version {
+        return Err("Confirmation mismatch: the refund record version differs.".into());
+    }
+    if !found.refund.currency.eq_ignore_ascii_case(&draft.currency) {
+        return Err("Confirmation mismatch: the refund record currency differs.".into());
+    }
+    if found.refund.amount_minor != draft.amount_minor {
+        return Err("Confirmation mismatch: the refund record amount differs.".into());
+    }
+    if found.refund.beneficiary_name.as_deref() != Some(draft.beneficiary_name.as_str()) {
+        return Err("Confirmation mismatch: the refund beneficiary name differs.".into());
+    }
+    if found.refund.beneficiary_account.as_deref() != Some(draft.beneficiary_account.as_str()) {
+        return Err("Confirmation mismatch: the refund beneficiary account differs.".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedApprove {
+    input: ApproveDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ApproveAttempt {
+    key: String,
+    input: ApproveDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ApproveReceipt {
+    approved: ApprovedRefund,
+    input: ApproveDraft,
+}
+
+fn held_approve_uncertain(
+    held: Option<&PreparedApprove>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_approve_line(held: &PreparedApprove) -> String {
+    format!(
+        "Result unknown: this approval may already have applied. Try again resends exactly this approval (amount {}) under the same reference, so it cannot approve twice. Terms are locked until this resolves — check the refund list, or reload, to see whether it landed before changing anything.",
+        money(held.input.amount_minor, &held.input.currency)
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4376,6 +4558,406 @@ fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
     }
 }
 
+fn refund_detail(detail: &RefundDetail) -> Element {
+    let refund = &detail.refund;
+    let beneficiary = match (&refund.beneficiary_name, &refund.beneficiary_account) {
+        (Some(name), Some(account)) => format!("{name} · {account}"),
+        (Some(name), None) => name.clone(),
+        (None, Some(account)) => account.clone(),
+        (None, None) => "Not recorded".to_owned(),
+    };
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Number" } dd { "{refund.number}" } }
+            div { class: "fin-field", dt { "Counterparty" } dd { "{refund.counterparty}" } }
+            div { class: "fin-field", dt { "Amount" } dd { "{money(refund.amount_minor, &refund.currency)}" } }
+            div { class: "fin-field", dt { "Outstanding" } dd { "{money(refund.outstanding_minor, &refund.currency)}" } }
+            div { class: "fin-field", dt { "Direction" } dd { "{refund.direction}" } }
+            div { class: "fin-field", dt { "Status" } dd { "{refund.status}" } }
+            div { class: "fin-field", dt { "Beneficiary" } dd { "{beneficiary}" } }
+            div { class: "fin-field", dt { "Version" } dd { "{refund.version}" } }
+        }
+        if detail.instructions.is_empty() {
+            p { class: "fin-muted", "No payment instructions yet." }
+        } else {
+            div { class: "fin-lines-wrap",
+                table { class: "fin-lines",
+                    thead { tr {
+                        th { "Planned date" }
+                        th { "Bank account" }
+                        th { "Status" }
+                        th { class: "fin-num", "Amount" }
+                    } }
+                    tbody {
+                        for instruction in detail.instructions.clone() {
+                            tr { key: "{instruction.id}",
+                                td { "{instruction.planned_date}" }
+                                td { "{instruction.bank_account}" }
+                                td { "{instruction.status}" }
+                                td { class: "fin-num", "{money(instruction.amount_minor, &refund.currency)}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RefundPort(Arc<dyn FinancePort>);
+
+impl PartialEq for RefundPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn RefundApproveView(port: RefundPort, detail: RefundDetail, done: Callback<()>) -> Element {
+    if can_approve_refund(&detail) {
+        RefundApproveForm(port.0, detail, done)
+    } else {
+        match approve_note(&detail) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn RefundApproveForm(port: Arc<dyn FinancePort>, detail: RefundDetail, done: Callback<()>) -> Element {
+    let refund_number = detail.refund.number.clone();
+    let amount_text = money(detail.refund.amount_minor, &detail.refund.currency);
+    let version = detail.refund.version;
+    let seed_name = detail.refund.beneficiary_name.clone().unwrap_or_default();
+    let seed_account = detail.refund.beneficiary_account.clone().unwrap_or_default();
+    let mut reason_in = use_signal(String::new);
+    let mut name_in = use_signal(|| seed_name);
+    let mut account_in = use_signal(|| seed_account);
+    let mut prepared = use_signal(|| None::<PreparedApprove>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<ApproveAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<ApproveReceipt>);
+    let approve_port = port.clone();
+    let approve_res = use_resource(move || {
+        let p = approve_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.approve_refund(
+                        &a.input.refund_id,
+                        a.input.expected_version,
+                        &a.input.reason,
+                        &a.input.beneficiary_name,
+                        &a.input.beneficiary_account,
+                        &a.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*approve_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(approved) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(ApproveReceipt {
+                    approved,
+                    input: current.input.clone(),
+                }));
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(found) => Some(p.get_refund_detail(&found.approved.id).await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let detail_prepare = detail.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_approve_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_approve_line(held_item)));
+            }
+            return;
+        }
+        match build_approve(
+            &detail_prepare,
+            &reason_in.read().clone(),
+            &name_in.read().clone(),
+            &account_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| approve_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedApprove { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(ApproveAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let reason_now = reason_in.read().clone();
+    let name_now = name_in.read().clone();
+    let account_now = account_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_approve_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Approve this refund" }
+            p { class: "fin-muted", "Approving confirms refund {refund_number} (version {version}, amount {amount_text}) for payment. It requires finance.write and finance.approve, and a reviewer other than the creator or requester — the server re-checks both and refuses if the refund changed since it was loaded." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This refund was approved below. Reopen it to see its current record." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-refund-reason", "Approval reason" }
+                input {
+                    id: "fin-refund-reason",
+                    class: "fin-input",
+                    value: "{reason_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        reason_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-refund-name", "Beneficiary name" }
+                input {
+                    id: "fin-refund-name",
+                    class: "fin-input",
+                    value: "{name_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        name_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-refund-account", "Beneficiary account" }
+                input {
+                    id: "fin-refund-account",
+                    class: "fin-input",
+                    value: "{account_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        account_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy || locked,
+                            onclick: move |_| prepare_cb.call(()),
+                            "Prepare approval"
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending approval request…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared approval" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Refund" } dd { "{current.input.number}" } }
+                            div { class: "fin-field", dt { "Amount" } dd { "{money(current.input.amount_minor, &current.input.currency)}" } }
+                            div { class: "fin-field", dt { "Beneficiary" } dd { "{current.input.beneficiary_name} · {current.input.beneficiary_account}" } }
+                            div { class: "fin-field", dt { "Reason" } dd { "{current.input.reason}" } }
+                            div { class: "fin-field", dt { "Current version" } dd { "{current.input.expected_version}" } }
+                        }
+                        p { class: "fin-muted", "Approving uses the secure reference held for this prepared approval. Editing any field discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Approving…" } else { "Approve refund" }
+                            }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy,
+                                onclick: move |_| refresh_cb.call(()),
+                                "Refresh refund"
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_approve_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this approval, so the refund is unchanged. Try again resends exactly this approval under the same reference; editing any field discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| submit_cb.call(()),
+                                            "Try again"
+                                        }
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            onclick: move |_| refresh_cb.call(()),
+                                            "Refresh refund"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Approval confirmed" }
+                    p { class: "fin-balance-ok", role: "status", "{approve_notice(&current_receipt.approved, &refund_number, current_receipt.input.amount_minor, &current_receipt.input.currency)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Number" } dd { "{refund_number}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.approved.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.approved.version}" } }
+                        div { class: "fin-field", dt { "Beneficiary" } dd { "{current_receipt.input.beneficiary_name} · {current_receipt.input.beneficiary_account}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the refund record…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The approval was confirmed, but the refund record could not be re-read ({error_line(error)}). Reopen this refund before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(None))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The approval was confirmed, but the refund could not be found on re-read. Reopen this refund before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(Some(found)))) => match confirm_approve(&current_receipt.approved, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the refund record is approved with the exact beneficiary." }
+                                {refund_detail(found)}
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen this refund before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn FinanceHome(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -4388,6 +4970,11 @@ pub fn FinanceHome(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
         let p = second.clone();
         async move { p.list_journals(None).await }
     });
+    let third = port.clone();
+    let refunds = use_resource(move || {
+        let p = third.clone();
+        async move { p.list_refunds().await }
+    });
     let got_invoices = invoices.read();
     let (inv_value, inv_caption) = tile(view((*got_invoices).as_ref()), |page: &InvoicePage| {
         (page.items.len(), page.next_cursor.is_some())
@@ -4395,6 +4982,10 @@ pub fn FinanceHome(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
     let got_journals = journals.read();
     let (jou_value, jou_caption) = tile(view((*got_journals).as_ref()), |page: &JournalPage| {
         (page.items.len(), page.next_cursor.is_some())
+    });
+    let got_refunds = refunds.read();
+    let (ref_value, ref_caption) = tile(view((*got_refunds).as_ref()), |page: &RefundPage| {
+        (page.items.len(), false)
     });
     rsx! {
         div { class: "fin-root",
@@ -4410,6 +5001,11 @@ pub fn FinanceHome(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                     span { class: "fin-tile-label", "Journals" }
                     span { class: "fin-tile-value", "{jou_value}" }
                     span { class: "fin-tile-caption", "{jou_caption}" }
+                }
+                div { class: "fin-tile",
+                    span { class: "fin-tile-label", "Refunds" }
+                    span { class: "fin-tile-value", "{ref_value}" }
+                    span { class: "fin-tile-caption", "{ref_caption}" }
                 }
             }
             BankReconcileView { port: BankPort(port.clone()) }
@@ -4964,6 +5560,151 @@ pub fn BankReconciliation(port: Arc<dyn FinancePort>, holding_slug: String) -> E
     }
 }
 
+#[allow(non_snake_case)]
+pub fn RefundList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_refunds().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_refund_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let (rows, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (refund_rows(page), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refreshed = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut l = list;
+        l.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Refunds", &holding_slug)}
+            section { class: "fin-card", aria_label: "Refunds",
+                h2 { class: "fin-h2", "Refunds" }
+                if waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "fin-empty",
+                        p { class: "fin-empty-title", "No refunds yet" }
+                        p { class: "fin-muted", "Refund obligations will appear here as soon as they arrive." }
+                    }
+                }
+                div { class: "fin-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "fin-row fin-row-active" } else { "fin-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "fin-row-title", "{row.title}" }
+                                span { class: "fin-row-sub", "{row.sub}" }
+                            }
+                            span { class: "fin-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "fin-card", aria_label: "Refund record",
+                    h2 { class: "fin-h2", "Refund {id}" }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(detail)) => rsx! {
+                            if detail.refund.id == *id {
+                                div { key: "{detail.refund.id}",
+                                    {refund_detail(detail)}
+                                    RefundApproveView { port: RefundPort(port.clone()), detail: detail.clone(), done: refreshed }
+                                }
+                            } else {
+                                p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                            }
+                        },
+                        View::Ready(None) => not_found("Refund not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RefundRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                p.get_refund_detail(&want).await
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refreshed = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Refund", &holding_slug)}
+            section { class: "fin-card", aria_label: "Refund record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(detail)) => rsx! {
+                        div { key: "{detail.refund.id}",
+                            {refund_detail(detail)}
+                            RefundApproveView { port: RefundPort(port.clone()), detail: detail.clone(), done: refreshed }
+                        }
+                    },
+                    View::Ready(None) => not_found("Refund not found"),
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinanceTab {
     Home,
@@ -4971,15 +5712,17 @@ pub enum FinanceTab {
     Journals,
     NewJournal,
     Bank,
+    Refunds,
 }
 
 impl FinanceTab {
-    pub const ALL: [FinanceTab; 5] = [
+    pub const ALL: [FinanceTab; 6] = [
         FinanceTab::Home,
         FinanceTab::Invoices,
         FinanceTab::Journals,
         FinanceTab::NewJournal,
         FinanceTab::Bank,
+        FinanceTab::Refunds,
     ];
 
     pub fn id(self) -> &'static str {
@@ -4989,6 +5732,7 @@ impl FinanceTab {
             FinanceTab::Journals => "journals",
             FinanceTab::NewJournal => "new-journal",
             FinanceTab::Bank => "bank",
+            FinanceTab::Refunds => "refunds",
         }
     }
 
@@ -4999,6 +5743,7 @@ impl FinanceTab {
             FinanceTab::Journals => "Journals",
             FinanceTab::NewJournal => "New journal",
             FinanceTab::Bank => "Bank reconciliation",
+            FinanceTab::Refunds => "Refunds",
         }
     }
 }
@@ -5034,6 +5779,7 @@ pub fn FinanceApp(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 FinanceTab::Journals => rsx! { { JournalList(port.clone(), holding_slug.clone()) } },
                 FinanceTab::NewJournal => rsx! { { JournalCreate(port.clone(), holding_slug.clone()) } },
                 FinanceTab::Bank => rsx! { { BankReconciliation(port.clone(), holding_slug.clone()) } },
+                FinanceTab::Refunds => rsx! { { RefundList(port.clone(), holding_slug.clone()) } },
             }
         }
     }
@@ -6201,5 +6947,134 @@ mod review_tests {
         assert!(notice.contains("JV-1"), "{notice}");
         assert!(notice.contains("version 4"), "{notice}");
         assert!(notice.contains("100.00 THB"), "{notice}");
+    }
+
+    fn refund(status: &str, version: i64, access: Access, can_approve: bool) -> RefundDetail {
+        RefundDetail {
+            refund: Refund {
+                id: "rf1".to_owned(),
+                number: "RET-1".to_owned(),
+                counterparty: "Acme".to_owned(),
+                amount_minor: 12_500,
+                outstanding_minor: 12_500,
+                currency: "THB".to_owned(),
+                status: status.to_owned(),
+                direction: "outgoing".to_owned(),
+                version,
+                beneficiary_name: None,
+                beneficiary_account: None,
+            },
+            instructions: Vec::new(),
+            can_approve,
+            can_pay: false,
+            can_review_exception: can_approve,
+            access,
+        }
+    }
+
+    #[test]
+    fn refund_row_uses_number_then_id() {
+        let detail = refund("pending", 2, full_access(), true);
+        let row = refund_row(&detail.refund);
+        assert_eq!(row.title, "RET-1");
+        assert_eq!(row.sub, "Acme · pending");
+        assert_eq!(row.amount, "125.00 THB");
+        let page = RefundPage {
+            items: vec![detail.refund.clone()],
+            access: full_access(),
+        };
+        assert_eq!(refund_rows(&page).len(), 1);
+        let mut bare = detail.refund.clone();
+        bare.number = String::new();
+        assert_eq!(refund_row(&bare).title, "rf1");
+    }
+
+    #[test]
+    fn approve_gate_mirrors_server_predicate() {
+        assert!(can_approve_refund(&refund("pending", 2, full_access(), true)));
+        assert!(!can_approve_refund(&refund(
+            "pending",
+            2,
+            viewer_access(),
+            true
+        )));
+        assert!(approve_note(&refund("pending", 2, viewer_access(), true))
+            .expect("perm note")
+            .contains("finance.approve"));
+        assert!(!can_approve_refund(&refund("pending", 2, full_access(), false)));
+        assert!(approve_note(&refund("pending", 2, full_access(), false))
+            .expect("independent note")
+            .contains("creator or return requester"));
+        assert!(!can_approve_refund(&refund(
+            "approved",
+            3,
+            full_access(),
+            true
+        )));
+        assert_eq!(
+            approve_note(&refund("approved", 3, full_access(), true)).as_deref(),
+            Some("This refund is already approved.")
+        );
+        assert_eq!(
+            approve_note(&refund("settled", 3, full_access(), true)).as_deref(),
+            Some("This refund is settled.")
+        );
+        assert!(!can_approve_refund(&refund("pending", 0, full_access(), true)));
+    }
+
+    #[test]
+    fn build_approve_snapshots_exact_refund() {
+        let detail = refund("pending", 2, full_access(), true);
+        let draft = build_approve(&detail, "  Verified return ", " Acme Co ", " 123-456 ")
+            .expect("draft");
+        assert_eq!(draft.refund_id, "rf1");
+        assert_eq!(draft.expected_version, 2);
+        assert_eq!(draft.reason, "Verified return");
+        assert_eq!(draft.beneficiary_name, "Acme Co");
+        assert_eq!(draft.beneficiary_account, "123-456");
+        assert_eq!(draft.amount_minor, 12_500);
+        assert!(build_approve(&detail, "ab", "Acme Co", "123-456").is_err());
+        assert!(build_approve(&detail, "Verified return", "A", "123-456").is_err());
+        assert!(build_approve(&detail, "Verified return", "Acme Co", "12").is_err());
+        let viewer = refund("pending", 2, viewer_access(), true);
+        let err = build_approve(&viewer, "Verified return", "Acme Co", "123-456")
+            .expect_err("viewer cannot approve");
+        assert!(err.contains("finance.approve"), "{err}");
+        let creator = refund("pending", 2, full_access(), false);
+        let err = build_approve(&creator, "Verified return", "Acme Co", "123-456")
+            .expect_err("creator cannot approve");
+        assert!(err.contains("creator"), "{err}");
+    }
+
+    #[test]
+    fn confirm_approve_requires_exact_re_read() {
+        let detail = refund("pending", 2, full_access(), true);
+        let draft = build_approve(&detail, "Verified return", "Acme Co", "123-456")
+            .expect("draft");
+        let approved = ApprovedRefund {
+            id: "rf1".to_owned(),
+            status: "approved".to_owned(),
+            version: 3,
+        };
+        let mut found = refund("approved", 3, full_access(), false);
+        found.refund.beneficiary_name = Some("Acme Co".to_owned());
+        found.refund.beneficiary_account = Some("123-456".to_owned());
+        assert!(confirm_approve(&approved, &draft, &found).is_ok());
+        let still_pending = refund("pending", 2, full_access(), true);
+        let err = confirm_approve(&approved, &draft, &still_pending).expect_err("pending");
+        assert!(err.contains("not approved"), "{err}");
+        let mut wrong_beneficiary = found.clone();
+        wrong_beneficiary.refund.beneficiary_account = Some("999".to_owned());
+        let err = confirm_approve(&approved, &draft, &wrong_beneficiary)
+            .expect_err("beneficiary");
+        assert!(err.contains("beneficiary account"), "{err}");
+        let mut wrong_version = found.clone();
+        wrong_version.refund.version = 2;
+        let err = confirm_approve(&approved, &draft, &wrong_version).expect_err("version");
+        assert!(err.contains("version differs"), "{err}");
+        let notice = approve_notice(&approved, "RET-1", draft.amount_minor, &draft.currency);
+        assert!(notice.contains("RET-1"), "{notice}");
+        assert!(notice.contains("version 3"), "{notice}");
+        assert!(notice.contains("125.00 THB"), "{notice}");
     }
 }
