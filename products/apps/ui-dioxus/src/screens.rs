@@ -7,8 +7,9 @@ use serde_json::Value;
 use crate::calendar::Calendar;
 use crate::compose::{PostCompose, bump_shared_feed_revision, shared_feed_revision};
 use crate::port::{
-    AppsError, AppsPort, CommentPage, MenuFieldDef, MenuFieldKind, Notice, NoticeAudience,
-    NoticePage, Post, PostComment, PostPage, PublishedMenu, PublishedMenuPage,
+    AppsError, AppsPort, CommentPage, MenuFieldDef, MenuFieldKind, Notice,
+    NoticeAudience, NoticePage, Notification, NotificationCategory, NotificationPage,
+    NotificationView, Post, PostComment, PostPage, PublishedMenu, PublishedMenuPage,
     PublishedMenuSummary,
 };
 
@@ -519,6 +520,83 @@ pub fn follow_label(followed: bool) -> &'static str {
     } else {
         "Follow"
     }
+}
+
+pub const NOTIFICATION_UNCERTAIN_LINE: &str = "Result unknown \u{2014} this notification change may already have been recorded. Try again resends exactly this state under the same reference, so it cannot record a duplicate. Changes are locked until this resolves; changing the inbox filter or workspace scope discards the held reference.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationStateIntent {
+    pub id: String,
+    pub read: Option<bool>,
+    pub archived: Option<bool>,
+}
+
+pub fn same_notification_intent(
+    held: &NotificationStateIntent,
+    id: &str,
+    read: Option<bool>,
+    archived: Option<bool>,
+) -> bool {
+    held.id == id && held.read == read && held.archived == archived
+}
+
+pub fn state_locked(
+    held: Option<&NotificationStateIntent>,
+    key: &str,
+    error: Option<&AppsError>,
+    latched: bool,
+) -> bool {
+    held.is_some()
+        && !key.is_empty()
+        && (latched || matches!(error, Some(AppsError::Unavailable(_))))
+}
+
+pub fn notification_state_line(read: Option<bool>, archived: Option<bool>) -> &'static str {
+    match (read, archived) {
+        (_, Some(true)) => "Notification archived.",
+        (Some(true), _) => "Marked read.",
+        _ => "Notification updated.",
+    }
+}
+
+pub fn notification_row(item: &Notification) -> Row {
+    Row {
+        id: item.id.clone(),
+        title: item.message.clone(),
+        sub: item.category.clone(),
+        meta: if item.read_at.is_none() {
+            "Unread".to_owned()
+        } else {
+            "Read".to_owned()
+        },
+    }
+}
+
+pub fn notification_rows(page: &NotificationPage) -> Vec<Row> {
+    page.items.iter().map(notification_row).collect()
+}
+
+pub fn join_notifications(pages: Vec<NotificationPage>) -> NotificationPage {
+    let mut items: Vec<Notification> = Vec::new();
+    let mut next_cursor: Option<String> = None;
+    for page in pages {
+        next_cursor = page.next_cursor;
+        for item in page.items {
+            if !items.iter().any(|seen| seen.id == item.id) {
+                items.push(item);
+            }
+        }
+    }
+    NotificationPage { items, next_cursor }
+}
+
+pub fn notifications_cursor(
+    current: Option<&str>,
+    page: &NotificationPage,
+) -> Option<String> {
+    page.next_cursor
+        .clone()
+        .filter(|cursor| !cursor.is_empty() && Some(cursor.as_str()) != current)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1095,6 +1173,7 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                 }
             }
             {MenuForm(port.clone(), holding_slug.clone())}
+            { NotificationList(port.clone(), holding_slug.clone()) }
         }
     }
 }
@@ -2804,6 +2883,551 @@ pub fn NoticeRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -
     }
 }
 
+type NotifKey = (String, NotificationView, Option<NotificationCategory>, String);
+
+#[allow(non_snake_case)]
+pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
+    let mut want_pages = use_signal(|| 1usize);
+    let mut shown = use_signal(|| None::<(NotifKey, NotificationPage)>);
+    let mut view_sel = use_signal(|| NotificationView::Unread);
+    let mut category_sel = use_signal(|| None::<NotificationCategory>);
+    let mut search_draft = use_signal(String::new);
+    let mut search_applied = use_signal(String::new);
+    let mut intent = use_signal(|| None::<NotificationStateIntent>);
+    let mut held_key = use_signal(String::new);
+    let mut validation = use_signal(String::new);
+    let mut status_line = use_signal(String::new);
+    let mut latched = use_signal(|| false);
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut key_stamp = use_signal(|| stamp_now.clone());
+    let mut applied_stamp = use_signal(|| stamp_now.clone());
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    if *key_stamp.read() != current_stamp {
+        key_stamp.set(current_stamp.clone());
+    }
+    let list = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let key: NotifKey = (
+            key_stamp.read().clone(),
+            *view_sel.read(),
+            *category_sel.read(),
+            search_applied.read().clone(),
+        );
+        let want = *want_pages.read();
+        let mut got: Vec<NotificationPage> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..want {
+            match p.list_notifications(key.1, key.2, Some(&key.3), cursor.as_deref()).await {
+                Ok(page) => {
+                    let next = notifications_cursor(cursor.as_deref(), &page);
+                    let done = next.is_none();
+                    got.push(page);
+                    cursor = next;
+                    if done {
+                        break;
+                    }
+                }
+                Err(error) => return (key, Err(error)),
+            }
+        }
+        let mut joined = join_notifications(got);
+        joined.next_cursor = cursor;
+        (key, Ok(joined))
+    });
+    let apply = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match intent.read().clone() {
+            Some(want) => {
+                let held = held_key.read().clone();
+                p.set_notification_state(&want.id, want.read, want.archived, &held)
+                    .await
+                    .map(Some)
+            }
+            None => Ok(None),
+        }
+    });
+    use_effect(move || {
+        let current = key_stamp.read().clone();
+        if *applied_stamp.read() == current {
+            return;
+        }
+        applied_stamp.set(current);
+        shown.set(None);
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        status_line.set(String::new());
+        latched.set(false);
+        want_pages.set(1);
+        let mut next = list;
+        next.restart();
+        let mut again = apply;
+        again.restart();
+    });
+    use_effect(move || {
+        let got = list.read().clone();
+        let current: NotifKey = (
+            key_stamp.read().clone(),
+            *view_sel.read(),
+            *category_sel.read(),
+            search_applied.read().clone(),
+        );
+        match got {
+            Some((key, Ok(page))) if key == current => {
+                shown.set(Some((key, page)));
+            }
+            Some((_, Err(error))) if list_cleared(Some(&error)) => {
+                if shown.read().is_some() {
+                    shown.set(None);
+                }
+                if intent.read().is_some() {
+                    intent.set(None);
+                }
+                if *want_pages.read() != 1 {
+                    want_pages.set(1);
+                }
+            }
+            _ => {}
+        }
+    });
+    use_effect(move || {
+        let got = apply.read();
+        let Some(want) = intent.read().clone() else {
+            return;
+        };
+        match (*got).as_ref() {
+            Some(Ok(Some(receipt))) => {
+                let shown_now = shown.read().clone();
+                if let Some((key, mut page)) = shown_now {
+                    if want.archived == Some(true) {
+                        page.items.retain(|item| item.id != want.id);
+                    } else if let Some(item) =
+                        page.items.iter_mut().find(|item| item.id == want.id)
+                    {
+                        if want.read.is_some() {
+                            item.read_at = receipt.read_at;
+                        }
+                        if want.archived.is_some() {
+                            item.archived_at = receipt.archived_at;
+                        }
+                    }
+                    shown.set(Some((key, page)));
+                }
+                status_line.set(notification_state_line(want.read, want.archived).to_owned());
+                intent.set(None);
+                held_key.set(String::new());
+                latched.set(false);
+                validation.set(String::new());
+            }
+            Some(Err(error)) => {
+                let was = *latched.read();
+                let next = latch_after(was, Some(error), false);
+                if next != was {
+                    latched.set(next);
+                }
+            }
+            _ => {}
+        }
+    });
+    use_effect(move || {
+        let got = apply.read();
+        let error = match (*got).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if browse_cleared(error.as_ref()) {
+            if !held_key.read().is_empty() {
+                held_key.set(String::new());
+            }
+            if !validation.read().is_empty() {
+                validation.set(String::new());
+            }
+            if !status_line.read().is_empty() {
+                status_line.set(String::new());
+            }
+            if *latched.read() {
+                latched.set(false);
+            }
+        }
+    });
+    let current_key: NotifKey = (
+        key_stamp.read().clone(),
+        *view_sel.read(),
+        *category_sel.read(),
+        search_applied.read().clone(),
+    );
+    let got_list = list.read().clone();
+    let list_error = match &got_list {
+        Some((key, Err(error))) if *key == current_key => Some(error.clone()),
+        _ => None,
+    };
+    let busy = match &got_list {
+        Some((key, _)) => *key != current_key,
+        None => true,
+    };
+    let shown_page = shown
+        .read()
+        .clone()
+        .and_then(|(key, page)| if key == current_key { Some(page) } else { None });
+    let fresh_page = match &got_list {
+        Some((key, Ok(page))) if *key == current_key => Some(page.clone()),
+        _ => None,
+    };
+    let items_page = shown_page.or(fresh_page);
+    let ready = items_page.is_some();
+    let denied = list_cleared(list_error.as_ref());
+    let loaded = items_page.as_ref().map(|page| page.items.len()).unwrap_or(0);
+    let items: Vec<Notification> = if denied {
+        Vec::new()
+    } else {
+        items_page
+            .as_ref()
+            .map(|page| page.items.clone())
+            .unwrap_or_default()
+    };
+    let waiting = !ready && busy && list_error.is_none();
+    let status_text = if denied {
+        String::new()
+    } else if waiting {
+        "Loading…".to_owned()
+    } else if ready {
+        showing_line(items.len(), Some(loaded), "notification", "notifications")
+    } else {
+        String::new()
+    };
+    let filters_active = !search_applied.read().trim().is_empty()
+        || category_sel.read().is_some()
+        || *view_sel.read() == NotificationView::All;
+    let no_matches = ready && items.is_empty() && filters_active && list_error.is_none();
+    let no_records = ready && items.is_empty() && !filters_active && list_error.is_none();
+    let more = items_page
+        .as_ref()
+        .map(|page| page.next_cursor.is_some())
+        .unwrap_or(false);
+    let got_apply = apply.read();
+    let intent_now = intent.read().clone();
+    let state_error = match ((*got_apply).as_ref(), &intent_now) {
+        (Some(Err(error)), Some(_)) => Some(error.clone()),
+        _ => None,
+    };
+    let submitting = intent_now.is_some() && (*got_apply).is_none();
+    let locked = state_locked(
+        intent_now.as_ref(),
+        &held_key.read(),
+        state_error.as_ref(),
+        *latched.read(),
+    );
+    let scoped_now = port.in_scope();
+    let view_now = *view_sel.read();
+    let category_now = *category_sel.read();
+    let draft_now = search_draft.read().clone();
+    let applied_now = search_applied.read().clone();
+    let validation_now = validation.read().clone();
+    let status_now = status_line.read().clone();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut next = list;
+        next.restart();
+    });
+    let load_more = Callback::new(move |_: ()| {
+        let next = *want_pages.read() + 1;
+        want_pages.set(next);
+        let mut again = list;
+        again.restart();
+    });
+    let reset_list = Callback::new(move |_: ()| {
+        want_pages.set(1);
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        status_line.set(String::new());
+        latched.set(false);
+        shown.set(None);
+        let mut next = list;
+        next.restart();
+        let mut again = apply;
+        again.restart();
+    });
+    let pick_view = {
+        let reset_list = reset_list.clone();
+        Callback::new(move |view: NotificationView| {
+            if *view_sel.read() == view {
+                return;
+            }
+            view_sel.set(view);
+            reset_list.call(());
+        })
+    };
+    let pick_category = {
+        let reset_list = reset_list.clone();
+        Callback::new(move |category: Option<NotificationCategory>| {
+            if *category_sel.read() == category {
+                return;
+            }
+            category_sel.set(category);
+            reset_list.call(());
+        })
+    };
+    let apply_search = {
+        let reset_list = reset_list.clone();
+        Callback::new(move |_: ()| {
+            search_applied.set(search_draft.read().clone());
+            reset_list.call(());
+        })
+    };
+    let clear_search = {
+        let reset_list = reset_list.clone();
+        Callback::new(move |_: ()| {
+            search_draft.set(String::new());
+            search_applied.set(String::new());
+            reset_list.call(());
+        })
+    };
+    let clear_filters = {
+        let reset_list = reset_list.clone();
+        Callback::new(move |_: ()| {
+            search_draft.set(String::new());
+            search_applied.set(String::new());
+            category_sel.set(None);
+            view_sel.set(NotificationView::Unread);
+            reset_list.call(());
+        })
+    };
+    let do_state = {
+        let locked_now = locked;
+        let busy_now = submitting;
+        let open_now = scoped_now;
+        Callback::new(move |(id, read, archived): (String, Option<bool>, Option<bool>)| {
+            if busy_now || !open_now {
+                return;
+            }
+            if locked_now {
+                validation.set(String::new());
+                let mut next = apply;
+                next.restart();
+                return;
+            }
+            let same = matches!(intent.read().as_ref(), Some(want) if same_notification_intent(want, &id, read, archived));
+            if !same || held_key.read().is_empty() {
+                match erpx_client::new_intent_nonce() {
+                    Some(key) => held_key.set(key),
+                    None => {
+                        validation.set(
+                            "A secure change key could not be created. Try again.".to_owned(),
+                        );
+                        return;
+                    }
+                }
+            }
+            validation.set(String::new());
+            status_line.set(String::new());
+            intent.set(Some(NotificationStateIntent { id, read, archived }));
+            let mut next = apply;
+            next.restart();
+        })
+    };
+    let retry_state = {
+        let locked_now = locked;
+        let open_now = scoped_now;
+        Callback::new(move |_: ()| {
+            if !open_now {
+                return;
+            }
+            if locked_now {
+                validation.set(String::new());
+                let mut next = apply;
+                next.restart();
+                return;
+            }
+            if intent_now.is_none() {
+                return;
+            }
+            if held_key.read().is_empty() {
+                match erpx_client::new_intent_nonce() {
+                    Some(key) => held_key.set(key),
+                    None => {
+                        validation.set(
+                            "A secure change key could not be created. Try again.".to_owned(),
+                        );
+                        return;
+                    }
+                }
+            }
+            validation.set(String::new());
+            let mut next = apply;
+            next.restart();
+        })
+    };
+    let row_data: Vec<(Row, String, String, bool)> = items
+        .iter()
+        .map(|item| {
+            (
+                notification_row(item),
+                item.id.clone(),
+                item.id.clone(),
+                item.read_at.is_none(),
+            )
+        })
+        .collect();
+    let is_forbidden = matches!(&state_error, Some(AppsError::Forbidden(_)));
+    rsx! {
+        section { class: "app-card", aria_label: "Notifications",
+            h2 { class: "app-h2", "Notifications" }
+            div { class: "app-scope-row", role: "group", aria_label: "Notification view",
+                for (label, value) in [("Unread", NotificationView::Unread), ("All", NotificationView::All)] {
+                    button {
+                        key: "{label}",
+                        class: if view_now == value { "app-btn app-scope-active" } else { "app-btn app-btn-ghost" },
+                        aria_pressed: if view_now == value { "true" } else { "false" },
+                        disabled: submitting,
+                        onclick: move |_| {
+                            if !submitting {
+                                pick_view.call(value);
+                            }
+                        },
+                        "{label}"
+                    }
+                }
+            }
+            div { class: "app-scope-row", role: "group", aria_label: "Notification category",
+                for (label, value) in [
+                    ("All categories", None),
+                    ("Work", Some(NotificationCategory::Work)),
+                    ("Calendar", Some(NotificationCategory::Calendar)),
+                    ("Mention", Some(NotificationCategory::Mention)),
+                    ("Notice", Some(NotificationCategory::Notice)),
+                    ("System", Some(NotificationCategory::System)),
+                ] {
+                    button {
+                        key: "{label}",
+                        class: if category_now == value { "app-btn app-scope-active" } else { "app-btn app-btn-ghost" },
+                        aria_pressed: if category_now == value { "true" } else { "false" },
+                        disabled: submitting,
+                        onclick: move |_| {
+                            if !submitting {
+                                pick_category.call(value);
+                            }
+                        },
+                        "{label}"
+                    }
+                }
+            }
+            div { class: "app-search",
+                label { r#for: "app-notif-search", "Search notifications" }
+                div { class: "app-search-row",
+                    input {
+                        id: "app-notif-search",
+                        class: "app-input",
+                        r#type: "search",
+                        placeholder: "Text in the notification",
+                        value: "{draft_now}",
+                        disabled: submitting,
+                        oninput: move |evt| {
+                            if !submitting {
+                                search_draft.set(evt.value());
+                            }
+                        },
+                    }
+                    button {
+                        class: "app-btn app-btn-ghost",
+                        disabled: submitting,
+                        onclick: move |_| apply_search.call(()),
+                        "Search"
+                    }
+                    if !draft_now.trim().is_empty() || !applied_now.trim().is_empty() {
+                        button {
+                            class: "app-btn app-btn-ghost",
+                            disabled: submitting,
+                            onclick: move |_| clear_search.call(()),
+                            "Clear search"
+                        }
+                    }
+                }
+            }
+            p { class: "app-muted", role: "status", "{status_text}" }
+            if let Some(error) = &list_error {
+                {fail_block(error, retry_list)}
+            }
+            if no_matches {
+                div { class: "app-empty",
+                    p { class: "app-empty-title", "No matches" }
+                    p { class: "app-muted", "Try a different search or filter, or view everything." }
+                    button {
+                        class: "app-btn app-btn-ghost",
+                        onclick: move |_| clear_filters.call(()),
+                        "View everything"
+                    }
+                }
+            }
+            if no_records {
+                div { class: "app-empty",
+                    p { class: "app-empty-title", "No notifications" }
+                    p { class: "app-muted", "Notifications will appear here as soon as they arrive." }
+                }
+            }
+            div { class: "app-rows",
+                for (row, read_id, archive_id, unread) in row_data {
+                    div {
+                        key: "{row.id}",
+                        class: "app-row app-comment-row",
+                        span {
+                            span { class: "app-row-title", "{row.title}" }
+                            span { class: "app-row-sub", "{row.sub}" }
+                        }
+                        span { class: "app-row-amount", "{row.meta}" }
+                        if unread {
+                            button {
+                                class: "app-btn app-btn-ghost app-reply-btn",
+                                aria_label: "Mark read: {row.title}",
+                                disabled: submitting || locked || !scoped_now,
+                                onclick: move |_| do_state.call((read_id.clone(), Some(true), None)),
+                                "Mark read"
+                            }
+                        }
+                        button {
+                            class: "app-btn app-btn-ghost app-reply-btn",
+                            aria_label: "Archive: {row.title}",
+                            disabled: submitting || locked || !scoped_now,
+                            onclick: move |_| do_state.call((archive_id.clone(), None, Some(true))),
+                            "Archive"
+                        }
+                    }
+                }
+            }
+            if more && !denied {
+                button {
+                    class: "app-btn app-btn-ghost app-more",
+                    disabled: busy,
+                    onclick: move |_| load_more.call(()),
+                    if busy { "Loading…" }
+                    if !busy { "Load more notifications" }
+                }
+            }
+            if !scoped_now {
+                p { class: "app-muted app-compose-hint", "Marking read or archiving needs a company, branch or department in your work context." }
+            }
+            if !validation_now.is_empty() {
+                p { class: "app-error", role: "alert", "{validation_now}" }
+            }
+            if !status_now.is_empty() {
+                p { class: "app-muted", role: "status", "{status_now}" }
+            }
+            if let Some(error) = &state_error {
+                if locked {
+                    p { class: "app-muted", role: "alert", "{NOTIFICATION_UNCERTAIN_LINE}" }
+                }
+                {fail_block(error, retry_state.clone())}
+                if is_forbidden {
+                    p { class: "app-muted", "Your current role cannot change this notification. Sign in with an account that has access, or try again later." }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuEntry {
     pub id: String,
@@ -4467,5 +5091,98 @@ mod comment_tests {
         assert!(!reply_escape_clears(true, true, false));
         assert!(!reply_escape_clears(true, false, true));
         assert!(!reply_escape_clears(false, true, true));
+    }
+
+    fn notification(id: &str, category: &str, message: &str, read_at: Option<i64>) -> Notification {
+        Notification {
+            id: id.to_owned(),
+            event_id: "e1".to_owned(),
+            category: category.to_owned(),
+            message: message.to_owned(),
+            href: None,
+            created_at: 10,
+            read_at,
+            archived_at: None,
+            source_type: "task".to_owned(),
+            source_id: "t1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn notification_rows_carry_message_category_and_read_state() {
+        let unread = notification("n2", "work", "Gate B closed", None);
+        let row = notification_row(&unread);
+        assert_eq!(row.id, "n2");
+        assert_eq!(row.title, "Gate B closed");
+        assert_eq!(row.sub, "work");
+        assert_eq!(row.meta, "Unread");
+        let read = notification("n1", "notice", "Road closure", Some(50));
+        assert_eq!(notification_row(&read).meta, "Read");
+        let page = NotificationPage {
+            items: vec![unread, read],
+            next_cursor: None,
+        };
+        assert_eq!(notification_rows(&page).len(), 2);
+    }
+
+    #[test]
+    fn notification_join_dedupes_across_pages_and_cursor_stops() {
+        let first = NotificationPage {
+            items: vec![
+                notification("n3", "work", "Third", None),
+                notification("n2", "work", "Second", None),
+            ],
+            next_cursor: Some("100:n2".to_owned()),
+        };
+        let second = NotificationPage {
+            items: vec![
+                notification("n2", "work", "Second", None),
+                notification("n1", "notice", "First", Some(40)),
+            ],
+            next_cursor: Some("100:n2".to_owned()),
+        };
+        assert_eq!(
+            notifications_cursor(None, &first),
+            Some("100:n2".to_owned())
+        );
+        assert_eq!(notifications_cursor(Some("100:n2"), &second), None);
+        let joined = join_notifications(vec![first, second]);
+        let ids: Vec<&str> = joined.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, vec!["n3", "n2", "n1"]);
+        assert_eq!(joined.next_cursor, Some("100:n2".to_owned()));
+        let empty = NotificationPage {
+            items: Vec::new(),
+            next_cursor: Some(String::new()),
+        };
+        assert_eq!(notifications_cursor(None, &empty), None);
+    }
+
+    #[test]
+    fn notification_state_intent_locks_only_uncertain_outcomes() {
+        let held = NotificationStateIntent {
+            id: "n1".to_owned(),
+            read: Some(true),
+            archived: None,
+        };
+        assert!(same_notification_intent(&held, "n1", Some(true), None));
+        assert!(!same_notification_intent(&held, "n1", None, Some(true)));
+        assert!(!same_notification_intent(&held, "n2", Some(true), None));
+        let down = AppsError::Unavailable("down".to_owned());
+        assert!(state_locked(Some(&held), "key-0001", Some(&down), false));
+        assert!(state_locked(Some(&held), "key-0001", None, true));
+        assert!(!state_locked(
+            Some(&held),
+            "key-0001",
+            Some(&AppsError::Forbidden("no".to_owned())),
+            false
+        ));
+        assert!(!state_locked(Some(&held), "", Some(&down), true));
+        assert!(!state_locked(None, "key-0001", Some(&down), true));
+        assert_eq!(notification_state_line(Some(true), None), "Marked read.");
+        assert_eq!(
+            notification_state_line(None, Some(true)),
+            "Notification archived."
+        );
+        assert_eq!(notification_state_line(Some(false), None), "Notification updated.");
     }
 }

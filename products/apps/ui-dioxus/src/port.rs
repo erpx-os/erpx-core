@@ -60,6 +60,81 @@ pub struct CommentPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notification {
+    pub id: String,
+    pub event_id: String,
+    pub category: String,
+    pub message: String,
+    pub href: Option<String>,
+    pub created_at: i64,
+    pub read_at: Option<i64>,
+    pub archived_at: Option<i64>,
+    pub source_type: String,
+    pub source_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationPage {
+    pub items: Vec<Notification>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NotificationView {
+    #[default]
+    Unread,
+    All,
+}
+
+impl NotificationView {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unread => "unread",
+            Self::All => "all",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationCategory {
+    Work,
+    Calendar,
+    Mention,
+    Notice,
+    System,
+}
+
+impl NotificationCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Work => "work",
+            Self::Calendar => "calendar",
+            Self::Mention => "mention",
+            Self::Notice => "notice",
+            Self::System => "system",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "work" => Some(Self::Work),
+            "calendar" => Some(Self::Calendar),
+            "mention" => Some(Self::Mention),
+            "notice" => Some(Self::Notice),
+            "system" => Some(Self::System),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationStateReceipt {
+    pub id: String,
+    pub read_at: Option<i64>,
+    pub archived_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostedComment {
     pub id: String,
     pub version: i64,
@@ -305,6 +380,22 @@ pub trait AppsPort: Send + Sync {
         audience_id: &'a str,
         idempotency_key: &'a str,
     ) -> Fut<'a, PostedNotice>;
+
+    fn list_notifications<'a>(
+        &'a self,
+        view: NotificationView,
+        category: Option<NotificationCategory>,
+        search: Option<&'a str>,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, NotificationPage>;
+
+    fn set_notification_state<'a>(
+        &'a self,
+        id: &'a str,
+        read: Option<bool>,
+        archived: Option<bool>,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, NotificationStateReceipt>;
 
     fn company_audience(&self) -> Option<String> {
         None
@@ -1035,6 +1126,82 @@ fn posted_notice_of(row: &Value) -> Option<PostedNotice> {
     })
 }
 
+fn opt_ts_of(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Number(value)) => match value.as_i64() {
+            Some(number) if number >= 0 => Some(Some(number)),
+            _ => None,
+        },
+        Some(_) => None,
+    }
+}
+
+fn notification_of(row: &Value) -> Option<Notification> {
+    let category = req_str(row, "category")?;
+    NotificationCategory::parse(&category)?;
+    let created_at = req_int(row, "createdAt")?;
+    if created_at < 0 {
+        return None;
+    }
+    let href = match row.get("href") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => return None,
+    };
+    Some(Notification {
+        id: id_of(row)?,
+        event_id: req_str(row, "eventId")?,
+        category,
+        message: req_str(row, "message")?,
+        href,
+        created_at,
+        read_at: opt_ts_of(row, "readAt")?,
+        archived_at: opt_ts_of(row, "archivedAt")?,
+        source_type: req_str(row, "sourceType")?,
+        source_id: req_str(row, "sourceId")?,
+    })
+}
+
+fn notification_cursor_of(data: &Value) -> Result<Option<String>, AppsError> {
+    let next_cursor = match data.get("nextCursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => {
+            return Err(AppsError::Unavailable(
+                "malformed notification cursor".into(),
+            ));
+        }
+    };
+    let has_more = match data.get("hasMore") {
+        Some(Value::Bool(value)) => Some(*value),
+        _ => {
+            return Err(AppsError::Unavailable("malformed notification page".into()));
+        }
+    };
+    if next_cursor.as_deref() == Some("") {
+        return Err(AppsError::Unavailable(
+            "malformed notification cursor".into(),
+        ));
+    }
+    if has_more != Some(next_cursor.is_some()) {
+        return Err(AppsError::Unavailable("malformed notification page".into()));
+    }
+    Ok(next_cursor)
+}
+
+fn notification_state_of(row: &Value, id: &str) -> Option<NotificationStateReceipt> {
+    let got = row.get("id")?.as_str()?;
+    if got != id || !bounded_text(got, 180) {
+        return None;
+    }
+    Some(NotificationStateReceipt {
+        id: got.to_owned(),
+        read_at: opt_ts_of(row, "readAt")?,
+        archived_at: opt_ts_of(row, "archivedAt")?,
+    })
+}
+
 fn data_of(body: &str) -> Result<Value, AppsError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| AppsError::Unavailable(error.to_string()))?;
@@ -1381,6 +1548,102 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             let data = data_of(&reply.body)?;
             posted_notice_of(&data)
                 .ok_or_else(|| AppsError::Unavailable("malformed notice receipt".into()))
+        })
+    }
+
+    fn list_notifications<'a>(
+        &'a self,
+        view: NotificationView,
+        category: Option<NotificationCategory>,
+        search: Option<&'a str>,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, NotificationPage> {
+        Box::pin(async move {
+            let trimmed = search.map(str::trim).filter(|value| !value.is_empty());
+            if let Some(value) = trimmed {
+                if value.chars().count() > 180 || value.chars().any(char::is_control) {
+                    return Err(AppsError::Invalid("notification search is invalid".into()));
+                }
+            }
+            let cursor = cursor.filter(|value| !value.is_empty());
+            if let Some(value) = cursor {
+                if value.len() > 4_224 || value.chars().any(char::is_control) {
+                    return Err(AppsError::Invalid("notification cursor is invalid".into()));
+                }
+            }
+            let mut suffix = format!(
+                "/inbox/notifications?view={}&limit=100",
+                view.as_str()
+            );
+            if let Some(category) = category {
+                suffix.push_str("&category=");
+                suffix.push_str(category.as_str());
+            }
+            if let Some(value) = trimmed {
+                suffix.push_str("&search=");
+                suffix.push_str(&escape(value));
+            }
+            if let Some(value) = cursor {
+                suffix.push_str("&cursor=");
+                suffix.push_str(&escape(value));
+            }
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AppsError::Unavailable("missing notification items".into()))?;
+            let mut seen = std::collections::BTreeSet::new();
+            let mut items = Vec::new();
+            for row in rows {
+                let item = notification_of(row).ok_or_else(|| {
+                    AppsError::Unavailable("malformed notification row".into())
+                })?;
+                if !seen.insert(item.id.clone()) {
+                    return Err(AppsError::Unavailable("duplicate notification row".into()));
+                }
+                items.push(item);
+            }
+            Ok(NotificationPage {
+                items,
+                next_cursor: notification_cursor_of(&data)?,
+            })
+        })
+    }
+
+    fn set_notification_state<'a>(
+        &'a self,
+        id: &'a str,
+        read: Option<bool>,
+        archived: Option<bool>,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, NotificationStateReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "notification id is required")?;
+            if !bounded_text(id, 180) {
+                return Err(AppsError::Invalid(
+                    "a valid notification is required".into(),
+                ));
+            }
+            if read.is_none() && archived.is_none() {
+                return Err(AppsError::Invalid("notification state is required".into()));
+            }
+            if !key_ok(idempotency_key) {
+                return Err(AppsError::Invalid("a valid posting key is required".into()));
+            }
+            let mut body = serde_json::Map::new();
+            if let Some(value) = read {
+                body.insert("read".to_owned(), Value::Bool(value));
+            }
+            if let Some(value) = archived {
+                body.insert("archived".to_owned(), Value::Bool(value));
+            }
+            let sent = Value::Object(body).to_string();
+            let suffix = format!("/inbox/notifications/{}/state", escape(id));
+            let reply = self.post_inner(&suffix, &sent, idempotency_key, true)?;
+            let data = data_of(&reply.body)?;
+            notification_state_of(&data, id)
+                .ok_or_else(|| AppsError::Unavailable("malformed notification receipt".into()))
         })
     }
 
@@ -2747,5 +3010,208 @@ mod menu_tests {
         assert_eq!(dept.company_audience(), None);
         assert_eq!(dept.branch_audience(), None);
         assert_eq!(dept.department_audience(), Some("dept-1".into()));
+    }
+
+    #[test]
+    fn notifications_page_parses_rows_cursor_and_request_shape() {
+        let body = r#"{"data":{"items":[{"id":"n2","eventId":"e2","category":"work","message":"Gate B closed","href":null,"createdAt":200,"readAt":null,"archivedAt":null,"sourceType":"task","sourceId":"t2"},{"id":"n1","eventId":"e1","category":"notice","message":"Road closure","href":"/holdings/acme/home","createdAt":100,"readAt":150,"archivedAt":null,"sourceType":"notice","sourceId":"nt1"}],"hasMore":true,"nextCursor":"100:n1"}}"#;
+        let stub = Stub::new(vec![reply(200, body)]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let page = run(port.list_notifications(
+            NotificationView::All,
+            Some(NotificationCategory::Work),
+            Some("  gate "),
+            Some("200:n2"),
+        ))
+        .expect("notification page");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].id, "n2");
+        assert_eq!(page.items[0].message, "Gate B closed");
+        assert_eq!(page.items[0].href, None);
+        assert_eq!(page.items[0].read_at, None);
+        assert_eq!(page.items[0].archived_at, None);
+        assert_eq!(page.items[1].read_at, Some(150));
+        assert_eq!(page.items[1].href, Some("/holdings/acme/home".to_owned()));
+        assert_eq!(page.next_cursor, Some("100:n1".to_owned()));
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/inbox/notifications?view=all&limit=100&category=work&search=gate&cursor=200%3An2"
+        );
+    }
+
+    #[test]
+    fn notifications_reject_malformed_rows_cursors_and_dupes() {
+        let cases = [
+            r#"{"data":{"items":[{"id":"n1","eventId":"e1","category":"work","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"task","sourceId":"t1"}],"hasMore":false,"nextCursor":null}}"#,
+            r#"{"data":{"items":[{"id":"n1","eventId":"e1","category":"work","message":"Row","createdAt":1,"readAt":"soon","archivedAt":null,"sourceType":"task","sourceId":"t1"}],"hasMore":false,"nextCursor":null}}"#,
+            r#"{"data":{"items":[{"id":"n1","eventId":"e1","category":"work","message":"Row","createdAt":-1,"readAt":null,"archivedAt":null,"sourceType":"task","sourceId":"t1"}],"hasMore":false,"nextCursor":null}}"#,
+            r#"{"data":{"items":[{"id":"n1","eventId":"e1","category":"other","message":"Row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"task","sourceId":"t1"}],"hasMore":false,"nextCursor":null}}"#,
+            r#"{"data":{"items":[{"id":"n1","eventId":"e1","category":"work","message":"Row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"task","sourceId":"t1"},{"id":"n1","eventId":"e2","category":"work","message":"Again","createdAt":2,"readAt":null,"archivedAt":null,"sourceType":"task","sourceId":"t1"}],"hasMore":false,"nextCursor":null}}"#,
+            r#"{"data":{"items":[],"hasMore":true,"nextCursor":null}}"#,
+            r#"{"data":{"items":[]}}"#,
+        ];
+        for body in cases {
+            let port = HttpAppsPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![],
+                Stub::new(vec![reply(200, body)]),
+            );
+            assert!(matches!(
+                run(port.list_notifications(NotificationView::Unread, None, None, None)),
+                Err(AppsError::Unavailable(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn notifications_map_errors_and_reject_bad_filters_without_a_call() {
+        let denied = Stub::new(vec![reply(
+            401,
+            r#"{"error":{"code":"UNAUTHORIZED","message":"Sign in required."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], denied);
+        assert_eq!(
+            run(port.list_notifications(NotificationView::Unread, None, None, None)),
+            Err(AppsError::Unauthorized)
+        );
+        let forbidden = Stub::new(vec![reply(
+            403,
+            r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your current role cannot view these notifications."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], forbidden);
+        assert_eq!(
+            run(port.list_notifications(NotificationView::Unread, None, None, None)),
+            Err(AppsError::Forbidden(
+                "Your current role cannot view these notifications.".into()
+            ))
+        );
+        let stub = Stub::new(vec![]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.list_notifications(
+                NotificationView::Unread,
+                None,
+                Some(&"x".repeat(181)),
+                None
+            )),
+            Err(AppsError::Invalid("notification search is invalid".into()))
+        );
+        assert_eq!(
+            run(port.list_notifications(
+                NotificationView::Unread,
+                None,
+                Some("bad\u{1}term"),
+                None
+            )),
+            Err(AppsError::Invalid("notification search is invalid".into()))
+        );
+        assert_eq!(
+            run(port.list_notifications(
+                NotificationView::Unread,
+                None,
+                None,
+                Some(&"x".repeat(4_225))
+            )),
+            Err(AppsError::Invalid("notification cursor is invalid".into()))
+        );
+        assert_eq!(calls.lock().expect("calls lock").len(), 0);
+    }
+
+    #[test]
+    fn notification_state_posts_read_archive_key_origin_and_checks_receipt() {
+        let stub = Stub::new(vec![reply(
+            200,
+            r#"{"data":{"id":"n1","readAt":111,"archivedAt":null}}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let receipt = run(port.set_notification_state("n1", Some(true), None, "key-00000001"))
+            .expect("read receipt");
+        assert_eq!(receipt.id, "n1");
+        assert_eq!(receipt.read_at, Some(111));
+        assert_eq!(receipt.archived_at, None);
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].0, "POST");
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/inbox/notifications/n1/state"
+        );
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| name == "idempotency-key" && value == "key-00000001")
+                .count(),
+            1
+        );
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| name == "origin" && value == "http://127.0.0.1:4100")
+                .count(),
+            1
+        );
+        let body: Value = serde_json::from_str(&logged[0].3).expect("json body");
+        assert_eq!(body["read"], true);
+        assert_eq!(body.get("archived"), None);
+        drop(logged);
+
+        let stub = Stub::new(vec![reply(
+            200,
+            r#"{"data":{"id":"n1","readAt":null,"archivedAt":222}}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let receipt = run(port.set_notification_state("n1", None, Some(true), "key-00000001"))
+            .expect("archive receipt");
+        assert_eq!(receipt.read_at, None);
+        assert_eq!(receipt.archived_at, Some(222));
+        let logged = calls.lock().expect("calls lock");
+        let body: Value = serde_json::from_str(&logged[0].3).expect("json body");
+        assert_eq!(body["archived"], true);
+        assert_eq!(body.get("read"), None);
+    }
+
+    #[test]
+    fn notification_state_rejects_empty_state_and_mismatched_receipt() {
+        let stub = Stub::new(vec![]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.set_notification_state("n1", None, None, "key-00000001")),
+            Err(AppsError::Invalid("notification state is required".into()))
+        );
+        assert_eq!(calls.lock().expect("calls lock").len(), 0);
+
+        let wrong = Stub::new(vec![reply(
+            200,
+            r#"{"data":{"id":"n2","readAt":111,"archivedAt":null}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], wrong);
+        assert_eq!(
+            run(port.set_notification_state("n1", Some(true), None, "key-00000001")),
+            Err(AppsError::Unavailable(
+                "malformed notification receipt".into()
+            ))
+        );
+
+        let forbidden = Stub::new(vec![reply(
+            403,
+            r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your role cannot change this notification."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], forbidden);
+        assert_eq!(
+            run(port.set_notification_state("n1", Some(true), None, "key-00000001")),
+            Err(AppsError::Forbidden(
+                "Your role cannot change this notification.".into()
+            ))
+        );
     }
 }

@@ -5,15 +5,18 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_apps_product_ui::calendar::{CalendarPage, Milestone};
 use erpx_apps_product_ui::port::{
-    AppsError, AppsPort, CommentPage, Fut, HttpAppsPort, Notice, NoticeAudience, NoticePage, Post,
-    PostAudience, PostPage, PostStateReceipt, PostedComment, PostedNotice, PostedPost,
-    PublishedMenu, PublishedMenuPage, SubmittedMenu,
+    AppsError, AppsPort, CommentPage, Fut, HttpAppsPort, Notice, NoticeAudience, NoticePage,
+    Notification, NotificationCategory, NotificationPage, NotificationStateReceipt,
+    NotificationView, Post, PostAudience, PostPage, PostStateReceipt, PostedComment, PostedNotice,
+    PostedPost, PublishedMenu, PublishedMenuPage, SubmittedMenu,
 };
 use erpx_apps_product_ui::screens::{
-    NoticeIntent, PostActionIntent, PostActionKind, action_locked, action_notice,
-    bump_notice_revision, count_after, default_notice_audience, error_line, follow_label,
-    notice_audience_label, notice_draft, notice_locked, notice_revision_of, notice_rows,
+    NoticeIntent, NotificationStateIntent, PostActionIntent, PostActionKind, action_locked,
+    action_notice, bump_notice_revision, count_after, default_notice_audience, error_line,
+    follow_label, join_notifications, notice_audience_label, notice_draft, notice_locked,
+    notice_revision_of, notice_rows, notification_rows, notification_state_line, notifications_cursor,
     post_rows, reaction_label, retryable, same_action_intent, same_notice_intent,
+    same_notification_intent, state_locked,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
@@ -137,6 +140,7 @@ impl Transport for Rec {
 struct Mock {
     posts: Vec<Post>,
     notices: Vec<Notice>,
+    notifications: Vec<Notification>,
     fail: Option<AppsError>,
     act: bool,
 }
@@ -178,6 +182,32 @@ impl Mock {
                 delivered: 12,
                 created_at: 30,
             }],
+            notifications: vec![
+                Notification {
+                    id: "n1".to_owned(),
+                    event_id: "e1".to_owned(),
+                    category: "work".to_owned(),
+                    message: "Gate B closed".to_owned(),
+                    href: None,
+                    created_at: 200,
+                    read_at: None,
+                    archived_at: None,
+                    source_type: "task".to_owned(),
+                    source_id: "t1".to_owned(),
+                },
+                Notification {
+                    id: "n2".to_owned(),
+                    event_id: "e2".to_owned(),
+                    category: "notice".to_owned(),
+                    message: "Road closure".to_owned(),
+                    href: Some("/holdings/acme/home".to_owned()),
+                    created_at: 100,
+                    read_at: Some(150),
+                    archived_at: None,
+                    source_type: "notice".to_owned(),
+                    source_id: "nt1".to_owned(),
+                },
+            ],
             fail: None,
             act: true,
         }
@@ -336,6 +366,55 @@ impl AppsPort for Mock {
                     id: "notice-new".to_owned(),
                     recipient_count: 3,
                 }),
+            }
+        })
+    }
+
+    fn list_notifications<'a>(
+        &'a self,
+        view: NotificationView,
+        category: Option<NotificationCategory>,
+        search: Option<&'a str>,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, NotificationPage> {
+        let needle = search.unwrap_or_default().trim().to_lowercase();
+        let items: Vec<Notification> = self
+            .notifications
+            .iter()
+            .filter(|item| view == NotificationView::All || item.read_at.is_none())
+            .filter(|item| category.is_none_or(|picked| item.category == picked.as_str()))
+            .filter(|item| needle.is_empty() || item.message.to_lowercase().contains(&needle))
+            .cloned()
+            .collect();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(NotificationPage {
+                    items,
+                    next_cursor: None,
+                }),
+            }
+        })
+    }
+
+    fn set_notification_state<'a>(
+        &'a self,
+        id: &'a str,
+        read: Option<bool>,
+        archived: Option<bool>,
+        _key: &'a str,
+    ) -> Fut<'a, NotificationStateReceipt> {
+        let fail = self.fail.clone();
+        let receipt = NotificationStateReceipt {
+            id: id.to_owned(),
+            read_at: if read == Some(true) { Some(111) } else { None },
+            archived_at: if archived == Some(true) { Some(222) } else { None },
+        };
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
             }
         })
     }
@@ -1416,4 +1495,125 @@ fn mock_writes_receipts_failures_and_scope_gate() {
     );
     assert!(!plain.in_scope());
     assert!(http(Rec::new(200, "{}")).in_scope());
+}
+
+#[test]
+fn mock_notification_filters_and_state_receipts() {
+    let mock = Mock::sample();
+    let unread = run(mock.list_notifications(
+        NotificationView::Unread,
+        None,
+        None,
+        None,
+    ))
+    .expect("unread page");
+    let rows = notification_rows(&unread);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Gate B closed");
+    assert_eq!(rows[0].sub, "work");
+    assert_eq!(rows[0].meta, "Unread");
+    let notices = run(mock.list_notifications(
+        NotificationView::All,
+        Some(NotificationCategory::Notice),
+        None,
+        None,
+    ))
+    .expect("notice page");
+    assert_eq!(notices.items.len(), 1);
+    assert_eq!(notices.items[0].read_at, Some(150));
+    let searched = run(mock.list_notifications(
+        NotificationView::All,
+        None,
+        Some("gate"),
+        None,
+    ))
+    .expect("search page");
+    assert_eq!(searched.items.len(), 1);
+    assert_eq!(searched.items[0].id, "n1");
+    let joined = join_notifications(vec![unread, notices]);
+    assert_eq!(joined.items.len(), 2);
+    assert_eq!(notifications_cursor(None, &joined), None);
+    let receipt = run(mock.set_notification_state("n1", Some(true), None, "key-00000001"))
+        .expect("read receipt");
+    assert_eq!(receipt.read_at, Some(111));
+    assert_eq!(receipt.archived_at, None);
+    let receipt = run(mock.set_notification_state("n1", None, Some(true), "key-00000001"))
+        .expect("archive receipt");
+    assert_eq!(receipt.archived_at, Some(222));
+    assert_eq!(notification_state_line(Some(true), None), "Marked read.");
+    assert_eq!(
+        notification_state_line(None, Some(true)),
+        "Notification archived."
+    );
+    let held = NotificationStateIntent {
+        id: "n1".to_owned(),
+        read: Some(true),
+        archived: None,
+    };
+    assert!(same_notification_intent(&held, "n1", Some(true), None));
+    assert!(state_locked(
+        Some(&held),
+        "key-00000001",
+        Some(&AppsError::Unavailable("down".to_owned())),
+        false
+    ));
+    let mut failing = Mock::sample();
+    failing.fail = Some(AppsError::Forbidden("role denied".to_owned()));
+    assert_eq!(
+        run(failing.set_notification_state("n1", Some(true), None, "key-00000001")),
+        Err(AppsError::Forbidden("role denied".to_owned()))
+    );
+}
+
+#[test]
+fn http_notification_list_and_state_use_recording_transport() {
+    let body = r#"{"data":{"items":[{"id":"n1","eventId":"e1","category":"work","message":"Gate B closed","href":null,"createdAt":200,"readAt":null,"archivedAt":null,"sourceType":"task","sourceId":"t1"}],"hasMore":false,"nextCursor":null}}"#;
+    let rec = Rec::new(200, body);
+    let calls = rec.clone();
+    let port = http(rec);
+    let page = run(port.list_notifications(
+        NotificationView::Unread,
+        Some(NotificationCategory::Work),
+        Some("gate"),
+        None,
+    ))
+    .expect("http notification page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].category, "work");
+    let logged = calls.calls();
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].0, "GET");
+    assert_eq!(
+        logged[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/inbox/notifications?view=unread&limit=100&category=work&search=gate"
+    );
+    let rec = Rec::postable(200, r#"{"data":{"id":"n1","readAt":111,"archivedAt":null}}"#);
+    let calls = rec.clone();
+    let port = http(rec);
+    let receipt = run(port.set_notification_state("n1", Some(true), None, "key-00000001"))
+        .expect("http read receipt");
+    assert_eq!(receipt.read_at, Some(111));
+    let logged = calls.calls();
+    assert_eq!(logged.len(), 1);
+    assert!(logged[0].0.contains("\"read\":true"));
+    assert_eq!(
+        logged[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/inbox/notifications/n1/state"
+    );
+    assert_eq!(
+        logged[0]
+            .2
+            .iter()
+            .filter(|(name, value)| name == "idempotency-key" && value == "key-00000001")
+            .count(),
+        1
+    );
+    assert_eq!(
+        logged[0]
+            .2
+            .iter()
+            .filter(|(name, value)| name == "origin" && value == "http://127.0.0.1:4100")
+            .count(),
+        1
+    );
 }
