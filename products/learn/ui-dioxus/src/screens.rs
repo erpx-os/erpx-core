@@ -2115,6 +2115,83 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                     {fail_block(error, retry_courses)}
                 }
             }
+            section { class: "lrn-card", aria_label: "Learning activity",
+                h2 { class: "lrn-h2", "Learning activity" }
+                p { class: "lrn-muted", "Completions by month and overdue required learning for this workspace. Reading these figures records nothing." }
+                h3 { class: "lrn-h3", "Completions by month" }
+                div { class: "lrn-form",
+                    div { class: "lrn-filter",
+                        label { class: "lrn-label", r#for: "lrn-metric-from", "From" }
+                        input {
+                            id: "lrn-metric-from",
+                            class: "lrn-input",
+                            r#type: "text",
+                            placeholder: "2026-01-01",
+                            value: "{metric_from_now}",
+                            oninput: move |event| metric_from.set(event.value()),
+                        }
+                    }
+                    div { class: "lrn-filter",
+                        label { class: "lrn-label", r#for: "lrn-metric-to", "To" }
+                        input {
+                            id: "lrn-metric-to",
+                            class: "lrn-input",
+                            r#type: "text",
+                            placeholder: "2026-04-01",
+                            value: "{metric_to_now}",
+                            oninput: move |event| metric_to.set(event.value()),
+                        }
+                    }
+                }
+                if let Some(hint) = &metric_hint_now {
+                    p { class: "lrn-muted", role: "status", "{hint}" }
+                }
+                div { class: "lrn-actions",
+                    button {
+                        class: "lrn-btn",
+                        disabled: completions_loading,
+                        onclick: move |_| load_completions.call(()),
+                        if completions_loading { "Loading…" } else { "Load completions" }
+                    }
+                }
+                if completions_loading {
+                    p { class: "lrn-muted", role: "status", "Loading…" }
+                }
+                if let Some(error) = &completions_error {
+                    {fail_block(error, retry_completions)}
+                }
+                if let Some(page) = &completions_page {
+                    if page.rows.is_empty() {
+                        p { class: "lrn-muted", "No completions in this range." }
+                    }
+                    for line in metric_lines(page) {
+                        p { class: "lrn-muted", "{line}" }
+                    }
+                }
+                h3 { class: "lrn-h3", "Overdue required learning" }
+                div { class: "lrn-actions",
+                    button {
+                        class: "lrn-btn",
+                        disabled: overdue_loading,
+                        onclick: move |_| load_overdue.call(()),
+                        if overdue_loading { "Loading…" } else { "Load overdue" }
+                    }
+                }
+                if overdue_loading {
+                    p { class: "lrn-muted", role: "status", "Loading…" }
+                }
+                if let Some(error) = &overdue_error {
+                    {fail_block(error, retry_overdue)}
+                }
+                if let Some(page) = &overdue_page {
+                    if page.rows.is_empty() {
+                        p { class: "lrn-muted", "No overdue required learning." }
+                    }
+                    for line in metric_lines(page) {
+                        p { class: "lrn-muted", "{line}" }
+                    }
+                }
+            }
         }
     }
 }
@@ -3744,6 +3821,243 @@ pub fn AssignmentRecord(
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
                     View::Ready(None) => not_found("Assignment not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_assignments_personal(true).await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut filter = use_signal(|| None::<String>);
+    let mut action_pick = use_signal(|| AssignmentAction::Start);
+    let mut attendance = use_signal(|| "attended".to_owned());
+    let mut score_text_in = use_signal(String::new);
+    let mut evidence_text = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut draft = use_signal(|| None::<ChangeDraft>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_assignment_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let third = port.clone();
+    let write = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => p
+                    .change_assignment(&want.id, &want.change, &want.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let (items, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let active_filter = filter.read().clone();
+    let states = states_of(&items);
+    let rows = filter_assignments(&items, active_filter.as_deref())
+        .iter()
+        .map(assignment_row)
+        .collect::<Vec<Row>>();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let got_write = write.read();
+    let saved_detail = match view((*got_write).as_ref()) {
+        View::Ready(Some(detail)) => Some(detail.clone()),
+        _ => None,
+    };
+    let write_error = match view((*got_write).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_write).is_none();
+    let shown_detail = match view((*got_record).as_ref()) {
+        View::Ready(Some(detail)) => Some(detail.clone()),
+        _ => None,
+    };
+    let act_now = match &shown_detail {
+        Some(detail) => effective_pick(detail, action_pick.read().clone()),
+        None => action_pick.read().clone(),
+    };
+    let attendance_now = attendance.read().clone();
+    let score_now = score_text_in.read().clone();
+    let evidence_now = evidence_text.read().clone();
+    let reason_now = reason.read().clone();
+    let handlers = ActionHandlers {
+        pick: Callback::new(move |act: AssignmentAction| action_pick.set(act)),
+        attendance: Callback::new(move |value: String| attendance.set(value)),
+        score: Callback::new(move |value: String| score_text_in.set(value)),
+        evidence: Callback::new(move |value: String| evidence_text.set(value)),
+        reason: Callback::new(move |value: String| reason.set(value)),
+        submit: {
+            let shown_for_submit = shown_detail.clone();
+            let att_for_submit = attendance_now.clone();
+            let score_for_submit = score_now.clone();
+            let evidence_for_submit = evidence_now.clone();
+            let reason_for_submit = reason_now.clone();
+            let error_for_submit = write_error.clone();
+            let write_for_submit = write;
+            let mut draft_for_submit = draft;
+            Callback::new(move |_: ()| {
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    let mut r = write_for_submit;
+                    r.restart();
+                    return;
+                }
+                let Some(detail) = shown_for_submit.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_draft(
+                    &draft_for_submit.read().clone(),
+                    &detail,
+                    act_now,
+                    &att_for_submit,
+                    &score_for_submit,
+                    &evidence_for_submit,
+                    &reason_for_submit,
+                ) else {
+                    return;
+                };
+                draft_for_submit.set(Some(planned));
+                let mut r = write_for_submit;
+                r.restart();
+            })
+        },
+        refresh: Callback::new(move |_: ()| {
+            let mut r = record;
+            r.restart();
+            let mut l = list;
+            l.restart();
+            draft.set(None);
+            reason.set(String::new());
+            score_text_in.set(String::new());
+            evidence_text.set(String::new());
+            let mut w = write;
+            w.restart();
+        }),
+        retry: Callback::new(move |_: ()| {
+            let mut r = write;
+            r.restart();
+        }),
+        dismiss: {
+            let write_for_dismiss = write;
+            Callback::new(move |_: ()| {
+                draft.set(None);
+                let mut r = write_for_dismiss;
+                r.restart();
+            })
+        },
+    };
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "lrn-root",
+            style { "{CSS}" }
+            {head("My learning", &holding_slug)}
+            section { class: "lrn-card", aria_label: "My learning",
+                h2 { class: "lrn-h2", "My learning" }
+                p { class: "lrn-muted", "Only your own enrollments are shown here." }
+                if waiting {
+                    p { class: "lrn-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && !states.is_empty() {
+                    div { class: "lrn-controls", role: "group", aria_label: "Filter by state",
+                        button {
+                            class: if active_filter.is_none() { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
+                            aria_pressed: if active_filter.is_none() { "true" } else { "false" },
+                            onclick: move |_| filter.set(None),
+                            "All"
+                        }
+                        for state in states.clone() {
+                            {
+                                let label = state_label(&state);
+                                let active = active_filter.as_deref() == Some(state.as_str());
+                                let value = state.clone();
+                                rsx! {
+                                    button {
+                                        key: "{state}",
+                                        class: if active { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
+                                        aria_pressed: if active { "true" } else { "false" },
+                                        onclick: move |_| filter.set(Some(value.clone())),
+                                        "{label}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !waiting && list_error.is_none() && items.is_empty() {
+                    div { class: "lrn-empty",
+                        p { class: "lrn-empty-title", "No enrollments yet" }
+                        p { class: "lrn-muted", "Your enrollments will appear here as soon as they arrive." }
+                    }
+                }
+                if !waiting && list_error.is_none() && !items.is_empty() && rows.is_empty() {
+                    p { class: "lrn-muted", "No enrollments in this state." }
+                }
+                div { class: "lrn-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "lrn-row lrn-row-active" } else { "lrn-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| {
+                                picked.set(Some(row.id.clone()));
+                                draft.set(None);
+                                reason.set(String::new());
+                                score_text_in.set(String::new());
+                                evidence_text.set(String::new());
+                                let mut w = write;
+                                w.restart();
+                            },
+                            span {
+                                span { class: "lrn-row-title", "{row.title}" }
+                                span { class: "lrn-row-sub", "{row.sub}" }
+                            }
+                            span { class: "lrn-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "lrn-card", aria_label: "Enrollment record",
+                    h2 { class: "lrn-h2", "Enrollment {id}" }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} },
+                        View::Ready(None) => not_found("Enrollment not found"),
+                    }
                 }
             }
         }

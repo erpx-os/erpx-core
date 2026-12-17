@@ -161,6 +161,7 @@ fn cell(
 ) -> Result<Value, BusinessError> {
     let name = column.name();
     match column.type_info().name() {
+        "VOID" => Ok(Value::Null),
         "BOOL" => Ok(row
             .try_get::<Option<bool>, _>(name)
             .map_err(|_| unavailable())?

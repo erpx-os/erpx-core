@@ -4196,6 +4196,104 @@ mod tests {
         assert!((8..=180).contains(&key.len()));
     }
 
+    fn req(
+        state: &str,
+        approve: Option<bool>,
+        open: Option<bool>,
+        close: Option<bool>,
+        cancel: Option<bool>,
+    ) -> Requisition {
+        Requisition {
+            id: "req1".to_owned(),
+            title: "Engineer".to_owned(),
+            openings: 2,
+            starts: "2027-01-15".to_owned(),
+            state: state.to_owned(),
+            version: 2,
+            created_by: Some("user-1".to_owned()),
+            can_approve: approve,
+            can_reject: approve,
+            can_open: open,
+            can_close: close,
+            can_cancel: cancel,
+        }
+    }
+
+    #[test]
+    fn requisition_actions_follow_status_and_server_flags() {
+        assert_eq!(
+            legal_requisition_actions(&req(
+                "draft",
+                Some(true),
+                Some(false),
+                Some(false),
+                Some(true)
+            )),
+            vec![
+                RequisitionAction::Approve,
+                RequisitionAction::Reject,
+                RequisitionAction::Cancel
+            ]
+        );
+        assert_eq!(
+            legal_requisition_actions(&req(
+                "draft",
+                Some(false),
+                Some(false),
+                Some(false),
+                Some(true)
+            )),
+            vec![RequisitionAction::Cancel]
+        );
+        assert_eq!(
+            legal_requisition_actions(&req(
+                "approved",
+                Some(false),
+                Some(true),
+                Some(false),
+                Some(false)
+            )),
+            vec![RequisitionAction::Open]
+        );
+        assert_eq!(
+            legal_requisition_actions(&req(
+                "open",
+                Some(false),
+                Some(false),
+                Some(true),
+                Some(false)
+            )),
+            vec![RequisitionAction::Close]
+        );
+        for state in ["rejected", "closed", "cancelled"] {
+            assert!(
+                legal_requisition_actions(&req(
+                    state,
+                    Some(true),
+                    Some(true),
+                    Some(true),
+                    Some(true)
+                ))
+                .is_empty(),
+                "{state}"
+            );
+        }
+        assert!(legal_requisition_actions(&req("draft", None, None, None, None)).is_empty());
+        assert!(legal_requisition_actions(&req("approved", None, None, None, None)).is_empty());
+        assert!(legal_requisition_actions(&req("open", None, None, None, None)).is_empty());
+        assert_eq!(
+            requisition_action_label(RequisitionAction::Approve),
+            "Approve requisition"
+        );
+        assert_eq!(
+            requisition_action_label(RequisitionAction::Cancel),
+            "Cancel requisition"
+        );
+        let key = requisition_change_key().expect("requisition change key");
+        assert!(key.starts_with("rec-requisition-change-"));
+        assert!((8..=180).contains(&key.len()));
+    }
+
     #[test]
     fn held_intents_lock_only_while_pending_or_uncertain() {
         use crate::port::RecruitError;

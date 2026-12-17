@@ -303,3 +303,30 @@ pub fn SessionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
         }
     }
 }
+
+#[allow(non_snake_case)]
+pub fn EvidenceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_evidence_workspace().await }
+    });
+    let got = workspace.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Agent evidence", &holding_slug)}
+            section { class: "ad-card", aria_label: "Agent evidence workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(page) => workspace_view(page),
+                }
+            }
+        }
+    }
+}

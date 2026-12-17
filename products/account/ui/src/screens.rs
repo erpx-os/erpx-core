@@ -246,7 +246,7 @@ fn email_ok(email: &str) -> bool {
         && local
             .as_bytes()
             .last()
-            .is_some_and(|byte| local_allowed(byte) && byte != b'\'');
+            .is_some_and(|byte| local_allowed(*byte) && *byte != b'\'');
     let mut labels = domain.rsplit('.');
     let top = labels.next().unwrap_or_default();
     let tail = labels.collect::<Vec<_>>();
@@ -909,3 +909,123 @@ pub fn ActivateRecord(port: Arc<dyn AccountPort>, token: String) -> Element {
         }
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RoleAttempt {
+    input: RoleSelection,
+}
+
+fn select_cb(
+    attempt: Signal<Option<RoleAttempt>>,
+    failed: Signal<Option<AccountError>>,
+    notice: Signal<Option<String>>,
+    input: RoleSelection,
+) -> Callback<()> {
+    Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(key) = mint_key(
+            "account-role-selection",
+            &[
+                &input.workspace_key,
+                &input.assignment_id,
+                &input.account_key,
+            ],
+        ) else {
+            let mut f = failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = attempt;
+        a.set(Some(RoleAttempt {
+            input: RoleSelection {
+                key,
+                ..input.clone()
+            },
+        }));
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+    })
+}
+
+#[allow(non_snake_case)]
+pub fn RoleContext(port: Arc<dyn AccountPort>) -> Element {
+    let first = port.clone();
+    let ctx = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_switcher_context(None).await }
+    });
+    let picked = use_signal(|| None::<String>);
+    let roles_port = port.clone();
+    let roles = use_resource(move || {
+        let p = roles_port.clone();
+        let key = picked.read().clone();
+        async move {
+            match key {
+                Some(key) => Some(p.get_switcher_context(Some(&key)).await),
+                None => None,
+            }
+        }
+    });
+    let attempt = use_signal(|| None::<RoleAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let notice = use_signal(|| None::<String>);
+    let write_port = port.clone();
+    let select_write = use_resource(move || {
+        let p = write_port.clone();
+        async move {
+            let current = attempt.read().clone();
+            match current {
+                Some(current) => Some((
+                    current.input.key.clone(),
+                    p.select_role(&current.input).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*select_write.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.input.key {
+            return;
+        }
+        match result {
+            Ok(selected) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut n = notice;
+                n.set(Some(role_selected_line(&selected)));
+                let mut f = failed;
+                f.set(None);
+                let mut c = ctx;
+                c.restart();
+                let mut r = roles;
+                r.restart();
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let notice_now = notice.read().clone();
+    let retry_ctx = Callback::new(move |_: ()| {
+        let mut r = ctx;
+        r.restart();
+    });

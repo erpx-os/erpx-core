@@ -2449,6 +2449,60 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let o_c_problem_now = o_c_problem.read().clone();
     let o_uncertain = o_error.as_ref().is_some_and(retryable);
     let o_s_uncertain = o_s_error.as_ref().is_some_and(retryable);
+    let got_x_done = x_done.read();
+    let x_intent_now = x_intent.read().clone();
+    let x_mine = x_intent_now
+        .as_ref()
+        .zip(o_loaded_id.as_ref())
+        .is_some_and(|(intent, loaded)| intent.id == *loaded);
+    let (x_receipt, x_error) = if x_mine {
+        match (*got_x_done).as_ref() {
+            Some(Some(Ok(done)))
+                if x_intent_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && order_expected_status(exec_action(&intent.kind)) == Some(done.status.as_str())
+                }) =>
+            {
+                (Some(done.clone()), None)
+            }
+            Some(Some(Ok(_))) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "work order command result does not match the submitted change".to_owned(),
+                )),
+            ),
+            Some(Some(Err(error))) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let x_busy = x_intent.read().is_some() && (*got_x_done).is_none();
+    let x_uncertain = x_error.as_ref().is_some_and(retryable);
+    let x_problem_now = x_problem.read().clone();
+    let x_submit_id = o_loaded_id.clone().unwrap_or_default();
+    let x_r_reserve_now = x_r_reserve.read().clone();
+    let x_r_issue_now = x_r_issue.read().clone();
+    let x_r_report_now = x_r_report.read().clone();
+    let x_r_pass_now = x_r_pass.read().clone();
+    let x_r_fail_now = x_r_fail.read().clone();
+    let x_r_rework_now = x_r_rework.read().clone();
+    let x_r_complete_now = x_r_complete.read().clone();
+    let x_minutes_now = x_minutes.read().clone();
+    let x_output_now = x_output.read().clone();
+    let x_scrap_now = x_scrap.read().clone();
+    let x_labor_now = x_labor.read().clone();
+    let x_overhead_now = x_overhead.read().clone();
+    let x_op_id_now = x_op_id.read().clone();
+    let x_op_labor_now = x_op_labor.read().clone();
+    let x_op_machine_now = x_op_machine.read().clone();
+    let x_issue_allocs_now = x_issue_allocs.read().clone();
+    let x_pass_allocs_now = x_pass_allocs.read().clone();
+    let x_receipt_title = x_intent_now
+        .as_ref()
+        .map(|intent| order_action_label(exec_action(&intent.kind)))
+        .unwrap_or("Work order updated");
     let o_track_click = rec_receipt.as_ref().and_then(|done| done.order_id.clone());
     let o_version_now = o_current.as_ref().map(|event| event.version).unwrap_or(0);
     let o_submit_id = o_loaded_id.clone().unwrap_or_default();
@@ -2468,6 +2522,13 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let retry_o_scrap = Callback::new(move |_: ()| {
         o_s_problem.set(None);
         let mut r = o_scrap_done;
+        r.restart();
+        let mut e = o_events;
+        e.restart();
+    });
+    let retry_x_exec = Callback::new(move |_: ()| {
+        x_problem.set(None);
+        let mut r = x_done;
         r.restart();
         let mut e = o_events;
         e.restart();
