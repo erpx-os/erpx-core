@@ -2,6 +2,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
@@ -323,7 +324,7 @@ impl<T: Transport> HttpAssetsPort<T> {
                 "Enter a reason between 3 and 2000 characters.".into(),
             ));
         }
-        if request.idempotency_key.trim().is_empty() || request.idempotency_key.len() > 180 {
+        if !valid_command_key(&request.idempotency_key) {
             return Err(AssetsError::Invalid(
                 "Use a valid command key for this action.".into(),
             ));
@@ -403,35 +404,6 @@ fn command_error(status: u16, body: &str) -> AssetsError {
         400 | 422 => AssetsError::Invalid(message),
         _ => AssetsError::Unavailable(message),
     }
-}
-
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn error_code(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("code")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
 }
 
 fn malformed(kind: &str) -> AssetsError {
@@ -671,9 +643,7 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                     "Enter a reason between 3 and 2000 characters.".into(),
                 ));
             }
-            if request.idempotency_key.trim().is_empty()
-                || request.idempotency_key.len() > 180
-            {
+            if !valid_command_key(&request.idempotency_key) {
                 return Err(AssetsError::Invalid(
                     "Use a valid command key for this action.".into(),
                 ));

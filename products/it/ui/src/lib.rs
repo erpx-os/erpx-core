@@ -9,6 +9,6 @@ pub use port::{
     revoke_key, revoke_reason_ok,
 };
 pub use screens::{
-    AccessSetup, AssignmentList, AssignmentRecord, EntryList, EntryRecord, HeldApply, ItHome,
-    ItSuite, Section,
+    open_sections, section_grant, AccessSetup, AssignmentList, AssignmentRecord, EntryList,
+    EntryRecord, Grant, HeldApply, ItHome, ItSuite, Section,
 };

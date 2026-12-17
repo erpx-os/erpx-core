@@ -3,6 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::wire::{command_key, error_code, error_fields, error_message, escape};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,16 +158,7 @@ pub fn checked_reason(reason: &str) -> Option<String> {
 pub fn transition_key(id: &str, expected_version: i64, state: &str, reason: &str) -> String {
     let version = expected_version.to_string();
     let reason = js_trim(reason);
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for part in [id, version.as_str(), state, reason] {
-        for byte in part.as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("legal-transition-{hash:016x}")
+    command_key("legal-transition", &[id, &version, state, reason])
 }
 
 pub trait LegalPort: Send + Sync {
@@ -546,8 +538,8 @@ impl<T: Transport> HttpLegalPort<T> {
             return Ok(reply);
         }
         let status = reply.status;
-        let code = error_code(&reply.body);
-        let message = error_message(&reply.body).unwrap_or_else(|| format!("http {status}"));
+        let (code, message) = error_fields(&reply.body);
+        let message = message.unwrap_or_else(|| format!("http {status}"));
         if matches!(
             code.as_deref(),
             Some("PERMISSION_REQUIRED" | "ORIGIN_FORBIDDEN")
@@ -652,32 +644,6 @@ impl FetchError {
             },
         }
     }
-}
-
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn error_code(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?.get("code")?.as_str().map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
 }
 
 fn text_of(row: &Value, key: &str) -> Option<String> {

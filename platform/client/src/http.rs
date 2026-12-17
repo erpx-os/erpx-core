@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::wire::{error_fields, escape};
 use crate::{
     ApiMatch, Context, Counts, HEADER_NAMES, InboxPort, Item, Preference, Section, WorkContext,
     negotiate_server_api,
@@ -1050,42 +1051,36 @@ fn now_ms() -> i64 {
 }
 
 fn parse_error(body: &str) -> (String, String) {
-    let fallback = || {
-        (
-            "HTTP_ERROR".to_owned(),
-            format!("request failed with status body: {body}"),
-        )
-    };
-    let Ok(root) = parse_json(body) else {
-        return fallback();
-    };
-    let Some(error) = root.get("error") else {
-        return fallback();
-    };
-    let code = error
-        .get("code")
-        .and_then(Json::as_str)
-        .unwrap_or("HTTP_ERROR")
-        .to_owned();
-    let message = error
-        .get("message")
-        .and_then(Json::as_str)
-        .unwrap_or("request failed")
-        .to_owned();
-    (code, message)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
+    match error_fields(body) {
+        (Some(code), Some(message)) => (code, message),
+        (wire_code, wire_message) => {
+            let local = parse_json(body).ok().and_then(|root| {
+                root.get("error").map(|error| {
+                    (
+                        error.get("code").and_then(Json::as_str).map(str::to_owned),
+                        error
+                            .get("message")
+                            .and_then(Json::as_str)
+                            .map(str::to_owned),
+                    )
+                })
+            });
+            let has_error = local.is_some();
+            let (local_code, local_message) = local.unwrap_or((None, None));
+            let code = wire_code.or(local_code);
+            let message = wire_message.or(local_message);
+            if !has_error && code.is_none() && message.is_none() {
+                return (
+                    "HTTP_ERROR".to_owned(),
+                    format!("request failed with status body: {body}"),
+                );
             }
-            _ => out.push_str(&format!("%{byte:02X}")),
+            (
+                code.unwrap_or_else(|| "HTTP_ERROR".to_owned()),
+                message.unwrap_or_else(|| "request failed".to_owned()),
+            )
         }
     }
-    out
 }
 
 struct WireItem {
@@ -1606,8 +1601,8 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClientProbe, HttpInbox, Transport, TransportResponse, WorkContext, evaluate_probe,
-        parse_work_context,
+        ClientProbe, HttpError, HttpInbox, Transport, TransportResponse, WorkContext, ensure_ok,
+        evaluate_probe, parse_error, parse_work_context,
     };
     use crate::InboxPort;
     use std::cell::RefCell;
@@ -2127,5 +2122,161 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("not among options"), "{error}");
+    }
+
+    #[test]
+    fn parse_error_preserves_wire_extraction_and_http_fallbacks() {
+        assert_eq!(
+            parse_error(r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#),
+            ("WORK_CONTEXT_CHANGED".to_owned(), "changed".to_owned())
+        );
+        assert_eq!(
+            parse_error(
+                r#"{"error":{"code":"SERVER_ERROR","message":"\u0e20\u0e32\u0e29\u0e32\u0e44\u0e17\u0e22"}}"#
+            ),
+            (
+                "SERVER_ERROR".to_owned(),
+                "\u{0e20}\u{0e32}\u{0e29}\u{0e32}\u{0e44}\u{0e17}\u{0e22}".to_owned()
+            )
+        );
+        assert_eq!(
+            parse_error("not json"),
+            (
+                "HTTP_ERROR".to_owned(),
+                "request failed with status body: not json".to_owned()
+            )
+        );
+        assert_eq!(
+            parse_error("{}"),
+            (
+                "HTTP_ERROR".to_owned(),
+                "request failed with status body: {}".to_owned()
+            )
+        );
+        assert_eq!(
+            parse_error(r#"{"error":{}}"#),
+            ("HTTP_ERROR".to_owned(), "request failed".to_owned())
+        );
+        assert_eq!(
+            parse_error(r#"{"error":{"code":123,"message":"m"}}"#),
+            ("HTTP_ERROR".to_owned(), "m".to_owned())
+        );
+        assert_eq!(
+            parse_error(r#"{"error":{"code":"ONLY_CODE"}}"#),
+            ("ONLY_CODE".to_owned(), "request failed".to_owned())
+        );
+        assert_eq!(
+            parse_error("{\"error\":{\"code\":\"WORK_CONTEXT_CHANGED\",\"message\":\"a\tb\"}}"),
+            ("WORK_CONTEXT_CHANGED".to_owned(), "a\tb".to_owned())
+        );
+        assert_eq!(
+            parse_error(
+                r#"{"error":{"code":"FIRST","code":"WORK_CONTEXT_CHANGED","message":"m"}}"#
+            ),
+            ("WORK_CONTEXT_CHANGED".to_owned(), "m".to_owned())
+        );
+    }
+
+    #[test]
+    fn ensure_ok_keeps_session_and_conflict_classification_from_wire_code() {
+        let expired = TransportResponse {
+            status: 401,
+            body: "not json".to_owned(),
+        };
+        let error = ensure_ok(&expired).unwrap_err();
+        assert!(matches!(
+            error,
+            HttpError::SessionExpired { status: 401, .. }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "http 401 HTTP_ERROR: request failed with status body: not json"
+        );
+        let coded = TransportResponse {
+            status: 403,
+            body: r#"{"error":{"code":"SESSION_EXPIRED"}}"#.to_owned(),
+        };
+        assert!(matches!(
+            ensure_ok(&coded),
+            Err(HttpError::SessionExpired { .. })
+        ));
+        let conflict = TransportResponse {
+            status: 409,
+            body: r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#.to_owned(),
+        };
+        assert!(ensure_ok(&conflict).unwrap_err().is_context_conflict());
+        for code in ["COMPANY_REQUIRED", "COMPANY_CONTEXT_REQUIRED"] {
+            let body = [
+                "{\"error\":{\"code\":\"",
+                code,
+                "\",\"message\":\"changed\"}}",
+            ]
+            .concat();
+            let response = TransportResponse { status: 409, body };
+            assert!(
+                ensure_ok(&response).unwrap_err().is_context_conflict(),
+                "{code}"
+            );
+        }
+        let revision = TransportResponse {
+            status: 409,
+            body: r#"{"error":{"code":"REVISION_CONFLICT","message":"stale revision"}}"#.to_owned(),
+        };
+        let error = ensure_ok(&revision).unwrap_err();
+        assert!(!error.is_context_conflict());
+        assert!(!error.is_session_expired());
+        let expired409 = TransportResponse {
+            status: 409,
+            body: r#"{"error":{"code":"SESSION_EXPIRED","message":"expired"}}"#.to_owned(),
+        };
+        let error = ensure_ok(&expired409).unwrap_err();
+        assert!(matches!(
+            error,
+            HttpError::SessionExpired { status: 409, .. }
+        ));
+        assert!(!error.is_context_conflict());
+        let auth_conflict = TransportResponse {
+            status: 401,
+            body: r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#.to_owned(),
+        };
+        let error = ensure_ok(&auth_conflict).unwrap_err();
+        assert!(error.is_session_expired());
+        assert!(!error.is_context_conflict());
+        let tabbed = TransportResponse {
+            status: 409,
+            body: "{\"error\":{\"code\":\"WORK_CONTEXT_CHANGED\",\"message\":\"a\tb\"}}".to_owned(),
+        };
+        assert!(ensure_ok(&tabbed).unwrap_err().is_context_conflict());
+    }
+
+    #[test]
+    fn holding_and_cursor_segments_cannot_inject_path_or_query() {
+        let page = r#"{"data":{"items":[],"nextCursor":"c/d?e&f%+ \u0e01","hasMore":true}}"#;
+        let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(page), ok(PAGE_B)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "a/b?x=1#y%+", Vec::new(), seq);
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.load_more().unwrap(), 1);
+        assert_eq!(
+            calls.borrow()[1],
+            "https://acme.example.test/api/v1/holdings/a%2Fb%3Fx%3D1%23y%25%2B/inbox/notifications?limit=100"
+        );
+        assert_eq!(
+            calls.borrow()[2],
+            "https://acme.example.test/api/v1/holdings/a%2Fb%3Fx%3D1%23y%25%2B/inbox/notifications?limit=100&cursor=c%2Fd%3Fe%26f%25%2B%20%E0%B8%81"
+        );
+    }
+
+    #[test]
+    fn notification_id_segment_cannot_inject_path_or_query() {
+        let page = r#"{"data":{"items":[{"id":"n/a?b%+","category":"work","message":"Row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"x"}],"nextCursor":null,"hasMore":false}}"#;
+        let receipt = r#"{"data":{"id":"n/a?b%+"}}"#;
+        let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(page), ok(receipt)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.refresh().unwrap();
+        inbox.complete(1).unwrap();
+        assert_eq!(
+            calls.borrow()[2],
+            "https://acme.example.test/api/v1/holdings/acme/inbox/notifications/n%2Fa%3Fb%25%2B/state"
+        );
     }
 }

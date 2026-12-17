@@ -349,6 +349,18 @@ impl InstallationPair {
         self.transition(PairState::Detached, expected_version, Some(now))
     }
 
+    pub fn detach_with_clearance(
+        &mut self,
+        expected_version: i64,
+        work_items: &[DetachWorkItem],
+        approval: &DetachApproval,
+        now: i64,
+    ) -> Result<DetachClearance, BusinessError> {
+        let clearance = require_detach_ready(self, work_items, approval, now)?;
+        self.detach(expected_version, now)?;
+        Ok(clearance)
+    }
+
     fn transition(
         &mut self,
         next: PairState,
@@ -796,6 +808,274 @@ pub fn pending_tombstones_since(
         .collect();
     pending.sort_by_key(|tombstone| (tombstone.revoked_at, tombstone.field_version.unwrap_or(0)));
     Ok(pending)
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DetachWorkKind {
+    UnreconciledInventory,
+    OpenPurchaseOrder,
+    OpenSalesOrder,
+    UnpaidInvoice,
+    UnconfirmedTransaction,
+}
+
+impl DetachWorkKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::UnreconciledInventory => "unreconciled_inventory",
+            Self::OpenPurchaseOrder => "open_purchase_order",
+            Self::OpenSalesOrder => "open_sales_order",
+            Self::UnpaidInvoice => "unpaid_invoice",
+            Self::UnconfirmedTransaction => "unconfirmed_transaction",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "unreconciled_inventory" => Some(Self::UnreconciledInventory),
+            "open_purchase_order" => Some(Self::OpenPurchaseOrder),
+            "open_sales_order" => Some(Self::OpenSalesOrder),
+            "unpaid_invoice" => Some(Self::UnpaidInvoice),
+            "unconfirmed_transaction" => Some(Self::UnconfirmedTransaction),
+            _ => None,
+        }
+    }
+
+    pub fn allows_carry_over(&self) -> bool {
+        matches!(
+            self,
+            Self::OpenPurchaseOrder | Self::OpenSalesOrder | Self::UnpaidInvoice
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DetachWorkDisposition {
+    Closed,
+    Reconciled,
+    CarriedOver,
+}
+
+impl DetachWorkDisposition {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Reconciled => "reconciled",
+            Self::CarriedOver => "carried_over",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "closed" => Some(Self::Closed),
+            "reconciled" => Some(Self::Reconciled),
+            "carried_over" => Some(Self::CarriedOver),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetachWorkItem {
+    pub item_id: String,
+    pub kind: DetachWorkKind,
+    pub disposition: DetachWorkDisposition,
+    pub owner_person_id: String,
+    pub carried_amount: Option<i64>,
+    pub branch_approver_person_id: Option<String>,
+    pub centre_approver_person_id: Option<String>,
+    pub closure_at: Option<i64>,
+}
+
+impl DetachWorkItem {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if !valid_text(&self.item_id) || !valid_text(&self.owner_person_id) {
+            return Err(detach_work_invalid());
+        }
+        match self.disposition {
+            DetachWorkDisposition::Closed | DetachWorkDisposition::Reconciled => {
+                if self.carried_amount.is_some()
+                    || self.branch_approver_person_id.is_some()
+                    || self.centre_approver_person_id.is_some()
+                    || self.closure_at.is_some()
+                {
+                    return Err(detach_work_invalid());
+                }
+            }
+            DetachWorkDisposition::CarriedOver => {
+                let branch = self.branch_approver_person_id.as_deref().unwrap_or("");
+                let centre = self.centre_approver_person_id.as_deref().unwrap_or("");
+                if self.carried_amount.is_none_or(|amount| amount < 0)
+                    || !valid_text(branch)
+                    || !valid_text(centre)
+                    || branch == centre
+                    || branch == self.owner_person_id
+                    || centre == self.owner_person_id
+                    || self.closure_at.is_none_or(|closure| closure <= 0)
+                {
+                    return Err(detach_work_invalid());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetachApproval {
+    pub branch_approver_person_id: String,
+    pub branch_approver_user_id: UserId,
+    pub centre_approver_person_id: String,
+    pub centre_approver_user_id: UserId,
+    pub grant_revision: String,
+    pub manifest_ref: String,
+    pub rollback_plan_ref: String,
+    pub replacement_sign_in_approved: bool,
+}
+
+impl DetachApproval {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if !valid_text(&self.branch_approver_person_id)
+            || !valid_text(&self.centre_approver_person_id)
+            || self.branch_approver_person_id == self.centre_approver_person_id
+            || self.branch_approver_user_id == self.centre_approver_user_id
+            || !hex64(&self.grant_revision)
+            || !valid_text(&self.manifest_ref)
+            || !valid_text(&self.rollback_plan_ref)
+            || !self.replacement_sign_in_approved
+        {
+            return Err(detach_approval_invalid());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetachClearance {
+    pub pair_id: RecordId,
+    pub grant_revision: String,
+    pub manifest_ref: String,
+    pub rollback_plan_ref: String,
+    pub closed_count: usize,
+    pub reconciled_count: usize,
+    pub carried_count: usize,
+    pub decided_at: i64,
+}
+
+pub fn require_detach_ready(
+    pair: &InstallationPair,
+    work_items: &[DetachWorkItem],
+    approval: &DetachApproval,
+    now: i64,
+) -> Result<DetachClearance, BusinessError> {
+    if pair.state.is_terminal() {
+        return Err(pair_terminal());
+    }
+    if !matches!(pair.state, PairState::Active | PairState::Suspended) {
+        return Err(pair_state_invalid());
+    }
+    if pair.initiator_company_id != pair.company_id || pair.peer_company_id != pair.company_id {
+        return Err(cross_company_forbidden());
+    }
+    if now <= 0 || work_items.len() > 500 {
+        return Err(detach_work_invalid());
+    }
+    approval.validate()?;
+    if approval.grant_revision != pair.grant_revision {
+        return Err(detach_revision_stale());
+    }
+    if approval.branch_approver_person_id == pair.initiator_person_id
+        || approval.centre_approver_person_id == pair.initiator_person_id
+        || approval.branch_approver_user_id == pair.initiator_user_id
+        || approval.centre_approver_user_id == pair.initiator_user_id
+    {
+        return Err(detach_self_approval_forbidden());
+    }
+    let mut seen: Vec<&str> = Vec::with_capacity(work_items.len());
+    let mut closed_count = 0usize;
+    let mut reconciled_count = 0usize;
+    let mut carried_count = 0usize;
+    for item in work_items {
+        item.validate()?;
+        if seen.contains(&item.item_id.as_str()) {
+            return Err(detach_work_invalid());
+        }
+        seen.push(item.item_id.as_str());
+        match item.kind {
+            DetachWorkKind::UnreconciledInventory => {
+                if item.disposition != DetachWorkDisposition::Reconciled {
+                    return Err(detach_work_unresolved());
+                }
+            }
+            DetachWorkKind::UnconfirmedTransaction => {
+                if item.disposition == DetachWorkDisposition::CarriedOver {
+                    return Err(detach_work_unresolved());
+                }
+            }
+            _ => {
+                if item.disposition == DetachWorkDisposition::CarriedOver
+                    && !item.kind.allows_carry_over()
+                {
+                    return Err(detach_work_unresolved());
+                }
+            }
+        }
+        match item.disposition {
+            DetachWorkDisposition::Closed => closed_count += 1,
+            DetachWorkDisposition::Reconciled => reconciled_count += 1,
+            DetachWorkDisposition::CarriedOver => carried_count += 1,
+        }
+    }
+    Ok(DetachClearance {
+        pair_id: pair.id.clone(),
+        grant_revision: pair.grant_revision.clone(),
+        manifest_ref: approval.manifest_ref.clone(),
+        rollback_plan_ref: approval.rollback_plan_ref.clone(),
+        closed_count,
+        reconciled_count,
+        carried_count,
+        decided_at: now,
+    })
+}
+
+pub fn detach_work_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "DETACH_WORK_INVALID",
+        "Review the open work recorded for detachment and try again.",
+    )
+}
+
+pub fn detach_work_unresolved() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "DETACH_WORK_UNRESOLVED",
+        "Open work must be closed, reconciled, or approved for carry-over by both sides before detachment.",
+    )
+}
+
+pub fn detach_approval_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "DETACH_APPROVAL_INVALID",
+        "Review the detachment approval and try again.",
+    )
+}
+
+pub fn detach_revision_stale() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "DETACH_APPROVAL_STALE",
+        "This detachment approval is not at the current grant revision.",
+    )
+}
+
+pub fn detach_self_approval_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "DETACH_SELF_APPROVAL_FORBIDDEN",
+        "Approvers from both sides, different from the proposer, must approve this detachment.",
+    )
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -4354,5 +4634,255 @@ mod tests {
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].revoked_at, 300);
         assert_eq!(all[1].revoked_at, 500);
+    }
+
+    fn detach_approval() -> DetachApproval {
+        DetachApproval {
+            branch_approver_person_id: "person-branch".to_owned(),
+            branch_approver_user_id: UserId::new("user-branch").unwrap(),
+            centre_approver_person_id: "person-centre".to_owned(),
+            centre_approver_user_id: UserId::new("user-centre").unwrap(),
+            grant_revision: revision(),
+            manifest_ref: "manifest-1".to_owned(),
+            rollback_plan_ref: "rollback-1".to_owned(),
+            replacement_sign_in_approved: true,
+        }
+    }
+
+    fn detach_item(
+        item_id: &str,
+        kind: DetachWorkKind,
+        disposition: DetachWorkDisposition,
+    ) -> DetachWorkItem {
+        DetachWorkItem {
+            item_id: item_id.to_owned(),
+            kind,
+            disposition,
+            owner_person_id: "person-owner".to_owned(),
+            carried_amount: None,
+            branch_approver_person_id: None,
+            centre_approver_person_id: None,
+            closure_at: None,
+        }
+    }
+
+    fn carried_item(item_id: &str, kind: DetachWorkKind) -> DetachWorkItem {
+        DetachWorkItem {
+            carried_amount: Some(500),
+            branch_approver_person_id: Some("person-branch".to_owned()),
+            centre_approver_person_id: Some("person-centre".to_owned()),
+            closure_at: Some(900),
+            ..detach_item(item_id, kind, DetachWorkDisposition::CarriedOver)
+        }
+    }
+
+    #[test]
+    fn detach_ready_with_typed_work_dispositions() {
+        for kind in [
+            DetachWorkKind::UnreconciledInventory,
+            DetachWorkKind::OpenPurchaseOrder,
+            DetachWorkKind::OpenSalesOrder,
+            DetachWorkKind::UnpaidInvoice,
+            DetachWorkKind::UnconfirmedTransaction,
+        ] {
+            assert_eq!(DetachWorkKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(DetachWorkKind::parse("unknown"), None);
+        assert!(DetachWorkKind::UnpaidInvoice.allows_carry_over());
+        assert!(!DetachWorkKind::UnreconciledInventory.allows_carry_over());
+        assert!(!DetachWorkKind::UnconfirmedTransaction.allows_carry_over());
+        for disposition in [
+            DetachWorkDisposition::Closed,
+            DetachWorkDisposition::Reconciled,
+            DetachWorkDisposition::CarriedOver,
+        ] {
+            assert_eq!(
+                DetachWorkDisposition::parse(disposition.as_str()),
+                Some(disposition)
+            );
+        }
+        assert_eq!(DetachWorkDisposition::parse("unknown"), None);
+
+        let mut pair = active();
+        let items = vec![
+            detach_item(
+                "work-inventory",
+                DetachWorkKind::UnreconciledInventory,
+                DetachWorkDisposition::Reconciled,
+            ),
+            detach_item(
+                "work-order",
+                DetachWorkKind::OpenPurchaseOrder,
+                DetachWorkDisposition::Closed,
+            ),
+            carried_item("work-invoice", DetachWorkKind::UnpaidInvoice),
+        ];
+        let clearance = pair
+            .detach_with_clearance(2, &items, &detach_approval(), 500)
+            .unwrap();
+        assert_eq!(clearance.closed_count, 1);
+        assert_eq!(clearance.reconciled_count, 1);
+        assert_eq!(clearance.carried_count, 1);
+        assert_eq!(clearance.manifest_ref, "manifest-1");
+        assert_eq!(clearance.rollback_plan_ref, "rollback-1");
+        assert_eq!(clearance.grant_revision, revision());
+        assert_eq!(clearance.decided_at, 500);
+        assert_eq!(pair.state, PairState::Detached);
+        assert_eq!(pair.terminal_at, Some(500));
+        assert_eq!(pair.version, 3);
+    }
+
+    #[test]
+    fn detach_blocks_unresolved_task_types_without_mutating_pair() {
+        let approval = detach_approval();
+        for items in [
+            vec![detach_item(
+                "work-inventory-closed",
+                DetachWorkKind::UnreconciledInventory,
+                DetachWorkDisposition::Closed,
+            )],
+            vec![carried_item(
+                "work-inventory-carried",
+                DetachWorkKind::UnreconciledInventory,
+            )],
+            vec![carried_item(
+                "work-transaction-carried",
+                DetachWorkKind::UnconfirmedTransaction,
+            )],
+        ] {
+            let mut pair = active();
+            let error = pair
+                .detach_with_clearance(2, &items, &approval, 500)
+                .unwrap_err();
+            assert_eq!(code(&error), "DETACH_WORK_UNRESOLVED");
+            assert_eq!(pair.state, PairState::Active);
+            assert_eq!(pair.version, 2);
+            assert_eq!(pair.terminal_at, None);
+        }
+        let pair = active();
+        let items = vec![detach_item(
+            "work-transaction-reconciled",
+            DetachWorkKind::UnconfirmedTransaction,
+            DetachWorkDisposition::Reconciled,
+        )];
+        require_detach_ready(&pair, &items, &approval, 500).unwrap();
+    }
+
+    #[test]
+    fn detach_blocks_implicit_carry_over_without_owner_approvers_or_closure() {
+        let pair = active();
+        let approval = detach_approval();
+        let mut missing_amount = carried_item("work-1", DetachWorkKind::UnpaidInvoice);
+        missing_amount.carried_amount = None;
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[missing_amount], &approval, 500).unwrap_err()),
+            "DETACH_WORK_INVALID"
+        );
+        let mut missing_branch = carried_item("work-1", DetachWorkKind::UnpaidInvoice);
+        missing_branch.branch_approver_person_id = None;
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[missing_branch], &approval, 500).unwrap_err()),
+            "DETACH_WORK_INVALID"
+        );
+        let mut self_approved = carried_item("work-1", DetachWorkKind::UnpaidInvoice);
+        self_approved.branch_approver_person_id = Some("person-owner".to_owned());
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[self_approved], &approval, 500).unwrap_err()),
+            "DETACH_WORK_INVALID"
+        );
+        let mut same_approvers = carried_item("work-1", DetachWorkKind::UnpaidInvoice);
+        same_approvers.centre_approver_person_id = Some("person-branch".to_owned());
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[same_approvers], &approval, 500).unwrap_err()),
+            "DETACH_WORK_INVALID"
+        );
+        let mut closed_with_carry = detach_item(
+            "work-1",
+            DetachWorkKind::OpenSalesOrder,
+            DetachWorkDisposition::Closed,
+        );
+        closed_with_carry.carried_amount = Some(10);
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[closed_with_carry], &approval, 500).unwrap_err()),
+            "DETACH_WORK_INVALID"
+        );
+        let duplicate = carried_item("work-1", DetachWorkKind::UnpaidInvoice);
+        let items = vec![
+            detach_item(
+                "work-1",
+                DetachWorkKind::OpenSalesOrder,
+                DetachWorkDisposition::Closed,
+            ),
+            duplicate,
+        ];
+        assert_eq!(
+            code(&require_detach_ready(&pair, &items, &approval, 500).unwrap_err()),
+            "DETACH_WORK_INVALID"
+        );
+    }
+
+    #[test]
+    fn detach_requires_both_side_successor_approvals() {
+        let pair = active();
+        let mut same_side = detach_approval();
+        same_side.centre_approver_person_id = "person-branch".to_owned();
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[], &same_side, 500).unwrap_err()),
+            "DETACH_APPROVAL_INVALID"
+        );
+        let mut same_user = detach_approval();
+        same_user.centre_approver_user_id = UserId::new("user-branch").unwrap();
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[], &same_user, 500).unwrap_err()),
+            "DETACH_APPROVAL_INVALID"
+        );
+        let mut initiator_person = detach_approval();
+        initiator_person.branch_approver_person_id = "person-initiator".to_owned();
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[], &initiator_person, 500).unwrap_err()),
+            "DETACH_SELF_APPROVAL_FORBIDDEN"
+        );
+        let mut initiator_user = detach_approval();
+        initiator_user.centre_approver_user_id = UserId::new("user-initiator").unwrap();
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[], &initiator_user, 500).unwrap_err()),
+            "DETACH_SELF_APPROVAL_FORBIDDEN"
+        );
+        let mut no_replacement = detach_approval();
+        no_replacement.replacement_sign_in_approved = false;
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[], &no_replacement, 500).unwrap_err()),
+            "DETACH_APPROVAL_INVALID"
+        );
+        let mut no_manifest = detach_approval();
+        no_manifest.manifest_ref = String::new();
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[], &no_manifest, 500).unwrap_err()),
+            "DETACH_APPROVAL_INVALID"
+        );
+        let mut stale = detach_approval();
+        stale.grant_revision = "d".repeat(64);
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[], &stale, 500).unwrap_err()),
+            "DETACH_APPROVAL_STALE"
+        );
+    }
+
+    #[test]
+    fn detach_clearance_requires_a_detachable_pair() {
+        let approval = detach_approval();
+        assert_eq!(
+            code(&require_detach_ready(&proposed(), &[], &approval, 500).unwrap_err()),
+            "INSTALLATION_PAIR_STATE_INVALID"
+        );
+        let mut pair = active();
+        pair.detach(2, 500).unwrap();
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[], &approval, 600).unwrap_err()),
+            "INSTALLATION_PAIR_TERMINAL"
+        );
+        let mut suspended = active();
+        suspended.suspend(2).unwrap();
+        require_detach_ready(&suspended, &[], &approval, 500).unwrap();
     }
 }

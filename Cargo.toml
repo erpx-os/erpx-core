@@ -66,6 +66,7 @@ erpx-legal-server = { path = "modules/legal/server" }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "tokio", "query"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["float_roundtrip"] }
+percent-encoding = "=2.3.2"
 tokio = { version = "=1.53.1", default-features = false, features = ["macros", "net", "rt-multi-thread", "signal", "process", "io-util", "time", "sync", "fs"] }
 tower = { version = "=0.5.3", features = ["util"] }
 openssl = "=0.10.81"

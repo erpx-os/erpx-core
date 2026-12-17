@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    PmsError, PmsPort, ROOM_STATUSES, Room, RoomFilter, RoomPage, STAY_STATUSES, Stay,
+    Folio, PmsError, PmsPort, ROOM_STATUSES, Room, RoomFilter, RoomPage, STAY_STATUSES, Stay,
     StayAction, StayFilter, StayIntent, StayPage, can_cancel, can_check_in, can_checkout,
     nights_between, page_no, parse_minor, prev_cursor,
 };
@@ -423,6 +423,118 @@ fn StayWithRoom(port: Arc<dyn PmsPort>, stay: Stay) -> Element {
     }
 }
 
+pub fn folio_due_line(folio: &Folio) -> String {
+    let (Some(due), Some(advance), Some(deposit)) =
+        (folio.due_minor, folio.advance_minor, folio.deposit_minor)
+    else {
+        return "Amounts are hidden for your role. A cashier or reports role can see the amount due."
+            .to_owned();
+    };
+    if due > 0 {
+        return format!(
+            "Amount due {} — settle it before check-out.",
+            money(due, &folio.currency)
+        );
+    }
+    let mut held = Vec::new();
+    if advance > 0 {
+        held.push(format!("advance {}", money(advance, &folio.currency)));
+    }
+    if deposit > 0 {
+        held.push(format!("deposit {}", money(deposit, &folio.currency)));
+    }
+    if held.is_empty() {
+        "No amount is due on this folio.".to_owned()
+    } else {
+        format!(
+            "No amount is due, but {} remains to refund or allocate before check-out.",
+            held.join(" and ")
+        )
+    }
+}
+
+fn folio_detail(folio: &Folio) -> Element {
+    rsx! {
+        dl { class: "pms-fields",
+            div { class: "pms-field", dt { "Folio" } dd { "{folio.account_id}" } }
+            div { class: "pms-field", dt { "State" } dd { "{folio.state}" } }
+            if let Some(due) = folio.due_minor {
+                div { class: "pms-field", dt { "Amount due" } dd { "{money(due, &folio.currency)}" } }
+            }
+            if let Some(advance) = folio.advance_minor {
+                div { class: "pms-field", dt { "Advance held" } dd { "{money(advance, &folio.currency)}" } }
+            }
+            if let Some(deposit) = folio.deposit_minor {
+                div { class: "pms-field", dt { "Deposit held" } dd { "{money(deposit, &folio.currency)}" } }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn StayFolio(port: Arc<dyn PmsPort>, stay: Stay) -> Element {
+    let mut shown = use_signal(|| false);
+    let first = port.clone();
+    let stay_id = stay.id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let stay_id = stay_id.clone();
+        async move {
+            if !shown.read().clone() {
+                Ok(None)
+            } else {
+                p.get_folio(&stay_id).await
+            }
+        }
+    });
+    let is_shown = shown.read().clone();
+    let got = record.read();
+    let open = Callback::new(move |_: ()| {
+        shown.set(true);
+        let mut r = record;
+        r.restart();
+    });
+    let close = Callback::new(move |_: ()| {
+        shown.set(false);
+        let mut r = record;
+        r.restart();
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "pms-room-link",
+            if !is_shown {
+                button {
+                    class: "pms-btn pms-btn-ghost",
+                    onclick: move |_| open.call(()),
+                    "View folio"
+                }
+            }
+            if is_shown {
+                h3 { class: "pms-h3", "Folio" }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(folio)) => rsx! {
+                        {folio_detail(folio)}
+                        p { class: "pms-muted", "{folio_due_line(folio)}" }
+                    },
+                    View::Ready(None) => rsx! {
+                        p { class: "pms-muted", "No folio is linked to this stay in the current workspace view." }
+                    },
+                }
+                button {
+                    class: "pms-btn pms-btn-ghost",
+                    onclick: move |_| close.call(()),
+                    "Hide folio"
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Element {
     let mut d_cancel = use_signal(String::new);
@@ -452,6 +564,11 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
         _ => (false, None),
     };
     let submitting = held.is_some() && (*got_submit).is_none();
+    let preview_done = done_ok
+        && matches!(
+            held.as_ref().map(|want| &want.action),
+            Some(StayAction::PreviewCheckout)
+        );
     let uncertain = matches!(&submit_error, Some(PmsError::Unavailable(_)));
     let locked = submitting || uncertain;
     let uncertain_line = if uncertain {
@@ -640,7 +757,11 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                 p { class: "pms-muted", "Working…" }
             }
             if done_ok {
-                p { class: "pms-ok", "Done — the stay record has been refreshed." }
+                if preview_done {
+                    p { class: "pms-ok", "Preview posted the nights due so far. View this stay's folio to see the amount now due." }
+                } else {
+                    p { class: "pms-ok", "Done — the stay record has been refreshed." }
+                }
             }
         }
     }
@@ -1175,6 +1296,7 @@ pub fn StayList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                         View::Ready(Some(stay)) => rsx! {
                             {stay_detail(stay)}
                             {StayWithRoom(port.clone(), stay.clone())}
+                            {StayFolio(port.clone(), stay.clone())}
                             {StayActions(port.clone(), stay.clone(), refresh_stay)}
                         },
                         View::Ready(None) => not_found("Stay not found"),
@@ -1224,6 +1346,7 @@ pub fn StayRecord(
                     View::Ready(Some(stay)) => rsx! {
                         {stay_detail(stay)}
                         {StayWithRoom(port.clone(), stay.clone())}
+                        {StayFolio(port.clone(), stay.clone())}
                         {StayActions(port.clone(), stay.clone(), refresh_stay)}
                     },
                     View::Ready(None) => not_found("Stay not found"),

@@ -1,4 +1,5 @@
 pub mod http;
+pub mod wire;
 
 pub use http::{
     CLIENT_MAX_API_VERSION, CLIENT_MIN_API_VERSION, ClientProbe, HttpError, HttpInbox, Transport,
@@ -1184,7 +1185,9 @@ mod tests {
         assert_eq!(negotiate_api(prev, n, prev, prev), ApiMatch::Previous(prev));
         assert_eq!(negotiate_api(prev, n, prev, n), ApiMatch::Current(n));
         assert_eq!(negotiate_api(prev, n, n, n + 1), ApiMatch::Current(n));
-        assert_eq!(negotiate_api(prev, prev, n, n), ApiMatch::Current(prev));
+        assert_eq!(negotiate_api(prev, prev, n, n), ApiMatch::Incompatible);
+        assert_eq!(negotiate_api(prev, prev, prev, n), ApiMatch::Current(prev));
+        assert_eq!(negotiate_api(n, n, prev, prev), ApiMatch::Incompatible);
         assert_eq!(
             negotiate_api(prev - 1, n, prev - 1, prev - 1),
             ApiMatch::Incompatible

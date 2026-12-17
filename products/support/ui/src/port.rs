@@ -3,6 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::wire::{command_key, error_code, error_message, escape, valid_command_key};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +58,7 @@ pub struct TicketWorkspace {
     pub items: Vec<Ticket>,
     pub can_create: bool,
     pub can_create_order: bool,
+    pub own_reports_only: bool,
     pub sources: Vec<OrderSource>,
 }
 
@@ -628,6 +630,7 @@ pub trait SupportPort: Send + Sync {
                 items: page.items,
                 can_create: false,
                 can_create_order: false,
+                own_reports_only: false,
                 sources: Vec::new(),
             })
         })
@@ -670,7 +673,7 @@ pub trait SupportPort: Send + Sync {
         key: &'a str,
     ) -> Fut<'a, TicketResult> {
         Box::pin(async move {
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(invalid("Use a valid Idempotency-Key for this action."));
             }
             Err(SupportError::Unavailable(
@@ -733,7 +736,7 @@ pub trait SupportPort: Send + Sync {
         key: &'a str,
     ) -> Fut<'a, TicketResult> {
         Box::pin(async move {
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(invalid("Use a valid Idempotency-Key for this action."));
             }
             Err(SupportError::Unavailable(
@@ -772,7 +775,7 @@ pub trait SupportPort: Send + Sync {
         key: &'a str,
     ) -> Fut<'a, TicketResult> {
         Box::pin(async move {
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(invalid("Use a valid Idempotency-Key for this action."));
             }
             Err(SupportError::Unavailable(
@@ -787,7 +790,7 @@ pub trait SupportPort: Send + Sync {
         key: &'a str,
     ) -> Fut<'a, TicketResult> {
         Box::pin(async move {
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(invalid("Use a valid Idempotency-Key for this action."));
             }
             Err(SupportError::Unavailable(
@@ -985,35 +988,6 @@ impl FetchError {
     }
 }
 
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn error_code(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("code")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
 fn malformed(kind: &str) -> SupportError {
     SupportError::Unavailable(format!("malformed {kind} row in Support response"))
 }
@@ -1187,13 +1161,6 @@ fn version_ok(value: i64) -> bool {
     (1..=9_007_199_254_740_991).contains(&value)
 }
 
-fn key_ok(key: &str) -> bool {
-    (8..=180).contains(&key.len())
-        && key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
-}
-
 fn invalid(message: &str) -> SupportError {
     SupportError::Invalid(message.to_owned())
 }
@@ -1286,22 +1253,13 @@ fn validate_change(change: &TicketChangeInput) -> Result<(), SupportError> {
     Ok(())
 }
 
-fn command_key(body: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in body.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("support-{hash:016x}")
-}
-
 fn mint_create_key(tag: &str) -> Option<String> {
     let nonce = erpx_client::new_intent_nonce()?;
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let key = format!("support-{tag}-{nonce}");
-    key_ok(&key).then_some(key)
+    valid_command_key(&key).then_some(key)
 }
 
 fn entropy_unavailable() -> SupportError {
@@ -1388,6 +1346,7 @@ fn workspace_of(data: &Value) -> Result<TicketWorkspace, SupportError> {
         items,
         can_create: bool_of(data, "canCreate", "ticket workspace")?,
         can_create_order: bool_of(data, "canCreateOrder", "ticket workspace")?,
+        own_reports_only: bool_of(data, "ownReportsOnly", "ticket workspace")?,
         sources,
     })
 }
@@ -2013,7 +1972,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
         key: &'a str,
     ) -> Fut<'a, TicketResult> {
         Box::pin(async move {
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(invalid("Use a valid Idempotency-Key for this action."));
             }
             let body = create_body(input)?;
@@ -2033,7 +1992,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Err(SupportError::Invalid("ticket id is required".into()));
             }
             let body = change_body(id, change)?;
-            let key = command_key(&body);
+            let key = command_key("support", &[&body]);
             let reply = self.post("", &body, &key)?;
             let data = data_of(&reply.body)?;
             result_of(&data)
@@ -2078,7 +2037,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
         key: &'a str,
     ) -> Fut<'a, TicketResult> {
         Box::pin(async move {
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(invalid("Use a valid Idempotency-Key for this action."));
             }
             let body = create_incident_body(input)?;
@@ -2098,7 +2057,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Err(SupportError::Invalid("incident id is required".into()));
             }
             let body = incident_change_body(id, change)?;
-            let key = command_key(&body);
+            let key = command_key("support", &[&body]);
             let reply = self.post("/incidents", &body, &key)?;
             let data = data_of(&reply.body)?;
             result_of(&data)
@@ -2132,7 +2091,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
         key: &'a str,
     ) -> Fut<'a, TicketResult> {
         Box::pin(async move {
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(invalid("Use a valid Idempotency-Key for this action."));
             }
             let body = create_session_body(input)?;
@@ -2152,7 +2111,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             if id.is_empty() {
                 return Err(SupportError::Invalid("session id is required".into()));
             }
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(invalid("Use a valid Idempotency-Key for this action."));
             }
             let body = session_change_body(id, change)?;

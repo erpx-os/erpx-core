@@ -133,7 +133,7 @@ fn preserved_error(message: Option<&str>) -> Option<String> {
 }
 
 fn visible_sections(work: Option<&erpx_client::WorkContext>) -> Vec<erpx_client::Section> {
-    let Some(work) = work.filter(|work| work.valid()) else {
+    let Some(work) = work.filter(|work| context_live(work)) else {
         return Vec::new();
     };
     work.sections()
@@ -163,8 +163,86 @@ fn ordered_sections(
 }
 
 fn load_preference<P: erpx_client::InboxPort>(inbox: &mut erpx_client::Inbox<P>) {
-    if inbox.work_context().is_some_and(|work| work.valid()) {
+    if inbox.work_context().is_some_and(|work| context_live(work)) {
         let _ = inbox.fetch_preference();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+const SELECTOR_KEY: &str = "erpx:standalone-company";
+
+fn valid_company_selector(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && !value.starts_with(' ')
+        && !value.ends_with(' ')
+        && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+}
+
+fn live_at(work: &erpx_client::WorkContext, now_ms: i64) -> bool {
+    now_ms > 0
+        && work.valid()
+        && matches!(work.expires_at(), Some(expires) if expires > now_ms)
+}
+
+fn context_live(work: &erpx_client::WorkContext) -> bool {
+    live_at(work, now_millis())
+}
+
+fn confirmed_selector(
+    work: Option<&erpx_client::WorkContext>,
+    expired: bool,
+    now_ms: i64,
+) -> Option<String> {
+    if expired || now_ms <= 0 {
+        return None;
+    }
+    let work = work.filter(|work| live_at(work, now_ms))?;
+    work.company_id()
+        .filter(|company| valid_company_selector(company))
+        .map(str::to_owned)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn now_millis() -> i64 {
+    web_sys::window()
+        .and_then(|window| window.performance())
+        .map(|performance| (performance.time_origin() + performance.now()) as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn store_company_selector(value: &str) {
+    if let Some(storage) = web_sys::window().and_then(|window| window.session_storage().ok().flatten()) {
+        let _ = storage.set_item(SELECTOR_KEY, value);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn store_company_selector(_value: &str) {}
+
+#[cfg(target_arch = "wasm32")]
+fn clear_company_selector() {
+    if let Some(storage) = web_sys::window().and_then(|window| window.session_storage().ok().flatten()) {
+        let _ = storage.remove_item(SELECTOR_KEY);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn clear_company_selector() {}
+
+fn apply_company_selector(work: Option<&erpx_client::WorkContext>, expired: bool) {
+    match confirmed_selector(work, expired, now_millis()) {
+        Some(company) => store_company_selector(&company),
+        None => clear_company_selector(),
     }
 }
 
@@ -242,7 +320,7 @@ fn denied_area(
     preference: Option<&erpx_client::Preference>,
 ) -> Option<String> {
     let requested = requested?;
-    let work = work.filter(|work| work.valid())?;
+    let work = work.filter(|work| context_live(work))?;
     let items = nav_items(Some(work), preference);
     (!items.iter().any(|item| item.term == requested)).then(|| requested.to_owned())
 }
@@ -476,7 +554,7 @@ fn area_label(permission: &str) -> String {
 }
 
 fn area_tiles(work: Option<&erpx_client::WorkContext>) -> Vec<AreaTile> {
-    let Some(work) = work.filter(|work| work.valid()) else {
+    let Some(work) = work.filter(|work| context_live(work)) else {
         return Vec::new();
     };
     let mut tiles: Vec<AreaTile> = Vec::new();
@@ -508,11 +586,11 @@ fn area_term(tile: &AreaTile) -> String {
 }
 
 fn needs_recovery(work: Option<&erpx_client::WorkContext>) -> bool {
-    work.is_some_and(|work| !work.valid())
+    work.is_some_and(|work| !context_live(work))
 }
 
 fn workspace_label(work: Option<&erpx_client::WorkContext>) -> Option<String> {
-    let work = work.filter(|work| work.valid())?;
+    let work = work.filter(|work| context_live(work))?;
     let company = work
         .company_name()
         .or_else(|| work.company_slug())
@@ -927,6 +1005,10 @@ fn refresh_inbox_task<P: erpx_client::InboxPort + 'static>(
     mut notice: Signal<Option<String>>,
 ) {
     let result = state.write().0.refresh();
+    {
+        let guard = state.read();
+        apply_company_selector(guard.0.work_context(), guard.0.session_expired());
+    }
     match result {
         Ok(()) => {
             state.write().1 = None;
@@ -957,7 +1039,7 @@ fn refresh_task_ctx<P: erpx_client::InboxPort + 'static>(
 ) {
     let result = {
         let mut inbox = state.write();
-        if force_context || inbox.0.work_context().is_none_or(|work| !work.valid()) {
+        if force_context || inbox.0.work_context().is_none_or(|work| !context_live(work)) {
             let _ = inbox.0.fetch_work_context();
         }
         let result = inbox.0.refresh();
@@ -968,6 +1050,7 @@ fn refresh_task_ctx<P: erpx_client::InboxPort + 'static>(
             let _ = inbox.0.fetch_work_context();
             load_preference(&mut inbox.0);
         }
+        apply_company_selector(inbox.0.work_context(), inbox.0.session_expired());
         result
     };
     match result {
@@ -2415,7 +2498,9 @@ fn live_inbox() -> (
                 headers,
                 blocked_transport(message.clone()),
             );
-            return (erpx_client::Inbox::new(http), Some(message), String::new());
+            let wrapped = erpx_client::Inbox::new(http);
+            apply_company_selector(wrapped.work_context(), wrapped.session_expired());
+            return (wrapped, Some(message), String::new());
         }
     };
     let slug = config.slug.clone();
@@ -2429,6 +2514,7 @@ fn live_inbox() -> (
     let error = http.refresh().err().map(|error| error.to_string());
     let mut wrapped = erpx_client::Inbox::new(http);
     load_preference(&mut wrapped);
+    apply_company_selector(wrapped.work_context(), wrapped.session_expired());
     (wrapped, error, slug)
 }
 
@@ -3730,6 +3816,23 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 .map(str::to_owned)
         });
     let conflict = conflict_message.is_some();
+    use_effect(move || {
+        let (work_now, expired_now) = {
+            let guard = state.read();
+            (
+                guard.0.work_context().cloned(),
+                guard.0.session_expired()
+                    || guard.1.as_deref().is_some_and(is_expiry_message)
+                    || guard.0.work_error().is_some_and(is_expiry_message)
+                    || error
+                        .read()
+                        .clone()
+                        .as_deref()
+                        .is_some_and(is_expiry_message),
+            )
+        };
+        apply_company_selector(work_now.as_ref(), expired_now);
+    });
     let work = state.read().0.work_context().cloned();
     let tiles = area_tiles(work.as_ref());
     let held_preference = state.read().0.preference().cloned();
@@ -4592,7 +4695,7 @@ mod tests {
             Some("payroll_approver".to_owned()),
             Some("bangkok".to_owned()),
             Some("payroll".to_owned()),
-            Some(1893456000),
+            Some(1893456000000),
         )
     }
 
@@ -4608,7 +4711,7 @@ mod tests {
             Some("payroll_approver".to_owned()),
             None,
             None,
-            Some(1893456000),
+            Some(1893456000000),
         )
         .with_sections(vec![
             erpx_client::Section::new("payroll", "Payroll", Some("payroll.read".to_owned())),
@@ -4700,8 +4803,16 @@ mod tests {
         );
 
         let only =
-            erpx_client::WorkContext::new(true, Vec::new(), Vec::new(), None, None, None, None)
-                .with_company(None, None, Some("Acme Corporation".to_owned()));
+            erpx_client::WorkContext::new(
+                true,
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                Some(1893456000000),
+            )
+            .with_company(None, None, Some("Acme Corporation".to_owned()));
 
         assert_eq!(
             workspace_label(Some(&only)).as_deref(),
@@ -5998,7 +6109,7 @@ mod tests {
 
     #[test]
     fn load_preference_without_a_valid_work_context_makes_no_request() {
-        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","finance.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"finance","label":"Finance","permission":"finance.read"}]}}}"#;
+        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","finance.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"finance","label":"Finance","permission":"finance.read"}]}}}"#;
         let invalid_body = context_body.replace("\"valid\":true", "\"valid\":false");
         let mock = Mock::new(vec![ok(PAGE), ok(&invalid_body)], vec![]);
         let calls = mock.calls.clone();
@@ -6017,7 +6128,7 @@ mod tests {
 
     #[test]
     fn load_preference_with_a_valid_work_context_fetches_the_saved_choice() {
-        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","finance.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"finance","label":"Finance","permission":"finance.read"}]}}}"#;
+        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","finance.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"finance","label":"Finance","permission":"finance.read"}]}}}"#;
         let mock = Mock::new(
             vec![
                 ok(PAGE),
@@ -6065,7 +6176,7 @@ mod tests {
 
     #[test]
     fn bootstrap_fetches_the_work_context_before_the_stamped_inbox_load() {
-        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"}]}}}"#;
+        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"}]}}}"#;
         let mock = Mock::new(vec![ok(context_body), ok(PAGE)], vec![]);
         let calls = mock.calls.clone();
         let headers = mock.headers.clone();
@@ -6108,7 +6219,7 @@ mod tests {
 
     #[test]
     fn saving_a_choice_updates_the_held_revision_and_the_section_order() {
-        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","finance.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"finance","label":"Finance","permission":"finance.read"}]}}}"#;
+        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","finance.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"finance","label":"Finance","permission":"finance.read"}]}}}"#;
         let mut http = erpx_client::HttpInbox::new(
             "https://acme.example.test",
             "acme",
@@ -6810,6 +6921,149 @@ mod tests {
             last_checked_line(Some(1710000001999)).as_deref(),
             Some("Last checked 2024-03-09 16:00:01 UTC")
         );
+    }
+
+    #[test]
+    fn confirmed_selector_persists_only_a_valid_exact_company() {
+        let work = work_context(true, &["finance.read"]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+
+        assert_eq!(
+            confirmed_selector(Some(&work), false, 1700000000000).as_deref(),
+            Some("co-acme")
+        );
+        assert_eq!(confirmed_selector(Some(&work), true, 1700000000000), None);
+        assert_eq!(confirmed_selector(Some(&work), false, 1893456000000), None);
+        assert_eq!(confirmed_selector(None, false, 1700000000000), None);
+    }
+
+    #[test]
+    fn confirmed_selector_rejects_invalid_missing_or_unverified_company() {
+        let invalid = work_context(false, &[]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+        let slug_only = work_context(true, &[]).with_company(
+            None,
+            Some("acme".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        let padded = work_context(true, &[]).with_company(
+            Some(" co-acme".to_owned()),
+            None,
+            None,
+        );
+
+        for work in [&invalid, &slug_only, &padded] {
+            assert_eq!(confirmed_selector(Some(work), false, 1700000000000), None);
+        }
+        assert!(valid_company_selector("co-acme"));
+        assert!(!valid_company_selector(""));
+        assert!(!valid_company_selector("co-acme "));
+        assert!(!valid_company_selector(&"a".repeat(201)));
+        assert!(!valid_company_selector("café"));
+    }
+
+    #[test]
+    fn confirmed_selector_uses_wire_milliseconds_for_expiry() {
+        let valid_wire = erpx_client::WorkContext::new(
+            true,
+            vec!["finance.read".to_owned()],
+            Vec::new(),
+            None,
+            None,
+            None,
+            Some(1893456000000),
+        )
+        .with_company(Some("co-acme".to_owned()), None, None);
+        let expired_wire = erpx_client::WorkContext::new(
+            true,
+            vec!["finance.read".to_owned()],
+            Vec::new(),
+            None,
+            None,
+            None,
+            Some(1700000000000),
+        )
+        .with_company(Some("co-acme".to_owned()), None, None);
+        let no_expiry = erpx_client::WorkContext::new(
+            true,
+            vec!["finance.read".to_owned()],
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .with_company(Some("co-acme".to_owned()), None, None);
+        let zero_expiry = erpx_client::WorkContext::new(
+            true,
+            vec!["finance.read".to_owned()],
+            Vec::new(),
+            None,
+            None,
+            None,
+            Some(0),
+        )
+        .with_company(Some("co-acme".to_owned()), None, None);
+
+        assert_eq!(
+            confirmed_selector(Some(&valid_wire), false, 1700000000000).as_deref(),
+            Some("co-acme")
+        );
+        assert_eq!(confirmed_selector(Some(&valid_wire), false, 1893456000000), None);
+        assert_eq!(confirmed_selector(Some(&expired_wire), false, 1700000000000), None);
+        assert_eq!(confirmed_selector(Some(&expired_wire), false, 1700000000001), None);
+        assert_eq!(confirmed_selector(Some(&valid_wire), false, 0), None);
+        assert_eq!(confirmed_selector(Some(&no_expiry), false, 1700000000000), None);
+        assert_eq!(confirmed_selector(Some(&zero_expiry), false, 1700000000000), None);
+    }
+
+    #[test]
+    fn expired_work_context_never_reaches_visible_state() {
+        let expired = erpx_client::WorkContext::new(
+            true,
+            vec!["finance.read".to_owned()],
+            Vec::new(),
+            Some("payroll_approver".to_owned()),
+            None,
+            None,
+            Some(1700000000000),
+        )
+        .with_sections(vec![erpx_client::Section::new(
+            "finance",
+            "Finance",
+            Some("finance.read".to_owned()),
+        )])
+        .with_company(Some("co-acme".to_owned()), None, None);
+        let no_expiry = erpx_client::WorkContext::new(
+            true,
+            vec!["finance.read".to_owned()],
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .with_sections(vec![erpx_client::Section::new(
+            "finance",
+            "Finance",
+            Some("finance.read".to_owned()),
+        )]);
+
+        assert!(visible_sections(Some(&expired)).is_empty());
+        assert!(area_tiles(Some(&expired)).is_empty());
+        assert!(nav_items(Some(&expired), None).is_empty());
+        assert_eq!(workspace_label(Some(&expired)), None);
+        assert!(needs_recovery(Some(&expired)));
+        assert!(visible_sections(Some(&no_expiry)).is_empty());
+        assert!(area_tiles(Some(&no_expiry)).is_empty());
+        assert!(needs_recovery(Some(&no_expiry)));
+        assert!(denied_area(Some("finance"), Some(&expired), None).is_none());
     }
 
     #[test]

@@ -183,6 +183,84 @@ pub fn tab_id(section: Section) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grant {
+    Pending,
+    Granted,
+    Denied,
+    Unknown,
+}
+
+fn probe_grant<T>(value: Option<&Result<T, ItError>>) -> Grant {
+    match value {
+        None => Grant::Pending,
+        Some(Ok(_)) => Grant::Granted,
+        Some(Err(ItError::Unauthorized | ItError::NotFound)) => Grant::Denied,
+        Some(Err(_)) => Grant::Unknown,
+    }
+}
+
+pub fn section_grant(
+    section: Section,
+    entries: Option<&Result<EntryPage, ItError>>,
+    assignments: Option<&Result<AssignmentPage, ItError>>,
+    snapshot: Option<&Result<AccessSnapshot, ItError>>,
+) -> Grant {
+    match section {
+        Section::Entries => probe_grant(entries),
+        Section::Assignments => probe_grant(assignments),
+        Section::AccessSetup => match snapshot {
+            Some(Ok(snap)) if snap.can_apply => Grant::Granted,
+            Some(Ok(_)) => Grant::Denied,
+            other => probe_grant(other),
+        },
+        Section::Home => {
+            let ent = probe_grant(entries);
+            let asg = probe_grant(assignments);
+            if ent == Grant::Granted && asg == Grant::Granted {
+                Grant::Granted
+            } else if ent == Grant::Denied || asg == Grant::Denied {
+                Grant::Denied
+            } else if ent == Grant::Pending || asg == Grant::Pending {
+                Grant::Pending
+            } else {
+                Grant::Unknown
+            }
+        }
+    }
+}
+
+pub fn open_sections(
+    entries: Option<&Result<EntryPage, ItError>>,
+    assignments: Option<&Result<AssignmentPage, ItError>>,
+    snapshot: Option<&Result<AccessSnapshot, ItError>>,
+) -> Vec<Section> {
+    Section::all()
+        .into_iter()
+        .filter(|sec| {
+            matches!(
+                section_grant(*sec, entries, assignments, snapshot),
+                Grant::Granted | Grant::Unknown
+            )
+        })
+        .collect()
+}
+
+fn step_in(list: &[Section], current: Section, forward: bool) -> Option<Section> {
+    if list.is_empty() {
+        return None;
+    }
+    let at = list.iter().position(|item| *item == current).unwrap_or(0);
+    let next = if forward {
+        (at + 1) % list.len()
+    } else if at == 0 {
+        list.len() - 1
+    } else {
+        at - 1
+    };
+    Some(list[next])
+}
+
 pub fn entry_matches(entry: &Entry, query: &str) -> bool {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() {
@@ -2068,13 +2146,59 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let ent_port = port.clone();
+    let ent_probe = use_resource(move || {
+        let p = ent_port.clone();
+        async move { p.list_entries(None).await }
+    });
+    let asg_port = port.clone();
+    let asg_probe = use_resource(move || {
+        let p = asg_port.clone();
+        async move { p.list_assignments().await }
+    });
+    let snap_port = port.clone();
+    let snap_probe = use_resource(move || {
+        let p = snap_port.clone();
+        async move { p.get_access_snapshot().await }
+    });
     let mut section = use_signal(|| Section::Home);
+    use_effect(move || {
+        let list = open_sections(
+            (*ent_probe.read()).as_ref(),
+            (*asg_probe.read()).as_ref(),
+            (*snap_probe.read()).as_ref(),
+        );
+        let cur = *section.read();
+        if !list.contains(&cur) {
+            if let Some(first) = list.first() {
+                let mut next = section;
+                next.set(*first);
+            }
+        }
+    });
+    let got_ent = ent_probe.read();
+    let got_asg = asg_probe.read();
+    let got_snap = snap_probe.read();
+    let open = open_sections(
+        (*got_ent).as_ref(),
+        (*got_asg).as_ref(),
+        (*got_snap).as_ref(),
+    );
+    let settled = (*got_ent).is_some() && (*got_asg).is_some() && (*got_snap).is_some();
     let cur = *section.read();
+    let retry_probes = Callback::new(move |_: ()| {
+        let mut ent = ent_probe;
+        ent.restart();
+        let mut asg = asg_probe;
+        asg.restart();
+        let mut snap = snap_probe;
+        snap.restart();
+    });
     rsx! {
         div { class: "it-root",
             style { "{CSS}" }
             nav { class: "it-nav", role: "tablist", aria_label: "Technology sections",
-                for sec in Section::all() {
+                for sec in open.clone() {
                     button {
                         key: "{tab_id(sec)}",
                         id: "{tab_id(sec)}",
@@ -2084,11 +2208,16 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                         tabindex: if sec == cur { "0" } else { "-1" },
                         onclick: move |_| section.set(sec),
                         onkeydown: move |evt| {
+                            let list = open_sections(
+                                (*ent_probe.read()).as_ref(),
+                                (*asg_probe.read()).as_ref(),
+                                (*snap_probe.read()).as_ref(),
+                            );
                             let next = match evt.key() {
-                                Key::Named(NamedKey::ArrowRight) => Some(section_step(sec, true)),
-                                Key::Named(NamedKey::ArrowLeft) => Some(section_step(sec, false)),
-                                Key::Named(NamedKey::Home) => Some(Section::Home),
-                                Key::Named(NamedKey::End) => Some(Section::AccessSetup),
+                                Key::Named(NamedKey::ArrowRight) => step_in(&list, sec, true),
+                                Key::Named(NamedKey::ArrowLeft) => step_in(&list, sec, false),
+                                Key::Named(NamedKey::Home) => list.first().copied(),
+                                Key::Named(NamedKey::End) => list.last().copied(),
                                 _ => None,
                             };
                             if let Some(next) = next {
@@ -2101,29 +2230,34 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                     }
                 }
             }
-            div {
-                role: "tabpanel",
-                aria_labelledby: "{tab_id(Section::Home)}",
-                class: if cur == Section::Home { "it-panel" } else { "it-panel it-panel-off" },
-                { ItHome(port.clone(), holding_slug.clone()) }
+            if !settled && open.is_empty() {
+                p { class: "it-muted", role: "status", "Checking which sections your access opens\u{2026}" }
             }
-            div {
-                role: "tabpanel",
-                aria_labelledby: "{tab_id(Section::Entries)}",
-                class: if cur == Section::Entries { "it-panel" } else { "it-panel it-panel-off" },
-                { EntryList(port.clone(), holding_slug.clone()) }
+            if settled && open.is_empty() {
+                section { class: "it-card", aria_label: "Technology sections",
+                    div { class: "it-empty",
+                        p { class: "it-empty-title", "No Technology sections are open to your access" }
+                        p { class: "it-muted", "Your access does not open the access entries, assignments, or access setup reads. Ask a holding administrator if this access is required." }
+                        button {
+                            class: "it-btn it-btn-ghost",
+                            onclick: move |_| retry_probes.call(()),
+                            "Check again"
+                        }
+                    }
+                }
             }
-            div {
-                role: "tabpanel",
-                aria_labelledby: "{tab_id(Section::Assignments)}",
-                class: if cur == Section::Assignments { "it-panel" } else { "it-panel it-panel-off" },
-                { AssignmentList(port.clone(), holding_slug.clone()) }
-            }
-            div {
-                role: "tabpanel",
-                aria_labelledby: "{tab_id(Section::AccessSetup)}",
-                class: if cur == Section::AccessSetup { "it-panel" } else { "it-panel it-panel-off" },
-                { AccessSetup(port.clone(), holding_slug.clone()) }
+            if open.contains(&cur) {
+                div {
+                    role: "tabpanel",
+                    aria_labelledby: "{tab_id(cur)}",
+                    class: "it-panel",
+                    match cur {
+                        Section::Home => rsx! { { ItHome(port.clone(), holding_slug.clone()) } },
+                        Section::Entries => rsx! { { EntryList(port.clone(), holding_slug.clone()) } },
+                        Section::Assignments => rsx! { { AssignmentList(port.clone(), holding_slug.clone()) } },
+                        Section::AccessSetup => rsx! { { AccessSetup(port.clone(), holding_slug.clone()) } },
+                    }
+                }
             }
         }
     }
@@ -2238,5 +2372,124 @@ mod suite_tests {
         assert!(!write_locked(&ItError::Unauthorized));
         assert!(!retryable(&ItError::Conflict("stale".to_owned())));
         assert!(retryable(&ItError::Uncertain("lost".to_owned())));
+    }
+    fn snap(can_apply: bool) -> AccessSnapshot {
+        AccessSnapshot {
+            subjects: Vec::new(),
+            roles: Vec::new(),
+            units: Vec::new(),
+            permissions: Vec::new(),
+            can_apply,
+            authorizing_until: 0,
+        }
+    }
+
+    fn empty_entries() -> Result<EntryPage, ItError> {
+        Ok(EntryPage {
+            items: Vec::new(),
+            total: 0,
+            next_cursor: None,
+        })
+    }
+
+    fn empty_assignments() -> Result<AssignmentPage, ItError> {
+        Ok(AssignmentPage { items: Vec::new() })
+    }
+
+    #[test]
+    fn denied_probe_hides_section_from_picker() {
+        let denied: Result<EntryPage, ItError> = Err(ItError::Unauthorized);
+        let granted = empty_assignments();
+        assert_eq!(
+            section_grant(Section::Entries, Some(&denied), None, None),
+            Grant::Denied
+        );
+        assert_eq!(
+            section_grant(Section::Home, Some(&denied), Some(&granted), None),
+            Grant::Denied
+        );
+        let open = open_sections(Some(&denied), Some(&granted), None);
+        assert!(!open.contains(&Section::Entries));
+        assert!(!open.contains(&Section::Home));
+        assert!(open.contains(&Section::Assignments));
+    }
+
+    #[test]
+    fn home_opens_only_when_both_lists_grant() {
+        let ent = empty_entries();
+        let asg = empty_assignments();
+        assert_eq!(
+            section_grant(Section::Home, Some(&ent), Some(&asg), None),
+            Grant::Granted
+        );
+        assert_eq!(
+            section_grant(Section::Home, Some(&ent), None, None),
+            Grant::Pending
+        );
+        let down: Result<AssignmentPage, ItError> =
+            Err(ItError::Unavailable("down".to_owned()));
+        assert_eq!(
+            section_grant(Section::Home, Some(&ent), Some(&down), None),
+            Grant::Unknown
+        );
+        assert_eq!(
+            section_grant(Section::Assignments, Some(&ent), Some(&down), None),
+            Grant::Unknown
+        );
+        assert!(open_sections(Some(&ent), Some(&down), None).contains(&Section::Assignments));
+    }
+
+    #[test]
+    fn access_setup_opens_only_with_server_can_apply() {
+        assert_eq!(
+            section_grant(
+                Section::AccessSetup,
+                None,
+                None,
+                Some(&Ok(snap(true)))
+            ),
+            Grant::Granted
+        );
+        assert_eq!(
+            section_grant(
+                Section::AccessSetup,
+                None,
+                None,
+                Some(&Ok(snap(false)))
+            ),
+            Grant::Denied
+        );
+        let down: Result<AccessSnapshot, ItError> =
+            Err(ItError::Unavailable("down".to_owned()));
+        assert_eq!(
+            section_grant(Section::AccessSetup, None, None, Some(&down)),
+            Grant::Unknown
+        );
+        assert_eq!(
+            section_grant(Section::AccessSetup, None, None, None),
+            Grant::Pending
+        );
+        assert!(
+            !open_sections(None, None, Some(&Ok(snap(false))))
+                .contains(&Section::AccessSetup)
+        );
+    }
+
+    #[test]
+    fn step_in_wraps_within_open_sections() {
+        let list = vec![Section::Entries, Section::AccessSetup];
+        assert_eq!(
+            step_in(&list, Section::Entries, true),
+            Some(Section::AccessSetup)
+        );
+        assert_eq!(
+            step_in(&list, Section::AccessSetup, true),
+            Some(Section::Entries)
+        );
+        assert_eq!(
+            step_in(&list, Section::Entries, false),
+            Some(Section::AccessSetup)
+        );
+        assert_eq!(step_in(&[], Section::Home, true), None);
     }
 }

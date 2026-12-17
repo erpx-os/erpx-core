@@ -4,6 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::wire::{error_code, error_message, escape};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,6 +169,10 @@ pub trait AppsPort: Send + Sync {
                 "published menu submission is unavailable".into(),
             ))
         })
+    }
+
+    fn scope_stamp(&self) -> String {
+        String::new()
     }
 }
 
@@ -357,32 +362,6 @@ impl FetchError {
             },
         }
     }
-}
-
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn error_code(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?.get("code")?.as_str().map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
 }
 
 fn id_of(row: &Value) -> Option<String> {
@@ -703,6 +682,22 @@ fn cursor_suffix(cursor: Option<&str>) -> String {
 }
 
 impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
+    fn scope_stamp(&self) -> String {
+        match &self.context {
+            Some(context) => format!(
+                "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+                self.slug,
+                context.company(),
+                context.assignment(),
+                context.revision(),
+                context.assignment_version(),
+                context.branch().unwrap_or_default(),
+                context.department().unwrap_or_default()
+            ),
+            None => self.slug.clone(),
+        }
+    }
+
     fn list_posts<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, PostPage> {
         Box::pin(async move {
             let suffix = format!("/feed{}", cursor_suffix(cursor));
@@ -944,6 +939,28 @@ mod menu_tests {
             run(port.get_published_menu("shift-record")),
             Err(AppsError::Unavailable("malformed published menu".into()))
         );
+    }
+
+    #[test]
+    fn scope_stamp_tracks_slug_and_context() {
+        let plain = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]));
+        assert_eq!(plain.scope_stamp(), "acme");
+        let other_slug = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "northstar",
+            vec![],
+            Stub::new(vec![]),
+        );
+        assert_eq!(other_slug.scope_stamp(), "northstar");
+        let ctx = Context::new("company", "assign", 3, 1, None, None).expect("valid context");
+        let with_ctx =
+            HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
+                .with_context(ctx);
+        assert_ne!(with_ctx.scope_stamp(), plain.scope_stamp());
+        let ctx2 = Context::new("company", "assign", 4, 1, None, None).expect("valid context");
+        let newer = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
+            .with_context(ctx2);
+        assert_ne!(newer.scope_stamp(), with_ctx.scope_stamp());
     }
 
     #[test]

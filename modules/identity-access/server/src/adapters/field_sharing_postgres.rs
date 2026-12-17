@@ -1,14 +1,15 @@
 use crate::application::field_sharing::{
-    AppGrantBatchReceipt, InstallationPairRepository, PairAppGrantRepository,
-    PairCommandRepository, PairFuture,
+    AppGrantBatchReceipt, DetachSuccessorProof, InstallationPairRepository,
+    PairAppGrantRepository, PairCommandRepository, PairFuture,
 };
 use crate::domain::field_sharing::{
-    AppGrantBatchOutcome, CommandIntent, CommandReceipt, FieldAccess, FieldAccessGrant, FieldClass,
+    AppGrantBatchOutcome, CommandIntent, CommandReceipt, DetachWorkItem, FieldAccess,
+    FieldAccessGrant, FieldClass,
     FieldDisposition, FieldSharingKey, FieldSharingPolicy, InstallationId, InstallationPair,
     PairAppGrant, PairAppGrantState, PairDirection, PairState, ProjectedField, PublicationRegistry,
     PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness,
     app_grant_idempotency_conflict, app_grant_invalid, app_grant_version_stale,
-    field_policy_invalid, pair_revision_stale, transport_invalid,
+    detach_work_unresolved, field_policy_invalid, pair_revision_stale, transport_invalid,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{
@@ -24,6 +25,24 @@ fn stored_invalid() -> FieldSharingError {
         FailureKind::Unavailable,
         "FIELD_SHARING_STORED_INVALID",
         "The stored installation pair record is unavailable.",
+    )
+    .into()
+}
+
+fn detach_pair_not_found() -> FieldSharingError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "INSTALLATION_PAIR_NOT_FOUND",
+        "Installation pair not found for this Company.",
+    )
+    .into()
+}
+
+fn detach_successor_proof_unsupported() -> FieldSharingError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "DETACH_SUCCESSOR_PROOF_UNSUPPORTED",
+        "This repository cannot load the successor permission proof for detachment.",
     )
     .into()
 }
@@ -513,6 +532,107 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
                 return Err(pair_revision_stale().into());
             }
             Ok(pair.clone())
+        })
+    }
+
+    fn load_detach_open_work<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<DetachWorkItem>, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            let Some(pair) = Self::fetch_pair(&mut *self.connection, pair_id, false).await?
+            else {
+                return Err(detach_pair_not_found());
+            };
+            let company_id = pair.company_id.as_str();
+            let mut open_work = false;
+            let purchase_orders = sqlx::query(
+                "SELECT id FROM commerce_orders WHERE company_id=$1 AND kind='purchase' \
+                 AND state IN ('confirmed','partially_fulfilled') LIMIT 501",
+            )
+            .bind(company_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            open_work |= !purchase_orders.is_empty();
+            let sales_orders = sqlx::query(
+                "SELECT id FROM commerce_orders WHERE company_id=$1 AND kind='sales' \
+                 AND state IN ('confirmed','partially_fulfilled') LIMIT 501",
+            )
+            .bind(company_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            open_work |= !sales_orders.is_empty();
+            let invoices = sqlx::query(
+                "SELECT id FROM finance_invoices WHERE company_id=$1 \
+                 AND outstanding_minor>0 \
+                 AND status IN ('draft','in_review','posted','partially_paid') LIMIT 501",
+            )
+            .bind(company_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            open_work |= !invoices.is_empty();
+            let inventory_counts = sqlx::query(
+                "SELECT id FROM inventory_counts WHERE company_id=$1 \
+                 AND status IN ('draft','submitted','rejected') LIMIT 501",
+            )
+            .bind(company_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            open_work |= !inventory_counts.is_empty();
+            let inventory_transfers = sqlx::query(
+                "SELECT id FROM inventory_transfers WHERE company_id=$1 \
+                 AND status IN ('draft','submitted','rejected') LIMIT 501",
+            )
+            .bind(company_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            open_work |= !inventory_transfers.is_empty();
+            let journals = sqlx::query(
+                "SELECT id FROM finance_journals WHERE company_id=$1 \
+                 AND status IN ('draft','in_review') LIMIT 501",
+            )
+            .bind(company_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            open_work |= !journals.is_empty();
+            let bank_transactions = sqlx::query(
+                "SELECT id FROM finance_bank_transactions WHERE company_id=$1 \
+                 AND match_status IN ('unmatched','proposed') LIMIT 501",
+            )
+            .bind(company_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            open_work |= !bank_transactions.is_empty();
+            if open_work {
+                return Err(detach_work_unresolved().into());
+            }
+            Ok(Vec::new())
+        })
+    }
+
+    fn load_detach_successor_proof<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, DetachSuccessorProof, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            let Some(pair) = Self::fetch_pair(&mut *self.connection, pair_id, false).await?
+            else {
+                return Err(detach_pair_not_found());
+            };
+            match (
+                pair.peer_approver_person_id.as_deref(),
+                pair.peer_approver_user_id.as_ref(),
+                pair.decided_at,
+            ) {
+                (Some(person), Some(user), Some(_))
+                    if !person.is_empty()
+                        && person != pair.initiator_person_id.as_str()
+                        && user != &pair.initiator_user_id => {}
+                _ => {}
+            }
+            Err(detach_successor_proof_unsupported())
         })
     }
 }

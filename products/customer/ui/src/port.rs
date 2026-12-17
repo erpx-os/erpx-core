@@ -4,6 +4,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 
 use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::wire::{error_message, escape};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -488,7 +489,18 @@ fn org_list_of(data: &Value, active_id: Option<String>) -> Result<OrgList, Custo
     for row in rows {
         let id = text_of(row, &["id"]);
         let slug = text_of(row, &["slug"]);
-        if id.is_empty() || slug.is_empty() || items.iter().any(|seen: &OrgChoice| seen.id == id) {
+        if id.is_empty()
+            || slug.is_empty()
+            || id.len() > 256
+            || slug.len() > 128
+            || id.chars().any(char::is_control)
+            || slug
+                .chars()
+                .any(|ch: char| ch.is_control() || ch.is_whitespace() || matches!(ch, '/' | '\\'))
+            || items
+                .iter()
+                .any(|seen: &OrgChoice| seen.id == id || seen.slug == slug)
+        {
             return Err(bad());
         }
         items.push(OrgChoice {
@@ -513,12 +525,22 @@ fn work_context_of(data: &Value, org_id: &str) -> Result<Context, CustomerError>
     if assignment.is_empty() {
         return Err(bad());
     }
-    if let Some(options) = data.get("options").and_then(Value::as_array) {
-        if !options.is_empty()
-            && !options
-                .iter()
-                .any(|option| text_of(option, &["id"]) == assignment)
-        {
+    let options = data
+        .get("options")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    if options.is_empty() {
+        return Err(bad());
+    }
+    let selected = options
+        .iter()
+        .find(|option| text_of(option, &["id"]) == assignment)
+        .ok_or_else(bad)?;
+    if let Some(company) = selected
+        .get("companyId")
+        .or_else(|| selected.get("company_id"))
+    {
+        if company.as_str() != Some(org_id) {
             return Err(bad());
         }
     }
@@ -533,8 +555,18 @@ fn work_context_of(data: &Value, org_id: &str) -> Result<Context, CustomerError>
         .and_then(Value::as_i64)
         .filter(|value| *value > 0)
         .ok_or_else(bad)?;
-    let branch = text_of(data, &["branchSlug", "branch_slug"]);
-    let department = text_of(data, &["departmentSlug", "department_slug"]);
+    let branch_from = text_of(selected, &["branchSlug", "branch_slug"]);
+    let branch = if branch_from.is_empty() {
+        text_of(data, &["branchSlug", "branch_slug"])
+    } else {
+        branch_from
+    };
+    let department_from = text_of(selected, &["departmentSlug", "department_slug"]);
+    let department = if department_from.is_empty() {
+        text_of(data, &["departmentSlug", "department_slug"])
+    } else {
+        department_from
+    };
     Context::new(
         org_id.to_owned(),
         assignment,
@@ -544,27 +576,6 @@ fn work_context_of(data: &Value, org_id: &str) -> Result<Context, CustomerError>
         (!department.is_empty()).then_some(department),
     )
     .ok_or_else(bad)
-}
-
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
 }
 
 fn text_of(row: &Value, keys: &[&str]) -> String {

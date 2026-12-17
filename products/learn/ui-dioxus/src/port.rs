@@ -3,6 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,19 +132,9 @@ pub struct AssignmentChange {
 }
 
 pub fn command_key(id: &str, version: i64, action: AssignmentAction, attempt: u64) -> String {
-    let raw = format!("learn:{id}:v{version}:{}:{attempt}", action.wire());
-    let mut out = String::with_capacity(raw.len());
-    for byte in raw.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-') {
-            out.push(byte as char);
-        } else {
-            out.push('-');
-        }
-    }
-    if out.len() > 180 {
-        out.truncate(180);
-    }
-    out
+    let version = version.to_string();
+    let attempt = attempt.to_string();
+    erpx_client::wire::command_key("learn", &[id, &version, action.wire(), &attempt])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -416,32 +407,6 @@ impl FetchError {
     }
 }
 
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn error_code(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?.get("code")?.as_str().map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
 fn reason_ok(reason: &str) -> Option<String> {
     let trimmed = reason.trim();
     if (3..=3000).contains(&trimmed.chars().count()) {
@@ -449,13 +414,6 @@ fn reason_ok(reason: &str) -> Option<String> {
     } else {
         None
     }
-}
-
-fn key_ok(key: &str) -> bool {
-    (8..=180).contains(&key.len())
-        && key.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
-        })
 }
 
 fn change_body(change: &AssignmentChange) -> Result<String, LearnError> {
@@ -856,7 +814,7 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
         Box::pin(async move {
             self.check_record(id, "assignment id is required")?;
             let key = key.trim();
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(LearnError::Invalid(
                     "Use a valid action key. Retry the action.".into(),
                 ));

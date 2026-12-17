@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::port::{Line, PosError, PosPort, Sale, SalePage, Shift, ShiftPage, Ticket};
+use crate::port::{Line, PosError, PosPort, Refund, Sale, SalePage, Shift, ShiftPage, Ticket};
 
 const CSS: &str = include_str!("pos.css");
 const SIGN_IN_TEXT: &str =
@@ -228,6 +228,108 @@ pub fn ret_request_resolved(ticket: &Ticket, held: &RetAct) -> bool {
             .map(|line| returnable_milli(line) < *quantity)
             .unwrap_or(true)
     })
+}
+
+pub fn refund_open(state: &str) -> bool {
+    matches!(state, "requested" | "approved" | "processing" | "exception")
+}
+
+pub fn open_refund(ticket: &Ticket) -> Option<&Refund> {
+    ticket
+        .refunds
+        .iter()
+        .find(|refund| refund_open(&refund.state))
+}
+
+pub fn refund_state_label(state: &str) -> String {
+    match state {
+        "requested" => "Awaiting independent review".to_owned(),
+        "approved" => "Approved · awaiting payout".to_owned(),
+        "processing" => "Refund processing".to_owned(),
+        "completed" | "succeeded" => "Refund completed".to_owned(),
+        "rejected" => "Request rejected".to_owned(),
+        "failed" => "Refund failed".to_owned(),
+        "exception" => "Needs attention".to_owned(),
+        "" => "Unknown status".to_owned(),
+        other => other.chars().take(40).collect(),
+    }
+}
+
+fn same_ret_lines(left: &[(String, i64, bool)], right: &[(String, i64, bool)]) -> bool {
+    left.len() == right.len()
+        && left.iter().all(|line| right.contains(line))
+        && right.iter().all(|line| left.contains(line))
+}
+
+pub fn ret_reconciled(ticket: &Ticket, held: &RetAct) -> bool {
+    ticket.refunds_known
+        && ticket.refunds.iter().any(|refund| {
+            refund.sale_id == ticket.sale.id && same_ret_lines(&held.2, &refund.lines)
+        })
+}
+
+pub fn day_text(millis: i64) -> String {
+    if millis <= 0 {
+        return String::new();
+    }
+    let days = millis.div_euclid(86_400_000);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+pub fn timeline(ticket: &Ticket) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    out.push((
+        "Sale".to_owned(),
+        join_bits(&[
+            &ticket.sale.number,
+            &ticket.sale.business_date,
+            &ticket.sale.state,
+        ]),
+    ));
+    for pay in &ticket.payments {
+        out.push((
+            "Payment".to_owned(),
+            join_bits(&[
+                &pay.method,
+                &money(pay.amount_minor, &ticket.sale.currency),
+                &pay.state,
+            ]),
+        ));
+    }
+    let mut refunds: Vec<&Refund> = ticket.refunds.iter().collect();
+    refunds.sort_by_key(|refund| refund.created_at);
+    for refund in refunds {
+        let currency = if refund.currency.trim().is_empty() {
+            &ticket.sale.currency
+        } else {
+            &refund.currency
+        };
+        out.push((
+            format!("Return · {}", refund_state_label(&refund.state)),
+            join_bits(&[
+                &day_text(refund.created_at),
+                &money(refund.amount_minor, currency),
+                &refund.reason,
+            ]),
+        ));
+    }
+    if !ticket.refunds_known {
+        out.push((
+            "Returns".to_owned(),
+            "Return status could not be checked from the server.".to_owned(),
+        ));
+    }
+    out
 }
 
 pub fn blockers(ticket: &Ticket, dirty: bool) -> Vec<&'static str> {
@@ -654,6 +756,25 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         .as_ref()
         .map(|found| found.can_sell && !ret_locked)
         .unwrap_or(false);
+    let pending_refund = ready.as_ref().and_then(open_refund).cloned();
+    let refunds_known = ready.as_ref().map(|found| found.refunds_known).unwrap_or(false);
+    let return_blocked = pending_refund.is_some() || !refunds_known;
+    let pending_refund_text = pending_refund.as_ref().map(|refund| {
+        let currency = ready
+            .as_ref()
+            .map(|found| found.sale.currency.clone())
+            .unwrap_or_default();
+        let shown = if refund.currency.trim().is_empty() {
+            &currency
+        } else {
+            &refund.currency
+        };
+        format!(
+            "{} · {}",
+            money(refund.amount_minor, shown),
+            refund_state_label(&refund.state)
+        )
+    });
     let can_return = ready
         .as_ref()
         .map(|found| {
@@ -664,6 +785,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                 && !picked.is_empty()
                 && reason_ok
                 && payout_ok
+                && !return_blocked
                 && !ret_uncertain_now
         })
         .unwrap_or(false);
@@ -715,6 +837,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         let mut r = ticket;
         r.restart();
     });
+    let refresh_ticket = Callback::new(move |_: ()| {
+        let mut r = ticket;
+        r.restart();
+    });
     let retry_save = Callback::new(move |_: ()| {
         let mut r = save;
         r.restart();
@@ -754,14 +880,14 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         let Some(held) = ret_act.read().clone() else {
             return;
         };
-        if !matches!((*ret.read()).as_ref(), Some(Ok(Some(())))) {
-            return;
-        }
         let fresh = match (*ticket.read()).as_ref() {
             Some(Ok(Some(found))) => found.clone(),
             _ => return,
         };
-        if ret_request_resolved(&fresh, &held) {
+        let landed = ret_reconciled(&fresh, &held);
+        let settled = matches!((*ret.read()).as_ref(), Some(Ok(Some(()))))
+            && ret_request_resolved(&fresh, &held);
+        if landed || settled {
             ret_act.set(None);
             ret_sel.set(Vec::new());
             ret_reason.set(String::new());
@@ -783,6 +909,30 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             }
             if let Some(found) = &ready {
                 {sale_detail(&found.sale)}
+                section { class: "pos-ready", aria_label: "Receipt timeline",
+                    h3 { class: "pos-h3", "Receipt timeline" }
+                    ol { class: "pos-timeline",
+                        for (index, (title, sub)) in timeline(found).into_iter().enumerate() {
+                            li { key: "{index}",
+                                span { class: "pos-row-title", "{title}" }
+                                span { class: "pos-row-sub", "{sub}" }
+                            }
+                        }
+                        if ret_uncertain_now {
+                            li {
+                                span { class: "pos-row-title", "Return request sent" }
+                                span { class: "pos-row-sub", "Waiting for the server answer — the return items stay locked." }
+                            }
+                        }
+                    }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: waiting,
+                        onclick: move |_| refresh_ticket.call(()),
+                        "Refresh status"
+                    }
+                }
                 h3 { class: "pos-h3", "Sale lines" }
                 if found.lines.is_empty() {
                     div { class: "pos-empty",
@@ -927,6 +1077,18 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         if returned_now {
                             p { class: "pos-muted", "This return request is waiting for review. Reload the ticket after the review to request another return." }
                         }
+                        if let Some(text) = &pending_refund_text {
+                            p { class: "pos-muted", role: "status", "A return is already being reviewed for this receipt: {text}. Refresh the status after the review before requesting another return." }
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh_ticket.call(()),
+                                "Refresh status"
+                            }
+                        }
+                        if !refunds_known {
+                            p { class: "pos-muted", "Return status could not be checked from the server, so a new return request stays blocked until the ticket refresh confirms it." }
+                        }
                         div { class: "pos-lines",
                             for (line, cur, restock, label, dec_id, inc_id, restock_id, ret_max) in ret_rows.clone() {
                                 if ret_max > 0 || cur > 0 {
@@ -1041,6 +1203,12 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                                 type: "button",
                                 disabled: !can_return || busy,
                                 onclick: move |_| {
+                                    if return_blocked {
+                                        ret_note.set(Some(
+                                            "This receipt already has a return being reviewed, or its return status has not been confirmed. Refresh the status before requesting another return.".to_owned(),
+                                        ));
+                                        return;
+                                    }
                                     let held_now = ret_act.read().clone();
                                     if let Some(held) = held_now {
                                         if ret_uncertain_now

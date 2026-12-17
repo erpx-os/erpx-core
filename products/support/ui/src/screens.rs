@@ -422,6 +422,79 @@ pub fn pick_incident(page: &IncidentPage, id: &str) -> Pick {
     }
 }
 
+pub const QUEUE_PAGE_SIZE: usize = 25;
+
+pub const QUEUE_LIMIT: usize = 200;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueSlice {
+    pub items: Vec<Ticket>,
+    pub page: usize,
+    pub pages: usize,
+    pub total: usize,
+}
+
+pub fn ticket_statuses(items: &[Ticket]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        if !item.status.is_empty() && !out.contains(&item.status) {
+            out.push(item.status.clone());
+        }
+    }
+    out
+}
+
+pub fn filter_tickets(items: &[Ticket], status: &str, query: &str) -> Vec<Ticket> {
+    let want = query.trim().to_lowercase();
+    items
+        .iter()
+        .filter(|ticket| {
+            if !status.is_empty() && ticket.status != status {
+                return false;
+            }
+            if want.is_empty() {
+                return true;
+            }
+            [
+                ticket.id.as_str(),
+                ticket.title.as_str(),
+                ticket.status.as_str(),
+                ticket.owner_name.as_str(),
+                ticket.owner_id.as_str(),
+                ticket.customer_name.as_str(),
+                ticket.order_number.as_str(),
+                ticket.source_kind.as_str(),
+                ticket.due_date.as_str(),
+            ]
+            .iter()
+            .any(|value| value.to_lowercase().contains(&want))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn queue_page(items: &[Ticket], page: usize, size: usize) -> QueueSlice {
+    let size = if size == 0 { QUEUE_PAGE_SIZE } else { size };
+    let total = items.len();
+    let pages = total.div_ceil(size);
+    let page = if pages == 0 { 0 } else { page.min(pages - 1) };
+    let start = page * size;
+    let end = (start + size).min(total);
+    QueueSlice {
+        items: items[start..end].to_vec(),
+        page,
+        pages,
+        total,
+    }
+}
+
+pub fn queue_pick(items: &[Ticket], id: &str) -> Option<String> {
+    items
+        .iter()
+        .find(|ticket| ticket.id == id)
+        .map(|ticket| ticket.id.clone())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TicketAction {
     pub action: String,
@@ -3286,6 +3359,9 @@ pub fn TicketList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
         async move { p.ticket_workspace().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut q_status = use_signal(String::new);
+    let mut q_query = use_signal(String::new);
+    let mut q_page = use_signal(|| 0usize);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -3298,17 +3374,62 @@ pub fn TicketList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
         }
     });
     let got = list.read();
-    let (rows, list_error, workspace) = match view((*got).as_ref()) {
-        View::Ready(page) => (
-            page.items.iter().map(ticket_row).collect(),
-            None,
-            Some(page.clone()),
-        ),
-        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
-        View::Wait => (Vec::new(), None, None),
+    let (list_error, workspace) = match view((*got).as_ref()) {
+        View::Ready(page) => (None, Some(page.clone())),
+        View::Fail(error) => (Some(error.clone()), None),
+        View::Wait => (None, None),
     };
     let waiting = (*got).is_none();
-    let want = picked.read().clone();
+    let status_now = q_status.read().clone();
+    let query_now = q_query.read().clone();
+    let returned = workspace
+        .as_ref()
+        .map(|page| page.items.len())
+        .unwrap_or_default();
+    let own_only = workspace.as_ref().is_some_and(|page| page.own_reports_only);
+    let statuses: Vec<(String, usize)> = workspace
+        .as_ref()
+        .map(|page| {
+            ticket_statuses(&page.items)
+                .into_iter()
+                .map(|status| {
+                    let count = page
+                        .items
+                        .iter()
+                        .filter(|ticket| ticket.status == status)
+                        .count();
+                    (status, count)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let filtered: Vec<Ticket> = workspace
+        .as_ref()
+        .map(|page| filter_tickets(&page.items, &status_now, &query_now))
+        .unwrap_or_default();
+    let slice = queue_page(&filtered, *q_page.read(), QUEUE_PAGE_SIZE);
+    let rows: Vec<Row> = slice.items.iter().map(ticket_row).collect();
+    let filtering = !status_now.is_empty() || !query_now.trim().is_empty();
+    let mut count_line = if own_only {
+        format!("Your reports returned: {returned}")
+    } else {
+        format!("Tickets returned: {returned}")
+    };
+    if slice.total != returned {
+        count_line.push_str(&format!(" · {} matching", slice.total));
+    }
+    if slice.pages > 0 {
+        count_line.push_str(&format!(" · page {} of {}", slice.page + 1, slice.pages));
+    }
+    if returned >= QUEUE_LIMIT {
+        count_line.push_str(&format!(" · first {QUEUE_LIMIT} returned"));
+    }
+    let page_now = slice.page;
+    let pages_now = slice.pages;
+    let want = picked
+        .read()
+        .clone()
+        .filter(|id| queue_pick(&slice.items, id).is_some());
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
@@ -3325,6 +3446,9 @@ pub fn TicketList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
         r.restart();
     });
     let created = Callback::new(move |done: TicketResult| {
+        q_status.set(String::new());
+        q_query.set(String::new());
+        q_page.set(0);
         picked.set(Some(done.id.clone()));
         let mut l = list;
         l.restart();
@@ -3347,16 +3471,71 @@ pub fn TicketList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
             }
             section { class: "sup-card", aria_label: "Tickets",
                 h2 { class: "sup-h2", "Tickets" }
+                if returned > 0 {
+                    div { class: "sup-queue-controls",
+                        label { class: "sup-form-label", for: "sup-queue-status",
+                            "Status"
+                            select {
+                                id: "sup-queue-status",
+                                class: "sup-input",
+                                value: "{status_now}",
+                                onchange: move |event| {
+                                    q_status.set(event.value());
+                                    q_page.set(0);
+                                    picked.set(None);
+                                },
+                                option { value: "", "All statuses" }
+                                for (value, count) in statuses.clone() {
+                                    option { key: "{value}", value: "{value}", "{value} ({count})" }
+                                }
+                            }
+                        }
+                        label { class: "sup-form-label", for: "sup-queue-search",
+                            "Search"
+                            input {
+                                id: "sup-queue-search",
+                                class: "sup-input",
+                                value: "{query_now}",
+                                placeholder: "Title, owner, order, status…",
+                                oninput: move |event| {
+                                    q_query.set(event.value());
+                                    q_page.set(0);
+                                    picked.set(None);
+                                },
+                            }
+                        }
+                    }
+                    p { class: "sup-muted", "{count_line}" }
+                    if filtering {
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                q_status.set(String::new());
+                                q_query.set(String::new());
+                                q_page.set(0);
+                                picked.set(None);
+                            },
+                            "Clear filters"
+                        }
+                    }
+                }
                 if waiting {
                     p { class: "sup-muted", "Loading…" }
                 }
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && list_error.is_none() && returned == 0 {
                     div { class: "sup-empty",
                         p { class: "sup-empty-title", "No tickets yet" }
                         p { class: "sup-muted", "New tickets will appear here as soon as they arrive." }
+                    }
+                }
+                if returned > 0 && slice.total == 0 {
+                    div { class: "sup-empty",
+                        p { class: "sup-empty-title", "No tickets match this filter" }
+                        p { class: "sup-muted", "Try a different status or search." }
                     }
                 }
                 div { class: "sup-rows",
@@ -3371,6 +3550,30 @@ pub fn TicketList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                                 span { class: "sup-row-sub", "{row.sub}" }
                             }
                             span { class: "sup-row-tag", "{row.tag}" }
+                        }
+                    }
+                }
+                if pages_now > 1 {
+                    div { class: "sup-queue-nav",
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            disabled: page_now == 0,
+                            onclick: move |_| {
+                                q_page.set(page_now.saturating_sub(1));
+                                picked.set(None);
+                            },
+                            "Previous"
+                        }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            disabled: page_now + 1 >= pages_now,
+                            onclick: move |_| {
+                                q_page.set(page_now + 1);
+                                picked.set(None);
+                            },
+                            "Next"
                         }
                     }
                 }

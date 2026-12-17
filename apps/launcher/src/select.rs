@@ -225,7 +225,6 @@ pub fn catalog_params() -> (Option<String>, Option<String>, Option<String>) {
     }
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
 pub fn valid_company_selector(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 200
@@ -277,19 +276,15 @@ fn stored_value(key: &str) -> Option<String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn store_value(key: &str, value: &str) -> bool {
+fn remove_value(key: &str) -> bool {
     let Some(storage) = session_storage() else {
         return false;
     };
-    let Some(set_item) = storage_method(&storage, "setItem") else {
+    let Some(remove_item) = storage_method(&storage, "removeItem") else {
         return false;
     };
-    set_item
-        .call2(
-            &storage,
-            &web_sys::wasm_bindgen::JsValue::from(key),
-            &web_sys::wasm_bindgen::JsValue::from(value),
-        )
+    remove_item
+        .call1(&storage, &web_sys::wasm_bindgen::JsValue::from(key))
         .is_ok()
 }
 
@@ -299,10 +294,12 @@ pub fn stored_company_selector() -> Option<String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[allow(dead_code)]
-pub fn save_company_selector(value: &str) -> bool {
-    valid_company_selector(value) && store_value(COMPANY_SELECTOR_KEY, value)
+pub fn clear_company_selector() {
+    let _ = remove_value(COMPANY_SELECTOR_KEY);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn clear_company_selector() {}
 
 #[cfg(any(target_arch = "wasm32", test))]
 fn decode_part(value: &str) -> String {

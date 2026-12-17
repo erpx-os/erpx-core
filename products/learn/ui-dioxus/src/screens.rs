@@ -340,32 +340,16 @@ pub struct ChangeDraft {
 }
 
 fn mint_key(id: &str, version: i64, action: AssignmentAction) -> Option<String> {
+    if id.is_empty() {
+        return None;
+    }
     let nonce = erpx_client::new_intent_nonce()?;
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    let suffix = format!(":v{version}:{}:{nonce}", action.wire());
-    let budget = 180usize.checked_sub("learn:".len() + suffix.len())?;
-    let mut clean = String::new();
-    for byte in id.bytes() {
-        if clean.len() >= budget {
-            break;
-        }
-        if byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-') {
-            clean.push(byte as char);
-        } else {
-            clean.push('-');
-        }
-    }
-    if clean.is_empty() {
-        return None;
-    }
-    let key = format!("learn:{clean}{suffix}");
-    if !(8..=180).contains(&key.len())
-        || !key.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
-        })
-    {
+    let version = version.to_string();
+    let key = erpx_client::wire::command_key("learn", &[id, &version, action.wire(), &nonce]);
+    if !erpx_client::wire::valid_command_key(&key) {
         return None;
     }
     Some(key)

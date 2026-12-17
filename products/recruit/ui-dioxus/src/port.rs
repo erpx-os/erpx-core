@@ -2,6 +2,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
@@ -427,32 +428,6 @@ fn check_id(id: &str, message: &str) -> Result<(), RecruitError> {
     Ok(())
 }
 
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn error_code(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?.get("code")?.as_str().map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
 fn req_text(row: &Value, key: &str) -> Option<String> {
     row.get(key)
         .and_then(Value::as_str)
@@ -646,13 +621,6 @@ fn detail_full(data: &Value) -> Result<ApplicationDetail, RecruitError> {
         .get("application")
         .ok_or_else(|| RecruitError::Unavailable("missing application".into()))?;
     detail_at(raw, Some(data))
-}
-
-fn key_ok(key: &str) -> bool {
-    (8..=180).contains(&key.len())
-        && key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
 }
 
 fn change_body(
@@ -927,7 +895,7 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
     ) -> Fut<'a, ApplicationReceipt> {
         Box::pin(async move {
             check_id(id, "application id is required")?;
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(RecruitError::Invalid(
                     "Use a valid Idempotency-Key for this action.".into(),
                 ));
@@ -951,7 +919,7 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
     ) -> Fut<'a, ProposalReceipt> {
         Box::pin(async move {
             check_id(application_id, "application id is required")?;
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(RecruitError::Invalid(
                     "Use a valid Idempotency-Key for this action.".into(),
                 ));
@@ -979,7 +947,7 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
     ) -> Fut<'a, ProposalReceipt> {
         Box::pin(async move {
             check_id(proposal_id, "proposal id is required")?;
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(RecruitError::Invalid(
                     "Use a valid Idempotency-Key for this action.".into(),
                 ));
@@ -1241,9 +1209,9 @@ mod tests {
 
     #[test]
     fn key_bounds_match_owner_contract() {
-        assert!(key_ok("rec:app1:3:1"));
-        assert!(!key_ok("short"));
-        assert!(!key_ok("bad key with spaces"));
-        assert!(!key_ok(&"a".repeat(181)));
+        assert!(valid_command_key("rec:app1:3:1"));
+        assert!(!valid_command_key("short"));
+        assert!(!valid_command_key("bad key with spaces"));
+        assert!(!valid_command_key(&"a".repeat(181)));
     }
 }

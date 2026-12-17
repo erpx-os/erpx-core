@@ -19,6 +19,71 @@ mod service;
 mod supply;
 mod support;
 
+use dioxus::prelude::*;
+
+static DENIED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+#[cfg(target_arch = "wasm32")]
+fn reconnect(mut reason: Signal<String>) {
+    let message = "verification passed, but the launcher could not reload to open the product";
+    match web_sys::window() {
+        Some(window) => {
+            if window.location().reload().is_err() {
+                reason.set(message.to_owned());
+            }
+        }
+        None => reason.set(message.to_owned()),
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn reconnect(mut reason: Signal<String>) {
+    use std::os::unix::process::CommandExt;
+    let message = "verification passed, but the launcher could not restart to open the product";
+    match std::env::current_exe() {
+        Ok(exe) => {
+            let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+            let error = std::process::Command::new(exe).args(args).exec();
+            reason.set(format!("{message}: {error}"));
+        }
+        Err(error) => reason.set(format!("{message}: {error}")),
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(unix)))]
+fn reconnect(mut reason: Signal<String>) {
+    reason.set("verification passed; restart the launcher to open the product".to_owned());
+}
+
+#[component]
+fn CatalogDenied() -> Element {
+    let mut reason = use_signal(|| DENIED.get().cloned().unwrap_or_default());
+    let current = reason.read().clone();
+    let retry = move |_| match catalog::open(select::selected()) {
+        Ok(Some(_product)) => reconnect(reason),
+        Ok(None) => reason.set("no product is selected; choose a product to launch".to_owned()),
+        Err(error) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            eprintln!("erpx launcher: {error}");
+            if catalog::context_required(&error) {
+                select::clear_company_selector();
+            }
+            reason.set(error);
+        }
+    };
+    rsx! {
+        div {
+            section { role: "alert", aria_label: "Launch denied",
+                h1 { "Product launch denied" }
+                p { "{current}" }
+                p { "Choose your authorized company context in ERPX below, then retry verification. The product opens only after the server verifies the catalog bundle for that context." }
+                button { onclick: retry, "Retry verification" }
+            }
+            { erpx_ui::FoundationScreen() }
+        }
+    }
+}
+
 fn root(product: select::Product) -> fn() -> dioxus::prelude::Element {
     match product {
         select::Product::Finance => finance::FinanceStandalone,
@@ -48,8 +113,7 @@ fn start() -> Option<fn() -> dioxus::prelude::Element> {
         Err(reason) => {
             #[cfg(not(target_arch = "wasm32"))]
             eprintln!("erpx launcher: {reason}");
-            #[cfg(target_arch = "wasm32")]
-            let _ = reason;
+            let _ = DENIED.set(reason);
             None
         }
     }
@@ -62,6 +126,9 @@ fn main() {
         .with_font_ctx(dioxus::native::build_single_font_ctx(font));
     match start() {
         Some(app) => dioxus::native::launch_cfg(app, vec![], vec![Box::new(config)]),
+        None if DENIED.get().is_some() => {
+            dioxus::native::launch_cfg(CatalogDenied, vec![], vec![Box::new(config)])
+        }
         None => {
             dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)])
         }
@@ -76,6 +143,9 @@ fn main() {
     let config = dioxus::native::Config::default().with_window_attributes(window);
     match start() {
         Some(app) => dioxus::native::launch_cfg(app, vec![], vec![Box::new(config)]),
+        None if DENIED.get().is_some() => {
+            dioxus::native::launch_cfg(CatalogDenied, vec![], vec![Box::new(config)])
+        }
         None => {
             dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)])
         }
@@ -86,6 +156,7 @@ fn main() {
 fn main() {
     match start() {
         Some(app) => dioxus::launch(app),
+        None if DENIED.get().is_some() => dioxus::launch(CatalogDenied),
         None => dioxus::launch(erpx_ui::FoundationScreen),
     }
 }

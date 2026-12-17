@@ -3,10 +3,11 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    AccountRef, ChartRef, CreatedJournal, FinanceError, FinancePort, Invoice, InvoiceDetail,
-    InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine, JournalLineDraft,
-    JournalPage, PeriodRef, Voided, command_key, create_key, draft_totals, parse_fx_micros,
-    parse_minor, valid_date, validate_journal,
+    AccountRef, ChartRef, CreatedJournal, EditedJournal, FinanceError, FinancePort, Invoice,
+    InvoiceDetail, InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine,
+    JournalLineDraft, JournalPage, PeriodRef, Voided, command_key, create_key, draft_totals,
+    edit_key, minor_text, parse_fx_micros, parse_minor, valid_date, validate_journal,
+    validate_journal_edit,
 };
 
 const CSS: &str = include_str!("finance.css");
@@ -433,13 +434,174 @@ pub fn build_journal_draft(
     Ok(input)
 }
 
-pub fn created_notice(created: &CreatedJournal) -> String {
+pub fn created_notice(created: &CreatedJournal, currency: &str) -> String {
     format!(
-        "Journal {} created — server confirms status {} (version {}), total {}.",
+        "Journal {} created — server confirms status {} (version {}), total {} · book currency {}.",
         created.number,
         created.status,
         created.version,
-        money(created.debit_minor, &created.base_currency)
+        money(created.debit_minor, currency),
+        created.base_currency
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditBasis {
+    pub version: i64,
+    pub chart_id: String,
+    pub period_id: String,
+    pub entry_date: String,
+    pub currency: String,
+    pub fx_rate_micros: Option<i64>,
+}
+
+pub fn edit_basis(detail: &JournalDetail) -> Option<EditBasis> {
+    if detail.journal.state != "draft"
+        || detail.source_type.as_deref() != Some("manual")
+        || detail.source_id.is_some()
+        || detail.is_opening != Some(false)
+    {
+        return None;
+    }
+    let version = detail.version?;
+    if version < 1 {
+        return None;
+    }
+    let entry_date = detail.entry_date.clone()?;
+    if !valid_date(entry_date.trim()) {
+        return None;
+    }
+    Some(EditBasis {
+        version,
+        chart_id: detail.chart_id.clone()?,
+        period_id: detail.period_id.clone()?,
+        entry_date,
+        currency: detail.journal.currency.clone(),
+        fx_rate_micros: detail.fx_rate_micros,
+    })
+}
+
+pub fn can_correct(detail: &JournalDetail) -> bool {
+    edit_basis(detail).is_some()
+}
+
+pub fn correct_note(detail: &JournalDetail) -> Option<String> {
+    if can_correct(detail) {
+        None
+    } else if detail.journal.state == "draft" {
+        Some(
+            "Only the current manual draft can be corrected here, with its chart and currency unchanged."
+                .to_owned(),
+        )
+    } else {
+        Some("Only draft manual journals can be corrected here.".to_owned())
+    }
+}
+
+fn lines_match(submitted: &[JournalLineDraft], detail: &JournalDetail) -> bool {
+    submitted.len() == detail.lines.len()
+        && submitted
+            .iter()
+            .zip(detail.lines.iter())
+            .all(|(sent, found)| {
+                sent.account_id.trim() == found.account_id
+                    && sent.debit_minor == found.debit_minor
+                    && sent.credit_minor == found.credit_minor
+            })
+}
+
+pub fn confirm_create(
+    created: &CreatedJournal,
+    submitted: &JournalDraftInput,
+    detail: &JournalDetail,
+) -> Result<(), String> {
+    if created.debit_minor <= 0 || created.debit_minor != created.credit_minor {
+        return Err("Confirmation mismatch: the server confirmation was not balanced.".into());
+    }
+    if draft_totals(&submitted.lines) != Some((created.debit_minor, created.credit_minor)) {
+        return Err(
+            "Confirmation mismatch: the confirmed totals do not match the prepared journal."
+                .into(),
+        );
+    }
+    if detail.journal.id != created.id {
+        return Err("Confirmation mismatch: the journal record is a different journal.".into());
+    }
+    if detail.journal.number != created.number {
+        return Err("Confirmation mismatch: the journal record number differs.".into());
+    }
+    if !detail
+        .journal
+        .currency
+        .eq_ignore_ascii_case(submitted.currency.trim())
+    {
+        return Err("Confirmation mismatch: the journal record currency differs.".into());
+    }
+    if detail.debit_total != created.debit_minor || detail.credit_total != created.credit_minor {
+        return Err(
+            "Confirmation mismatch: the journal record totals do not match the confirmed journal."
+                .into(),
+        );
+    }
+    if !lines_match(&submitted.lines, detail) {
+        return Err(
+            "Confirmation mismatch: the journal record lines do not match the prepared journal."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub fn confirm_correction(
+    edited: &EditedJournal,
+    submitted: &JournalDraftInput,
+    detail: &JournalDetail,
+) -> Result<(), String> {
+    if edited.status != "draft" {
+        return Err("Confirmation mismatch: the corrected journal is not a draft.".into());
+    }
+    if detail.journal.id != edited.id {
+        return Err("Confirmation mismatch: the journal record is a different journal.".into());
+    }
+    if detail.journal.state != "draft" {
+        return Err("Confirmation mismatch: the journal record is not a draft.".into());
+    }
+    if !detail
+        .journal
+        .currency
+        .eq_ignore_ascii_case(submitted.currency.trim())
+    {
+        return Err("Confirmation mismatch: the journal record currency differs.".into());
+    }
+    if detail.chart_id.as_deref() != Some(submitted.chart_id.trim()) {
+        return Err("Confirmation mismatch: the journal record chart changed.".into());
+    }
+    if draft_totals(&submitted.lines) != Some((detail.debit_total, detail.credit_total)) {
+        return Err(
+            "Confirmation mismatch: the journal record totals do not match the corrected journal."
+                .into(),
+        );
+    }
+    if !lines_match(&submitted.lines, detail) {
+        return Err(
+            "Confirmation mismatch: the journal record lines do not match the corrected journal."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub fn correction_receipt_line(
+    edited: &EditedJournal,
+    number: &str,
+    input: &JournalDraftInput,
+) -> String {
+    let total = draft_totals(&input.lines)
+        .map(|(debit, _)| money(debit, &input.currency))
+        .unwrap_or_else(|| input.currency.clone());
+    format!(
+        "Journal {number} corrected — server confirms status {} (version {}), total {}.",
+        edited.status, edited.version, total
     )
 }
 
@@ -705,6 +867,12 @@ fn InvoiceVoid(port: Arc<dyn FinancePort>, detail: InvoiceDetail, done: Callback
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct ReceiptState {
+    created: CreatedJournal,
+    input: JournalDraftInput,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Prepared {
     input: JournalDraftInput,
     key: String,
@@ -743,12 +911,12 @@ impl PartialEq for CreatePort {
 }
 
 #[component]
-fn JournalCreateView(port: CreatePort, done: Callback<()>) -> Element {
+fn JournalCreateView(port: CreatePort, done: Callback<String>) -> Element {
     JournalCreateForm(port.0, done)
 }
 
 #[allow(non_snake_case)]
-fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element {
+fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Element {
     let first = port.clone();
     let charts_res = use_resource(move || {
         let p = first.clone();
@@ -773,6 +941,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
     let mut failed = use_signal(|| None::<(String, FinanceError)>);
     let mut latched_uncertain = use_signal(|| false);
     let mut notice = use_signal(|| None::<String>);
+    let mut receipt = use_signal(|| None::<ReceiptState>);
     let chart_sig = chart_sel;
     let third = port.clone();
     let accounts_res = use_resource(move || {
@@ -826,12 +995,31 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
         attempt.set(None);
         match result {
             Ok(created) => {
-                latched_uncertain.set(false);
-                notice.set(Some(created_notice(&created)));
-                prepared.set(None);
-                failed.set(None);
-                prep_error.set(None);
-                done.call(());
+                let totals_ok = draft_totals(&current.input.lines)
+                    == Some((created.debit_minor, created.credit_minor));
+                let base_ok = created
+                    .base_currency
+                    .eq_ignore_ascii_case(current.base.trim());
+                if totals_ok && base_ok {
+                    latched_uncertain.set(false);
+                    receipt.set(Some(ReceiptState {
+                        created: created.clone(),
+                        input: current.input.clone(),
+                    }));
+                    prepared.set(None);
+                    failed.set(None);
+                    prep_error.set(None);
+                    done.call(created.id.clone());
+                } else {
+                    latched_uncertain.set(true);
+                    failed.set(Some((
+                        current.key.clone(),
+                        FinanceError::Unavailable(
+                            "The server confirmation did not match the prepared journal, so nothing was shown as created. Check the journal list, or reload, to see whether it landed before changing anything."
+                                .into(),
+                        ),
+                    )));
+                }
             }
             Err(error) => {
                 if matches!(error, FinanceError::Unavailable(_)) {
@@ -840,6 +1028,21 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
                 failed.set(Some((current.key, error)));
             }
         }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(found) => Some(p.get_journal_detail(&found.created.id).await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
     });
     let charts_got = charts_res.read();
     let (charts_now, charts_error, charts_waiting): (Vec<ChartRef>, Option<FinanceError>, bool) =
@@ -899,6 +1102,8 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
     let prep_error_now = prep_error.read().clone();
     let failed_now = failed.read().clone();
     let notice_now = notice.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
     let busy = attempt.read().is_some();
     let uncertain = prepared_now.is_some()
         && (*latched_uncertain.read()
@@ -976,7 +1181,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
                             prepared.set(Some(Prepared { input, key }));
                             prep_error.set(None);
                             failed.set(None);
-                            notice.set(None);
+                            notice.set(None); receipt.set(None);
                         }
                         None => {
                             prep_error.set(Some(
@@ -1023,6 +1228,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
         prepared.set(None);
         prep_error.set(None);
         failed.set(None);
+        receipt.set(None);
     });
     rsx! {
         section { class: "fin-card", aria_label: "New manual journal",
@@ -1055,7 +1261,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
                             prepared.set(None);
                             prep_error.set(None);
                             failed.set(None);
-                            notice.set(None);
+                            notice.set(None); receipt.set(None);
                         },
                         for chart in charts_now.clone() {
                             option { key: "{chart.id}", value: "{chart.id}",
@@ -1088,7 +1294,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
                                     prepared.set(None);
                                     prep_error.set(None);
                                     failed.set(None);
-                                    notice.set(None);
+                                    notice.set(None); receipt.set(None);
                                 },
                                 option { value: "", "Choose a period" }
                                 for period in periods_now.clone() {
@@ -1111,7 +1317,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
                             prepared.set(None);
                             prep_error.set(None);
                             failed.set(None);
-                            notice.set(None);
+                            notice.set(None); receipt.set(None);
                         },
                     }
                 }
@@ -1130,7 +1336,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
                             prepared.set(None);
                             prep_error.set(None);
                             failed.set(None);
-                            notice.set(None);
+                            notice.set(None); receipt.set(None);
                         },
                     }
                     p { class: "fin-muted", "Leave empty to use {base_now}." }
@@ -1150,7 +1356,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
                                 prepared.set(None);
                                 prep_error.set(None);
                                 failed.set(None);
-                                notice.set(None);
+                                notice.set(None); receipt.set(None);
                             },
                         }
                     }
@@ -1167,7 +1373,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
                     prepared.set(None);
                     prep_error.set(None);
                     failed.set(None);
-                    notice.set(None);
+                    notice.set(None); receipt.set(None);
                 },
             }
             if accounts_waiting && !effective_chart.is_empty() {
@@ -1197,7 +1403,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
                                 prepared.set(None);
                                 prep_error.set(None);
                                 failed.set(None);
-                                notice.set(None);
+                                notice.set(None); receipt.set(None);
                             },
                             "Remove"
                         }
@@ -1218,7 +1424,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
                             prepared.set(None);
                             prep_error.set(None);
                             failed.set(None);
-                            notice.set(None);
+                            notice.set(None); receipt.set(None);
                         },
                         option { value: "", "Choose an account" }
                         for account in accounts_now.clone() {
@@ -1248,7 +1454,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
                                     prepared.set(None);
                                     prep_error.set(None);
                                     failed.set(None);
-                                    notice.set(None);
+                                    notice.set(None); receipt.set(None);
                                 },
                             }
                         }
@@ -1271,7 +1477,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
                                     prepared.set(None);
                                     prep_error.set(None);
                                     failed.set(None);
-                                    notice.set(None);
+                                    notice.set(None); receipt.set(None);
                                 },
                             }
                         }
@@ -1294,7 +1500,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
                                     prepared.set(None);
                                     prep_error.set(None);
                                     failed.set(None);
-                                    notice.set(None);
+                                    notice.set(None); receipt.set(None);
                                 },
                             }
                         }
@@ -1335,6 +1541,59 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
             }
             if let Some(message) = &notice_now {
                 p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Journal created" }
+                    p { class: "fin-balance-ok", role: "status", "{created_notice(&current_receipt.created, &current_receipt.input.currency)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Number" } dd { "{current_receipt.created.number}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.created.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.created.version}" } }
+                        div { class: "fin-field", dt { "Total debit" } dd { "{money(current_receipt.created.debit_minor, &current_receipt.input.currency)}" } }
+                        div { class: "fin-field", dt { "Total credit" } dd { "{money(current_receipt.created.credit_minor, &current_receipt.input.currency)}" } }
+                        div { class: "fin-field", dt { "Book currency" } dd { "{current_receipt.created.base_currency}" } }
+                        if let Some(rate) = &current_receipt.input.fx_rate {
+                            if !rate.trim().is_empty() {
+                                div { class: "fin-field", dt { "Exchange rate as entered" } dd { "{rate.trim()} {current_receipt.created.base_currency} per {current_receipt.input.currency}" } }
+                            }
+                        }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the journal record…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The journal was created, but its record could not be re-read ({error_line(error)}). Check the journal list before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(None))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The journal was created, but it could not be found on re-read. Check the journal list before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(Some(found)))) => match confirm_create(&current_receipt.created, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the journal record matches the confirmed amounts exactly." }
+                                JournalDetailView { detail: found.clone() }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Check the journal list before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
             }
             if let Some(current) = &prepared_now {
                 if let Some((debit, credit)) = draft_totals(&current.input.lines) {
@@ -1378,6 +1637,699 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element 
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedEdit {
+    input: JournalDraftInput,
+    reason: String,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EditAttempt {
+    id: String,
+    key: String,
+    input: JournalDraftInput,
+    reason: String,
+    expected_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CorrectionReceipt {
+    edited: EditedJournal,
+    input: JournalDraftInput,
+    reason: String,
+}
+
+fn held_edit_uncertain(
+    held: Option<&PreparedEdit>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_edit_line(held: &PreparedEdit) -> String {
+    let total = draft_totals(&held.input.lines)
+        .map(|(debit, _)| money(debit, &held.input.currency))
+        .unwrap_or_else(|| held.input.currency.clone());
+    format!(
+        "Result unknown: this correction may already have applied. Try again resends exactly this correction (total {total}) under the same reference, so it cannot apply twice. Terms are locked until this resolves — reopen this journal to see whether it landed before changing anything."
+    )
+}
+
+#[derive(Clone)]
+struct CorrectionPort(Arc<dyn FinancePort>);
+
+impl PartialEq for CorrectionPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn JournalCorrectionView(
+    port: CorrectionPort,
+    detail: JournalDetail,
+    done: Callback<()>,
+) -> Element {
+    match edit_basis(&detail) {
+        Some(basis) => JournalCorrectionForm(port.0, detail, basis, done),
+        None => match correct_note(&detail) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        },
+    }
+}
+
+#[allow(non_snake_case)]
+fn JournalCorrectionForm(
+    port: Arc<dyn FinancePort>,
+    detail: JournalDetail,
+    basis: EditBasis,
+    done: Callback<()>,
+) -> Element {
+    let journal_id = detail.journal.id.clone();
+    let journal_number = detail.journal.number.clone();
+    let initial_memo = detail.journal.memo.clone();
+    let initial_lines = if detail.lines.is_empty() {
+        vec![LineForm::blank(), LineForm::blank()]
+    } else {
+        detail
+            .lines
+            .iter()
+            .map(|line| LineForm {
+                account_id: line.account_id.clone(),
+                description: line.description.clone(),
+                debit: if line.debit_minor > 0 {
+                    minor_text(line.debit_minor)
+                } else {
+                    String::new()
+                },
+                credit: if line.credit_minor > 0 {
+                    minor_text(line.credit_minor)
+                } else {
+                    String::new()
+                },
+            })
+            .collect()
+    };
+    let first = port.clone();
+    let periods_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_periods().await }
+    });
+    let second = port.clone();
+    let accounts_chart = basis.chart_id.clone();
+    let accounts_res = use_resource(move || {
+        let p = second.clone();
+        let chart = accounts_chart.clone();
+        async move { p.list_accounts(&chart).await }
+    });
+    let mut period_sel = use_signal(|| basis.period_id.clone());
+    let mut entry_date = use_signal(|| basis.entry_date.clone());
+    let mut memo_in = use_signal(|| initial_memo.clone());
+    let mut lines_sig = use_signal(|| initial_lines);
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedEdit>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<EditAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<CorrectionReceipt>);
+    let edit_port = port.clone();
+    let edit_res = use_resource(move || {
+        let p = edit_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.edit_journal(&a.id, &a.input, a.expected_version, &a.reason, &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*edit_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(edited) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(CorrectionReceipt {
+                    edited,
+                    input: current.input.clone(),
+                    reason: current.reason.clone(),
+                }));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(found) => Some(p.get_journal_detail(&found.edited.id).await),
+                None => None,
+            }
+        }
+    });
+    let retry_periods = Callback::new(move |_: ()| {
+        let mut r = periods_res;
+        r.restart();
+    });
+    let retry_accounts = Callback::new(move |_: ()| {
+        let mut r = accounts_res;
+        r.restart();
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let periods_got = periods_res.read();
+    let (periods_now, periods_error, periods_waiting): (
+        Vec<PeriodRef>,
+        Option<FinanceError>,
+        bool,
+    ) = match view((*periods_got).as_ref()) {
+        View::Ready(list) => (list.clone(), None, false),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+        View::Wait => (Vec::new(), None, true),
+    };
+    let accounts_got = accounts_res.read();
+    let (accounts_now, accounts_error, accounts_waiting): (
+        Vec<AccountRef>,
+        Option<FinanceError>,
+        bool,
+    ) = match view((*accounts_got).as_ref()) {
+        View::Ready(list) => (list.clone(), None, false),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+        View::Wait => (Vec::new(), None, true),
+    };
+    let period_now = period_sel.read().clone();
+    let entry_now = entry_date.read().clone();
+    let memo_now = memo_in.read().clone();
+    let reason_now = reason_in.read().clone();
+    let lines_now = lines_sig.read().clone();
+    let totals = form_totals(&lines_now);
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_total = receipt_now
+        .as_ref()
+        .and_then(|found| draft_totals(&found.input.lines))
+        .map(|(debit, _)| debit);
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = prepared_now.is_some()
+        && (*latched_uncertain.read()
+            || held_edit_uncertain(prepared_now.as_ref(), failed_now.as_ref()));
+    let locked = busy || uncertain || receipt_now.is_some();
+    let accounts_known: Vec<String> = accounts_now
+        .iter()
+        .map(|account| account.id.clone())
+        .collect();
+    let basis_chart = basis.chart_id.clone();
+    let basis_currency = basis.currency.clone();
+    let basis_version = basis.version;
+    let prepare_cb = Callback::new(move |_: ()| {
+        let held_now = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_now.is_some()
+            && (*latched_uncertain.read()
+                || held_edit_uncertain(held_now.as_ref(), failed_now.as_ref()))
+        {
+            if let Some(held_item) = &held_now {
+                prep_error.set(Some(uncertain_edit_line(held_item)));
+            }
+            return;
+        }
+        let built = build_journal_draft(
+            &basis_chart,
+            &period_sel.read().clone(),
+            &entry_date.read().clone(),
+            &basis_currency,
+            "",
+            &memo_in.read().clone(),
+            &basis_currency,
+            &lines_sig.read().clone(),
+        );
+        match built {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                let reason_v = reason_in.read().clone();
+                if let Err(message) = validate_journal_edit(
+                    &input,
+                    &basis_chart,
+                    &basis_currency,
+                    &reason_v,
+                    basis_version,
+                ) {
+                    prep_error.set(Some(message));
+                    prepared.set(None);
+                } else if input
+                    .lines
+                    .iter()
+                    .any(|line| !accounts_known.contains(&line.account_id))
+                {
+                    prep_error.set(Some(
+                        "Choose an active account in this chart for every line.".to_owned(),
+                    ));
+                    prepared.set(None);
+                } else {
+                    match erpx_client::new_intent_nonce()
+                        .and_then(|nonce| edit_key(&nonce))
+                    {
+                        Some(key) => {
+                            prepared.set(Some(PreparedEdit {
+                                input,
+                                reason: reason_v.trim().to_owned(),
+                                key,
+                            }));
+                            prep_error.set(None);
+                            failed.set(None);
+                        }
+                        None => {
+                            prep_error.set(Some(
+                                "A secure reference is unavailable — reload the page, then try again."
+                                    .to_owned(),
+                            ));
+                            prepared.set(None);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    let submit_id = journal_id.clone();
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(EditAttempt {
+            id: submit_id.clone(),
+            key: current.key.clone(),
+            input: current.input.clone(),
+            reason: current.reason.clone(),
+            expected_version: basis_version,
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let add_line = Callback::new(move |_: ()| {
+        let held_now = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_now.is_some()
+            && (*latched_uncertain.read()
+                || held_edit_uncertain(held_now.as_ref(), failed_now.as_ref()))
+        {
+            return;
+        }
+        let mut rows = lines_sig.write();
+        if rows.len() < 500 {
+            rows.push(LineForm::blank());
+        }
+        drop(rows);
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Correct this draft journal" }
+            p { class: "fin-muted", "Correcting replaces the period, entry date, memo and lines of this draft. The chart ({basis.chart_id}) and currency ({basis.currency}) stay the same, and the server checks the current version ({basis.version}) and your permission." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This journal was corrected below. Reopen it to correct it again." }
+            }
+            label { class: "fin-label", r#for: "fin-edit-period", "Period" }
+            if periods_waiting {
+                p { class: "fin-muted", "Loading periods…" }
+            }
+            if let Some(error) = &periods_error {
+                {fail_block(error, retry_periods)}
+            }
+            if !periods_waiting && periods_error.is_none() {
+                select {
+                    id: "fin-edit-period",
+                    class: "fin-select",
+                    value: "{period_now}",
+                    disabled: locked,
+                    onchange: move |event| {
+                        period_sel.set(event.value());
+                        prepared.set(None);
+                        prep_error.set(None);
+                        failed.set(None);
+                    },
+                    if !periods_now.iter().any(|period| period.id == period_now) {
+                        option { value: "{basis.period_id}", "{basis.period_id} (recorded period)" }
+                    }
+                    for period in periods_now.clone() {
+                        option { key: "{period.id}", value: "{period.id}", "{period.name} · {period.start_date} to {period.end_date}" }
+                    }
+                }
+            }
+            div { class: "fin-form-row",
+                div {
+                    label { class: "fin-label", r#for: "fin-edit-entry-date", "Entry date" }
+                    input {
+                        id: "fin-edit-entry-date",
+                        class: "fin-input",
+                        r#type: "date",
+                        value: "{entry_now}",
+                        disabled: locked,
+                        oninput: move |event| {
+                            entry_date.set(event.value());
+                            prepared.set(None);
+                            prep_error.set(None);
+                            failed.set(None);
+                        },
+                    }
+                }
+                div {
+                    label { class: "fin-label", r#for: "fin-edit-reason", "Correction reason" }
+                    input {
+                        id: "fin-edit-reason",
+                        class: "fin-input",
+                        value: "{reason_now}",
+                        disabled: locked,
+                        oninput: move |event| {
+                            reason_in.set(event.value());
+                            prepared.set(None);
+                            prep_error.set(None);
+                            failed.set(None);
+                        },
+                    }
+                    p { class: "fin-muted", "Why are you correcting this journal? At least 10 characters." }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-edit-memo", "Memo" }
+            input {
+                id: "fin-edit-memo",
+                class: "fin-input",
+                value: "{memo_now}",
+                disabled: locked,
+                oninput: move |event| {
+                    memo_in.set(event.value());
+                    prepared.set(None);
+                    prep_error.set(None);
+                    failed.set(None);
+                },
+            }
+            if accounts_waiting {
+                p { class: "fin-muted", "Loading accounts…" }
+            }
+            if let Some(error) = &accounts_error {
+                {fail_block(error, retry_accounts)}
+            }
+            if !accounts_waiting && accounts_error.is_none() && accounts_now.is_empty() {
+                p { class: "fin-muted", "No active accounts are available in this chart." }
+            }
+            for (index, line) in lines_now.clone().iter().enumerate() {
+                div { class: "fin-line", key: "{index}",
+                    div { class: "fin-line-head",
+                        span { class: "fin-line-title", "Line {index + 1}" }
+                        button {
+                            class: "fin-remove",
+                            disabled: locked || lines_now.len() <= 2,
+                            aria_label: "Remove line {index + 1}",
+                            onclick: move |_| {
+                                {
+                                    let mut rows = lines_sig.write();
+                                    if index < rows.len() {
+                                        rows.remove(index);
+                                    }
+                                }
+                                prepared.set(None);
+                                prep_error.set(None);
+                                failed.set(None);
+                            },
+                            "Remove"
+                        }
+                    }
+                    label { class: "fin-label", r#for: "fin-edit-line-account-{index}", "Account" }
+                    select {
+                        id: "fin-edit-line-account-{index}",
+                        class: "fin-select",
+                        value: "{line.account_id}",
+                        disabled: locked || accounts_waiting,
+                        onchange: move |event| {
+                            {
+                                let mut rows = lines_sig.write();
+                                if let Some(row) = rows.get_mut(index) {
+                                    row.account_id = event.value();
+                                }
+                            }
+                            prepared.set(None);
+                            prep_error.set(None);
+                            failed.set(None);
+                        },
+                        option { value: "", "Choose an account" }
+                        for account in accounts_now.clone() {
+                            option { key: "{account.id}", value: "{account.id}",
+                                if account.code.is_empty() && account.name.is_empty() { "{account.id}" }
+                                else if account.code.is_empty() { "{account.name}" }
+                                else if account.name.is_empty() { "{account.code}" }
+                                else { "{account.code} · {account.name}" }
+                            }
+                        }
+                    }
+                    div { class: "fin-line-grid",
+                        div {
+                            label { class: "fin-label", r#for: "fin-edit-line-desc-{index}", "Description" }
+                            input {
+                                id: "fin-edit-line-desc-{index}",
+                                class: "fin-input",
+                                value: "{line.description}",
+                                disabled: locked,
+                                oninput: move |event| {
+                                    {
+                                        let mut rows = lines_sig.write();
+                                        if let Some(row) = rows.get_mut(index) {
+                                            row.description = event.value();
+                                        }
+                                    }
+                                    prepared.set(None);
+                                    prep_error.set(None);
+                                    failed.set(None);
+                                },
+                            }
+                        }
+                        div {
+                            label { class: "fin-label", r#for: "fin-edit-line-debit-{index}", "Debit ({basis.currency})" }
+                            input {
+                                id: "fin-edit-line-debit-{index}",
+                                class: "fin-input",
+                                inputmode: "decimal",
+                                value: "{line.debit}",
+                                placeholder: "0.00",
+                                disabled: locked,
+                                oninput: move |event| {
+                                    {
+                                        let mut rows = lines_sig.write();
+                                        if let Some(row) = rows.get_mut(index) {
+                                            row.debit = event.value();
+                                        }
+                                    }
+                                    prepared.set(None);
+                                    prep_error.set(None);
+                                    failed.set(None);
+                                },
+                            }
+                        }
+                        div {
+                            label { class: "fin-label", r#for: "fin-edit-line-credit-{index}", "Credit ({basis.currency})" }
+                            input {
+                                id: "fin-edit-line-credit-{index}",
+                                class: "fin-input",
+                                inputmode: "decimal",
+                                value: "{line.credit}",
+                                placeholder: "0.00",
+                                disabled: locked,
+                                oninput: move |event| {
+                                    {
+                                        let mut rows = lines_sig.write();
+                                        if let Some(row) = rows.get_mut(index) {
+                                            row.credit = event.value();
+                                        }
+                                    }
+                                    prepared.set(None);
+                                    prep_error.set(None);
+                                    failed.set(None);
+                                },
+                            }
+                        }
+                        div {}
+                    }
+                }
+            }
+            button {
+                class: "fin-btn fin-btn-ghost",
+                disabled: locked || lines_now.len() >= 500,
+                onclick: move |_| add_line.call(()),
+                "Add line"
+            }
+            if let Some((debit, credit)) = totals {
+                if debit > 0 && debit == credit {
+                    p { class: "fin-balance-ok", role: "status", aria_live: "polite", "Debits and credits balance at {money(debit, &basis.currency)}." }
+                } else {
+                    p { class: "fin-totals", aria_live: "polite", "Debits {money(debit, &basis.currency)} · Credits {money(credit, &basis.currency)}" }
+                }
+            } else {
+                p { class: "fin-muted", "Amounts use at most two decimal places." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if prepared_now.is_none() && receipt_now.is_none() {
+                div { class: "fin-void-actions",
+                    button {
+                        class: "fin-btn",
+                        disabled: busy,
+                        onclick: move |_| prepare_cb.call(()),
+                        "Prepare correction"
+                    }
+                }
+            }
+            if busy {
+                p { class: "fin-muted", role: "status", aria_live: "polite", "Sending correction request…" }
+            }
+            if let Some(current) = &prepared_now {
+                if let Some((debit, credit)) = draft_totals(&current.input.lines) {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared correction" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Period" } dd { "{current.input.period_id}" } }
+                            div { class: "fin-field", dt { "Entry date" } dd { "{current.input.entry_date}" } }
+                            div { class: "fin-field", dt { "Currency" } dd { "{current.input.currency}" } }
+                            div { class: "fin-field", dt { "Lines" } dd { "{current.input.lines.len()}" } }
+                            div { class: "fin-field", dt { "Total debit" } dd { "{money(debit, &current.input.currency)}" } }
+                            div { class: "fin-field", dt { "Total credit" } dd { "{money(credit, &current.input.currency)}" } }
+                            div { class: "fin-field", dt { "Reason" } dd { "{current.reason}" } }
+                            div { class: "fin-field", dt { "Current version" } dd { "{basis.version}" } }
+                        }
+                        p { class: "fin-muted", "Correcting uses the secure reference held for this prepared correction. Editing any field discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Correcting…" } else { "Correct journal" }
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_edit_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this correction, so the draft is unchanged. Try again resends exactly this correction under the same reference; editing any field discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| submit_cb.call(()),
+                                            "Try again"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Correction confirmed" }
+                    p { class: "fin-balance-ok", role: "status", "{correction_receipt_line(&current_receipt.edited, &journal_number, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Number" } dd { "{journal_number}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.edited.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.edited.version}" } }
+                        if let Some(total) = receipt_total {
+                            div { class: "fin-field", dt { "Total debit" } dd { "{money(total, &current_receipt.input.currency)}" } }
+                            div { class: "fin-field", dt { "Total credit" } dd { "{money(total, &current_receipt.input.currency)}" } }
+                        }
+                        div { class: "fin-field", dt { "Reason" } dd { "{current_receipt.reason}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the journal record…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The correction was confirmed, but its record could not be re-read ({error_line(error)}). Reopen this journal before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(None))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The correction was confirmed, but the journal could not be found on re-read. Reopen this journal before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(Some(found)))) => match confirm_correction(&current_receipt.edited, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the journal record matches the corrected amounts exactly." }
+                                JournalDetailView { detail: found.clone() }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen this journal before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
                     }
                 }
             }
@@ -1607,7 +2559,14 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
         let mut r = record;
         r.restart();
     });
-    let fresh_list = Callback::new(move |_: ()| {
+    let fresh_list = Callback::new(move |id: String| {
+        picked.set(Some(id));
+        let mut l = list;
+        l.restart();
+    });
+    let refreshed = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
         let mut l = list;
         l.restart();
     });
@@ -1652,7 +2611,7 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { JournalDetailView { detail: detail.clone() } },
+                        View::Ready(Some(detail)) => rsx! { div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } } },
                         View::Ready(None) => not_found("Journal not found"),
                     }
                 }
@@ -1663,7 +2622,7 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn JournalCreate(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
-    let done = Callback::new(move |_: ()| {});
+    let done = Callback::new(move |_: String| {});
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -1693,6 +2652,10 @@ pub fn JournalRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
         let mut r = record;
         r.restart();
     });
+    let refreshed = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -1701,7 +2664,7 @@ pub fn JournalRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! { JournalDetailView { detail: detail.clone() } },
+                    View::Ready(Some(detail)) => rsx! { div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } } },
                     View::Ready(None) => not_found("Journal not found"),
                 }
             }
@@ -1739,6 +2702,14 @@ mod review_tests {
             lines,
             debit_total,
             credit_total,
+            version: None,
+            chart_id: None,
+            period_id: None,
+            entry_date: None,
+            source_type: None,
+            source_id: None,
+            is_opening: None,
+            fx_rate_micros: None,
         }
     }
 
@@ -2035,6 +3006,197 @@ mod review_tests {
         assert!(line.contains("cannot create a duplicate"), "{line}");
     }
 
+    fn full_detail(
+        state: &str,
+        source_type: &str,
+        source_id: Option<&str>,
+        is_opening: bool,
+        version: i64,
+        lines: Vec<JournalLine>,
+    ) -> JournalDetail {
+        let debit_total = lines.iter().map(|item| item.debit_minor).sum();
+        let credit_total = lines.iter().map(|item| item.credit_minor).sum();
+        JournalDetail {
+            journal: Journal {
+                id: "j1".to_owned(),
+                number: "JV-1".to_owned(),
+                memo: "Memo".to_owned(),
+                total_minor: debit_total,
+                currency: "THB".to_owned(),
+                state: state.to_owned(),
+            },
+            lines,
+            debit_total,
+            credit_total,
+            version: Some(version),
+            chart_id: Some("chart-1".to_owned()),
+            period_id: Some("period-1".to_owned()),
+            entry_date: Some("2026-01-15".to_owned()),
+            source_type: Some(source_type.to_owned()),
+            source_id: source_id.map(str::to_owned),
+            is_opening: Some(is_opening),
+            fx_rate_micros: Some(1_000_000),
+        }
+    }
+
+    fn balanced_lines() -> Vec<JournalLine> {
+        vec![
+            line("1000", "Cash", 10_000, 0),
+            line("4000", "Sales", 0, 10_000),
+        ]
+    }
+
+    fn submitted_input() -> JournalDraftInput {
+        JournalDraftInput {
+            chart_id: "chart-1".to_owned(),
+            period_id: "period-1".to_owned(),
+            entry_date: "2026-01-15".to_owned(),
+            currency: "THB".to_owned(),
+            fx_rate: None,
+            memo: "Memo".to_owned(),
+            lines: vec![
+                JournalLineDraft {
+                    account_id: "acct".to_owned(),
+                    description: String::new(),
+                    debit_minor: 10_000,
+                    credit_minor: 0,
+                },
+                JournalLineDraft {
+                    account_id: "acct".to_owned(),
+                    description: String::new(),
+                    debit_minor: 0,
+                    credit_minor: 10_000,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn correction_gate_mirrors_server_predicate() {
+        let open = full_detail("draft", "manual", None, false, 3, balanced_lines());
+        assert!(can_correct(&open));
+        assert_eq!(correct_note(&open), None);
+        assert!(!can_correct(&full_detail(
+            "posted",
+            "manual",
+            None,
+            false,
+            3,
+            balanced_lines()
+        )));
+        assert!(!can_correct(&full_detail(
+            "draft",
+            "invoice",
+            None,
+            false,
+            3,
+            balanced_lines()
+        )));
+        assert!(!can_correct(&full_detail(
+            "draft",
+            "manual",
+            Some("src-1"),
+            false,
+            3,
+            balanced_lines()
+        )));
+        assert!(!can_correct(&full_detail(
+            "draft",
+            "manual",
+            None,
+            true,
+            3,
+            balanced_lines()
+        )));
+        assert_eq!(
+            correct_note(&full_detail(
+                "posted",
+                "manual",
+                None,
+                false,
+                3,
+                balanced_lines()
+            )),
+            Some("Only draft manual journals can be corrected here.".to_owned())
+        );
+    }
+
+    #[test]
+    fn confirm_create_requires_exact_re_read() {
+        let created = CreatedJournal {
+            id: "j1".to_owned(),
+            number: "JV-1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            debit_minor: 10_000,
+            credit_minor: 10_000,
+            base_currency: "THB".to_owned(),
+        };
+        let found = full_detail("draft", "manual", None, false, 1, balanced_lines());
+        assert!(confirm_create(&created, &submitted_input(), &found).is_ok());
+        let mut short = found.clone();
+        short.debit_total -= 1;
+        let err = confirm_create(&created, &submitted_input(), &short).expect_err("totals");
+        assert!(err.contains("totals"), "{err}");
+        let mut wrong_ccy = found.clone();
+        wrong_ccy.journal.currency = "USD".to_owned();
+        assert!(confirm_create(&created, &submitted_input(), &wrong_ccy).is_err());
+        let mut missing_line = found.clone();
+        missing_line.lines.pop();
+        assert!(confirm_create(&created, &submitted_input(), &missing_line).is_err());
+    }
+
+    #[test]
+    fn confirm_correction_requires_exact_re_read() {
+        let edited = EditedJournal {
+            id: "j1".to_owned(),
+            status: "draft".to_owned(),
+            version: 4,
+        };
+        let found = full_detail("draft", "manual", None, false, 4, balanced_lines());
+        assert!(confirm_correction(&edited, &submitted_input(), &found).is_ok());
+        let mut moved = found.clone();
+        moved.chart_id = Some("chart-2".to_owned());
+        let err = confirm_correction(&edited, &submitted_input(), &moved).expect_err("chart");
+        assert!(err.contains("chart"), "{err}");
+        let mut posted = found.clone();
+        posted.journal.state = "posted".to_owned();
+        assert!(confirm_correction(&edited, &submitted_input(), &posted).is_err());
+        let line_text = correction_receipt_line(&edited, "JV-1", &submitted_input());
+        assert_eq!(
+            line_text,
+            "Journal JV-1 corrected — server confirms status draft (version 4), total 100.00 THB."
+        );
+    }
+
+    #[test]
+    fn uncertain_edit_preserves_exact_amount() {
+        let held = PreparedEdit {
+            input: submitted_input(),
+            reason: "Correct a typo in the memo".to_owned(),
+            key: "finance-journal-edit-test".to_owned(),
+        };
+        let lost = FinanceError::Unavailable("response lost".to_owned());
+        assert!(held_edit_uncertain(
+            Some(&held),
+            Some(&("finance-journal-edit-test".to_owned(), lost.clone()))
+        ));
+        assert!(!held_edit_uncertain(
+            Some(&held),
+            Some(&("other-key".to_owned(), lost.clone()))
+        ));
+        assert!(!held_edit_uncertain(
+            Some(&held),
+            Some(&(
+                "finance-journal-edit-test".to_owned(),
+                FinanceError::Invalid("rejected".to_owned())
+            ))
+        ));
+        let line = uncertain_edit_line(&held);
+        assert!(line.contains("100.00 THB"), "{line}");
+        assert!(line.contains("cannot apply twice"), "{line}");
+    }
+
     #[test]
     fn created_notice_reports_server_confirmation() {
         let created = CreatedJournal {
@@ -2047,8 +3209,12 @@ mod review_tests {
             base_currency: "THB".to_owned(),
         };
         assert_eq!(
-            created_notice(&created),
-            "Journal J-1 created — server confirms status draft (version 1), total 100.00 THB."
+            created_notice(&created, "THB"),
+            "Journal J-1 created — server confirms status draft (version 1), total 100.00 THB · book currency THB."
+        );
+        assert_eq!(
+            created_notice(&created, "USD"),
+            "Journal J-1 created — server confirms status draft (version 1), total 100.00 USD · book currency THB."
         );
     }
 }

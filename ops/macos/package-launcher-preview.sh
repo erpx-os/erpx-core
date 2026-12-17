@@ -12,6 +12,8 @@ ICON=""
 RES=""
 REPLACE=0
 DRY=0
+BUILD=0
+TDIR=""
 SEEN=""
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -34,9 +36,13 @@ val() {
 usage() {
   cat <<'EOF'
 Usage: package-launcher-preview.sh --binary PATH --output PATH.app [options]
+       package-launcher-preview.sh --build --output PATH.app [options]
        package-launcher-preview.sh --verify PATH.app
 
   --binary PATH       Prebuilt erpx-launcher binary (never built here)
+  --build             Build erpx-launcher with blitz feature, then package it
+  --target-dir DIR    Dedicated ignored build output for --build
+                      (default: .scratch/dev/p01-p08/mac/package-target in repo)
   --output PATH.app   Bundle to create (must not already exist)
   --verify PATH.app   Validate an existing preview bundle; writes nothing
   --name NAME         Bundle and executable name (default: ERPX)
@@ -76,9 +82,21 @@ plist_get() {
 
 abspath() {
   case "$1" in
-    /*) printf '%s' "$1" ;;
-    *) printf '%s/%s' "$(pwd)" "$1" ;;
+    /*) p="$1" ;;
+    *) p="$(pwd)/$1" ;;
   esac
+  while :; do
+    case "$p" in
+      */./*) p="${p%%/./*}/${p#*/./}" ;;
+      */.) p="${p%/.}" ;;
+      */)
+        [ "$p" = "/" ] && break
+        p="${p%/}"
+        ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$p"
 }
 
 chkpath() {
@@ -158,6 +176,8 @@ verify_bundle() {
   plist="$app/Contents/Info.plist"
   [ -f "$plist" ] || die "missing Contents/Info.plist in: $app"
   [ ! -L "$plist" ] || die "Info.plist must not be a symlink: $app"
+  [ -z "$(find "$app" -type l -print -quit 2>/dev/null)" ] || die "bundle must not contain symlinks: $app"
+  command -v plutil >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 || die "plutil or python3 is required to verify: $plist"
   lintp "$plist" || die "Info.plist does not parse: $plist"
   exe="$(plist_get "$plist" CFBundleExecutable)" || die "CFBundleExecutable unreadable in: $plist"
   gotid="$(plist_get "$plist" CFBundleIdentifier)" || die "CFBundleIdentifier unreadable in: $plist"
@@ -264,6 +284,18 @@ while [ "$#" -gt 0 ]; do
       DRY=1
       shift
       ;;
+    --build)
+      dup "$1"
+      BUILD=1
+      shift
+      ;;
+    --target-dir)
+      dup "$1"
+      [ "$#" -ge 2 ] || die "--target-dir needs a value"
+      val "$1" "$2"
+      TDIR="$2"
+      shift 2
+      ;;
     *)
       die "unknown option: $1 (try --help)"
       ;;
@@ -278,7 +310,7 @@ chkident "$IDENT"
 case "$VER" in
   [0-9]*.[0-9]*.[0-9]*)
     case "$VER" in
-      *[!0-9.]*|*..*|*.) die "invalid --version (expected X.Y.Z): $VER" ;;
+      *[!0-9.]*|*..*|*.*.*.*|*.) die "invalid --version (expected X.Y.Z): $VER" ;;
     esac
     ;;
   *) die "invalid --version (expected X.Y.Z): $VER" ;;
@@ -286,20 +318,64 @@ esac
 case "$MINOS" in
   [0-9]*.[0-9]*)
     case "$MINOS" in
-      *[!0-9.]*|*..*|*.) die "invalid --min-os (expected X.Y): $MINOS" ;;
+      *[!0-9.]*|*..*|*.*.*.*|*.) die "invalid --min-os (expected X.Y): $MINOS" ;;
     esac
     ;;
   *) die "invalid --min-os (expected X.Y): $MINOS" ;;
 esac
 
 if [ -n "$VERIFY" ]; then
-  [ -z "$BIN" ] && [ -z "$OUT" ] && [ "$DRY" = 0 ] || die "--verify cannot combine with --binary, --output or --dry-run"
+  [ -z "$BIN" ] && [ -z "$OUT" ] && [ "$DRY" = 0 ] && [ "$REPLACE" = 0 ] && [ "$BUILD" = 0 ] && [ -z "$TDIR" ] || die "--verify cannot combine with --binary, --output, --dry-run, --replace, --build or --target-dir"
   verify_bundle "$VERIFY"
   exit 0
 fi
 
-[ -n "$BIN" ] || die "--binary is required (try --help)"
-[ -n "$OUT" ] || die "--output is required (try --help)"
+if [ "$BUILD" = 1 ]; then
+  [ -z "$BIN" ] || die "--build cannot combine with --binary"
+  [ -n "$OUT" ] || die "--output is required (try --help)"
+  ROOT="$(dirname "$(dirname "$(dirname "$(abspath "$0")")")")"
+  [ -n "$TDIR" ] || TDIR="$ROOT/.scratch/dev/p01-p08/mac/package-target"
+  TDIR="$(chkpath "$TDIR")"
+  case "$TDIR" in
+    */.scratch/*) ;;
+    *) die "--target-dir must be under an ignored .scratch directory: $TDIR" ;;
+  esac
+  case "$TDIR" in
+    "$ROOT/target"|"$ROOT/target"/*) die "--target-dir must not be the repo-root target directory: $TDIR" ;;
+  esac
+  OUTCHECK="$(chkpath "$OUT")"
+  case "$OUTCHECK" in
+    *.app) ;;
+    *) die "--output must end in .app: $OUTCHECK" ;;
+  esac
+  case "$OUTCHECK" in
+    "$TDIR"|"$TDIR"/*) die "--output must not be inside --target-dir: $OUTCHECK" ;;
+  esac
+  outparent="$(dirname "$OUTCHECK")"
+  [ -d "$outparent" ] || die "--output parent directory does not exist: $outparent"
+  [ ! -L "$outparent" ] || die "--output parent must not be a symlink: $outparent"
+  if [ "$DRY" = 1 ]; then
+    printf 'PLAN build=%s\n' "$TDIR/release/erpx-launcher"
+    printf 'PLAN cargo_target_dir=%s\n' "$TDIR"
+    printf 'PLAN cargo=cargo build -p erpx-launcher --release --no-default-features --features blitz\n'
+    printf 'PLAN output=%s\n' "$OUTCHECK"
+    printf 'PLAN name=%s identifier=%s version=%s min_os=%s\n' "$NAME" "$IDENT" "$VER" "$MINOS"
+    [ -n "$ICON" ] && printf 'PLAN icon=%s\n' "$ICON"
+    [ -n "$RES" ] && printf 'PLAN resources=%s\n' "$RES"
+    printf 'PLAN unsigned preview; not installed; not signed\n'
+    exit 0
+  fi
+  [ "$(uname -s)" = "Darwin" ] || die "--build requires macOS (no Apple target on this host; no build attempted)"
+  command -v cargo >/dev/null 2>&1 || die "cargo is required for --build"
+  [ -f "$ROOT/apps/launcher/Cargo.toml" ] || die "erpx-launcher crate not found under repo root: $ROOT"
+  (cd "$ROOT" && CARGO_TARGET_DIR="$TDIR" cargo build -p erpx-launcher --release --no-default-features --features blitz) || die "erpx-launcher build failed"
+  BIN="$TDIR/release/erpx-launcher"
+  OUT="$OUTCHECK"
+else
+  [ -z "$TDIR" ] || die "--target-dir requires --build"
+  [ -n "$BIN" ] || die "--binary is required (try --help)"
+  [ -n "$OUT" ] || die "--output is required (try --help)"
+fi
 
 BIN="$(chkpath "$BIN")"
 OUT="$(chkpath "$OUT")"
@@ -386,6 +462,7 @@ fi
 [ "$(uname -s)" = "Darwin" ] || die "packaging requires macOS; use --dry-run elsewhere (no build attempted)"
 fileout="$(file -b "$BIN" 2>/dev/null || true)"
 case "$fileout" in
+  *Mach-O*"shared library"*|*Mach-O*object*) die "--binary is not a Mach-O executable: $BIN" ;;
   *Mach-O*) ;;
   *) die "--binary is not a Mach-O executable: $BIN" ;;
 esac

@@ -3,6 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -261,10 +262,7 @@ pub fn segment_ok(value: &str) -> bool {
 }
 
 pub fn key_ok(key: &str) -> bool {
-    (8..=180).contains(&key.len())
-        && key.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
-        })
+    valid_command_key(key)
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -467,32 +465,6 @@ impl FetchError {
     }
 }
 
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn error_code(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?.get("code")?.as_str().map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
 fn id_of(row: &Value) -> Option<String> {
     let id = row.get("id")?.as_str()?;
     if id.is_empty() {
@@ -587,11 +559,21 @@ fn person_detail_of(row: &Value) -> Option<Person> {
 }
 
 fn run_of(row: &Value) -> Option<Run> {
+    let period_start = req_str(row, "period_start")?;
+    let period_end = req_str(row, "period_end")?;
+    let pay_date = req_str(row, "pay_date")?;
+    if !valid_date(&period_start)
+        || !valid_date(&period_end)
+        || !valid_date(&pay_date)
+        || period_end < period_start
+    {
+        return None;
+    }
     Some(Run {
         id: id_of(row)?,
-        period_start: req_str(row, "period_start")?,
-        period_end: req_str(row, "period_end")?,
-        pay_date: req_str(row, "pay_date")?,
+        period_start,
+        period_end,
+        pay_date,
         currency: req_str(row, "currency")?,
         state: req_str(row, "status")?,
         net_minor: net_of(row)?,

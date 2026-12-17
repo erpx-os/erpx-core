@@ -1,17 +1,19 @@
 use crate::domain::field_sharing::{
     AppGrantBatch, AppGrantBatchOutcome, CommandEnvelope, CommandInput, CommandIntent,
-    CommandReceipt, CommandStatus, DecidePair, FieldAccessGrant, FieldRevocationTombstone,
+    CommandReceipt, CommandStatus, DecidePair, DetachApproval, DetachClearance,
+    DetachWorkItem, FieldAccessGrant, FieldRevocationTombstone,
     FieldSharingKey,
     FieldSharingPolicy, InstallationPair, PairAppGrant, PairDirection, ProposePair,
     PublicationRegistry, SharingDecision, TransportReply, admit_field_write, admits,
     app_grant_batch_digest, app_grant_idempotency_conflict, apply_app_grant_batch,
-    command_payload_hash, cross_company_forbidden, decide_field_sharing, field_not_registered,
+    command_payload_hash, cross_company_forbidden, decide_field_sharing, detach_revision_stale,
+    field_not_registered,
     field_policy_stale, field_write_denied, project_publication, propose_pair,
     require_field_not_revoked,
     transport_command_not_found, transport_invalid,
 };
 use crate::domain::permission_catalog::PermissionCatalog;
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId, UserId};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -44,6 +46,26 @@ pub trait InstallationPairRepository {
             Err(revocation_register_unsupported().into())
         })
     }
+
+    fn load_detach_open_work<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<DetachWorkItem>, Self::Error> {
+        Box::pin(async move {
+            let _ = pair_id;
+            Err(detach_open_work_unsupported().into())
+        })
+    }
+
+    fn load_detach_successor_proof<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, DetachSuccessorProof, Self::Error> {
+        Box::pin(async move {
+            let _ = pair_id;
+            Err(detach_successor_proof_unsupported().into())
+        })
+    }
 }
 
 fn pair_not_found() -> BusinessError {
@@ -51,6 +73,30 @@ fn pair_not_found() -> BusinessError {
         FailureKind::NotFound,
         "INSTALLATION_PAIR_NOT_FOUND",
         "Installation pair not found for this Company.",
+    )
+}
+
+fn detach_open_work_unsupported() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "DETACH_OPEN_WORK_UNSUPPORTED",
+        "This repository cannot load detachment open work.",
+    )
+}
+
+fn detach_successor_proof_unsupported() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "DETACH_SUCCESSOR_PROOF_UNSUPPORTED",
+        "This repository cannot load the successor permission proof for detachment.",
+    )
+}
+
+fn detach_successor_proof_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "DETACH_SUCCESSOR_PROOF_INVALID",
+        "The successor permission proof does not match this detachment approval.",
     )
 }
 
@@ -139,18 +185,72 @@ pub async fn revoke_installation_pair<R: InstallationPairRepository>(
     repository.save_pair(&pair).await
 }
 
-pub async fn detach_installation_pair<R: InstallationPairRepository>(
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetachSuccessorProof {
+    pub pair_id: RecordId,
+    pub grant_revision: String,
+    pub branch_approver_person_id: String,
+    pub branch_approver_user_id: UserId,
+    pub centre_approver_person_id: String,
+    pub centre_approver_user_id: UserId,
+    pub replacement_sign_in_approved: bool,
+    pub verified_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetachWithClearanceOutcome {
+    pub pair: InstallationPair,
+    pub clearance: DetachClearance,
+}
+
+fn require_detach_successor_proof(
+    pair: &InstallationPair,
+    approval: &DetachApproval,
+    proof: &DetachSuccessorProof,
+    now: i64,
+) -> Result<(), BusinessError> {
+    if proof.pair_id != pair.id {
+        return Err(detach_successor_proof_invalid());
+    }
+    if proof.grant_revision != pair.grant_revision {
+        return Err(detach_revision_stale());
+    }
+    if !proof.replacement_sign_in_approved
+        || proof.branch_approver_person_id != approval.branch_approver_person_id
+        || proof.branch_approver_user_id != approval.branch_approver_user_id
+        || proof.centre_approver_person_id != approval.centre_approver_person_id
+        || proof.centre_approver_user_id != approval.centre_approver_user_id
+        || proof.verified_at <= 0
+        || proof.verified_at > now
+    {
+        return Err(detach_successor_proof_invalid());
+    }
+    Ok(())
+}
+
+pub async fn detach_installation_pair_with_clearance<R: InstallationPairRepository>(
     repository: &mut R,
     pair_id: &str,
     expected_version: i64,
+    approval: &DetachApproval,
     now: i64,
-) -> Result<InstallationPair, R::Error> {
+) -> Result<DetachWithClearanceOutcome, R::Error> {
+    approval.validate()?;
     let mut pair = repository
         .load_pair(pair_id)
         .await?
         .ok_or_else(pair_not_found)?;
-    pair.detach(expected_version, now)?;
-    repository.save_pair(&pair).await
+    let work_items = repository.load_detach_open_work(pair.id.as_str()).await?;
+    let proof = repository
+        .load_detach_successor_proof(pair.id.as_str())
+        .await?;
+    require_detach_successor_proof(&pair, approval, &proof, now)?;
+    let clearance = pair.detach_with_clearance(expected_version, &work_items, approval, now)?;
+    let saved = repository.save_pair(&pair).await?;
+    Ok(DetachWithClearanceOutcome {
+        pair: saved,
+        clearance,
+    })
 }
 
 pub async fn field_sharing_decision<R: InstallationPairRepository>(
@@ -915,6 +1015,7 @@ mod tests {
     use super::*;
     use crate::domain::field_sharing::{
         AppGrantChange, CommandEnvelope, CommandInput, CommandIntent, CommandReceipt,
+        DetachApproval, DetachWorkDisposition, DetachWorkItem, DetachWorkKind,
         CentralCopyRetention, CommandStatus, FieldAccess, FieldAccessGrant, FieldClass,
         FieldDisposition,
         FieldRevocationTombstone, FieldSharingPolicy, InstallationId, PairAppGrant,
@@ -1011,6 +1112,8 @@ mod tests {
         policies: Vec<FieldSharingPolicy>,
         tombstones: Vec<FieldRevocationTombstone>,
         saves: usize,
+        detach_work: Option<Vec<DetachWorkItem>>,
+        detach_proof: Option<DetachSuccessorProof>,
     }
 
     impl InstallationPairRepository for Fake {
@@ -1041,6 +1144,28 @@ mod tests {
                     .filter(|row| row.pair_id.as_str() == pair_id)
                     .cloned()
                     .collect())
+            })
+        }
+
+        fn load_detach_open_work<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<DetachWorkItem>, Self::Error> {
+            Box::pin(async move {
+                self.detach_work
+                    .clone()
+                    .ok_or_else(detach_open_work_unsupported)
+            })
+        }
+
+        fn load_detach_successor_proof<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<'a, DetachSuccessorProof, Self::Error> {
+            Box::pin(async move {
+                self.detach_proof
+                    .clone()
+                    .ok_or_else(detach_successor_proof_unsupported)
             })
         }
 
@@ -1098,10 +1223,19 @@ mod tests {
         decide_installation_pair(&mut repo, "pair-1", &decide(), 200)
             .await
             .unwrap();
-        let pair = detach_installation_pair(&mut repo, "pair-1", 2, 500)
-            .await
-            .unwrap();
-        assert_eq!(pair.state, PairState::Detached);
+        repo.detach_work = Some(detach_work());
+        repo.detach_proof = Some(detach_proof());
+        let outcome = detach_installation_pair_with_clearance(
+            &mut repo,
+            "pair-1",
+            2,
+            &detach_approval(),
+            500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.pair.state, PairState::Detached);
+        assert_eq!(outcome.pair.terminal_at, Some(500));
         let error = resume_installation_pair(&mut repo, "pair-1", 3)
             .await
             .unwrap_err();
@@ -1111,6 +1245,179 @@ mod tests {
                 .await
                 .unwrap_err();
         assert_eq!(error.code, "INSTALLATION_PAIR_DETACHED");
+    }
+
+    fn detach_approval() -> DetachApproval {
+        DetachApproval {
+            branch_approver_person_id: "person-branch".to_owned(),
+            branch_approver_user_id: UserId::new("user-branch").unwrap(),
+            centre_approver_person_id: "person-centre".to_owned(),
+            centre_approver_user_id: UserId::new("user-centre").unwrap(),
+            grant_revision: revision(),
+            manifest_ref: "manifest-1".to_owned(),
+            rollback_plan_ref: "rollback-1".to_owned(),
+            replacement_sign_in_approved: true,
+        }
+    }
+
+    fn detach_proof() -> DetachSuccessorProof {
+        DetachSuccessorProof {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            grant_revision: revision(),
+            branch_approver_person_id: "person-branch".to_owned(),
+            branch_approver_user_id: UserId::new("user-branch").unwrap(),
+            centre_approver_person_id: "person-centre".to_owned(),
+            centre_approver_user_id: UserId::new("user-centre").unwrap(),
+            replacement_sign_in_approved: true,
+            verified_at: 400,
+        }
+    }
+
+    fn detach_work() -> Vec<DetachWorkItem> {
+        vec![
+            DetachWorkItem {
+                item_id: "work-inventory".to_owned(),
+                kind: DetachWorkKind::UnreconciledInventory,
+                disposition: DetachWorkDisposition::Reconciled,
+                owner_person_id: "person-owner".to_owned(),
+                carried_amount: None,
+                branch_approver_person_id: None,
+                centre_approver_person_id: None,
+                closure_at: None,
+            },
+            DetachWorkItem {
+                item_id: "work-invoice".to_owned(),
+                kind: DetachWorkKind::UnpaidInvoice,
+                disposition: DetachWorkDisposition::CarriedOver,
+                owner_person_id: "person-owner".to_owned(),
+                carried_amount: Some(500),
+                branch_approver_person_id: Some("person-branch".to_owned()),
+                centre_approver_person_id: Some("person-centre".to_owned()),
+                closure_at: Some(900),
+            },
+        ]
+    }
+
+    fn detach_repo() -> Fake {
+        Fake {
+            pair: Some(active_pair()),
+            detach_work: Some(detach_work()),
+            detach_proof: Some(detach_proof()),
+            ..Fake::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn detach_with_clearance_through_repository() {
+        let mut repo = detach_repo();
+        let outcome = detach_installation_pair_with_clearance(
+            &mut repo,
+            "pair-1",
+            2,
+            &detach_approval(),
+            500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.pair.state, PairState::Detached);
+        assert_eq!(outcome.pair.terminal_at, Some(500));
+        assert_eq!(outcome.clearance.reconciled_count, 1);
+        assert_eq!(outcome.clearance.carried_count, 1);
+        assert_eq!(outcome.clearance.manifest_ref, "manifest-1");
+        assert_eq!(repo.saves, 1);
+    }
+
+    #[tokio::test]
+    async fn detach_with_clearance_fails_closed_without_save() {
+        let mut repo = Fake {
+            pair: Some(active_pair()),
+            ..Fake::default()
+        };
+        let error = detach_installation_pair_with_clearance(
+            &mut repo,
+            "pair-1",
+            2,
+            &detach_approval(),
+            500,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "DETACH_OPEN_WORK_UNSUPPORTED");
+        assert_eq!(repo.saves, 0);
+        assert_eq!(repo.pair.as_ref().unwrap().state, PairState::Active);
+
+        let mut repo = Fake {
+            pair: Some(active_pair()),
+            detach_work: Some(detach_work()),
+            ..Fake::default()
+        };
+        let error = detach_installation_pair_with_clearance(
+            &mut repo,
+            "pair-1",
+            2,
+            &detach_approval(),
+            500,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "DETACH_SUCCESSOR_PROOF_UNSUPPORTED");
+        assert_eq!(repo.saves, 0);
+        assert_eq!(repo.pair.as_ref().unwrap().state, PairState::Active);
+
+        let mut repo = detach_repo();
+        let mut unresolved = detach_work()[0].clone();
+        unresolved.disposition = DetachWorkDisposition::Closed;
+        repo.detach_work = Some(vec![unresolved]);
+        let error = detach_installation_pair_with_clearance(
+            &mut repo,
+            "pair-1",
+            2,
+            &detach_approval(),
+            500,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "DETACH_WORK_UNRESOLVED");
+        assert_eq!(repo.saves, 0);
+
+        let mut no_replacement = detach_proof();
+        no_replacement.replacement_sign_in_approved = false;
+        let mut wrong_approver = detach_proof();
+        wrong_approver.branch_approver_person_id = "person-other".to_owned();
+        let mut future_proof = detach_proof();
+        future_proof.verified_at = 501;
+        for proof in [no_replacement, wrong_approver, future_proof] {
+            let mut repo = detach_repo();
+            repo.detach_proof = Some(proof);
+            let error = detach_installation_pair_with_clearance(
+                &mut repo,
+                "pair-1",
+                2,
+                &detach_approval(),
+                500,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.code, "DETACH_SUCCESSOR_PROOF_INVALID");
+            assert_eq!(repo.saves, 0);
+            assert_eq!(repo.pair.as_ref().unwrap().state, PairState::Active);
+        }
+
+        let mut repo = detach_repo();
+        let mut stale_proof = detach_proof();
+        stale_proof.grant_revision = "d".repeat(64);
+        repo.detach_proof = Some(stale_proof);
+        let error = detach_installation_pair_with_clearance(
+            &mut repo,
+            "pair-1",
+            2,
+            &detach_approval(),
+            500,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "DETACH_APPROVAL_STALE");
+        assert_eq!(repo.saves, 0);
     }
 
     #[tokio::test]

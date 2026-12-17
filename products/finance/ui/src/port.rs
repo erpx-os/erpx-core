@@ -2,6 +2,9 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use erpx_client::wire::{
+    command_key as wire_command_key, error_code, error_message, escape, valid_command_key,
+};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
@@ -53,6 +56,14 @@ pub struct JournalDetail {
     pub lines: Vec<JournalLine>,
     pub debit_total: i64,
     pub credit_total: i64,
+    pub version: Option<i64>,
+    pub chart_id: Option<String>,
+    pub period_id: Option<String>,
+    pub entry_date: Option<String>,
+    pub source_type: Option<String>,
+    pub source_id: Option<String>,
+    pub is_opening: Option<bool>,
+    pub fx_rate_micros: Option<i64>,
 }
 
 impl JournalDetail {
@@ -134,6 +145,13 @@ pub struct CreatedJournal {
     pub debit_minor: i64,
     pub credit_minor: i64,
     pub base_currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditedJournal {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,6 +246,21 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "journal create is not available on this connection".into(),
+            ))
+        })
+    }
+    fn edit_journal<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a JournalDraftInput,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, EditedJournal> {
+        let _ = (id, input, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "journal correction is not available on this connection".into(),
             ))
         })
     }
@@ -455,32 +488,6 @@ impl FetchError {
     }
 }
 
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn error_code(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?.get("code")?.as_str().map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
 fn req_text(row: &Value, key: &str) -> Option<String> {
     row.get(key).and_then(Value::as_str).map(str::to_owned)
 }
@@ -577,6 +584,25 @@ fn journal_lines(lines: &[Value]) -> Result<Vec<JournalLine>, FinanceError> {
     Ok(out)
 }
 
+fn opt_present_minor(row: &Value, key: &str) -> Result<Option<i64>, FinanceError> {
+    match row.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(_)) => req_minor(row, key)
+            .map(Some)
+            .ok_or_else(|| FinanceError::Unavailable("malformed journal".into())),
+        Some(_) => Err(FinanceError::Unavailable("malformed journal".into())),
+    }
+}
+
+fn opt_present_text(row: &Value, key: &str) -> Result<Option<String>, FinanceError> {
+    match row.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) if !value.is_empty() => Ok(Some(value.clone())),
+        Some(Value::String(_)) => Ok(None),
+        Some(_) => Err(FinanceError::Unavailable("malformed journal".into())),
+    }
+}
+
 fn journal_detail_of(data: &Value, id: &str) -> Result<JournalDetail, FinanceError> {
     let raw = data
         .get("journal")
@@ -601,11 +627,33 @@ fn journal_detail_of(data: &Value, id: &str) -> Result<JournalDetail, FinanceErr
     if journal.id != id {
         return Err(FinanceError::Unavailable("journal id mismatch".into()));
     }
+    let version = opt_present_minor(raw, "version")?;
+    if version.is_some_and(|value| value < 1) {
+        return Err(FinanceError::Unavailable("malformed journal".into()));
+    }
+    let fx_rate_micros = opt_present_minor(raw, "fx_rate_micros")?;
+    if fx_rate_micros.is_some_and(|value| !(1..=1_000_000_000_000).contains(&value)) {
+        return Err(FinanceError::Unavailable("malformed journal".into()));
+    }
+    let is_opening = match opt_present_minor(raw, "is_opening")? {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        Some(_) => return Err(FinanceError::Unavailable("malformed journal".into())),
+        None => None,
+    };
     Ok(JournalDetail {
         journal,
         lines,
         debit_total,
         credit_total,
+        version,
+        chart_id: opt_present_text(raw, "chart_id")?,
+        period_id: opt_present_text(raw, "period_id")?,
+        entry_date: opt_present_text(raw, "entry_date")?,
+        source_type: opt_present_text(raw, "source_type")?,
+        source_id: opt_present_text(raw, "source_id")?,
+        is_opening,
+        fx_rate_micros,
     })
 }
 
@@ -849,17 +897,11 @@ pub fn validate_journal(input: &JournalDraftInput, base_currency: &str) -> Resul
     Ok(())
 }
 
-pub fn journal_body(input: &JournalDraftInput, base_currency: &str) -> Result<String, String> {
-    validate_journal(input, base_currency)?;
-    let currency = input.currency.trim().to_uppercase();
-    let base = base_currency.trim().to_uppercase();
-    let mut body = serde_json::json!({
-        "chartId": input.chart_id.trim(),
-        "periodId": input.period_id.trim(),
-        "entryDate": input.entry_date.trim(),
-        "currency": currency,
-        "memo": input.memo.trim(),
-        "lines": input.lines.iter().map(|line| {
+fn journal_lines_json(input: &JournalDraftInput) -> Vec<Value> {
+    input
+        .lines
+        .iter()
+        .map(|line| {
             let mut row = serde_json::json!({
                 "accountId": line.account_id.trim(),
                 "debit": minor_text(line.debit_minor),
@@ -870,7 +912,21 @@ pub fn journal_body(input: &JournalDraftInput, base_currency: &str) -> Result<St
                 row["description"] = Value::String(description.to_owned());
             }
             row
-        }).collect::<Vec<Value>>(),
+        })
+        .collect()
+}
+
+pub fn journal_body(input: &JournalDraftInput, base_currency: &str) -> Result<String, String> {
+    validate_journal(input, base_currency)?;
+    let currency = input.currency.trim().to_uppercase();
+    let base = base_currency.trim().to_uppercase();
+    let mut body = serde_json::json!({
+        "chartId": input.chart_id.trim(),
+        "periodId": input.period_id.trim(),
+        "entryDate": input.entry_date.trim(),
+        "currency": currency,
+        "memo": input.memo.trim(),
+        "lines": journal_lines_json(input),
     });
     if currency != base {
         if let Some(rate) = &input.fx_rate {
@@ -886,7 +942,7 @@ pub fn create_key(nonce: &str) -> Option<String> {
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    Some(format!("finance-journal-create-{nonce}"))
+    Some(wire_command_key("finance-journal-create", &[nonce]))
 }
 
 fn chart_of(row: &Value) -> Option<ChartRef> {
@@ -964,23 +1020,101 @@ fn created_of(data: &Value) -> Result<CreatedJournal, FinanceError> {
     })
 }
 
-pub fn command_key(id: &str, expected_version: i64) -> String {
-    let raw = format!("finance-invoice-void-{id}-{expected_version}");
-    let clean: String = raw
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '.' | '-') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    if clean.len() > 180 {
-        clean[..180].to_owned()
-    } else {
-        clean
+fn edited_of(data: &Value, id: &str, expected_version: i64) -> Result<EditedJournal, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed edited journal".into());
+    let edited = EditedJournal {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 2)
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version
+        .checked_add(1)
+        .ok_or_else(malformed)?;
+    if edited.id != id || edited.status != "draft" || edited.version != wanted {
+        return Err(malformed());
     }
+    Ok(edited)
+}
+
+pub fn validate_journal_edit(
+    input: &JournalDraftInput,
+    chart_id: &str,
+    currency: &str,
+    reason: &str,
+    expected_version: i64,
+) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the journal, then correct it again.".into());
+    }
+    let chart = chart_id.trim();
+    if chart.is_empty() || chart.chars().count() > 128 {
+        return Err("Choose a chart.".into());
+    }
+    if input.chart_id.trim() != chart {
+        return Err("A correction keeps this journal chart.".into());
+    }
+    let wanted_currency = currency.trim().to_uppercase();
+    if wanted_currency.len() != 3 || !wanted_currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err("A correction keeps this journal currency.".into());
+    }
+    if !input.currency.trim().eq_ignore_ascii_case(&wanted_currency) {
+        return Err("A correction keeps this journal currency.".into());
+    }
+    if input
+        .fx_rate
+        .as_ref()
+        .is_some_and(|rate| !rate.trim().is_empty())
+    {
+        return Err("A correction keeps the stored exchange rate.".into());
+    }
+    let units = reason.trim().encode_utf16().count();
+    if !(10..=2000).contains(&units) {
+        return Err("Explain the correction in at least 10 characters (at most 2,000).".into());
+    }
+    validate_journal(input, &input.currency)
+}
+
+pub fn journal_edit_body(
+    input: &JournalDraftInput,
+    expected_version: i64,
+    reason: &str,
+) -> Result<String, String> {
+    validate_journal_edit(
+        input,
+        &input.chart_id,
+        &input.currency,
+        reason,
+        expected_version,
+    )?;
+    Ok(serde_json::json!({
+        "chartId": input.chart_id.trim(),
+        "periodId": input.period_id.trim(),
+        "entryDate": input.entry_date.trim(),
+        "currency": input.currency.trim().to_uppercase(),
+        "memo": input.memo.trim(),
+        "lines": journal_lines_json(input),
+        "expectedVersion": expected_version,
+        "reason": reason.trim(),
+    })
+    .to_string())
+}
+
+pub fn edit_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-journal-edit", &[nonce]))
+}
+
+pub fn command_key(id: &str, expected_version: i64) -> String {
+    let version = expected_version.to_string();
+    wire_command_key("finance-invoice-void", &[id, &version])
 }
 
 fn data_of(body: &str) -> Result<Value, FinanceError> {
@@ -1073,11 +1207,7 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
                     "refresh the invoice before voiding it".into(),
                 ));
             }
-            if !(8..=180).contains(&key.len())
-                || !key
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
-            {
+            if !valid_command_key(key) {
                 return Err(FinanceError::Invalid("idempotency key is required".into()));
             }
             let body = serde_json::json!({ "expectedVersion": expected_version }).to_string();
@@ -1204,11 +1334,7 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         key: &'a str,
     ) -> Fut<'a, CreatedJournal> {
         Box::pin(async move {
-            if !(8..=180).contains(&key.len())
-                || !key
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
-            {
+            if !valid_command_key(key) {
                 return Err(FinanceError::Invalid("idempotency key is required".into()));
             }
             let body = journal_body(input, base_currency).map_err(FinanceError::Invalid)?;
@@ -1218,6 +1344,33 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
             ];
             let reply = self.post("/journals", &body, &extra)?;
             created_of(&data_of(&reply.body)?)
+        })
+    }
+
+    fn edit_journal<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a JournalDraftInput,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, EditedJournal> {
+        Box::pin(async move {
+            if id.trim().is_empty() {
+                return Err(FinanceError::Invalid("journal id is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(FinanceError::Invalid("idempotency key is required".into()));
+            }
+            let body = journal_edit_body(input, expected_version, reason)
+                .map_err(FinanceError::Invalid)?;
+            let extra = [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("idempotency-key".to_owned(), key.to_owned()),
+            ];
+            let suffix = format!("/journals/{}/edit", escape(id.trim()));
+            let reply = self.post(&suffix, &body, &extra)?;
+            edited_of(&data_of(&reply.body)?, id.trim(), expected_version)
         })
     }
 }
@@ -1295,11 +1448,14 @@ mod detail_tests {
     #[test]
     fn command_key_is_server_shaped() {
         let key = command_key("inv/1 x", 3);
-        assert_eq!(key, "finance-invoice-void-inv-1-x-3");
-        assert!((8..=180).contains(&key.len()));
-        assert!(
-            key.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+        assert!(valid_command_key(&key));
+        assert_eq!(key, command_key("inv/1 x", 3));
+        assert_ne!(key, command_key("inv-1-x", 3));
+        assert_ne!(key, command_key("inv/1 x", 4));
+        let prefix = "a".repeat(200);
+        assert_ne!(
+            command_key(&format!("{prefix}b"), 3),
+            command_key(&format!("{prefix}c"), 3)
         );
     }
 
@@ -1545,9 +1701,12 @@ mod detail_tests {
     #[test]
     fn create_key_uses_nonce_shape() {
         let nonce = "0123456789abcdef0123456789abcdef";
-        assert_eq!(
-            create_key(nonce).as_deref(),
-            Some("finance-journal-create-0123456789abcdef0123456789abcdef")
+        let key = create_key(nonce).expect("key");
+        assert!(valid_command_key(&key));
+        assert_eq!(key, create_key(nonce).expect("key"));
+        assert_ne!(
+            key,
+            create_key("fedcba9876543210fedcba9876543210").expect("key")
         );
         assert_eq!(create_key("short"), None);
         assert_eq!(create_key("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"), None);
@@ -1625,6 +1784,105 @@ mod detail_tests {
         let error = run(port.create_journal(&open, "THB", &key)).expect_err("rejected");
         assert!(matches!(error, FinanceError::Invalid(_)));
         assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn detail_basis_fields_parse() {
+        let body = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"draft","currency":"THB","version":3,"chart_id":"chart-1","period_id":"period-1","entry_date":"2026-01-15","source_type":"manual","source_id":null,"is_opening":0,"fx_rate_micros":1000000},"lines":[{"account_id":"cash","debit_minor":10000,"credit_minor":0},{"account_id":"sales","debit_minor":0,"credit_minor":10000}]},"context":{}}"#;
+        let detail = journal_detail_of(&data(body), "j1").expect("detail");
+        assert_eq!(detail.version, Some(3));
+        assert_eq!(detail.chart_id.as_deref(), Some("chart-1"));
+        assert_eq!(detail.period_id.as_deref(), Some("period-1"));
+        assert_eq!(detail.entry_date.as_deref(), Some("2026-01-15"));
+        assert_eq!(detail.source_type.as_deref(), Some("manual"));
+        assert_eq!(detail.source_id, None);
+        assert_eq!(detail.is_opening, Some(false));
+        assert_eq!(detail.fx_rate_micros, Some(1_000_000));
+    }
+
+    #[test]
+    fn detail_basis_wrong_type_is_malformed() {
+        let body = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"draft","currency":"THB","version":"3"},"lines":[{"debit_minor":5}]},"context":{}}"#;
+        assert!(journal_detail_of(&data(body), "j1").is_err());
+        let absent = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"draft","currency":"THB"},"lines":[{"debit_minor":5}]},"context":{}}"#;
+        let detail = journal_detail_of(&data(absent), "j1").expect("detail");
+        assert_eq!(detail.version, None);
+        assert_eq!(detail.chart_id, None);
+        assert_eq!(detail.is_opening, None);
+    }
+
+    #[test]
+    fn edit_body_is_strict_wire_shape() {
+        let body = journal_edit_body(&draft_input(), 3, "  Correct a typo in the memo  ")
+            .expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["chartId"], "chart-1");
+        assert_eq!(value["currency"], "THB");
+        assert_eq!(value["expectedVersion"], 3);
+        assert_eq!(value["reason"], "Correct a typo in the memo");
+        assert_eq!(value["lines"][0]["debit"], "100.00");
+        assert!(value.get("fxRate").is_none());
+        assert!(value.get("sourceType").is_none());
+        let keys: Vec<&str> = value.as_object().expect("object").keys().map(String::as_str).collect();
+        assert_eq!(keys.len(), 8, "{keys:?}");
+    }
+
+    #[test]
+    fn validate_edit_rejects_reason_book_and_rate_changes() {
+        let input = draft_input();
+        assert!(validate_journal_edit(&input, "chart-1", "THB", "short", 1).is_err());
+        assert!(validate_journal_edit(&input, "other", "THB", "A long enough reason", 1).is_err());
+        assert!(validate_journal_edit(&input, "chart-1", "USD", "A long enough reason", 1).is_err());
+        assert!(validate_journal_edit(&input, "chart-1", "THB", "A long enough reason", 0).is_err());
+        let mut rated = draft_input();
+        rated.fx_rate = Some("31.25".to_owned());
+        let err = validate_journal_edit(&rated, "chart-1", "THB", "A long enough reason", 1)
+            .expect_err("fx");
+        assert!(err.contains("stored exchange rate"), "{err}");
+        assert!(validate_journal_edit(&input, "chart-1", "THB", "A long enough reason", 1).is_ok());
+    }
+
+    #[test]
+    fn edited_parses_and_rejects_mismatch() {
+        let body = r#"{"data":{"id":"j1","status":"draft","version":4},"context":{}}"#;
+        let edited = edited_of(&data(body), "j1", 3).expect("edited");
+        assert_eq!(edited.version, 4);
+        assert!(edited_of(&data(body), "other", 3).is_err());
+        assert!(edited_of(&data(body), "j1", 2).is_err());
+        let posted = r#"{"data":{"id":"j1","status":"posted","version":4},"context":{}}"#;
+        assert!(edited_of(&data(posted), "j1", 3).is_err());
+    }
+
+    #[test]
+    fn edit_posts_to_edit_route_with_key() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"journal-1","status":"draft","version":4},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = edit_key("0123456789abcdef0123456789abcdef").expect("key");
+        let edited = run(port.edit_journal(
+            "journal-1",
+            &draft_input(),
+            3,
+            "Correct a typo in the memo",
+            &key,
+        ))
+        .expect("edited");
+        assert_eq!(edited.version, 4);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/journals/journal-1/edit"));
+        assert_eq!(calls[0].2, key);
+        let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+        assert_eq!(sent["expectedVersion"], 3);
     }
 
     #[test]

@@ -11,7 +11,9 @@ use erpx_agent_server::public::supplementary_menu_http::{
     publish_initial_http, published_http, review_decision_http, submit_menu_http,
     supplementary_menu_http_router,
 };
-use erpx_agent_server::public::supplementary_menu::MenuDefinition;
+use erpx_agent_server::public::supplementary_menu::{
+    MenuDefinition, validate_menu_definition,
+};
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -109,9 +111,9 @@ pub(crate) fn sanitize(scoped: ApprovedByScope) -> ApprovedByScope {
             let fields: BTreeSet<String> = fields
                 .into_iter()
                 .filter(|field| valid_extension_field(field))
-                .take(MAX_APPROVED_FIELDS)
                 .collect();
-            (!fields.is_empty()).then_some(((slug, company), fields))
+            (fields.len() <= MAX_APPROVED_FIELDS && !fields.is_empty())
+                .then_some(((slug, company), fields))
         })
         .collect()
 }
@@ -138,6 +140,13 @@ fn parse_roles(value: Option<String>) -> Result<BTreeSet<String>, BusinessError>
         }
     }
     Ok(roles)
+}
+
+fn require_approved(
+    definition: &MenuDefinition,
+    approved: &BTreeSet<String>,
+) -> Result<(), BusinessError> {
+    validate_menu_definition(definition, approved)
 }
 
 fn permitted_fields(definition: &MenuDefinition, roles: &BTreeSet<String>) -> BTreeSet<String> {
@@ -284,8 +293,22 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                     let menu_id = menu_id.clone();
                     Box::pin(async move {
                         let mut ports = PgSupplementaryMenu::new(&mut *connection);
-                        pending_review_http(&mut ports, &context, &menu_id)
-                            .await
+                        match pending_review_http(&mut ports, &context, &menu_id).await? {
+                            Some((definition, gate)) => {
+                                if definition.id != menu_id
+                                    || definition.company_id != context.company_id
+                                {
+                                    Ok(None)
+                                } else {
+                                    require_approved(
+                                        &definition,
+                                        &context.approved_extension_fields,
+                                    )?;
+                                    Ok(Some((definition, gate)))
+                                }
+                            }
+                            None => Ok(None),
+                        }
                     })
                 })
                 .await
@@ -383,8 +406,21 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                         if let Some(definition) =
                             ports.published(&menu_id, &context.company_id).await?
                         {
-                            context.authorized_fields =
-                                permitted_fields(&definition, &context.actor_roles);
+                            if definition.id == menu_id
+                                && definition.company_id == context.company_id
+                                && context
+                                    .actor_id
+                                    .as_deref()
+                                    .is_some_and(|actor| !actor.trim().is_empty())
+                                && !context.company_id.trim().is_empty()
+                            {
+                                require_approved(
+                                    &definition,
+                                    &context.approved_extension_fields,
+                                )?;
+                                context.authorized_fields =
+                                    permitted_fields(&definition, &context.actor_roles);
+                            }
                         }
                         submit_menu_http(&mut ports, &context, &menu_id, &input, &key).await
                     })
@@ -415,7 +451,7 @@ pub fn supplementary_menu_router(
 
 #[cfg(test)]
 mod submission_context_tests {
-    use super::{SupplementaryMenuBackend, parse_roles, permitted_fields};
+    use super::{SupplementaryMenuBackend, parse_roles, permitted_fields, require_approved};
     use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue};
     use erpx_agent_server::public::supplementary_menu::{
         MenuDefinition, MenuDefinitionState, MenuField, MenuFieldKind, MenuStorageBinding,
@@ -559,5 +595,62 @@ mod submission_context_tests {
         assert_eq!(other.approved_extension_fields, BTreeSet::new());
         let unknown_company = backend.context(&headers, "acme").unwrap();
         assert_eq!(unknown_company.company_id, "co-1");
+    }
+
+    #[test]
+    fn oversize_approved_scope_is_dropped_entirely() {
+        use std::collections::BTreeMap;
+        let fields: BTreeSet<String> = (0..101)
+            .map(|index| format!("shift.f{index:03}"))
+            .collect();
+        let backend = SupplementaryMenuBackend::new(
+            [],
+            BTreeMap::from([(("acme".to_owned(), "co-1".to_owned()), fields)]),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("co-1"),
+        );
+        let context = backend.context(&headers, "acme").unwrap();
+        assert_eq!(context.approved_extension_fields, BTreeSet::new());
+        let submission = backend.submission_context(&headers, "acme").unwrap();
+        assert_eq!(submission.approved_extension_fields, BTreeSet::new());
+    }
+
+    #[test]
+    fn approved_scope_at_limit_is_retained() {
+        use std::collections::BTreeMap;
+        let fields: BTreeSet<String> = (0..100)
+            .map(|index| format!("shift.f{index:03}"))
+            .collect();
+        let backend = SupplementaryMenuBackend::new(
+            [],
+            BTreeMap::from([(("acme".to_owned(), "co-1".to_owned()), fields)]),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("co-1"),
+        );
+        let context = backend.context(&headers, "acme").unwrap();
+        assert_eq!(context.approved_extension_fields.len(), 100);
+    }
+
+    #[test]
+    fn require_approved_rejects_unapproved_and_core_fields() {
+        let base = definition();
+        assert!(
+            require_approved(&base, &set(&["menu.note", "menu.hours", "menu.audit"])).is_ok()
+        );
+        let error = require_approved(&base, &set(&["menu.note", "menu.hours"])).unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+        let empty = require_approved(&base, &BTreeSet::new()).unwrap_err();
+        assert_eq!(empty.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+        let mut core = definition();
+        core.fields[0].extension_field = "core.note".to_owned();
+        let error =
+            require_approved(&core, &set(&["core.note", "menu.hours", "menu.audit"])).unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_CORE_BINDING");
     }
 }

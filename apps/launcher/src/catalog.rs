@@ -3,6 +3,11 @@ use erpx_client::Transport;
 use crate::select::Product;
 
 pub const PATH: &str = "/api/v1/catalog/verify";
+const CONTEXT_REQUIRED: &str = "catalog verification needs an explicit company context: select your company context in ERPX, then retry the launch";
+
+pub fn context_required(reason: &str) -> bool {
+    reason.contains(CONTEXT_REQUIRED)
+}
 const MAX: usize = 1_048_576;
 
 pub struct Bundle {
@@ -398,23 +403,14 @@ fn verify<T: Transport>(
         .and_then(|fields| text(field(fields, "verdict")))
         .map(str::to_owned);
     if response.status != 200 {
-        let code = value
-            .as_ref()
-            .and_then(obj)
-            .and_then(|fields| field(fields, "error"))
-            .and_then(obj)
-            .and_then(|fields| text(field(fields, "code")))
-            .map(str::to_owned);
+        let code = erpx_client::wire::error_code(&response.body);
         if response.status == 409
             && matches!(
                 code.as_deref(),
                 Some("WORK_CONTEXT_CHANGED" | "COMPANY_REQUIRED" | "COMPANY_CONTEXT_REQUIRED")
             )
         {
-            return Err(
-                "catalog verification needs an explicit company context: select your company context in ERPX, then retry the launch"
-                    .to_owned(),
-            );
+            return Err(CONTEXT_REQUIRED.to_owned());
         }
         return Err(match verdict {
             Some(verdict) => format!("catalog verification denied ({verdict})"),
@@ -508,6 +504,8 @@ fn verify_headers(stand: &crate::select::Stand, product: Product) -> Vec<(String
             }
         });
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let requested = context.as_ref().map(|context| context.company().to_owned());
     if let Some(context) = context {
         headers.push((
             "x-erpx-context-company".to_owned(),
@@ -549,10 +547,25 @@ fn verify_headers(stand: &crate::select::Stand, product: Product) -> Vec<(String
     }
     #[cfg(target_arch = "wasm32")]
     with_requested_company(&mut headers, crate::select::stored_company_selector());
+    #[cfg(not(target_arch = "wasm32"))]
+    with_requested_company(
+        &mut headers,
+        requested_selector(
+            requested,
+            crate::select::setting(&format!("ERPX_{}_COMPANY", product.prefix())),
+        ),
+    );
     headers
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn requested_selector(
+    context_company: Option<String>,
+    env_company: Option<String>,
+) -> Option<String> {
+    context_company.or(env_company)
+}
+
 fn with_requested_company(headers: &mut Vec<(String, String)>, selector: Option<String>) {
     let Some(selector) = selector.filter(|value| crate::select::valid_company_selector(value))
     else {
@@ -1398,8 +1411,8 @@ mod tests {
     use erpx_client::{Transport, TransportResponse};
 
     use super::{
-        Bundle, Kind, bound_pin, bundle_from, launch_kind, origin_of, parse_global_pin, verify,
-        verify_headers, with_requested_company,
+        Bundle, Kind, bound_pin, bundle_from, context_required, launch_kind, origin_of,
+        parse_global_pin, requested_selector, verify, verify_headers, with_requested_company,
     };
 
     struct Stub {
@@ -1735,6 +1748,32 @@ mod tests {
         let mut empty: Vec<(String, String)> = Vec::new();
         with_requested_company(&mut empty, None);
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn requested_selector_prefers_context_then_env_company() {
+        assert_eq!(
+            requested_selector(Some("acme".to_owned()), Some("northstar".to_owned())),
+            Some("acme".to_owned())
+        );
+        assert_eq!(
+            requested_selector(None, Some("northstar".to_owned())),
+            Some("northstar".to_owned())
+        );
+        assert_eq!(requested_selector(None, None), None);
+    }
+
+    #[test]
+    fn context_required_reason_is_recognized_for_selector_clear() {
+        assert!(context_required(
+            "finance: catalog verification needs an explicit company context: select your company context in ERPX, then retry the launch"
+        ));
+        assert!(!context_required(
+            "finance: catalog verification denied: HTTP 409"
+        ));
+        assert!(!context_required(
+            "finance: catalog verification denied (revoked)"
+        ));
     }
 
     #[test]

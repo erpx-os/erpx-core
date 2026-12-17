@@ -4212,6 +4212,7 @@ pub async fn run_first_admin_local_file(
 
 struct CheckedAssembly {
     router: Router,
+    pair_worker: Option<PairReplayWorkerHandle>,
     #[cfg(feature = "files-scan-worker")]
     files_workers:
         Arc<tokio::sync::Mutex<Vec<crate::files_scan_native::NativeFilesScanWorker<SharedClock>>>>,
@@ -4221,6 +4222,7 @@ struct CheckedAssembly {
 pub struct DevelopmentApiRuntime {
     router: Router,
     listen: SocketAddr,
+    pair_worker: Option<PairReplayWorkerHandle>,
     pools: Vec<DatabasePool>,
     #[cfg(feature = "files-scan-worker")]
     files_workers:
@@ -4234,6 +4236,10 @@ impl DevelopmentApiRuntime {
         self.listen
     }
     pub async fn close(self) {
+        let mut pair_worker = self.pair_worker;
+        if let Some(worker) = pair_worker.as_mut() {
+            worker.stop().await;
+        }
         #[cfg(feature = "files-scan-worker")]
         let workers = self
             .files_workers
@@ -5225,6 +5231,7 @@ pub async fn assemble_development_api(
             pools.extend(holding_projections.into_values());
             Ok(DevelopmentApiRuntime {
                 router: assembly.router,
+                pair_worker: assembly.pair_worker,
                 #[cfg(feature = "files-scan-worker")]
                 files_workers: assembly.files_workers,
                 listen: config.listen,
@@ -5930,6 +5937,189 @@ fn menu_gate_company(
     let value = from_cookie.or_else(|| fa_header_str(headers, "x-erpx-requested-company"))?;
     let company = CompanyId::new(value).ok()?;
     companies.contains(&company).then_some(company)
+}
+
+const PAIR_PEER_CONFIGURATION_INVALID: &str = "PRIVATE_API_PAIR_PEER_CONFIGURATION_INVALID";
+const PAIR_PEER_WORKER_CONFIGURATION_INVALID: &str =
+    "PRIVATE_API_PAIR_WORKER_CONFIGURATION_INVALID";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairTransportConfiguration {
+    peers: BTreeMap<String, crate::pair_command_transport::PairPeerDestination>,
+    poll: crate::pair_command_transport::PairReplayPollConfig,
+}
+
+impl PairTransportConfiguration {
+    pub fn disabled() -> Self {
+        Self {
+            peers: BTreeMap::new(),
+            poll: crate::pair_command_transport::PairReplayPollConfig::default(),
+        }
+    }
+
+    pub fn try_from_inputs(
+        inputs: Vec<crate::pair_command_transport::PairPeerDestinationInput>,
+        poll: crate::pair_command_transport::PairReplayPollConfig,
+    ) -> Result<Self, &'static str> {
+        let peers = crate::pair_command_transport::pair_peer_destinations(inputs)
+            .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
+        Self::validated(peers, poll)
+    }
+
+    pub fn from_json(
+        raw: &str,
+        poll: crate::pair_command_transport::PairReplayPollConfig,
+    ) -> Result<Self, &'static str> {
+        let peers = crate::pair_command_transport::pair_peer_destinations_from_json(raw)
+            .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
+        Self::validated(peers, poll)
+    }
+
+    pub fn from_env() -> Result<Self, &'static str> {
+        match std::env::var(crate::pair_command_transport::PAIR_PEER_CONFIG_ENV) {
+            Ok(raw) => Self::from_json(
+                &raw,
+                crate::pair_command_transport::PairReplayPollConfig::default(),
+            ),
+            Err(std::env::VarError::NotPresent) => Ok(Self::disabled()),
+            Err(_) => Err(PAIR_PEER_CONFIGURATION_INVALID),
+        }
+    }
+
+    fn validated(
+        peers: BTreeMap<String, crate::pair_command_transport::PairPeerDestination>,
+        poll: crate::pair_command_transport::PairReplayPollConfig,
+    ) -> Result<Self, &'static str> {
+        poll.validate()
+            .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
+        if peers.len() > crate::pair_command_transport::REPLAY_POLL_MAX_PAIRS {
+            return Err(PAIR_PEER_CONFIGURATION_INVALID);
+        }
+        let mut bindings = BTreeSet::new();
+        for (pair_id, destination) in &peers {
+            if pair_id.is_empty() {
+                return Err(PAIR_PEER_CONFIGURATION_INVALID);
+            }
+            destination
+                .validate()
+                .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
+            if !bindings.insert((
+                destination.base_url.clone(),
+                destination.tls_fingerprint.clone(),
+            )) {
+                return Err(PAIR_PEER_CONFIGURATION_INVALID);
+            }
+        }
+        Ok(Self { peers, poll })
+    }
+
+    pub fn peers(&self) -> &BTreeMap<String, crate::pair_command_transport::PairPeerDestination> {
+        &self.peers
+    }
+
+    pub fn poll(&self) -> &crate::pair_command_transport::PairReplayPollConfig {
+        &self.poll
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        !self.peers.is_empty()
+    }
+}
+
+type PairReplayPollFuture = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<
+                    crate::pair_command_transport::PairReplayPollAllReport,
+                    BusinessError,
+                >,
+            > + Send,
+    >,
+>;
+
+pub struct PairReplayWorkerHandle {
+    stop: Option<tokio::sync::watch::Sender<bool>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl PairReplayWorkerHandle {
+    pub fn start(
+        backend: Arc<crate::pair_command_transport::PairCommandBackend>,
+        configuration: &PairTransportConfiguration,
+    ) -> Result<Option<Self>, &'static str> {
+        if !configuration.is_enabled() {
+            return Ok(None);
+        }
+        configuration
+            .poll
+            .validate()
+            .map_err(|_| PAIR_PEER_WORKER_CONFIGURATION_INVALID)?;
+        let poll_config = configuration.poll;
+        let poll_fn: Box<dyn FnMut() -> PairReplayPollFuture + Send + 'static> =
+            Box::new(move || -> PairReplayPollFuture {
+                let backend = backend.clone();
+                Box::pin(async move {
+                    backend
+                        .poll_configured_pair_queues_on_recovery(
+                            &poll_config,
+                            SystemAccountClock.now().get(),
+                        )
+                        .await
+                })
+            });
+        Ok(Some(Self::start_with(poll_config.interval, poll_fn)))
+    }
+
+    fn start_with(
+        interval: Duration,
+        mut poll: Box<dyn FnMut() -> PairReplayPollFuture + Send + 'static>,
+    ) -> Self {
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(async move {
+            loop {
+                if *stop_rx.borrow() {
+                    break;
+                }
+                tokio::select! {
+                    _ = stop_rx.changed() => break,
+                    outcome = poll() => {
+                        if let Err(error) = outcome {
+                            eprintln!("pair replay worker poll failed: {}; retrying", error.code);
+                        }
+                    }
+                }
+                tokio::select! {
+                    _ = stop_rx.changed() => break,
+                    _ = tokio::time::sleep(interval) => {}
+                }
+            }
+        });
+        Self {
+            stop: Some(stop_tx),
+            task: Some(task),
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.task.as_ref().is_some_and(|task| !task.is_finished())
+    }
+
+    pub async fn stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(true);
+        }
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for PairReplayWorkerHandle {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(true);
+        }
+    }
 }
 
 fn menu_gate_bindings_valid(
@@ -7210,6 +7400,8 @@ async fn assemble_checked(
         Argon2Passwords::new(config.password_workers)
             .map_err(|_| "PRIVATE_API_PASSWORD_WORKER_UNAVAILABLE")?,
     );
+    let pair_transport = PairTransportConfiguration::from_env()?;
+    let mut pair_worker: Option<PairReplayWorkerHandle> = None;
     let writers = config
         .holdings
         .iter()
@@ -18063,16 +18255,23 @@ if !finance_payment_export_stub_targets.is_empty() {
                 supplementary_menu_gate,
             ));
             router = router.merge(menu_router);
-            let pair_backend = Arc::new(crate::pair_command_transport::PairCommandBackend::new(
-                agent_pools.clone(),
-                Arc::new(crate::pair_command_transport::DeniedPairCommandOwner),
-                config
-                    .installation
-                    .as_ref()
-                    .map(crate::pair_command_transport::PairInstallationIdentity::from_local),
-                std::collections::BTreeMap::new(),
-            ));
+            let pair_backend = Arc::new(
+                crate::pair_command_transport::PairCommandBackend::try_new(
+                    agent_pools.clone(),
+                    Arc::new(crate::pair_command_transport::DeniedPairCommandOwner),
+                    config
+                        .installation
+                        .as_ref()
+                        .map(crate::pair_command_transport::PairInstallationIdentity::from_local),
+                    pair_transport.peers().clone(),
+                )
+                .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
+            );
+            pair_worker = PairReplayWorkerHandle::start(pair_backend.clone(), &pair_transport)?;
             router = router.merge(crate::pair_command_transport::pair_command_router(
+                pair_backend.clone(),
+            ));
+            router = router.merge(crate::pair_command_transport::pair_detach_router(
                 pair_backend,
             ));
             let generation_backend = Arc::new(
@@ -23084,6 +23283,7 @@ if !finance_payment_export_stub_targets.is_empty() {
     let router = crate::native_lane_mounts::mount(router, config, pools)?;
     Ok(CheckedAssembly {
         router: router.layer(middleware::from_fn_with_state(state, boundary)),
+        pair_worker,
         #[cfg(feature = "files-scan-worker")]
         files_workers,
     })
@@ -31273,5 +31473,188 @@ mod supplementary_extension_fields_tests {
             .err(),
             Some("PRIVATE_API_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID")
         );
+    }
+}
+
+#[cfg(test)]
+mod pair_transport_configuration_tests {
+    use super::*;
+    use crate::pair_command_transport::{
+        PairPeerDestinationInput, PairReplayPollAllReport, PairReplayPollConfig,
+    };
+    use erpx_identity_access_server::public::field_sharing_replay::QueuedReplayTrigger;
+
+    fn poll() -> PairReplayPollConfig {
+        PairReplayPollConfig::new(4, 2, Duration::from_millis(1)).unwrap()
+    }
+
+    fn pin() -> String {
+        "a".repeat(64)
+    }
+
+    #[test]
+    fn disabled_by_default_has_no_peers_and_starts_no_worker() {
+        let configuration = PairTransportConfiguration::disabled();
+        assert!(!configuration.is_enabled());
+        assert!(configuration.peers().is_empty());
+        let backend = Arc::new(crate::pair_command_transport::PairCommandBackend::new(
+            Vec::<(String, DatabasePool)>::new(),
+            Arc::new(crate::pair_command_transport::DeniedPairCommandOwner),
+            None,
+            BTreeMap::new(),
+        ));
+        let started = PairReplayWorkerHandle::start(backend, &configuration).unwrap();
+        assert!(started.is_none());
+    }
+
+    #[test]
+    fn valid_pinned_https_and_loopback_http_load() {
+        let configuration = PairTransportConfiguration::try_from_inputs(
+            vec![
+                PairPeerDestinationInput {
+                    pair_id: "pair-1".to_owned(),
+                    base_url: "https://peer.example.test".to_owned(),
+                    tls_fingerprint: Some(pin()),
+                },
+                PairPeerDestinationInput {
+                    pair_id: "pair-2".to_owned(),
+                    base_url: "http://127.0.0.1:43119".to_owned(),
+                    tls_fingerprint: None,
+                },
+            ],
+            poll(),
+        )
+        .unwrap();
+        assert!(configuration.is_enabled());
+        assert_eq!(configuration.peers().len(), 2);
+    }
+
+    #[test]
+    fn malformed_duplicate_unpinned_and_foreign_bindings_are_rejected() {
+        let documents = [
+            " ".to_owned(),
+            "not-json".to_owned(),
+            format!(
+                r#"[{{"pair_id":"pair-1","base_url":"https://peer.example.test","tls_fingerprint":"{}"}},{{"pair_id":"pair-1","base_url":"https://other.example.test","tls_fingerprint":"{}"}}]"#,
+                pin(),
+                pin()
+            ),
+            r#"[{"pair_id":"","base_url":"http://127.0.0.1:43119"}]"#.to_owned(),
+            r#"[{"pair_id":"pair-1","base_url":"https://peer.example.test"}]"#.to_owned(),
+            format!(
+                r#"[{{\"pair_id\":\"pair-1\",\"base_url\":\"http://127.0.0.1:43119\",\"tls_fingerprint\":\"{}\"}}]"#,
+                pin()
+            ),
+            r#"[{"pair_id":"pair-1","base_url":"http://peer.example.test"}]"#.to_owned(),
+            format!(
+                r#"[{{\"pair_id\":\"pair-1\",\"base_url\":\"https://user@peer.example.test\",\"tls_fingerprint\":\"{}\"}}]"#,
+                pin()
+            ),
+            format!(
+                r#"[{{\"pair_id\":\"pair-1\",\"base_url\":\"https://peer.example.test/?x=1\",\"tls_fingerprint\":\"{}\"}}]"#,
+                pin()
+            ),
+            format!(
+                r#"[{{"pair_id":"pair-1","base_url":"https://peer.example.test","tls_fingerprint":"{pin}"}},{{"pair_id":"pair-2","base_url":"https://peer.example.test","tls_fingerprint":"{pin}"}}]"#,
+                pin = pin()
+            ),
+            r#"[{"pair_id":"pair-1","base_url":"http://127.0.0.1:43119","unknown":true}]"#
+                .to_owned(),
+        ];
+        for document in documents {
+            assert_eq!(
+                PairTransportConfiguration::from_json(&document, poll()).err(),
+                Some(PAIR_PEER_CONFIGURATION_INVALID),
+                "{document}"
+            );
+        }
+    }
+
+    #[test]
+    fn over_bound_peer_count_and_invalid_poll_are_rejected() {
+        let inputs: Vec<PairPeerDestinationInput> = (0..65)
+            .map(|index| PairPeerDestinationInput {
+                pair_id: format!("pair-{index}"),
+                base_url: format!("http://127.0.0.1:{}", 20000 + index),
+                tls_fingerprint: None,
+            })
+            .collect();
+        assert_eq!(
+            PairTransportConfiguration::try_from_inputs(inputs, poll()).err(),
+            Some(PAIR_PEER_CONFIGURATION_INVALID)
+        );
+        let invalid_poll = PairReplayPollConfig {
+            max_commands_per_poll: 0,
+            max_polls: 1,
+            interval: Duration::from_millis(1),
+        };
+        assert_eq!(
+            PairTransportConfiguration::try_from_inputs(
+                vec![PairPeerDestinationInput {
+                    pair_id: "pair-1".to_owned(),
+                    base_url: "http://127.0.0.1:43119".to_owned(),
+                    tls_fingerprint: None,
+                }],
+                invalid_poll,
+            )
+            .err(),
+            Some(PAIR_PEER_CONFIGURATION_INVALID)
+        );
+    }
+
+    #[test]
+    fn worker_start_rejects_invalid_poll_bounds() {
+        let mut configuration = PairTransportConfiguration::try_from_inputs(
+            vec![PairPeerDestinationInput {
+                pair_id: "pair-1".to_owned(),
+                base_url: "http://127.0.0.1:43119".to_owned(),
+                tls_fingerprint: None,
+            }],
+            poll(),
+        )
+        .unwrap();
+        configuration.poll.max_commands_per_poll = 0;
+        let backend = Arc::new(crate::pair_command_transport::PairCommandBackend::new(
+            Vec::<(String, DatabasePool)>::new(),
+            Arc::new(crate::pair_command_transport::DeniedPairCommandOwner),
+            None,
+            configuration.peers().clone(),
+        ));
+        assert_eq!(
+            PairReplayWorkerHandle::start(backend, &configuration).err(),
+            Some(PAIR_PEER_WORKER_CONFIGURATION_INVALID)
+        );
+    }
+
+    #[tokio::test]
+    async fn worker_polls_until_stopped_and_stop_is_idempotent() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let mut handle = PairReplayWorkerHandle::start_with(
+            Duration::from_millis(1),
+            Box::new(move || -> PairReplayPollFuture {
+                let counter = counter.clone();
+                Box::pin(async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(PairReplayPollAllReport {
+                        trigger: QueuedReplayTrigger::NetworkRecovered,
+                        reports: BTreeMap::new(),
+                        remaining_queued: 0,
+                        budget_exhausted: false,
+                    })
+                })
+            }),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while calls.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(calls.load(Ordering::SeqCst) >= 1);
+        assert!(handle.is_running());
+        handle.stop().await;
+        assert!(!handle.is_running());
+        handle.stop().await;
+        assert!(!handle.is_running());
     }
 }

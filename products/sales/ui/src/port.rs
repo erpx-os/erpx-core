@@ -3,6 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -263,6 +264,9 @@ impl<T: Transport> HttpSalesPort<T> {
         if self.slug.is_empty() {
             return Err(FetchError::Invalid("holding slug is required".into()));
         }
+        if !seg_ok(&self.slug) {
+            return Err(FetchError::Invalid("holding slug is invalid".into()));
+        }
         let reply = self
             .transport
             .get(&self.url(suffix), &self.send_headers())
@@ -306,6 +310,9 @@ impl<T: Transport> HttpSalesPort<T> {
     ) -> Result<TransportResponse, SalesError> {
         if self.slug.is_empty() {
             return Err(SalesError::Invalid("holding slug is required".into()));
+        }
+        if !seg_ok(&self.slug) {
+            return Err(SalesError::Invalid("holding slug is invalid".into()));
         }
         let mut headers = self.send_headers();
         headers.extend(extra.iter().cloned());
@@ -353,32 +360,6 @@ impl FetchError {
             },
         }
     }
-}
-
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn error_code(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?.get("code")?.as_str().map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
 }
 
 fn text_req(row: &Value, keys: &[&str]) -> Option<String> {
@@ -563,11 +544,13 @@ fn receipt_of(data: &Value, id: &str) -> Result<Receipt, SalesError> {
     })
 }
 
-fn key_ok(key: &str) -> bool {
-    (8..=180).contains(&key.len())
-        && key
+fn seg_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && !value
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+            .any(|byte| byte <= b' ' || byte == 0x7f || byte == b'/' || byte == b'\\')
 }
 
 fn qty_milli_text(milli: i64) -> String {
@@ -620,12 +603,15 @@ fn data_of(body: &str) -> Result<Value, SalesError> {
         .ok_or_else(|| SalesError::Unavailable("missing data envelope".into()))
 }
 
-fn kind_suffix(kind: &str, cursor: Option<&str>) -> String {
-    let mut suffix = format!("/sales/documents?kind={kind}");
+fn kind_suffix(kind: &str, cursor: Option<&str>) -> Result<String, SalesError> {
+    if !matches!(kind, "quote" | "sales") {
+        return Err(SalesError::Invalid("invalid sales document kind".into()));
+    }
+    let mut suffix = format!("/sales/documents?kind={}", escape(kind));
     if let Some(cursor) = cursor.filter(|value| !value.is_empty()) {
         suffix.push_str(&format!("&cursor={}", escape(cursor)));
     }
-    suffix
+    Ok(suffix)
 }
 
 fn page_of(data: &Value, kind: &str) -> Result<DocPage, SalesError> {
@@ -665,7 +651,7 @@ fn cursor_of(data: &Value) -> Result<Option<String>, SalesError> {
 impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
     fn list_quotes<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, DocPage> {
         Box::pin(async move {
-            let reply = self.get(&kind_suffix("quote", cursor))?;
+            let reply = self.get(&kind_suffix("quote", cursor)?)?;
             page_of(&data_of(&reply.body)?, "quote")
         })
     }
@@ -676,7 +662,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
 
     fn list_orders<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, DocPage> {
         Box::pin(async move {
-            let reply = self.get(&kind_suffix("sales", cursor))?;
+            let reply = self.get(&kind_suffix("sales", cursor)?)?;
             page_of(&data_of(&reply.body)?, "sales")
         })
     }
@@ -714,10 +700,13 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             if id.is_empty() {
                 return Err(SalesError::Invalid("sales order id is required".into()));
             }
+            if !seg_ok(id) {
+                return Err(SalesError::Invalid("invalid sales order id".into()));
+            }
             if expected_version < 1 {
                 return Err(SalesError::Invalid("expected version is required".into()));
             }
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(SalesError::Invalid("idempotency key is required".into()));
             }
             let reason = reason.map(str::trim).filter(|value| !value.is_empty());
@@ -765,6 +754,9 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             if id.is_empty() {
                 return Err(SalesError::Invalid("sales order id is required".into()));
             }
+            if !seg_ok(id) {
+                return Err(SalesError::Invalid("invalid sales order id".into()));
+            }
             if expected_version < 1 {
                 return Err(SalesError::Invalid("expected version is required".into()));
             }
@@ -774,7 +766,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             if quantity_milli <= 0 {
                 return Err(SalesError::Invalid("quantity is required".into()));
             }
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(SalesError::Invalid("idempotency key is required".into()));
             }
             let reason = reason.trim();
@@ -834,6 +826,9 @@ impl<T: Transport> HttpSalesPort<T> {
         if id.is_empty() {
             return Err(SalesError::Invalid(missing.into()));
         }
+        if !seg_ok(id) {
+            return Err(SalesError::Invalid("invalid sales document id".into()));
+        }
         let suffix = format!("/commerce/orders/{}", escape(id));
         let Some(reply) = self.get_opt(&suffix, &["ORDER_NOT_FOUND"])? else {
             return Ok(None);
@@ -849,6 +844,9 @@ impl<T: Transport> HttpSalesPort<T> {
     ) -> Result<Option<Doc>, SalesError> {
         if id.is_empty() {
             return Err(SalesError::Invalid(missing.into()));
+        }
+        if !seg_ok(id) {
+            return Err(SalesError::Invalid("invalid sales document id".into()));
         }
         let suffix = format!("/commerce/orders/{}", escape(id));
         let Some(reply) = self.get_opt(&suffix, &["ORDER_NOT_FOUND"])? else {

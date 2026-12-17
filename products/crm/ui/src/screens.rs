@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Activity, ActivityContext, ActivityCreate, ActivityPage, CrmError, CrmPort, Lead, LeadPage,
-    Opportunity, OpportunityChange, valid_activity_date,
+    LinkedSales, Opportunity, OpportunityChange, valid_activity_date,
 };
 
 const CSS: &str = include_str!("crm.css");
@@ -189,6 +189,8 @@ fn versions_ready(opp: &Opportunity) -> bool {
 
 const VERSIONS_BLOCKED: &str =
     "Record versions are unavailable — reload the record before changing the stage.";
+const OWNER_BLOCKED: &str =
+    "Only the assigned opportunity owner can change the stage for this lead.";
 
 pub fn stage_actions(opp: &Opportunity) -> Vec<StageAction> {
     if opp.opportunity_id.is_none() {
@@ -196,15 +198,29 @@ pub fn stage_actions(opp: &Opportunity) -> Vec<StageAction> {
     }
     let ready = versions_ready(opp);
     let version_note = if ready { String::new() } else { VERSIONS_BLOCKED.to_owned() };
+    let owner_ok = opp.can_act != Some(false);
     let act = |action: &str, label: &str, target: &str, can: bool, blocked: &str| StageAction {
         action: action.to_owned(),
         label: label.to_owned(),
         target: target.to_owned(),
-        ready: can && ready,
-        blocked: if can { version_note.clone() } else { blocked.to_owned() },
+        ready: can && ready && owner_ok,
+        blocked: if !can {
+            blocked.to_owned()
+        } else if !owner_ok {
+            OWNER_BLOCKED.to_owned()
+        } else {
+            version_note.clone()
+        },
     };
     if opp.stage == "lost" {
-        return vec![act("reopen", "Reopen opportunity", "discovery", true, "")];
+        let manage_ok = opp.can_manage != Some(false);
+        return vec![act(
+            "reopen",
+            "Reopen opportunity",
+            "discovery",
+            manage_ok,
+            "Reopening needs manager approval access.",
+        )];
     }
     if opp.stage == "won" || !is_open_stage(&opp.stage) {
         return Vec::new();
@@ -260,11 +276,21 @@ pub fn closing_readiness(opp: &Opportunity) -> Vec<(String, bool)> {
                 && opp.quote_version.is_some_and(|version| version >= 1),
         ),
         (
-            "Sales order attached with current version — or enter its reference below".to_owned(),
-            opp.sales_id.is_some()
-                && opp.sales_version.is_some_and(|version| version >= 1),
+            "Sales order converted from the linked quote, with its current version".to_owned(),
+            opp.linked_sales.iter().any(|sale| sale.version >= 1)
+                || (opp.sales_id.is_some()
+                    && opp.sales_version.is_some_and(|version| version >= 1)),
         ),
     ]
+}
+
+pub fn sale_label(sale: &LinkedSales) -> String {
+    let name = if sale.number.trim().is_empty() {
+        sale.id.as_str()
+    } else {
+        sale.number.as_str()
+    };
+    join_bits(&[name, &sale.state, &format!("version {}", sale.version)])
 }
 
 pub fn valid_close_reference(value: &str) -> bool {
@@ -296,6 +322,9 @@ pub fn build_close_change(
     if !versions_ready(opp) {
         return Err(VERSIONS_BLOCKED.to_owned());
     }
+    if opp.can_act == Some(false) {
+        return Err(OWNER_BLOCKED.to_owned());
+    }
     if !confirmed {
         return Err(
             "Confirm that you verified this outcome with the customer.".to_owned(),
@@ -306,21 +335,49 @@ pub fn build_close_change(
     let mut sales_id = None;
     let mut version = None;
     let final_reason = if outcome == "win" {
+        if opp.quote_id.is_none() {
+            return Err(
+                "Link a confirmed quote first — the won sales order must be converted from that quote."
+                    .to_owned(),
+            );
+        }
         let entered = sales_reference.trim();
-        let reference = if entered.is_empty() {
-            opp.sales_id.as_deref().unwrap_or("")
-        } else {
+        let reference = if !entered.is_empty() {
             entered
+        } else if let Some(attached) = opp.sales_id.as_deref() {
+            attached
+        } else if opp.linked_sales.len() == 1 {
+            opp.linked_sales[0].id.as_str()
+        } else if opp.linked_sales.len() > 1 {
+            return Err(
+                "Choose which linked sales order this win is recorded against.".to_owned(),
+            );
+        } else {
+            ""
         };
         if !valid_close_reference(reference) {
             return Err("Enter the sales order reference for this win.".to_owned());
         }
-        let resolved = match sales_version {
-            Some(value) => Some(value),
-            None if reference == opp.sales_id.as_deref().unwrap_or("") => opp.sales_version,
-            None => None,
+        let linked = opp.linked_sales.iter().find(|sale| sale.id == reference);
+        if !opp.linked_sales.is_empty() && linked.is_none() {
+            return Err(
+                "Choose a sales order converted from the linked quote, or reload the record."
+                    .to_owned(),
+            );
+        }
+        let value = match sales_version {
+            Some(value) if value >= 1 => value,
+            Some(_) => {
+                return Err("Enter the current version of that sales order.".to_owned());
+            }
+            None => match linked {
+                Some(sale) => sale.version,
+                None if reference == opp.sales_id.as_deref().unwrap_or("") => {
+                    opp.sales_version.unwrap_or_default()
+                }
+                None => 0,
+            },
         };
-        let value = resolved.unwrap_or_default();
         if value < 1 {
             return Err("Enter the current version of that sales order.".to_owned());
         }
@@ -338,6 +395,8 @@ pub fn build_close_change(
             trimmed.to_owned()
         } else if !valid_close_reference(note) {
             return Err("Use a bounded external reference.".to_owned());
+        } else if trimmed.is_empty() {
+            format!("Reference: {note}")
         } else {
             format!("{trimmed} Reference: {note}")
         }
@@ -750,6 +809,10 @@ pub fn OpportunityPanel(
                 .collect()
         })
         .unwrap_or_default();
+    let linked_now: Vec<LinkedSales> = opportunity
+        .as_ref()
+        .map(|opp| opp.linked_sales.clone())
+        .unwrap_or_default();
     rsx! {
         div { class: "crm-root",
             style { "{CSS}" }
@@ -840,6 +903,26 @@ pub fn OpportunityPanel(
                                     option { value: "", "Choose a loss reason" }
                                     for item in LOSS_REASONS {
                                         option { key: "{item}", value: "{item}", "{item}" }
+                                    }
+                                }
+                            }
+                        }
+                        if picked_now.as_deref() == Some("win") && !linked_now.is_empty() {
+                            label { class: "crm-form-label", r#for: "crm-close-link",
+                                "Linked sales order converted from the quote"
+                                select {
+                                    id: "crm-close-link",
+                                    class: "crm-input",
+                                    value: "{close_ref_now}",
+                                    onchange: move |event| {
+                                        close_ref.set(event.value());
+                                        close_version.set(String::new());
+                                    },
+                                    option { value: "", "Choose the linked sales order" }
+                                    for sale in linked_now.clone() {
+                                        option { key: "{sale.id}", value: "{sale.id}",
+                                            "{sale_label(&sale)}"
+                                        }
                                     }
                                 }
                             }

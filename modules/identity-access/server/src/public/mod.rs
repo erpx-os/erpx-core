@@ -102,6 +102,14 @@ pub mod field_sharing_replay {
         validate_revocation_tombstones,
     };
 }
+pub mod field_sharing_detach {
+    pub use crate::application::field_sharing::{
+        DetachSuccessorProof, DetachWithClearanceOutcome, detach_installation_pair_with_clearance,
+    };
+    pub use crate::domain::field_sharing::{
+        DetachApproval, DetachClearance, DetachWorkDisposition, DetachWorkItem, DetachWorkKind,
+    };
+}
 pub mod release_reviewers;
 
 pub mod account_revocation;

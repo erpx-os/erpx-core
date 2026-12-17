@@ -197,28 +197,30 @@ pub fn parse_field(field: &MenuFieldDef, raw: &str) -> Result<Option<Value>, Str
 pub const FIELD_BLOCKED: &str =
     "This form includes a field that is not available for your account. Submission is blocked.";
 
-pub fn build_values(
+pub const UNCERTAIN_LINE: &str = "Result unknown — this submission may already have been recorded. Try again resends exactly these entries under the same reference, so it cannot record a duplicate. Entries are locked until this resolves; opening another form or reloading discards the held reference.";
+
+fn collect_values(
     menu: &PublishedMenu,
     texts: &BTreeMap<String, String>,
     flags: &BTreeMap<String, bool>,
-) -> Result<BTreeMap<String, Value>, Vec<String>> {
+) -> Result<BTreeMap<String, Value>, Vec<(String, String)>> {
     if menu.submit_blocked() {
-        return Err(vec![FIELD_BLOCKED.to_owned()]);
+        return Err(vec![(String::new(), FIELD_BLOCKED.to_owned())]);
     }
     let known: std::collections::BTreeSet<&str> = menu
         .fields
         .iter()
         .map(|field| field.name.as_str())
         .collect();
-    let mut errors: Vec<String> = Vec::new();
+    let mut errors: Vec<(String, String)> = Vec::new();
     for name in texts.keys() {
         if !known.contains(name.as_str()) {
-            errors.push(format!("Unknown field {name}."));
+            errors.push((name.clone(), format!("Unknown field {name}.")));
         }
     }
     for name in flags.keys() {
         if !known.contains(name.as_str()) {
-            errors.push(format!("Unknown field {name}."));
+            errors.push((name.clone(), format!("Unknown field {name}.")));
         }
     }
     let mut values: BTreeMap<String, Value> = BTreeMap::new();
@@ -241,16 +243,48 @@ pub fn build_values(
             }
             Ok(None) => {
                 if field.required {
-                    errors.push(format!("{} is required.", field.label));
+                    errors.push((field.name.clone(), format!("{} is required.", field.label)));
                 }
             }
-            Err(error) => errors.push(error),
+            Err(error) => errors.push((field.name.clone(), error)),
         }
     }
     if errors.is_empty() {
         Ok(values)
     } else {
         Err(errors)
+    }
+}
+
+pub fn build_values(
+    menu: &PublishedMenu,
+    texts: &BTreeMap<String, String>,
+    flags: &BTreeMap<String, bool>,
+) -> Result<BTreeMap<String, Value>, Vec<String>> {
+    collect_values(menu, texts, flags).map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect::<Vec<String>>()
+    })
+}
+
+pub fn field_errors(
+    menu: &PublishedMenu,
+    texts: &BTreeMap<String, String>,
+    flags: &BTreeMap<String, bool>,
+) -> BTreeMap<String, String> {
+    let visible: std::collections::BTreeSet<&str> = menu
+        .visible_fields()
+        .iter()
+        .map(|field| field.name.as_str())
+        .collect();
+    match collect_values(menu, texts, flags) {
+        Ok(_) => BTreeMap::new(),
+        Err(errors) => errors
+            .into_iter()
+            .filter(|(name, _)| visible.contains(name.as_str()))
+            .collect(),
     }
 }
 
@@ -1260,14 +1294,23 @@ pub struct MenuEntry {
     pub title: String,
     pub version: i64,
     pub collection: String,
+    pub scope: String,
 }
 
-pub fn menu_entry(menu: &PublishedMenu) -> MenuEntry {
+pub fn menu_stamp(slug: &str, port_stamp: &str) -> String {
+    let mut stamp = slug.to_owned();
+    stamp.push('\u{1f}');
+    stamp.push_str(port_stamp);
+    stamp
+}
+
+pub fn menu_entry(menu: &PublishedMenu, scope: &str) -> MenuEntry {
     MenuEntry {
         id: menu.id.clone(),
         title: menu.title.clone(),
         version: menu.version,
         collection: menu.collection.clone(),
+        scope: scope.to_owned(),
     }
 }
 
@@ -1297,16 +1340,50 @@ pub fn menu_hits(list: &[MenuEntry], query: &str) -> Vec<MenuEntry> {
         .collect()
 }
 
+pub fn scoped_menus(list: &[MenuEntry], stamp: &str) -> Vec<MenuEntry> {
+    list.iter()
+        .filter(|entry| entry.scope == stamp)
+        .cloned()
+        .collect()
+}
+
+pub fn without_menu(list: Vec<MenuEntry>, id: &str) -> Vec<MenuEntry> {
+    list.into_iter().filter(|entry| entry.id != id).collect()
+}
+
+pub fn restore_entry(list: &[MenuEntry], stamp: &str, id: &str) -> Option<MenuEntry> {
+    list.iter()
+        .find(|entry| entry.id == id && entry.scope == stamp)
+        .cloned()
+}
+
+pub fn browse_cleared(error: Option<&AppsError>) -> bool {
+    matches!(error, Some(AppsError::Unauthorized))
+}
+
 fn menu_field_row(
     field: MenuFieldDef,
     texts_now: BTreeMap<String, String>,
     flags_now: BTreeMap<String, bool>,
+    error: Option<String>,
+    locked: bool,
     mut texts: Signal<BTreeMap<String, String>>,
     mut flags: Signal<BTreeMap<String, bool>>,
     mut held_key: Signal<String>,
 ) -> Element {
     let name = field.name.clone();
     let input_id = format!("menu-field-{name}");
+    let error_id = format!("{input_id}-error");
+    let described = if error.is_some() {
+        error_id.clone()
+    } else {
+        String::new()
+    };
+    let error_node = error.as_ref().map(|message| {
+        rsx! {
+            p { class: "app-error", role: "alert", id: "{error_id}", "{message}" }
+        }
+    });
     let text_value = texts_now.get(&name).cloned().unwrap_or_default();
     if field.kind == MenuFieldKind::Boolean {
         let checked = flags_now
@@ -1319,7 +1396,13 @@ fn menu_field_row(
                     input {
                         r#type: "checkbox",
                         checked: checked,
+                        disabled: locked,
+                        aria_invalid: error.is_some(),
+                        aria_describedby: "{described}",
                         onchange: move |evt| {
+                            if locked {
+                                return;
+                            }
                             let mut next = flags.read().clone();
                             next.insert(name.clone(), evt.value() == "true");
                             flags.set(next);
@@ -1329,6 +1412,7 @@ fn menu_field_row(
                     "{field.label}"
                     if field.required { " *" }
                 }
+                {error_node}
             }
         };
     }
@@ -1347,14 +1431,21 @@ fn menu_field_row(
                     id: "{input_id}",
                     class: "app-input",
                     r#type: "date",
+                    disabled: locked,
+                    aria_invalid: error.is_some(),
+                    aria_describedby: "{described}",
                     value: "{text_value}",
                     oninput: move |evt| {
+                        if locked {
+                            return;
+                        }
                         let mut next = texts.read().clone();
                         next.insert(name.clone(), evt.value());
                         texts.set(next);
                         held_key.set(String::new());
                     },
                 }
+                {error_node}
             }
         };
     }
@@ -1367,15 +1458,22 @@ fn menu_field_row(
                     class: "app-input",
                     r#type: "text",
                     inputmode: "numeric",
+                    disabled: locked,
+                    aria_invalid: error.is_some(),
+                    aria_describedby: "{described}",
                     placeholder: "{kind_hint(field.kind)}",
                     value: "{text_value}",
                     oninput: move |evt| {
+                        if locked {
+                            return;
+                        }
                         let mut next = texts.read().clone();
                         next.insert(name.clone(), evt.value());
                         texts.set(next);
                         held_key.set(String::new());
                     },
                 }
+                {error_node}
             }
         };
     }
@@ -1386,23 +1484,119 @@ fn menu_field_row(
                 id: "{input_id}",
                 class: "app-input",
                 r#type: "text",
+                disabled: locked,
+                aria_invalid: error.is_some(),
+                aria_describedby: "{described}",
                 value: "{text_value}",
                 oninput: move |evt| {
+                    if locked {
+                        return;
+                    }
                     let mut next = texts.read().clone();
                     next.insert(name.clone(), evt.value());
                     texts.set(next);
                     held_key.set(String::new());
                 },
             }
+            {error_node}
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct MenuIntent {
-    menu_id: String,
+pub struct MenuIntent {
+    pub menu_id: String,
+    pub version: i64,
+    pub values: BTreeMap<String, Value>,
+}
+
+pub fn same_menu_intent(
+    held: &MenuIntent,
+    menu_id: &str,
     version: i64,
-    values: BTreeMap<String, Value>,
+    values: &BTreeMap<String, Value>,
+) -> bool {
+    held.menu_id == menu_id && held.version == version && held.values == *values
+}
+
+pub fn held_uncertain(
+    held: Option<&MenuIntent>,
+    key: &str,
+    error: Option<&AppsError>,
+    latched: bool,
+) -> bool {
+    held.is_some()
+        && !key.is_empty()
+        && (latched || matches!(error, Some(AppsError::Unavailable(_))))
+}
+
+pub fn latch_after(previous: bool, error: Option<&AppsError>, success: bool) -> bool {
+    if success {
+        return false;
+    }
+    match error {
+        Some(AppsError::Unavailable(_)) => true,
+        Some(AppsError::Invalid(_) | AppsError::Conflict(_) | AppsError::NotFound) => false,
+        _ => previous,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormFault {
+    Denied,
+    Unavailable,
+    Offline,
+}
+
+fn offline_like(message: &str) -> bool {
+    let lowered = message.to_ascii_lowercase();
+    lowered.trim().is_empty()
+        || [
+            "offline",
+            "browser request failed",
+            "network",
+            "connection",
+            "timed out",
+            "timeout",
+            "unreachable",
+            "dns",
+            "could not resolve",
+            "failed to connect",
+        ]
+        .iter()
+        .any(|needle| lowered.contains(needle))
+}
+
+pub fn form_fault(error: &AppsError) -> Option<FormFault> {
+    match error {
+        AppsError::Unauthorized => Some(FormFault::Denied),
+        AppsError::Unavailable(message) if offline_like(message) => Some(FormFault::Offline),
+        AppsError::Unavailable(_) => Some(FormFault::Unavailable),
+        _ => None,
+    }
+}
+
+pub fn form_fault_line(error: &AppsError, submitting: bool) -> Option<&'static str> {
+    match form_fault(error)? {
+        FormFault::Denied if submitting => Some(
+            "Access to submit this published form was denied with your current sign-in. Sign in with an account that has access, then try again.",
+        ),
+        FormFault::Denied => Some(
+            "Access to this published form was denied with your current sign-in. Open it again with an account that has access.",
+        ),
+        FormFault::Unavailable if submitting => Some(
+            "This published form is unavailable, so this submission did not complete. Try again later.",
+        ),
+        FormFault::Unavailable => Some(
+            "This published form is unavailable right now, so nothing was loaded. Try again later.",
+        ),
+        FormFault::Offline if submitting => Some(
+            "This submission did not complete as a connection problem — you may be offline. Reconnect, then try again under the same reference.",
+        ),
+        FormFault::Offline => Some(
+            "This published form could not be reached — you may be offline. Reconnect, then try again.",
+        ),
+    }
 }
 
 #[allow(non_snake_case)]
@@ -1414,39 +1608,47 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let mut seeded = use_signal(|| None::<(String, i64)>);
     let mut intent = use_signal(|| None::<MenuIntent>);
     let mut held_key = use_signal(String::new);
-    let mut validation = use_signal(|| None::<Vec<String>>);
+    let mut validation = use_signal(|| None::<Vec<(String, String)>>);
+    let mut latched = use_signal(|| false);
     let mut seen = use_signal(Vec::<MenuEntry>::new);
     let mut menu_query = use_signal(String::new);
-    let first = port.clone();
-    let schema = use_resource(move || {
-        let p = first.clone();
-        async move {
-            match wanted.read().clone() {
-                Some(id) => p.get_published_menu(&id).await,
-                None => Ok(None),
-            }
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut applied_stamp = use_signal(|| stamp_now.clone());
+    let mut wanted_stamp = use_signal(|| stamp_now);
+    let port_changed = !Arc::ptr_eq(&live_port.read(), &port);
+    if port_changed {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    let stamp_changed = wanted_stamp.read().as_str() != current_stamp.as_str();
+    if stamp_changed {
+        wanted_stamp.set(current_stamp.clone());
+    }
+    let schema = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match wanted.read().clone() {
+            Some(id) => p.get_published_menu(&id).await,
+            None => Ok(None),
         }
     });
-    let second = port.clone();
-    let submit = use_resource(move || {
-        let p = second.clone();
-        async move {
-            match intent.read().clone() {
-                Some(want) => {
-                    let held = held_key.read().clone();
-                    p.submit_menu(&want.menu_id, want.version, &want.values, &held)
-                        .await
-                        .map(Some)
-                }
-                None => Ok(None),
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match intent.read().clone() {
+            Some(want) => {
+                let held = held_key.read().clone();
+                p.submit_menu(&want.menu_id, want.version, &want.values, &held)
+                    .await
+                    .map(Some)
             }
+            None => Ok(None),
         }
     });
     use_effect(move || {
         let got = schema.read();
         if let Some(Ok(Some(menu))) = (*got).as_ref() {
             let current = seen.read().clone();
-            let next_seen = seen_menus(current.clone(), menu_entry(menu));
+            let next_seen = seen_menus(current.clone(), menu_entry(menu, &wanted_stamp.read()));
             if next_seen != current {
                 seen.set(next_seen);
             }
@@ -1468,6 +1670,82 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                 intent.set(None);
                 held_key.set(String::new());
                 validation.set(None);
+                latched.set(false);
+            }
+        }
+    });
+    use_effect(move || {
+        let got = submit.read();
+        if intent.read().is_none() {
+            return;
+        }
+        let was = *latched.read();
+        let next = match (*got).as_ref() {
+            Some(Ok(Some(_))) => latch_after(was, None, true),
+            Some(Err(error)) => latch_after(was, Some(error), false),
+            _ => was,
+        };
+        if next != was {
+            latched.set(next);
+        }
+    });
+    use_effect(move || {
+        let current = wanted_stamp.read().clone();
+        if applied_stamp.read().as_str() == current.as_str() {
+            return;
+        }
+        applied_stamp.set(current);
+        seen.set(Vec::new());
+        menu_query.set(String::new());
+        menu_ref.set(String::new());
+        wanted.set(None);
+        seeded.set(None);
+        texts.set(BTreeMap::new());
+        flags.set(BTreeMap::new());
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(None);
+        latched.set(false);
+        let mut next = schema;
+        next.restart();
+        let mut again = submit;
+        again.restart();
+    });
+    use_effect(move || {
+        let schema_got = schema.read();
+        let submit_got = submit.read();
+        let schema_error = match (*schema_got).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        let submit_error_now = match (*submit_got).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if browse_cleared(schema_error.as_ref()) || browse_cleared(submit_error_now.as_ref()) {
+            if !seen.read().is_empty() {
+                seen.set(Vec::new());
+            }
+            if !menu_query.read().is_empty() {
+                menu_query.set(String::new());
+            }
+        }
+    });
+    use_effect(move || {
+        let got = schema.read();
+        let Some(id) = wanted.read().clone() else {
+            return;
+        };
+        let gone = match (*got).as_ref() {
+            Some(Ok(None)) => true,
+            Some(Err(AppsError::NotFound)) => true,
+            _ => false,
+        };
+        if gone {
+            let current = seen.read().clone();
+            let next_seen = without_menu(current.clone(), &id);
+            if next_seen != current {
+                seen.set(next_seen);
             }
         }
     });
@@ -1488,11 +1766,44 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         _ => (None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let intent_now = intent.read().clone();
+    let locked = held_uncertain(
+        intent_now.as_ref(),
+        &held_key.read(),
+        submit_error.as_ref(),
+        *latched.read(),
+    );
+    let input_locked = submitting || locked;
+    let field_errs: BTreeMap<String, String> = validation
+        .read()
+        .as_ref()
+        .map(|errors| {
+            errors
+                .iter()
+                .filter(|(name, _)| !name.is_empty())
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let field_rows: Vec<(MenuFieldDef, Option<String>)> = menu_now
+        .as_ref()
+        .map(|menu| {
+            menu.visible_fields()
+                .into_iter()
+                .cloned()
+                .map(|field| {
+                    let field_error = field_errs.get(&field.name).cloned();
+                    (field, field_error)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let texts_now = texts.read().clone();
     let flags_now = flags.read().clone();
     let validation_now = validation.read().clone();
     let ref_now = menu_ref.read().clone();
-    let seen_now = seen.read().clone();
+    let stored_seen = seen.read().clone();
+    let seen_now = scoped_menus(&stored_seen, &current_stamp);
     let menu_query_now = menu_query.read().clone();
     let wanted_now = wanted.read().clone();
     let hits_now = menu_hits(&seen_now, &menu_query_now);
@@ -1500,13 +1811,13 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         .iter()
         .map(|entry| (entry.clone(), entry.id.clone(), entry.id.clone()))
         .collect();
-    let menu_no_match = !seen_now.is_empty()
-        && !menu_query_now.trim().is_empty()
-        && hits_now.is_empty();
+    let menu_no_match =
+        !seen_now.is_empty() && !menu_query_now.trim().is_empty() && hits_now.is_empty();
     let open_menu = Callback::new(move |id: String| {
         validation.set(None);
         intent.set(None);
         held_key.set(String::new());
+        latched.set(false);
         seeded.set(None);
         wanted.set(Some(id));
         let mut next = schema;
@@ -1517,7 +1828,10 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         Callback::new(move |_: ()| {
             let id = menu_ref.read().trim().to_owned();
             if id.is_empty() {
-                validation.set(Some(vec!["Enter a published form reference.".to_owned()]));
+                validation.set(Some(vec![(
+                    String::new(),
+                    "Enter a published form reference.".to_owned(),
+                )]));
                 return;
             }
             open_menu.call(id);
@@ -1526,62 +1840,69 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let open_entry = {
         let open_menu = open_menu.clone();
         Callback::new(move |id: String| {
+            let stamp = wanted_stamp.read().clone();
+            let stored = seen.read().clone();
+            if restore_entry(&stored, &stamp, &id).is_none() {
+                return;
+            }
             menu_ref.set(id.clone());
             open_menu.call(id);
         })
     };
     let forget_menu = Callback::new(move |id: String| {
-        let next_seen: Vec<MenuEntry> = seen
-            .read()
-            .iter()
-            .filter(|entry| entry.id != id)
-            .cloned()
-            .collect();
+        let next_seen = without_menu(seen.read().clone(), &id);
         seen.set(next_seen);
+        let is_open = wanted.read().as_deref() == Some(id.as_str());
+        if is_open {
+            wanted.set(None);
+            seeded.set(None);
+            intent.set(None);
+            held_key.set(String::new());
+            validation.set(None);
+            latched.set(false);
+        }
     });
     let reload_schema = Callback::new(move |_: ()| {
         validation.set(None);
         intent.set(None);
         held_key.set(String::new());
+        latched.set(false);
         seeded.set(None);
         let mut next = schema;
         next.restart();
     });
-    let retry_submit = {
-        let menu_for_retry = menu_now.clone();
-        Callback::new(move |_: ()| {
-            if menu_for_retry
-                .as_ref()
-                .is_some_and(|menu| menu.submit_blocked())
-            {
-                validation.set(Some(vec![FIELD_BLOCKED.to_owned()]));
-                return;
-            }
-            validation.set(None);
-            let mut next = submit;
-            next.restart();
-        })
-    };
     let do_submit = {
         let menu_for_submit = menu_now.clone();
+        let locked_now = locked;
+        let busy_now = submitting;
         Callback::new(move |_: ()| {
+            if busy_now {
+                return;
+            }
+            if locked_now {
+                validation.set(None);
+                let mut next = submit;
+                next.restart();
+                return;
+            }
             let Some(menu) = menu_for_submit.clone() else {
                 return;
             };
             if menu.submit_blocked() {
-                validation.set(Some(vec![FIELD_BLOCKED.to_owned()]));
+                validation.set(Some(vec![(String::new(), FIELD_BLOCKED.to_owned())]));
                 return;
             }
-            match build_values(&menu, &texts.read(), &flags.read()) {
+            match collect_values(&menu, &texts.read(), &flags.read()) {
                 Ok(values) => {
                     if held_key.read().is_empty() {
                         match erpx_client::new_intent_nonce() {
                             Some(key) => held_key.set(key),
                             None => {
-                                validation.set(Some(vec![
+                                validation.set(Some(vec![(
+                                    String::new(),
                                     "A secure submission key could not be created. Try again."
                                         .to_owned(),
-                                ]));
+                                )]));
                                 return;
                             }
                         }
@@ -1599,7 +1920,27 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             }
         })
     };
+    let retry_submit = {
+        let do_submit = do_submit.clone();
+        let locked_now = locked;
+        Callback::new(move |_: ()| {
+            if locked_now {
+                validation.set(None);
+                let mut next = submit;
+                next.restart();
+                return;
+            }
+            do_submit.call(());
+        })
+    };
     let is_conflict = matches!(&submit_error, Some(AppsError::Conflict(_)));
+    let is_invalid = matches!(&submit_error, Some(AppsError::Invalid(_)));
+    let schema_line = schema_error
+        .as_ref()
+        .and_then(|error| form_fault_line(error, false));
+    let submit_line = submit_error
+        .as_ref()
+        .and_then(|error| form_fault_line(error, true));
     rsx! {
         section { class: "app-card", aria_label: "Published form",
             onkeydown: move |evt| {
@@ -1695,6 +2036,9 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             }
             if let Some(error) = &schema_error {
                 {fail_block(error, reload_schema.clone())}
+                if let Some(line) = schema_line {
+                    p { class: "app-muted", "{line}" }
+                }
             }
             if wanted.read().is_some() && !schema_waiting && schema_error.is_none() && menu_now.is_none() {
                 div { class: "app-empty",
@@ -1707,21 +2051,30 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                 p { class: "app-muted", role: "status",
                     "Submitting writes to the {menu.collection} collection at version {menu.version}."
                 }
-                for field in menu.visible_fields().into_iter().cloned() {
-                    {menu_field_row(field, texts_now.clone(), flags_now.clone(), texts, flags, held_key)}
+                for (field, field_error) in field_rows {
+                    {menu_field_row(field, texts_now.clone(), flags_now.clone(), field_error, input_locked, texts, flags, held_key)}
                 }
                 if menu.submit_blocked() {
                     p { class: "app-muted", role: "alert", "{FIELD_BLOCKED}" }
                 }
                 if let Some(errors) = &validation_now {
                     div { class: "app-form-errors", role: "alert",
-                        for error in errors.clone() {
-                            p { key: "{error}", class: "app-error", "{error}" }
+                        for (name, error) in errors.clone() {
+                            p { key: "{name}:{error}", class: "app-error", "{error}" }
                         }
                     }
                 }
                 if let Some(error) = &submit_error {
+                    if locked {
+                        p { class: "app-muted", role: "alert", "{UNCERTAIN_LINE}" }
+                    }
                     {fail_block(error, retry_submit)}
+                    if let Some(line) = submit_line {
+                        p { class: "app-muted", "{line}" }
+                    }
+                    if is_invalid {
+                        p { class: "app-muted", "The server rejected these entries, so this attempt was not recorded. Correct the fields above and submit again." }
+                    }
                     if is_conflict {
                         p { class: "app-muted", "This form changed since it was loaded. Reload the published form, check your entries against the new version, and submit again. Your entries above are kept until you reload." }
                         button {
@@ -1883,24 +2236,202 @@ mod menu_form_tests {
     #[test]
     fn seen_menus_dedupes_by_id_and_searches_loaded_forms() {
         let form = menu();
-        let first = seen_menus(Vec::new(), menu_entry(&form));
+        let first = seen_menus(Vec::new(), menu_entry(&form, "scope-a"));
         assert_eq!(first.len(), 1);
+        assert_eq!(first[0].scope, "scope-a");
         assert_eq!(menu_row(&first[0]).sub, "version 2 · ext_shift_records");
         assert_eq!(menu_row(&first[0]).meta, "shift-record");
         let mut newer = form.clone();
         newer.version = 3;
-        let second = seen_menus(first, menu_entry(&newer));
+        let second = seen_menus(first, menu_entry(&newer, "scope-a"));
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].version, 3);
         let mut other = form.clone();
         other.id = "leave-record".to_owned();
         other.title = "Leave record".to_owned();
-        let third = seen_menus(second, menu_entry(&other));
+        let third = seen_menus(second, menu_entry(&other, "scope-a"));
         assert_eq!(third.len(), 2);
         assert_eq!(third[0].id, "leave-record");
         assert_eq!(menu_hits(&third, "SHIFT").len(), 1);
         assert_eq!(menu_hits(&third, "leave-record").len(), 1);
         assert_eq!(menu_hits(&third, "").len(), 2);
         assert!(menu_hits(&third, "missing").is_empty());
+    }
+
+    #[test]
+    fn scoped_browse_restore_and_forget_stay_in_scope() {
+        let form = menu();
+        let home = menu_entry(&form, "acme\u{1f}");
+        let mut foreign = form.clone();
+        foreign.id = "leave-record".to_owned();
+        foreign.title = "Leave record".to_owned();
+        let away = menu_entry(&foreign, "northstar\u{1f}");
+        let list = seen_menus(vec![home.clone()], away.clone());
+        assert_eq!(scoped_menus(&list, "acme\u{1f}"), vec![home.clone()]);
+        assert_eq!(scoped_menus(&list, "northstar\u{1f}"), vec![away.clone()]);
+        assert!(scoped_menus(&list, "other").is_empty());
+        assert_eq!(
+            restore_entry(&list, "acme\u{1f}", "shift-record"),
+            Some(home.clone())
+        );
+        assert_eq!(restore_entry(&list, "acme\u{1f}", "leave-record"), None);
+        assert_eq!(
+            restore_entry(&list, "northstar\u{1f}", "shift-record"),
+            None
+        );
+        assert_eq!(restore_entry(&list, "acme\u{1f}", "missing"), None);
+        assert_eq!(without_menu(list.clone(), "shift-record"), vec![away]);
+        assert_eq!(without_menu(list.clone(), "missing"), list);
+    }
+
+    #[test]
+    fn stamp_and_browse_clear_matrix() {
+        assert_eq!(menu_stamp("acme", ""), "acme\u{1f}");
+        assert_ne!(menu_stamp("acme", "a"), menu_stamp("acme", "b"));
+        assert_ne!(menu_stamp("acme", "a"), menu_stamp("northstar", "a"));
+        assert!(browse_cleared(Some(&AppsError::Unauthorized)));
+        assert!(!browse_cleared(Some(&AppsError::NotFound)));
+        assert!(!browse_cleared(Some(&AppsError::Unavailable(
+            "x".to_owned()
+        ))));
+        assert!(!browse_cleared(Some(&AppsError::Invalid("x".to_owned()))));
+        assert!(!browse_cleared(Some(&AppsError::Conflict("x".to_owned()))));
+        assert!(!browse_cleared(None));
+    }
+
+    #[test]
+    fn field_errors_attach_to_their_own_field() {
+        let form = menu();
+        let mut texts: BTreeMap<String, String> = BTreeMap::new();
+        texts.insert("hours".to_owned(), "25".to_owned());
+        texts.insert("starts_on".to_owned(), "2028-03-01".to_owned());
+        let errors = field_errors(&form, &texts, &BTreeMap::new());
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors["note"], "note is required.");
+        assert_eq!(errors["hours"], "hours must be at most 24.");
+        let messages = build_values(&form, &texts, &BTreeMap::new()).expect_err("invalid");
+        assert!(
+            messages
+                .iter()
+                .any(|message| message == "note is required.")
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message == "hours must be at most 24.")
+        );
+        let mut gated = menu();
+        let mut secret = field("pay_band", MenuFieldKind::Money);
+        secret.audience = vec!["managers".to_owned()];
+        gated.fields.push(secret);
+        assert!(field_errors(&gated, &texts, &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn uncertain_held_locks_until_definite_outcome() {
+        let held = MenuIntent {
+            menu_id: "shift-record".to_owned(),
+            version: 2,
+            values: BTreeMap::new(),
+        };
+        let down = AppsError::Unavailable("lost response".to_owned());
+        assert!(held_uncertain(
+            Some(&held),
+            "key-00000001",
+            Some(&down),
+            false
+        ));
+        assert!(!held_uncertain(
+            Some(&held),
+            "key-00000001",
+            Some(&AppsError::Invalid("bad".to_owned())),
+            false
+        ));
+        assert!(held_uncertain(
+            Some(&held),
+            "key-00000001",
+            Some(&AppsError::Unauthorized),
+            true
+        ));
+        assert!(!held_uncertain(None, "key-00000001", Some(&down), true));
+        assert!(!held_uncertain(Some(&held), "", Some(&down), true));
+        assert!(latch_after(false, Some(&down), false));
+        assert!(!latch_after(
+            true,
+            Some(&AppsError::Invalid("bad".to_owned())),
+            false
+        ));
+        assert!(!latch_after(
+            true,
+            Some(&AppsError::Conflict("moved".to_owned())),
+            false
+        ));
+        assert!(latch_after(true, Some(&AppsError::Unauthorized), false));
+        assert!(!latch_after(true, None, true));
+        assert!(same_menu_intent(&held, "shift-record", 2, &BTreeMap::new()));
+        assert!(!same_menu_intent(
+            &held,
+            "shift-record",
+            3,
+            &BTreeMap::new()
+        ));
+        let mut changed = BTreeMap::new();
+        changed.insert("note".to_owned(), Value::String("day".to_owned()));
+        assert!(!same_menu_intent(&held, "shift-record", 2, &changed));
+    }
+
+    #[test]
+    fn form_fault_distinguishes_denied_unavailable_and_offline() {
+        let denied = AppsError::Unauthorized;
+        assert_eq!(form_fault(&denied), Some(FormFault::Denied));
+        assert!(form_fault_line(&denied, false).unwrap().contains("denied"));
+        assert!(form_fault_line(&denied, true).unwrap().contains("denied"));
+        let unwired = AppsError::Unavailable("published menu discovery is unavailable".to_owned());
+        assert_eq!(form_fault(&unwired), Some(FormFault::Unavailable));
+        assert!(
+            form_fault_line(&unwired, false)
+                .unwrap()
+                .contains("unavailable")
+        );
+        let unwired_submit =
+            AppsError::Unavailable("published menu submission is unavailable".to_owned());
+        assert_eq!(form_fault(&unwired_submit), Some(FormFault::Unavailable));
+        let down = AppsError::Unavailable(
+            "Supplementary menu form submission persistence is unavailable.".to_owned(),
+        );
+        assert_eq!(form_fault(&down), Some(FormFault::Unavailable));
+        assert!(
+            form_fault_line(&down, true)
+                .unwrap()
+                .contains("unavailable")
+        );
+        let offline =
+            AppsError::Unavailable("browser request failed: network unavailable".to_owned());
+        assert_eq!(form_fault(&offline), Some(FormFault::Offline));
+        assert!(
+            form_fault_line(&offline, false)
+                .unwrap()
+                .contains("offline")
+        );
+        assert!(form_fault_line(&offline, true).unwrap().contains("offline"));
+        let curl_down = AppsError::Unavailable("curl: (7) Failed to connect to host".to_owned());
+        assert_eq!(form_fault(&curl_down), Some(FormFault::Offline));
+        let silent = AppsError::Unavailable(String::new());
+        assert_eq!(form_fault(&silent), Some(FormFault::Offline));
+        assert_eq!(form_fault(&AppsError::NotFound), None);
+        assert_eq!(form_fault(&AppsError::Invalid("bad".to_owned())), None);
+        assert_eq!(form_fault(&AppsError::Conflict("moved".to_owned())), None);
+        assert_ne!(
+            form_fault_line(&denied, false),
+            form_fault_line(&unwired, false)
+        );
+        assert_ne!(
+            form_fault_line(&unwired, false),
+            form_fault_line(&offline, false)
+        );
+        assert_ne!(
+            form_fault_line(&offline, false),
+            form_fault_line(&offline, true)
+        );
     }
 }

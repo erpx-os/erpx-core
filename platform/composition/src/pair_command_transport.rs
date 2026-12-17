@@ -6,12 +6,14 @@ use axum::{
     routing::{get, post},
 };
 use erpx_identity_access_server::public::field_sharing::{
-    CommandEnvelope, CommandIntent, CommandReceipt, CommandStatus, FieldSharingError,
-    FieldSharingKey, PairCommandRepository, PairCommandTransport, PairDirection, PairFuture,
+    CommandEnvelope, CommandIntent, CommandReceipt, CommandStatus, DetachApproval,
+    DetachWithClearanceOutcome, DetachWorkDisposition, DetachWorkItem,
+    DetachWorkKind, FieldSharingError, FieldSharingKey, InstallationPairRepository,
+    PairCommandRepository, PairCommandTransport, PairDirection, PairFuture, PairState,
     PgFieldSharing, ProjectedField, ReceiptOutcome, TransportReply, admit_field_write, admits,
-    command_payload_hash, cross_company_forbidden, decide_field_sharing, field_not_registered,
-    field_write_denied, fingerprint_mismatch, project_publication, transport_command_not_found,
-    transport_invalid,
+    command_payload_hash, cross_company_forbidden, decide_field_sharing,
+    detach_installation_pair_with_clearance, field_not_registered, field_write_denied,
+    fingerprint_mismatch, project_publication, transport_command_not_found, transport_invalid,
 };
 use erpx_identity_access_server::public::field_sharing_replay::{
     QueuedReplayOutcome, QueuedReplayReport, QueuedReplayTrigger, reconcile_queued_pair_commands,
@@ -20,7 +22,7 @@ use erpx_identity_access_server::public::field_sharing_replay::{
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, RecordId};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, RecordId, UserId};
 use rustls::client::danger::ServerCertVerifier;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -35,6 +37,7 @@ pub const INSTALLATION_ID_HEADER: &str = "x-erpx-installation-id";
 pub const INSTALLATION_FINGERPRINT_HEADER: &str = "x-erpx-installation-fingerprint";
 pub const INSTALLATION_PUBLIC_KEY_HEADER: &str = "x-erpx-installation-public-key";
 const BODY_LIMIT: usize = 128_000;
+pub const DETACH_PROOF_MAX_AGE_MS: i64 = 86_400_000;
 
 fn now_millis() -> i64 {
     SystemTime::now()
@@ -255,6 +258,9 @@ pub struct PairPeerDestinationInput {
 pub fn pair_peer_destinations(
     inputs: Vec<PairPeerDestinationInput>,
 ) -> Result<BTreeMap<String, PairPeerDestination>, BusinessError> {
+    if inputs.len() > REPLAY_POLL_MAX_PAIRS {
+        return Err(peer_config_invalid());
+    }
     let mut peers = BTreeMap::new();
     for input in inputs {
         RecordId::new(&input.pair_id).map_err(|_| peer_config_invalid())?;
@@ -263,6 +269,7 @@ pub fn pair_peer_destinations(
             return Err(peer_config_invalid());
         }
     }
+    validate_peer_map(&peers)?;
     Ok(peers)
 }
 
@@ -287,9 +294,19 @@ pub fn pair_peer_destinations_from_env()
 }
 
 fn validate_peer_map(peers: &BTreeMap<String, PairPeerDestination>) -> Result<(), BusinessError> {
+    if peers.len() > REPLAY_POLL_MAX_PAIRS {
+        return Err(peer_config_invalid());
+    }
+    let mut bindings = BTreeSet::new();
     for (pair_id, destination) in peers {
         RecordId::new(pair_id).map_err(|_| peer_config_invalid())?;
         destination.validate()?;
+        if !bindings.insert((
+            destination.base_url.clone(),
+            destination.tls_fingerprint.clone(),
+        )) {
+            return Err(peer_config_invalid());
+        }
     }
     Ok(())
 }
@@ -690,6 +707,273 @@ where
     Ok(receipt.filter(|row| row.pair_id.as_str() == pair_id))
 }
 
+fn detach_self_approval_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "DETACH_SELF_APPROVAL_FORBIDDEN",
+        "Approvers from both sides, different from the proposer, must approve this detachment.",
+    )
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PairDetachApprovalWire {
+    pub branch_approver_person_id: String,
+    pub branch_approver_user_id: String,
+    pub centre_approver_person_id: String,
+    pub centre_approver_user_id: String,
+    pub grant_revision: String,
+    pub manifest_ref: String,
+    pub rollback_plan_ref: String,
+    pub replacement_sign_in_approved: bool,
+}
+
+impl PairDetachApprovalWire {
+    pub fn to_approval(&self) -> Result<DetachApproval, BusinessError> {
+        Ok(DetachApproval {
+            branch_approver_person_id: self.branch_approver_person_id.clone(),
+            branch_approver_user_id: UserId::new(self.branch_approver_user_id.clone())
+                .map_err(|_| transport_invalid())?,
+            centre_approver_person_id: self.centre_approver_person_id.clone(),
+            centre_approver_user_id: UserId::new(self.centre_approver_user_id.clone())
+                .map_err(|_| transport_invalid())?,
+            grant_revision: self.grant_revision.clone(),
+            manifest_ref: self.manifest_ref.clone(),
+            rollback_plan_ref: self.rollback_plan_ref.clone(),
+            replacement_sign_in_approved: self.replacement_sign_in_approved,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PairDetachRequestWire {
+    pub expected_version: i64,
+    pub approval: PairDetachApprovalWire,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct PairDetachWorkWire {
+    pub item_id: String,
+    pub kind: String,
+    pub disposition: String,
+    pub owner_person_id: String,
+    pub carried_amount: Option<i64>,
+    pub closure_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct PairDetachProofWire {
+    pub branch_approver_person_id: String,
+    pub branch_approver_user_id: String,
+    pub centre_approver_person_id: String,
+    pub centre_approver_user_id: String,
+    pub replacement_sign_in_approved: bool,
+    pub verified_at: i64,
+    pub grant_revision: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct PairDetachPreflight {
+    pub pair_id: String,
+    pub state: String,
+    pub version: i64,
+    pub grant_revision: String,
+    pub eligible: bool,
+    pub reasons: Vec<String>,
+    pub open_work: Option<Vec<PairDetachWorkWire>>,
+    pub successor_proof: Option<PairDetachProofWire>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct PairDetachClearanceWire {
+    pub manifest_ref: String,
+    pub rollback_plan_ref: String,
+    pub closed_count: usize,
+    pub reconciled_count: usize,
+    pub carried_count: usize,
+    pub decided_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct PairDetachOutcomeWire {
+    pub pair_id: String,
+    pub state: String,
+    pub version: i64,
+    pub terminal_at: Option<i64>,
+    pub clearance: PairDetachClearanceWire,
+}
+
+fn push_reason(reasons: &mut Vec<String>, code: &str) {
+    if !reasons.iter().any(|reason| reason == code) {
+        reasons.push(code.to_owned());
+    }
+}
+
+fn require_cryptographic_detach_sender() -> Result<(), BusinessError> {
+    Err(sender_unauthenticated())
+}
+
+fn detach_work_blocker(item: &DetachWorkItem, now: i64) -> Option<&'static str> {
+    if item.validate().is_err() {
+        return Some("DETACH_WORK_INVALID");
+    }
+    if item.disposition == DetachWorkDisposition::CarriedOver
+        && item.closure_at.is_some_and(|closure| closure <= now)
+    {
+        return Some("DETACH_WORK_INVALID");
+    }
+    match item.kind {
+        DetachWorkKind::UnreconciledInventory => {
+            if item.disposition != DetachWorkDisposition::Reconciled {
+                return Some("DETACH_WORK_UNRESOLVED");
+            }
+        }
+        DetachWorkKind::UnconfirmedTransaction => {
+            if item.disposition == DetachWorkDisposition::CarriedOver {
+                return Some("DETACH_WORK_UNRESOLVED");
+            }
+        }
+        _ => {
+            if item.disposition == DetachWorkDisposition::CarriedOver
+                && !item.kind.allows_carry_over()
+            {
+                return Some("DETACH_WORK_UNRESOLVED");
+            }
+        }
+    }
+    None
+}
+
+pub async fn detach_pair_preflight_destination<R>(
+    repo: &mut R,
+    sender: &PairSenderIdentity,
+    local: Option<&PairInstallationIdentity>,
+    pair_id: &str,
+    now: i64,
+) -> Result<PairDetachPreflight, FieldSharingError>
+where
+    R: InstallationPairRepository<Error = FieldSharingError>,
+{
+    let pair = repo
+        .load_pair(pair_id)
+        .await?
+        .ok_or_else(|| -> FieldSharingError { pair_not_found().into() })?;
+    authenticate_sender(&pair, sender, local)?;
+    let mut reasons: Vec<String> = Vec::new();
+    push_reason(&mut reasons, sender_unauthenticated().code);
+    if pair.state.is_terminal() {
+        push_reason(&mut reasons, "PAIR_TERMINAL");
+    } else if !matches!(pair.state, PairState::Active | PairState::Suspended) {
+        push_reason(&mut reasons, "PAIR_STATE_INVALID");
+    }
+    if pair.initiator_company_id != pair.company_id || pair.peer_company_id != pair.company_id {
+        push_reason(&mut reasons, cross_company_forbidden().code);
+    }
+    let open_work = match repo.load_detach_open_work(pair.id.as_str()).await {
+        Ok(items) => {
+            if items.len() > 500 {
+                push_reason(&mut reasons, "DETACH_WORK_INVALID");
+            }
+            let mut seen = BTreeSet::new();
+            for item in &items {
+                if !seen.insert(item.item_id.as_str()) {
+                    push_reason(&mut reasons, "DETACH_WORK_INVALID");
+                }
+                if let Some(code) = detach_work_blocker(item, now) {
+                    push_reason(&mut reasons, code);
+                }
+            }
+            Some(
+                items
+                    .iter()
+                    .map(|item| PairDetachWorkWire {
+                        item_id: item.item_id.clone(),
+                        kind: item.kind.as_str().to_owned(),
+                        disposition: item.disposition.as_str().to_owned(),
+                        owner_person_id: item.owner_person_id.clone(),
+                        carried_amount: item.carried_amount,
+                        closure_at: item.closure_at,
+                    })
+                    .collect(),
+            )
+        }
+        Err(error) => {
+            push_reason(&mut reasons, business(error).code);
+            None
+        }
+    };
+    let proof_present = match repo.load_detach_successor_proof(pair.id.as_str()).await {
+        Ok(proof) => {
+            if proof.pair_id != pair.id
+                || proof.branch_approver_person_id == proof.centre_approver_person_id
+                || proof.branch_approver_user_id == proof.centre_approver_user_id
+                || !proof.replacement_sign_in_approved
+                || proof.verified_at <= 0
+                || proof.verified_at > now
+                || now.saturating_sub(proof.verified_at) > DETACH_PROOF_MAX_AGE_MS
+            {
+                push_reason(&mut reasons, "DETACH_SUCCESSOR_PROOF_INVALID");
+            }
+            if proof.grant_revision != pair.grant_revision {
+                push_reason(&mut reasons, "DETACH_APPROVAL_STALE");
+            }
+            if proof.branch_approver_person_id == pair.initiator_person_id
+                || proof.centre_approver_person_id == pair.initiator_person_id
+                || proof.branch_approver_user_id == pair.initiator_user_id
+                || proof.centre_approver_user_id == pair.initiator_user_id
+            {
+                push_reason(&mut reasons, "DETACH_SELF_APPROVAL_FORBIDDEN");
+            }
+            true
+        }
+        Err(error) => {
+            push_reason(&mut reasons, business(error).code);
+            false
+        }
+    };
+    let eligible = reasons.is_empty() && open_work.is_some() && proof_present;
+    Ok(PairDetachPreflight {
+        pair_id: pair.id.as_str().to_owned(),
+        state: pair.state.as_str().to_owned(),
+        version: pair.version,
+        grant_revision: pair.grant_revision.clone(),
+        eligible,
+        reasons,
+        open_work,
+        successor_proof: None,
+    })
+}
+
+pub async fn detach_pair_with_clearance_destination<R>(
+    repo: &mut R,
+    sender: &PairSenderIdentity,
+    local: Option<&PairInstallationIdentity>,
+    pair_id: &str,
+    approval: &DetachApproval,
+    expected_version: i64,
+    now: i64,
+) -> Result<DetachWithClearanceOutcome, FieldSharingError>
+where
+    R: InstallationPairRepository<Error = FieldSharingError>,
+{
+    approval.validate()?;
+    let pair = repo
+        .load_pair(pair_id)
+        .await?
+        .ok_or_else(|| -> FieldSharingError { pair_not_found().into() })?;
+    authenticate_sender(&pair, sender, local)?;
+    require_cryptographic_detach_sender()?;
+    if approval.branch_approver_person_id == pair.initiator_person_id
+        || approval.centre_approver_person_id == pair.initiator_person_id
+        || approval.branch_approver_user_id == pair.initiator_user_id
+        || approval.centre_approver_user_id == pair.initiator_user_id
+    {
+        return Err(detach_self_approval_forbidden().into());
+    }
+    detach_installation_pair_with_clearance(repo, pair_id, expected_version, approval, now).await
+}
+
 fn replay_held_outcome(intent: &CommandIntent, code: &str) -> QueuedReplayOutcome {
     QueuedReplayOutcome {
         command_id: intent.command_id.clone(),
@@ -716,7 +1000,7 @@ fn replay_receipt_matches(intent: &CommandIntent, receipt: &CommandReceipt) -> b
         && receipt.payload_hash == intent.payload_hash
 }
 
-async fn persist_conflicted_replay_receipt<R>(
+async fn persist_durable_replay_receipt<R>(
     repository: &mut R,
     intent: &CommandIntent,
     outcome: &mut QueuedReplayOutcome,
@@ -725,20 +1009,22 @@ async fn persist_conflicted_replay_receipt<R>(
 where
     R: PairCommandRepository<Error = FieldSharingError>,
 {
-    if outcome.status != CommandStatus::Conflicted {
+    if outcome.command_id != intent.command_id {
         return Ok(());
     }
-    let Some(peer_receipt) = outcome.receipt.as_ref() else {
-        return Ok(());
-    };
-    if replay_receipt_matches(intent, peer_receipt) {
+    let conflicted = outcome.status == CommandStatus::Conflicted
+        && match outcome.receipt.as_ref() {
+            Some(peer_receipt) => !replay_receipt_matches(intent, peer_receipt),
+            None => outcome.held.is_some() && outcome.payload_hash == intent.payload_hash,
+        };
+    if !conflicted {
+        if outcome.receipt.is_none() && outcome.resent && outcome.held.is_none() {
+            outcome.held = Some("PAIR_TRANSPORT_UNAVAILABLE".to_owned());
+        }
         return Ok(());
     }
-    if repository
-        .load_command_receipt(&intent.command_id)
-        .await?
-        .is_some()
-    {
+    if let Some(existing) = repository.load_command_receipt(&intent.command_id).await? {
+        outcome.receipt = Some(existing);
         return Ok(());
     }
     let receipt = CommandReceipt {
@@ -793,7 +1079,7 @@ where
         {
             Ok(mut report) => {
                 for outcome in &mut report.outcomes {
-                    persist_conflicted_replay_receipt(repository, intent, outcome, now).await?;
+                    persist_durable_replay_receipt(repository, intent, outcome, now).await?;
                 }
                 outcomes.extend(report.outcomes);
             }
@@ -920,9 +1206,11 @@ where
 }
 
 fn poll_made_progress(outcomes: &[QueuedReplayOutcome]) -> bool {
-    outcomes
-        .iter()
-        .any(|outcome| outcome.receipt.is_some() || outcome.resent)
+    outcomes.iter().any(|outcome| outcome.receipt.is_some())
+}
+
+fn outcome_unresolved(outcome: &QueuedReplayOutcome) -> bool {
+    outcome.receipt.is_none()
 }
 
 pub async fn poll_pair_command_queue_on_recovery<R, T>(
@@ -941,9 +1229,11 @@ where
     let mut outcomes = Vec::new();
     let mut polls = 0usize;
     let mut budget_exhausted = false;
+    let mut unresolved: BTreeSet<String> = BTreeSet::new();
     for _ in 0..config.max_polls {
         let mut queued = repository.load_queued_command_intents(pair_id).await?;
         queued.retain(|intent| intent.pair_id.as_str() == pair_id);
+        queued.retain(|intent| !unresolved.contains(&intent.command_id));
         queued.sort_by(|left, right| {
             left.prepared_at
                 .cmp(&right.prepared_at)
@@ -973,13 +1263,18 @@ where
             {
                 Ok(mut report) => {
                     for outcome in &mut report.outcomes {
-                        persist_conflicted_replay_receipt(repository, intent, outcome, now).await?;
+                        persist_durable_replay_receipt(repository, intent, outcome, now).await?;
                     }
                     poll_outcomes.extend(report.outcomes);
                 }
                 Err(error) => {
                     poll_outcomes.push(replay_held_outcome(intent, &replay_error_code(&error)));
                 }
+            }
+        }
+        for outcome in &poll_outcomes {
+            if outcome_unresolved(outcome) {
+                unresolved.insert(outcome.command_id.clone());
             }
         }
         let progress = poll_made_progress(&poll_outcomes);
@@ -1061,13 +1356,83 @@ impl PairCommandBackend {
         HttpPairCommandTransport::new_pinned(self.peers.clone(), self.local.clone())
     }
 
+    pub async fn detach_preflight(
+        &self,
+        pair_id: &str,
+        sender: &PairSenderIdentity,
+        now: i64,
+    ) -> Result<PairDetachPreflight, BusinessError> {
+        let pool = self.pool_for_pair(pair_id).await?;
+        let local = self.local.clone();
+        let sender = sender.clone();
+        let pair_id = pair_id.to_owned();
+        PgUnitOfWork::new(pool)
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let local = local.clone();
+                let sender = sender.clone();
+                let pair_id = pair_id.clone();
+                Box::pin(async move {
+                    let mut repo = PgFieldSharing::new(&mut *connection);
+                    detach_pair_preflight_destination(
+                        &mut repo,
+                        &sender,
+                        local.as_ref(),
+                        &pair_id,
+                        now,
+                    )
+                    .await
+                })
+            })
+            .await
+            .map_err(business)
+    }
+
+    pub async fn detach_pair_with_clearance(
+        &self,
+        pair_id: &str,
+        sender: &PairSenderIdentity,
+        approval: &DetachApproval,
+        expected_version: i64,
+        now: i64,
+    ) -> Result<DetachWithClearanceOutcome, BusinessError> {
+        let pool = self.pool_for_pair(pair_id).await?;
+        let local = self.local.clone();
+        let sender = sender.clone();
+        let approval = approval.clone();
+        let pair_id = pair_id.to_owned();
+        PgUnitOfWork::new(pool)
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let local = local.clone();
+                let sender = sender.clone();
+                let approval = approval.clone();
+                let pair_id = pair_id.clone();
+                Box::pin(async move {
+                    let mut repo = PgFieldSharing::new(&mut *connection);
+                    detach_pair_with_clearance_destination(
+                        &mut repo,
+                        &sender,
+                        local.as_ref(),
+                        &pair_id,
+                        &approval,
+                        expected_version,
+                        now,
+                    )
+                    .await
+                })
+            })
+            .await
+            .map_err(business)
+    }
+
     pub async fn replay_pair_commands(
         &self,
         pair_id: &str,
         trigger: QueuedReplayTrigger,
         now: i64,
     ) -> Result<QueuedReplayReport, BusinessError> {
-        let (report, _) = self.replay_batch(pair_id, trigger, now, usize::MAX).await?;
+        let (report, _) = self
+            .replay_batch(pair_id, trigger, now, usize::MAX, &BTreeSet::new())
+            .await?;
         Ok(report)
     }
 
@@ -1077,19 +1442,23 @@ impl PairCommandBackend {
         trigger: QueuedReplayTrigger,
         now: i64,
         max_commands: usize,
+        skip: &BTreeSet<String>,
     ) -> Result<(QueuedReplayReport, usize), BusinessError> {
         validate_peer_map(&self.peers)?;
         let destination = self.peers.get(pair_id).ok_or_else(peer_not_configured)?;
         destination.validate()?;
         let pool = self.pool_for_pair(pair_id).await?;
         let pair_owned = pair_id.to_owned();
+        let skip = skip.clone();
         let mut queued = PgUnitOfWork::new(pool.clone())
             .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let pair_owned = pair_owned.clone();
+                let skip = skip.clone();
                 Box::pin(async move {
                     let mut repo = PgFieldSharing::new(&mut *connection);
                     let mut queued = repo.load_queued_command_intents(&pair_owned).await?;
                     queued.retain(|intent| intent.pair_id.as_str() == pair_owned.as_str());
+                    queued.retain(|intent| !skip.contains(&intent.command_id));
                     queued.sort_by(|left, right| {
                         left.prepared_at
                             .cmp(&right.prepared_at)
@@ -1104,7 +1473,7 @@ impl PairCommandBackend {
         queued.truncate(max_commands);
         let mut outcomes = Vec::with_capacity(queued.len());
         for intent in &queued {
-            let transport =
+            let mut transport =
                 match HttpPairCommandTransport::validated(self.peers.clone(), self.local.clone()) {
                     Ok(transport) => transport,
                     Err(error) => {
@@ -1114,6 +1483,10 @@ impl PairCommandBackend {
                 };
             let pair_owned = pair_id.to_owned();
             let intent_owned = intent.clone();
+            transport.known.insert(
+                intent_owned.command_id.clone(),
+                intent_owned.pair_id.as_str().to_owned(),
+            );
             let result = PgUnitOfWork::new(pool.clone())
                 .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let pair_owned = pair_owned.clone();
@@ -1132,13 +1505,8 @@ impl PairCommandBackend {
                         )
                         .await?;
                         for outcome in &mut report.outcomes {
-                            persist_conflicted_replay_receipt(
-                                &mut repo,
-                                &intent_owned,
-                                outcome,
-                                now,
-                            )
-                            .await?;
+                            persist_durable_replay_receipt(&mut repo, &intent_owned, outcome, now)
+                                .await?;
                         }
                         Ok(report)
                     })
@@ -1174,14 +1542,26 @@ impl PairCommandBackend {
         let mut outcomes = Vec::new();
         let mut polls = 0usize;
         let mut budget_exhausted = false;
+        let mut unresolved: BTreeSet<String> = BTreeSet::new();
         for _ in 0..config.max_polls {
             let (report, total) = self
-                .replay_batch(pair_id, trigger, now, config.max_commands_per_poll)
+                .replay_batch(
+                    pair_id,
+                    trigger,
+                    now,
+                    config.max_commands_per_poll,
+                    &unresolved,
+                )
                 .await?;
             if total == 0 {
                 break;
             }
             polls += 1;
+            for outcome in &report.outcomes {
+                if outcome_unresolved(outcome) {
+                    unresolved.insert(outcome.command_id.clone());
+                }
+            }
             let progress = poll_made_progress(&report.outcomes);
             outcomes.extend(report.outcomes);
             if !progress || total <= config.max_commands_per_poll {
@@ -1256,7 +1636,9 @@ impl PairCommandBackend {
                     let pair_id = pair_id.clone();
                     Box::pin(async move {
                         let mut repo = PgFieldSharing::new(&mut *connection);
-                        Ok(repo.load_pair(&pair_id).await?.is_some())
+                        Ok(InstallationPairRepository::load_pair(&mut repo, &pair_id)
+                            .await?
+                            .is_some())
                     })
                 })
                 .await;
@@ -1675,58 +2057,38 @@ impl PairCommandTransport for HttpPairCommandTransport {
             if self.peers.is_empty() {
                 return Err(peer_not_configured().into());
             }
-            let mut candidates: Vec<String> = Vec::new();
-            if let Some(pair_id) = self.known.get(command_id) {
-                candidates.push(pair_id.clone());
-            }
-            for pair_id in self.peers.keys() {
-                if !candidates.contains(pair_id) {
-                    candidates.push(pair_id.clone());
-                }
-            }
-            let mut failed = false;
-            for pair_id in candidates {
-                let destination = self
-                    .peers
-                    .get(&pair_id)
-                    .expect("candidate configured")
-                    .clone();
-                if destination.validate().is_err() {
-                    failed = true;
-                    continue;
-                }
-                let url = match peer_url(&destination.base_url, &pair_id, Some(command_id)) {
-                    Ok(url) => url,
-                    Err(_) => {
-                        failed = true;
-                        continue;
+            let Some(pair_id) = self.known.get(command_id).cloned() else {
+                return Ok(None);
+            };
+            let destination = self
+                .peers
+                .get(&pair_id)
+                .ok_or_else(|| -> FieldSharingError { peer_not_configured().into() })?
+                .clone();
+            destination.validate().map_err(FieldSharingError::from)?;
+            let url = peer_url(&destination.base_url, &pair_id, Some(command_id))?;
+            match peer_request(
+                reqwest::Method::GET,
+                &url,
+                self.identity.as_ref(),
+                None,
+                destination.tls_fingerprint.as_deref(),
+            )
+            .await
+            {
+                Ok((200, bytes)) => {
+                    let receipt_wire: PairCommandReceiptWire =
+                        serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+                    let receipt =
+                        receipt_from_wire(&receipt_wire).map_err(FieldSharingError::from)?;
+                    if receipt.command_id != command_id || receipt.pair_id.as_str() != pair_id {
+                        return Err(unavailable().into());
                     }
-                };
-                match peer_request(
-                    reqwest::Method::GET,
-                    &url,
-                    self.identity.as_ref(),
-                    None,
-                    destination.tls_fingerprint.as_deref(),
-                )
-                .await
-                {
-                    Ok((200, bytes)) => {
-                        let receipt_wire: PairCommandReceiptWire =
-                            serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-                        let receipt =
-                            receipt_from_wire(&receipt_wire).map_err(FieldSharingError::from)?;
-                        return Ok(Some(receipt));
-                    }
-                    Ok((404, _)) => {}
-                    Ok(_) => failed = true,
-                    Err(_) => failed = true,
+                    Ok(Some(receipt))
                 }
-            }
-            if failed {
-                Err(unavailable().into())
-            } else {
-                Ok(None)
+                Ok((404, _)) => Ok(None),
+                Ok(_) => Err(unavailable().into()),
+                Err(_) => Err(unavailable().into()),
             }
         })
     }
@@ -1799,6 +2161,71 @@ pub fn pair_command_router(backend: Arc<dyn PairCommandDestination>) -> Router {
         .route(
             "/internal/installation-pairs/{pair_id}/commands/{command_id}",
             get(lookup_pair_command),
+        )
+        .with_state(backend)
+}
+
+async fn detach_pair_preflight_handler(
+    State(backend): State<Arc<PairCommandBackend>>,
+    Path(pair_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let sender = match PairSenderIdentity::from_headers(&headers) {
+        Ok(sender) => sender,
+        Err(error) => return error_response(error),
+    };
+    match backend.detach_preflight(&pair_id, &sender, now_millis()).await {
+        Ok(preflight) => Json(preflight).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn detach_pair_with_clearance_handler(
+    State(backend): State<Arc<PairCommandBackend>>,
+    Path(pair_id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<PairDetachRequestWire>,
+) -> Response {
+    let sender = match PairSenderIdentity::from_headers(&headers) {
+        Ok(sender) => sender,
+        Err(error) => return error_response(error),
+    };
+    let approval = match body.approval.to_approval() {
+        Ok(approval) => approval,
+        Err(error) => return error_response(error),
+    };
+    match backend
+        .detach_pair_with_clearance(&pair_id, &sender, &approval, body.expected_version, now_millis())
+        .await
+    {
+        Ok(outcome) => Json(PairDetachOutcomeWire {
+            pair_id: outcome.pair.id.as_str().to_owned(),
+            state: outcome.pair.state.as_str().to_owned(),
+            version: outcome.pair.version,
+            terminal_at: outcome.pair.terminal_at,
+            clearance: PairDetachClearanceWire {
+                manifest_ref: outcome.clearance.manifest_ref.clone(),
+                rollback_plan_ref: outcome.clearance.rollback_plan_ref.clone(),
+                closed_count: outcome.clearance.closed_count,
+                reconciled_count: outcome.clearance.reconciled_count,
+                carried_count: outcome.clearance.carried_count,
+                decided_at: outcome.clearance.decided_at,
+            },
+        })
+        .into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+pub fn pair_detach_router(backend: Arc<PairCommandBackend>) -> Router {
+    Router::new()
+        .route(
+            "/internal/installation-pairs/{pair_id}/detach/preflight",
+            get(detach_pair_preflight_handler),
+        )
+        .route(
+            "/internal/installation-pairs/{pair_id}/detach",
+            post(detach_pair_with_clearance_handler),
         )
         .with_state(backend)
 }
@@ -1992,6 +2419,9 @@ mod tests {
         receipts: Vec<CommandReceipt>,
         tombstones: Vec<FieldRevocationTombstone>,
         fail_next_tombstone_load: bool,
+        detach_work: Option<Vec<DetachWorkItem>>,
+        detach_proof: Option<erpx_identity_access_server::public::field_sharing::DetachSuccessorProof>,
+        pair_saves: usize,
     }
 
     fn repo() -> FakeRepo {
@@ -2152,6 +2582,215 @@ mod tests {
                 Ok(())
             })
         }
+    }
+
+    impl InstallationPairRepository for FakeRepo {
+        type Error = FieldSharingError;
+
+        fn load_pair<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<'a, Option<InstallationPair>, Self::Error> {
+            Box::pin(async move { Ok(self.pair.clone()) })
+        }
+
+        fn load_policies<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<FieldSharingPolicy>, Self::Error> {
+            Box::pin(async move { Ok(self.policies.clone()) })
+        }
+
+        fn save_pair<'a>(
+            &'a mut self,
+            pair: &'a InstallationPair,
+        ) -> PairFuture<'a, InstallationPair, Self::Error> {
+            Box::pin(async move {
+                self.pair_saves += 1;
+                self.pair = Some(pair.clone());
+                Ok(pair.clone())
+            })
+        }
+
+        fn load_detach_open_work<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<DetachWorkItem>, Self::Error> {
+            Box::pin(async move {
+                match &self.detach_work {
+                    Some(items) => Ok(items.clone()),
+                    None => Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "DETACH_OPEN_WORK_UNSUPPORTED",
+                        "This repository cannot load detachment open work.",
+                    )
+                    .into()),
+                }
+            })
+        }
+
+        fn load_detach_successor_proof<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<
+            'a,
+            erpx_identity_access_server::public::field_sharing::DetachSuccessorProof,
+            Self::Error,
+        > {
+            Box::pin(async move {
+                match &self.detach_proof {
+                    Some(proof) => Ok(proof.clone()),
+                    None => Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "DETACH_SUCCESSOR_PROOF_UNSUPPORTED",
+                        "This repository cannot load the successor permission proof for detachment.",
+                    )
+                    .into()),
+                }
+            })
+        }
+    }
+
+    fn detach_approval() -> DetachApproval {
+        DetachApproval {
+            branch_approver_person_id: "person-branch".to_owned(),
+            branch_approver_user_id: UserId::new("user-branch").unwrap(),
+            centre_approver_person_id: "person-centre".to_owned(),
+            centre_approver_user_id: UserId::new("user-centre").unwrap(),
+            grant_revision: revision(),
+            manifest_ref: "manifest-1".to_owned(),
+            rollback_plan_ref: "rollback-1".to_owned(),
+            replacement_sign_in_approved: true,
+        }
+    }
+
+    fn detach_proof() -> erpx_identity_access_server::public::field_sharing::DetachSuccessorProof {
+        erpx_identity_access_server::public::field_sharing::DetachSuccessorProof {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            grant_revision: revision(),
+            branch_approver_person_id: "person-branch".to_owned(),
+            branch_approver_user_id: UserId::new("user-branch").unwrap(),
+            centre_approver_person_id: "person-centre".to_owned(),
+            centre_approver_user_id: UserId::new("user-centre").unwrap(),
+            replacement_sign_in_approved: true,
+            verified_at: 250,
+        }
+    }
+
+    #[tokio::test]
+    async fn detach_preflight_reports_proof_unavailable_without_saving() {
+        let mut fake = repo();
+        fake.detach_work = Some(Vec::new());
+        let preflight = detach_pair_preflight_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            300,
+        )
+        .await
+        .unwrap();
+        assert!(!preflight.eligible);
+        assert!(preflight
+            .reasons
+            .contains(&"DETACH_SUCCESSOR_PROOF_UNSUPPORTED".to_owned()));
+        assert!(preflight
+            .reasons
+            .contains(&"PAIR_SENDER_UNAUTHENTICATED".to_owned()));
+        assert!(preflight.successor_proof.is_none());
+        assert_eq!(fake.pair_saves, 0);
+    }
+
+    #[tokio::test]
+    async fn detach_with_clearance_rejects_self_approval_and_missing_proof() {
+        let mut fake = repo();
+        fake.detach_work = Some(Vec::new());
+        fake.detach_proof = Some(detach_proof());
+        let mut self_approval = detach_approval();
+        self_approval.branch_approver_person_id = "person-initiator".to_owned();
+        self_approval.branch_approver_user_id = UserId::new("user-initiator").unwrap();
+        let error = detach_pair_with_clearance_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &self_approval,
+            2,
+            300,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_SENDER_UNAUTHENTICATED");
+        assert_eq!(fake.pair_saves, 0);
+        let mut fake = repo();
+        fake.detach_work = Some(Vec::new());
+        let error = detach_pair_with_clearance_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &detach_approval(),
+            2,
+            300,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_SENDER_UNAUTHENTICATED");
+        assert_eq!(fake.pair_saves, 0);
+    }
+
+    #[tokio::test]
+    async fn detach_with_clearance_fails_closed_without_cryptographic_sender_verifier() {
+        let mut fake = repo();
+        fake.detach_work = Some(Vec::new());
+        fake.detach_proof = Some(detach_proof());
+        let error = detach_pair_with_clearance_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &detach_approval(),
+            2,
+            300,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_SENDER_UNAUTHENTICATED");
+        assert_eq!(fake.pair_saves, 0);
+    }
+
+    #[tokio::test]
+    async fn detach_preflight_redacts_proof_and_rejects_stale_proof() {
+        let mut fake = repo();
+        fake.detach_work = Some(Vec::new());
+        fake.detach_proof = Some(detach_proof());
+        let fresh =
+            detach_pair_preflight_destination(&mut fake, &sender(), Some(&local()), "pair-1", 300)
+                .await
+                .unwrap();
+        assert!(fresh.successor_proof.is_none());
+        assert!(
+            !fresh
+                .reasons
+                .contains(&"DETACH_SUCCESSOR_PROOF_INVALID".to_owned())
+        );
+        let mut stale_proof = detach_proof();
+        stale_proof.verified_at = 250;
+        fake.detach_proof = Some(stale_proof);
+        let stale = detach_pair_preflight_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            250 + DETACH_PROOF_MAX_AGE_MS + 1,
+        )
+        .await
+        .unwrap();
+        assert!(stale.successor_proof.is_none());
+        assert!(stale
+            .reasons
+            .contains(&"DETACH_SUCCESSOR_PROOF_INVALID".to_owned()));
+        assert!(!stale.eligible);
     }
 
     struct CountingOwner {
@@ -2607,8 +3246,20 @@ mod tests {
     async fn pair_command_transport_lookup_not_found_is_none() {
         let (base, _requests) = stub_server(StubMode::NotFound).await;
         let mut transport = transport_to(base);
+        transport
+            .known
+            .insert("cmd-missing".to_owned(), "pair-1".to_owned());
         let found = transport.lookup_receipt("cmd-missing").await.unwrap();
         assert!(found.is_none());
+    }
+
+    #[tokio::test]
+    async fn pair_command_transport_lookup_without_known_scope_skips_peers() {
+        let (base, requests) = stub_server(StubMode::NotFound).await;
+        let mut transport = transport_to(base);
+        let found = transport.lookup_receipt("cmd-missing").await.unwrap();
+        assert!(found.is_none());
+        assert!(requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -2812,6 +3463,9 @@ mod tests {
                 r#"[{{"pair_id":"pair-1","base_url":"https://peer.example","tls_fingerprint":"{pin}"}},{{"pair_id":"pair-1","base_url":"https://peer.example","tls_fingerprint":"{pin}"}}]"#
             ),
             format!(
+                r#"[{{"pair_id":"pair-1","base_url":"https://peer.example:8443","tls_fingerprint":"{pin}"}},{{"pair_id":"pair-2","base_url":"https://peer.example:8443","tls_fingerprint":"{pin}"}}]"#
+            ),
+            format!(
                 r#"[{{"pair_id":"","base_url":"https://peer.example","tls_fingerprint":"{pin}"}}]"#
             ),
             format!(
@@ -2841,6 +3495,20 @@ mod tests {
             "".to_owned(),
             PairPeerDestination::pinned("https://peer.example".to_owned(), "a".repeat(64)),
         )]);
+        assert!(HttpPairCommandTransport::validated(peers, None).is_err());
+        let shared = PairPeerDestination::pinned("https://peer.example".to_owned(), "a".repeat(64));
+        let peers = BTreeMap::from([
+            ("pair-1".to_owned(), shared.clone()),
+            ("pair-2".to_owned(), shared),
+        ]);
+        assert!(HttpPairCommandTransport::validated(peers, None).is_err());
+        let mut peers = BTreeMap::new();
+        for index in 0..=REPLAY_POLL_MAX_PAIRS {
+            peers.insert(
+                format!("pair-{index}"),
+                PairPeerDestination::pinned(format!("https://peer{index}.example"), "a".repeat(64)),
+            );
+        }
         assert!(HttpPairCommandTransport::validated(peers, None).is_err());
     }
 
@@ -2917,9 +3585,8 @@ mod tests {
         assert_eq!(fake.receipts.len(), 1);
         assert_eq!(fake.intents[0].sent_at, Some(300));
         let sent = requests.lock().unwrap();
-        assert_eq!(sent.len(), 2);
-        assert!(sent[0].contains("GET /internal/installation-pairs/pair-1/commands/cmd-0001"));
-        assert!(sent[1].contains("POST /internal/installation-pairs/pair-1/commands"));
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("POST /internal/installation-pairs/pair-1/commands"));
     }
 
     #[tokio::test]
@@ -2945,8 +3612,7 @@ mod tests {
         assert_eq!(outcome.status, CommandStatus::NotYetSent);
         assert!(fake.receipts.is_empty());
         let sent = requests.lock().unwrap();
-        assert_eq!(sent.len(), 1);
-        assert!(sent[0].starts_with("GET "));
+        assert!(sent.is_empty());
     }
 
     #[tokio::test]
@@ -3354,8 +4020,7 @@ mod tests {
         assert!(!report.budget_exhausted);
         assert!(fake.receipts.is_empty());
         let sent = requests.lock().unwrap();
-        assert_eq!(sent.len(), 1);
-        assert!(sent[0].starts_with("GET "));
+        assert!(sent.is_empty());
     }
 
     #[tokio::test]
@@ -3491,5 +4156,218 @@ mod tests {
         assert_eq!(transport.sent, 0);
         assert!(fake.receipts.is_empty());
         assert_eq!(fake.intents[0].sent_at, None);
+    }
+
+    struct CountingTransport {
+        found: BTreeMap<String, CommandReceipt>,
+        lookup_errors: BTreeSet<String>,
+        unknown_sends: BTreeSet<String>,
+        lookups: Vec<String>,
+        sends: Vec<String>,
+    }
+
+    fn matching_receipt(envelope: &CommandEnvelope) -> CommandReceipt {
+        CommandReceipt {
+            command_id: envelope.command_id.clone(),
+            pair_id: envelope.pair_id.clone(),
+            package_id: envelope.package_id.clone(),
+            kind: envelope.kind.clone(),
+            payload_hash: envelope.payload_hash.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+            reason: None,
+            recorded_at: 250,
+            checked_at: 250,
+        }
+    }
+
+    impl PairCommandTransport for CountingTransport {
+        type Error = FieldSharingError;
+
+        fn send<'a>(
+            &'a mut self,
+            envelope: &'a CommandEnvelope,
+        ) -> PairFuture<'a, TransportReply, Self::Error> {
+            self.sends.push(envelope.command_id.clone());
+            if self.unknown_sends.contains(&envelope.command_id) {
+                return Box::pin(async move { Ok(TransportReply::Unknown) });
+            }
+            let receipt = matching_receipt(envelope);
+            Box::pin(async move { Ok(TransportReply::Receipt(receipt)) })
+        }
+
+        fn lookup_receipt<'a>(
+            &'a mut self,
+            command_id: &'a str,
+        ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
+            self.lookups.push(command_id.to_owned());
+            if self.lookup_errors.contains(command_id) {
+                return Box::pin(async move { Err(unavailable().into()) });
+            }
+            let found = self.found.get(command_id).cloned();
+            Box::pin(async move { Ok(found) })
+        }
+    }
+
+    #[tokio::test]
+    async fn pair_replay_poll_unknown_send_held_once_then_lookup_resolves() {
+        let mut fake = repo();
+        fake.intents = vec![
+            queued_intent("cmd-0001", 200),
+            queued_intent("cmd-0002", 210),
+        ];
+        let mut transport = CountingTransport {
+            found: BTreeMap::new(),
+            lookup_errors: BTreeSet::new(),
+            unknown_sends: BTreeSet::from(["cmd-0001".to_owned()]),
+            lookups: Vec::new(),
+            sends: Vec::new(),
+        };
+        let config = PairReplayPollConfig {
+            max_commands_per_poll: 1,
+            max_polls: 4,
+            interval: Duration::from_millis(1),
+        };
+        let report =
+            poll_pair_command_queue_on_recovery(&mut fake, &mut transport, "pair-1", &config, 300)
+                .await
+                .unwrap();
+        assert_eq!(report.polls, 1);
+        assert_eq!(report.outcomes.len(), 1);
+        let outcome = &report.outcomes[0];
+        assert_eq!(outcome.command_id, "cmd-0001");
+        assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+        assert_eq!(outcome.held.as_deref(), Some("PAIR_TRANSPORT_UNAVAILABLE"));
+        assert!(outcome.resent);
+        assert!(outcome.receipt.is_none());
+        assert_eq!(report.remaining_queued, 2);
+        assert!(!report.budget_exhausted);
+        assert_eq!(transport.sends, vec!["cmd-0001".to_owned()]);
+        assert_eq!(transport.lookups, vec!["cmd-0001".to_owned()]);
+        assert!(fake.receipts.is_empty());
+        assert_eq!(fake.intents[0].sent_at, Some(300));
+        transport.unknown_sends.clear();
+        transport.found.insert(
+            "cmd-0001".to_owned(),
+            matching_receipt(&queued_intent("cmd-0001", 200).envelope()),
+        );
+        let recovered =
+            poll_pair_command_queue_on_recovery(&mut fake, &mut transport, "pair-1", &config, 400)
+                .await
+                .unwrap();
+        assert_eq!(recovered.outcomes.len(), 2);
+        assert_eq!(recovered.outcomes[0].command_id, "cmd-0001");
+        assert_eq!(recovered.outcomes[0].status, CommandStatus::Confirmed);
+        assert_eq!(recovered.outcomes[0].held, None);
+        assert!(!recovered.outcomes[0].resent);
+        assert!(recovered.outcomes[0].receipt.is_some());
+        assert_eq!(recovered.outcomes[1].command_id, "cmd-0002");
+        assert_eq!(recovered.outcomes[1].status, CommandStatus::Confirmed);
+        assert_eq!(
+            transport.sends,
+            vec!["cmd-0001".to_owned(), "cmd-0002".to_owned()]
+        );
+        assert_eq!(fake.receipts.len(), 2);
+        assert_eq!(recovered.remaining_queued, 0);
+    }
+
+    #[tokio::test]
+    async fn pair_replay_poll_intrinsic_conflict_persists_durable_receipt() {
+        let mut fake = repo();
+        let mut intent = queued_intent("cmd-0001", 200);
+        intent.payload_hash = "f".repeat(64);
+        fake.intents = vec![intent];
+        let mut transport = CountingTransport {
+            found: BTreeMap::new(),
+            lookup_errors: BTreeSet::new(),
+            unknown_sends: BTreeSet::new(),
+            lookups: Vec::new(),
+            sends: Vec::new(),
+        };
+        let config = PairReplayPollConfig {
+            max_commands_per_poll: 2,
+            max_polls: 4,
+            interval: Duration::from_millis(1),
+        };
+        let report =
+            poll_pair_command_queue_on_recovery(&mut fake, &mut transport, "pair-1", &config, 300)
+                .await
+                .unwrap();
+        assert_eq!(report.polls, 1);
+        assert_eq!(report.outcomes.len(), 1);
+        let outcome = &report.outcomes[0];
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_eq!(outcome.held.as_deref(), Some("PAIR_COMMAND_INVALID"));
+        assert!(!outcome.resent);
+        assert_eq!(fake.receipts.len(), 1);
+        let stored = &fake.receipts[0];
+        assert_eq!(stored.outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(stored.reason.as_deref(), Some("PAIR_COMMAND_CONFLICTED"));
+        assert_eq!(stored.payload_hash, "f".repeat(64));
+        assert_eq!(stored.pair_id.as_str(), "pair-1");
+        assert_eq!(outcome.receipt.as_ref(), Some(stored));
+        assert_eq!(report.remaining_queued, 0);
+        let again =
+            poll_pair_command_queue_on_recovery(&mut fake, &mut transport, "pair-1", &config, 400)
+                .await
+                .unwrap();
+        assert_eq!(again.polls, 0);
+        assert!(again.outcomes.is_empty());
+        assert_eq!(transport.lookups, vec!["cmd-0001".to_owned()]);
+        assert!(transport.sends.is_empty());
+        assert_eq!(fake.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pair_replay_poll_unresolved_not_reattempted_within_run() {
+        let mut fake = repo();
+        fake.intents = vec![
+            queued_intent("cmd-0001", 200),
+            queued_intent("cmd-0002", 210),
+            queued_intent("cmd-0003", 220),
+        ];
+        let mut transport = CountingTransport {
+            found: BTreeMap::new(),
+            lookup_errors: BTreeSet::from(["cmd-0001".to_owned()]),
+            unknown_sends: BTreeSet::new(),
+            lookups: Vec::new(),
+            sends: Vec::new(),
+        };
+        let config = PairReplayPollConfig {
+            max_commands_per_poll: 2,
+            max_polls: 4,
+            interval: Duration::from_millis(1),
+        };
+        let report =
+            poll_pair_command_queue_on_recovery(&mut fake, &mut transport, "pair-1", &config, 300)
+                .await
+                .unwrap();
+        assert_eq!(report.polls, 2);
+        assert_eq!(report.outcomes.len(), 3);
+        assert_eq!(report.outcomes[0].command_id, "cmd-0001");
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("PAIR_TRANSPORT_UNAVAILABLE")
+        );
+        assert!(!report.outcomes[0].resent);
+        assert!(report.outcomes[0].receipt.is_none());
+        assert_eq!(report.outcomes[1].command_id, "cmd-0002");
+        assert_eq!(report.outcomes[1].status, CommandStatus::Confirmed);
+        assert_eq!(report.outcomes[2].command_id, "cmd-0003");
+        assert_eq!(report.outcomes[2].status, CommandStatus::Confirmed);
+        assert_eq!(
+            transport
+                .lookups
+                .iter()
+                .filter(|id| *id == "cmd-0001")
+                .count(),
+            1
+        );
+        assert_eq!(
+            transport.sends,
+            vec!["cmd-0002".to_owned(), "cmd-0003".to_owned()]
+        );
+        assert_eq!(fake.receipts.len(), 2);
+        assert_eq!(report.remaining_queued, 1);
+        assert!(!report.budget_exhausted);
     }
 }

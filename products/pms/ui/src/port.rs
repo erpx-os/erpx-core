@@ -3,6 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +27,16 @@ pub struct Stay {
     pub departure: String,
     pub adults: i64,
     pub total_minor: i64,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folio {
+    pub account_id: String,
+    pub state: String,
+    pub due_minor: Option<i64>,
+    pub advance_minor: Option<i64>,
+    pub deposit_minor: Option<i64>,
     pub currency: String,
 }
 
@@ -266,12 +277,6 @@ fn valid_id(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
-fn valid_key(value: &str) -> bool {
-    !value.is_empty()
-        && value.chars().count() <= 200
-        && !value.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-}
-
 pub fn can_check_in(state: &str) -> bool {
     state == "reserved"
 }
@@ -330,7 +335,7 @@ pub fn build_stay_command(
     if !valid_id(&intent.stay_id) {
         return Err(PmsError::Invalid("stay id is required".into()));
     }
-    if !valid_key(&intent.key) {
+    if !valid_command_key(&intent.key) {
         return Err(PmsError::Invalid(
             "this action could not start safely".into(),
         ));
@@ -390,6 +395,14 @@ pub trait PmsPort: Send + Sync {
     fn get_room<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Room>>;
     fn list_stays<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, StayPage>;
     fn get_stay<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Stay>>;
+    fn get_folio<'a>(&'a self, stay_id: &'a str) -> Fut<'a, Option<Folio>> {
+        Box::pin(async move {
+            let _ = stay_id;
+            Err(PmsError::Invalid(
+                "folio is not supported by this port".to_owned(),
+            ))
+        })
+    }
     fn stay_action<'a>(&'a self, intent: &'a StayIntent) -> Fut<'a, Value> {
         Box::pin(async move {
             let _ = intent;
@@ -654,32 +667,6 @@ impl FetchError {
     }
 }
 
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn error_code(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?.get("code")?.as_str().map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
 fn bad(message: &str) -> PmsError {
     PmsError::Unavailable(message.to_owned())
 }
@@ -940,6 +927,72 @@ fn stays_of(snapshot: &Value) -> Result<Vec<Stay>, PmsError> {
     Ok(stays)
 }
 
+fn folio_amount(data: &Value, key: &str) -> Result<i64, PmsError> {
+    data.get(key)
+        .and_then(Value::as_i64)
+        .filter(|amount| (0..=MAX_LATE_FEE_MINOR).contains(amount))
+        .ok_or_else(|| bad("missing folio amount in PMS response"))
+}
+
+fn folio_of(snapshot: &Value, data: &Value, stay_id: &str) -> Result<Option<Folio>, PmsError> {
+    let mut account_id: Option<String> = None;
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "stay" && row.get("id").and_then(Value::as_str) == Some(stay_id) {
+            account_id = Some(
+                row.get("data")
+                    .and_then(|record| record.get("guestAccountId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_default(),
+            );
+            break;
+        }
+    }
+    let Some(account_id) = account_id.filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+    let mut found: Option<&Value> = None;
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "guest_account"
+            && row.get("id").and_then(Value::as_str) == Some(account_id.as_str())
+        {
+            found = Some(row);
+            break;
+        }
+    }
+    let Some(row) = found else {
+        return Ok(None);
+    };
+    let row_data = req_data(row)?;
+    let state = req_text(row_data, &["state"], true, "folio state")?.to_owned();
+    let financial = match data.get("permissions") {
+        None | Some(Value::Null) => false,
+        Some(Value::Array(list)) => list
+            .iter()
+            .any(|perm| matches!(perm.as_str(), Some("pms.cashier" | "pms.reports"))),
+        Some(_) => return Err(bad("malformed permissions in PMS response")),
+    };
+    let (due_minor, advance_minor, deposit_minor) = if financial {
+        (
+            Some(folio_amount(row_data, "due")?),
+            Some(folio_amount(row_data, "advance")?),
+            Some(folio_amount(row_data, "deposit")?),
+        )
+    } else {
+        (None, None, None)
+    };
+    Ok(Some(Folio {
+        account_id,
+        state,
+        due_minor,
+        advance_minor,
+        deposit_minor,
+        currency: currency_of(snapshot)
+            .ok_or_else(|| bad("missing currency in PMS response"))?
+            .to_owned(),
+    }))
+}
+
 fn page_suffix(path: &str, cursor: Option<&str>) -> Result<String, PmsError> {
     match cursor {
         Some(cursor) if !cursor.is_empty() => {
@@ -1165,6 +1218,31 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                     }
                 }
             }
+        })
+    }
+
+    fn get_folio<'a>(&'a self, stay_id: &'a str) -> Fut<'a, Option<Folio>> {
+        Box::pin(async move {
+            if stay_id.is_empty() {
+                return Err(PmsError::Invalid("stay id is required".into()));
+            }
+            let suffix = format!("/front-desk?selectedId={}", escape(stay_id));
+            let Some(reply) = self.get_opt(&suffix, &[])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let Some(snapshot) = snapshot_of(&data)? else {
+                return Ok(None);
+            };
+            let meta = meta_of(snapshot)?;
+            let stays = stays_of(snapshot)?;
+            if !stays.iter().any(|stay| stay.id == stay_id) {
+                if meta.selected_id.as_deref() == Some(stay_id) {
+                    return Err(bad("selected stay missing from PMS response"));
+                }
+                return Ok(None);
+            }
+            folio_of(snapshot, &data, stay_id)
         })
     }
 

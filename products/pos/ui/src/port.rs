@@ -3,6 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::wire::{command_key, error_message, escape, valid_command_key};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +52,19 @@ pub struct Pay {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refund {
+    pub id: String,
+    pub sale_id: String,
+    pub state: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub reason: String,
+    pub created_at: i64,
+    pub version: i64,
+    pub lines: Vec<(String, i64, bool)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ticket {
     pub sale: Sale,
     pub lines: Vec<Line>,
@@ -58,6 +72,8 @@ pub struct Ticket {
     pub shifts: Vec<Shift>,
     pub version: i64,
     pub can_sell: bool,
+    pub refunds: Vec<Refund>,
+    pub refunds_known: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,6 +120,8 @@ pub trait PosPort: Send + Sync {
                     shifts: Vec::new(),
                     version: 0,
                     can_sell: false,
+                    refunds: Vec::new(),
+                    refunds_known: false,
                 })),
                 None => Ok(None),
             }
@@ -313,6 +331,11 @@ impl<T: Transport> HttpPosPort<T> {
         if self.slug.is_empty() {
             return Err(PosError::Invalid("holding slug is required".into()));
         }
+        if !valid_command_key(key) {
+            return Err(PosError::Invalid(
+                "Use a valid Idempotency-Key for this action.".into(),
+            ));
+        }
         let mut headers = self.send_headers();
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
         headers.push(("idempotency-key".to_owned(), key.to_owned()));
@@ -333,6 +356,45 @@ impl<T: Transport> HttpPosPort<T> {
             Err(error) => Err(error),
         }
     }
+
+    fn front_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/pos/front-workspace{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn get_front(&self, suffix: &str) -> Result<TransportResponse, PosError> {
+        if self.slug.is_empty() {
+            return Err(PosError::Invalid("holding slug is required".into()));
+        }
+        let reply = self
+            .transport
+            .get(&self.front_url(suffix), &self.send_headers())
+            .map_err(PosError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+
+    fn refunds_of(&self, sale: &str) -> Result<Vec<Refund>, PosError> {
+        let suffix = format!("?sale={}", escape(sale));
+        let reply = self.get_front(&suffix)?;
+        let data = data_of(&reply.body)?;
+        let mut out = Vec::new();
+        for row in rows_of(data.get("refunds"), "refunds")? {
+            let refund = refund_of(row)
+                .ok_or_else(|| PosError::Unavailable("malformed refund".to_owned()))?;
+            if refund.sale_id != sale {
+                return Err(PosError::Unavailable("refund sale mismatch".to_owned()));
+            }
+            out.push(refund);
+        }
+        Ok(out)
+    }
 }
 
 fn map_status(status: u16, body: &str) -> PosError {
@@ -343,43 +405,6 @@ fn map_status(status: u16, body: &str) -> PosError {
         400 | 422 => PosError::Invalid(message),
         _ => PosError::Unavailable(message),
     }
-}
-
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
-fn cmd_key(parts: &[&str]) -> String {
-    let mut key = String::from("pos-cmd");
-    for part in parts {
-        key.push('-');
-        for byte in part.bytes() {
-            if byte.is_ascii_alphanumeric() {
-                key.push(byte as char);
-            } else {
-                key.push('-');
-            }
-        }
-    }
-    key.truncate(180);
-    key
 }
 
 fn line_of(row: &Value) -> Option<Line> {
@@ -400,6 +425,47 @@ fn line_of(row: &Value) -> Option<Line> {
         price_minor: minor_of(row, &["price_minor", "priceMinor"]),
         discount_minor: minor_of(row, &["discount_minor", "discountMinor"]),
         subtotal_minor: minor_of(row, &["subtotal_minor", "subtotalMinor"]),
+    })
+}
+
+fn refund_of(row: &Value) -> Option<Refund> {
+    let id = row.get("id")?.as_str()?.to_owned();
+    let sale_id = text_of(row, &["sale_id", "saleId"]);
+    let state = text_of(row, &["state", "status"]);
+    if id.is_empty() || sale_id.is_empty() || state.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if let Some(raw) = row
+        .get("lines_json")
+        .and_then(Value::as_str)
+        .or_else(|| row.get("linesJson").and_then(Value::as_str))
+    {
+        if let Ok(Value::Array(parts)) = serde_json::from_str::<Value>(raw) {
+            for part in &parts {
+                let line_id = text_of(part, &["lineId", "line_id"]);
+                let quantity = minor_of(part, &["quantityMilli", "quantity_milli"]);
+                if line_id.is_empty() || quantity < 1 {
+                    continue;
+                }
+                let restock = part
+                    .get("restock")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                lines.push((line_id, quantity, restock));
+            }
+        }
+    }
+    Some(Refund {
+        id,
+        sale_id,
+        state,
+        amount_minor: minor_of(row, &["amount_minor", "amountMinor"]),
+        currency: text_of(row, &["currency"]),
+        reason: text_of(row, &["reason"]),
+        created_at: minor_of(row, &["created_at", "createdAt"]),
+        version: minor_of(row, &["version"]),
+        lines,
     })
 }
 
@@ -629,6 +695,10 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 .and_then(|stored| stored.get("pos.sell"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let (refunds, refunds_known) = match self.refunds_of(id) {
+                Ok(found) => (found, true),
+                Err(_) => (Vec::new(), false),
+            };
             Ok(Some(Ticket {
                 sale,
                 lines,
@@ -636,6 +706,8 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 shifts,
                 version,
                 can_sell,
+                refunds,
+                refunds_known,
             }))
         })
     }
@@ -674,7 +746,11 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             });
             let version_text = version.to_string();
             let quantity_text = quantity_milli.to_string();
-            let key = cmd_key(&["qty", sale, line, &version_text, &quantity_text]);
+            let discount_text = discount_minor.to_string();
+            let key = command_key(
+                "pos.sale.update_line",
+                &[sale, line, &version_text, &quantity_text, &discount_text],
+            );
             self.post_cmd("sale.update_line", &body, &key)?;
             Ok(())
         })
@@ -693,7 +769,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 "expectedVersion": version
             });
             let version_text = version.to_string();
-            let key = cmd_key(&["complete", sale, &version_text]);
+            let key = command_key("pos.sale.complete", &[sale, &version_text]);
             self.post_cmd("sale.complete", &body, &key)?;
             Ok(())
         })
@@ -725,7 +801,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             });
             let version_text = version.to_string();
             let amount_text = amount_minor.to_string();
-            let key = cmd_key(&["pay", sale, &version_text, &amount_text]);
+            let key = command_key("pos.payment.create", &[sale, &version_text, &amount_text]);
             self.post_cmd("payment.create", &body, &key)?;
             Ok(())
         })

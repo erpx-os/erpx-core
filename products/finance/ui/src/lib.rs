@@ -2,7 +2,8 @@ pub mod port;
 pub mod screens;
 
 pub use port::{
-    AccountRef, ChartRef, CreatedJournal, FinanceError, FinancePort, HttpFinancePort, Invoice,
+    AccountRef, ChartRef, CreatedJournal, EditedJournal, FinanceError, FinancePort,
+    HttpFinancePort, Invoice,
     InvoiceDetail, InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine,
     JournalLineDraft, JournalPage, PeriodRef, Voided,
 };

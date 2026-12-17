@@ -2,6 +2,9 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use erpx_client::wire::{
+    command_key as shared_command_key, error_code, error_message, escape, valid_command_key,
+};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
@@ -43,6 +46,14 @@ pub struct ActivityPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedSales {
+    pub id: String,
+    pub number: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Opportunity {
     pub lead_id: String,
     pub opportunity_id: Option<String>,
@@ -59,6 +70,9 @@ pub struct Opportunity {
     pub expected_minor: Option<i64>,
     pub currency: String,
     pub close_date: String,
+    pub linked_sales: Vec<LinkedSales>,
+    pub can_act: Option<bool>,
+    pub can_manage: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -330,14 +344,20 @@ impl<T: Transport> HttpCrmPort<T> {
         })
     }
 
-    fn workspace_row(&self, id: &str) -> Result<Option<Value>, CrmError> {
+    fn workspace_data(&self, id: &str) -> Result<Option<Value>, CrmError> {
         let suffix = format!("/workspace/{}", escape(id));
         let Some(reply) =
             self.get_opt(&suffix, &["CRM_LEAD_NOT_FOUND", "CRM_SOURCE_NOT_FOUND"])?
         else {
             return Ok(None);
         };
-        let data = data_of(&reply.body)?;
+        Ok(Some(data_of(&reply.body)?))
+    }
+
+    fn workspace_row(&self, id: &str) -> Result<Option<Value>, CrmError> {
+        let Some(data) = self.workspace_data(id)? else {
+            return Ok(None);
+        };
         let row = data
             .get("row")
             .filter(|value| value.is_object())
@@ -391,35 +411,6 @@ impl FetchError {
     }
 }
 
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn error_code(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("code")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
 fn text_of(row: &Value, keys: &[&str]) -> String {
     keys.iter()
         .find_map(|key| row.get(*key).and_then(Value::as_str))
@@ -466,35 +457,49 @@ fn opportunity_of(row: &Value) -> Option<Opportunity> {
         expected_minor: minor_of(row),
         currency: text_of(row, &["currency"]),
         close_date: text_of(row, &["close_date", "closeDate"]),
+        linked_sales: Vec::new(),
+        can_act: None,
+        can_manage: None,
     })
 }
 
-pub fn command_key(lead_id: &str, change: &OpportunityChange) -> String {
-    let raw = format!(
-        "crm-opp-{lead_id}-{}-{}-{}-{}",
-        change.action, change.expected_version, change.lead_version, change.intent
-    );
-    let clean: String = raw
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '.' | '-') {
-                ch
-            } else {
-                '-'
-            }
+fn linked_sales_of(data: &Value) -> Vec<LinkedSales> {
+    data.get("sales")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let id = opt_text(row, &["id"])?;
+                    let version = int_of(row, &["version"])?;
+                    if version < 1 {
+                        return None;
+                    }
+                    Some(LinkedSales {
+                        id,
+                        number: text_of(row, &["number"]),
+                        version,
+                        state: text_of(row, &["state"]),
+                    })
+                })
+                .collect()
         })
-        .collect();
-    if (8..=180).contains(&clean.len()) {
-        return clean;
-    }
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in clean.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("crm-opp-{hash:016x}")
+        .unwrap_or_default()
 }
 
+pub fn command_key(lead_id: &str, change: &OpportunityChange) -> String {
+    let expected = change.expected_version.to_string();
+    let lead_version = change.lead_version.to_string();
+    shared_command_key(
+        "crm-opportunity-change",
+        &[
+            lead_id,
+            &change.action,
+            &expected,
+            &lead_version,
+            &change.intent,
+        ],
+    )
+}
 fn validate_change(change: &OpportunityChange) -> Result<(), CrmError> {
     if !(8..=64).contains(&change.intent.len())
         || !change
@@ -649,38 +654,21 @@ fn validate_activity(create: &ActivityCreate) -> Result<(), CrmError> {
 }
 
 pub fn activity_key(create: &ActivityCreate) -> String {
-    let raw = format!(
-        "crm-act-{}-{}-{}-{}-{}-{}-{}-{}",
-        create.lead_id,
-        create.activity_type,
-        create.expected_version,
-        create.owner_id,
-        create.due_date,
-        create.subject,
-        create.details,
-        create.intent
-    );
-    let clean: String = raw
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '.' | '-') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    if (8..=180).contains(&clean.len()) {
-        return clean;
-    }
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in clean.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("crm-act-{hash:016x}")
+    let expected = create.expected_version.to_string();
+    shared_command_key(
+        "crm-activity-create",
+        &[
+            &create.lead_id,
+            &create.activity_type,
+            &expected,
+            &create.owner_id,
+            &create.due_date,
+            &create.subject,
+            &create.details,
+            &create.intent,
+        ],
+    )
 }
-
 fn activity_context_of(data: &Value) -> Option<ActivityContext> {
     let lead = data.get("lead").filter(|value| value.is_object())?;
     let lead_id = lead.get("id")?.as_str()?.to_owned();
@@ -839,11 +827,24 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             if id.is_empty() {
                 return Err(CrmError::Invalid("lead id is required".into()));
             }
-            let Some(row) = self.workspace_row(id)? else {
+            let Some(data) = self.workspace_data(id)? else {
                 return Ok(None);
             };
+            let row = data
+                .get("row")
+                .filter(|value| value.is_object())
+                .cloned()
+                .ok_or_else(|| {
+                    CrmError::Unavailable("missing lead row in CRM response".into())
+                })?;
             match opportunity_of(&row) {
-                Some(opportunity) if opportunity.lead_id == id => Ok(Some(opportunity)),
+                Some(mut opportunity) if opportunity.lead_id == id => {
+                    opportunity.linked_sales = linked_sales_of(&data);
+                    opportunity.can_act = data.get("canAct").and_then(Value::as_bool);
+                    opportunity.can_manage =
+                        data.get("canManage").and_then(Value::as_bool);
+                    Ok(Some(opportunity))
+                }
                 _ => Err(CrmError::Unavailable(
                     "malformed lead row in CRM response".into(),
                 )),
@@ -876,6 +877,9 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             })
             .to_string();
             let key = command_key(lead_id, change);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
             let extra = vec![("idempotency-key".to_owned(), key)];
             let suffix = format!("/leads/{}/opportunity/changes", escape(lead_id));
             let reply = self.post(&suffix, &body, &extra)?;
@@ -934,6 +938,9 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             })
             .to_string();
             let key = activity_key(create);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
             let extra = vec![("idempotency-key".to_owned(), key)];
             let reply = self.post("/activities", &body, &extra)?;
             let root: Value = serde_json::from_str(&reply.body)
@@ -976,8 +983,8 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivityCreate, OpportunityChange, activity_key, command_key, validate_activity,
-        validate_change,
+        ActivityCreate, OpportunityChange, activity_key, command_key, valid_command_key,
+        validate_activity, validate_change,
     };
 
     fn opp(intent: &str) -> OpportunityChange {
@@ -1057,5 +1064,22 @@ mod tests {
         let mut repeat = act("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
         repeat.subject = "s".repeat(200);
         assert_ne!(activity_key(&first), activity_key(&repeat));
+    }
+
+    #[test]
+    fn opp_key_separator_variants_distinct_and_valid() {
+        let first = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_ne!(command_key("lead/1", &first), command_key("lead-1", &first));
+        assert!(valid_command_key(&command_key("lead/1", &first)));
+    }
+
+    #[test]
+    fn act_key_separator_variants_distinct_and_valid() {
+        let mut first = act("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        first.subject = "a/b".to_owned();
+        let mut repeat = act("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        repeat.subject = "a-b".to_owned();
+        assert_ne!(activity_key(&first), activity_key(&repeat));
+        assert!(valid_command_key(&activity_key(&first)));
     }
 }

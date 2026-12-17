@@ -2,6 +2,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use erpx_client::wire::{command_key, error_code, error_message, escape};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
@@ -291,35 +292,6 @@ fn map_status(status: u16, body: &str) -> ProjectsError {
     }
 }
 
-fn error_code(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("code")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
 fn malformed(kind: &str) -> ProjectsError {
     ProjectsError::Unavailable(format!("malformed {kind} row in projects response"))
 }
@@ -502,21 +474,15 @@ pub fn validate_save(input: &SaveProject) -> Result<(), ProjectsError> {
 }
 
 pub fn save_command_key(input: &SaveProject) -> String {
-    let raw = format!(
-        "proj-save-{}-v{}-{}-{}\n{}\n{}",
+    let version = input.expected_version.to_string();
+    let mut parts = vec![
         input.id.as_deref().unwrap_or("new"),
-        input.expected_version,
+        version.as_str(),
         js_trim(&input.title),
-        input.member_user_ids.join(","),
-        js_trim(&input.description),
-        input.member_user_ids.len()
-    );
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in raw.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("proj-save-{hash:016x}-v{}", input.expected_version)
+    ];
+    parts.extend(input.member_user_ids.iter().map(String::as_str));
+    parts.push(js_trim(&input.description));
+    command_key("projects-save", &parts)
 }
 
 fn save_body(input: &SaveProject) -> String {

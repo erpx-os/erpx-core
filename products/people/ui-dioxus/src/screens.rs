@@ -184,6 +184,10 @@ pub fn selected_person(person: &Person, id: &str) -> bool {
     person.id == id
 }
 
+pub fn selected_run(run: &Run, id: &str) -> bool {
+    run.id == id
+}
+
 fn distinct(values: impl Iterator<Item = String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for value in values {
@@ -851,6 +855,7 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         let mut r = record;
         r.restart();
     });
+    let list_denied = matches!(list_error, Some(PeopleError::Unauthorized));
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
@@ -960,16 +965,41 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                         }
                     }
                     match view((*got_record).as_ref()) {
+                        View::Wait if list_denied => match &list_error {
+                            Some(error) => fail_block(error, retry_list),
+                            None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                        },
                         View::Wait => match &listed {
                             Some(run) => run_directory_detail(run, "Loading full record…", retry_record, false),
                             None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                        },
+                        View::Fail(error) if list_denied => match &list_error {
+                            Some(denied) => fail_block(denied, retry_list),
+                            None => fail_block(error, retry_record),
                         },
                         View::Fail(error) => match (&listed, error) {
                             (Some(_), &PeopleError::Unauthorized) => fail_block(error, retry_record),
                             (Some(run), _) => run_directory_detail(run, "Full record unavailable. Showing directory details.", retry_record, true),
                             (None, _) => fail_block(error, retry_record),
                         },
-                        View::Ready(Some(run)) => run_detail(run),
+                        View::Ready(Some(run)) if list_denied => match &list_error {
+                            Some(error) => fail_block(error, retry_list),
+                            None => run_detail(run),
+                        },
+                        View::Ready(Some(run)) => {
+                            if !selected_run(run, id) {
+                                match &listed {
+                                    Some(listed_run) => run_directory_detail(listed_run, "Loading full record…", retry_record, false),
+                                    None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                                }
+                            } else {
+                                run_detail(run)
+                            }
+                        }
+                        View::Ready(None) if list_denied => match &list_error {
+                            Some(error) => fail_block(error, retry_list),
+                            None => not_found("Payroll run not found"),
+                        },
                         View::Ready(None) => match &listed {
                             Some(run) => run_directory_detail(run, "Full record not found. Showing directory details.", retry_record, true),
                             None => not_found("Payroll run not found"),
@@ -1009,7 +1039,13 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(run)) => run_detail(run),
+                    View::Ready(Some(run)) => {
+                        if !selected_run(run, &id) {
+                            rsx! { p { class: "ppl-muted", "Loading…" } }
+                        } else {
+                            run_detail(run)
+                        }
+                    }
                     View::Ready(None) => not_found("Payroll run not found"),
                 }
             }

@@ -2,6 +2,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use erpx_client::wire::{command_key, error_message, escape, valid_command_key};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
@@ -340,27 +341,6 @@ fn map_status(status: u16, body: &str) -> ItError {
     }
 }
 
-fn error_message(body: &str) -> Option<String> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
 fn text_of(row: &Value, keys: &[&str]) -> String {
     keys.iter()
         .find_map(|key| row.get(*key).and_then(Value::as_str))
@@ -439,38 +419,8 @@ pub fn revoke_reason_ok(reason: &str) -> bool {
 }
 
 pub fn revoke_key(assignment: &Assignment, reason: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut mix = |bytes: &[u8]| {
-        for byte in bytes {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    };
-    mix(assignment.id.as_bytes());
-    mix(&[0]);
-    mix(assignment.version.to_string().as_bytes());
-    mix(&[0]);
-    mix(reason.trim().as_bytes());
-    let safe: String = assignment
-        .id
-        .bytes()
-        .map(|byte| {
-            if byte.is_ascii_alphanumeric() || b":_.-".contains(&byte) {
-                byte as char
-            } else {
-                '-'
-            }
-        })
-        .take(120)
-        .collect();
-    format!("it-revoke-{safe}-{hash:016x}")
-}
-
-fn key_ok(key: &str) -> bool {
-    (8..=180).contains(&key.len())
-        && key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+    let version = assignment.version.to_string();
+    command_key("it-revoke", &[&assignment.id, &version, reason.trim()])
 }
 
 const PROTECTED_PERMISSIONS: [&str; 2] = ["company.owner", "iam.recovery"];
@@ -507,7 +457,7 @@ pub fn access_apply_key() -> Option<String> {
         return None;
     }
     let key = format!("it-access-{nonce}");
-    if key_ok(&key) {
+    if valid_command_key(&key) {
         Some(key)
     } else {
         None
@@ -887,7 +837,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
                     "reason must be 3 to 1,000 characters without control characters".into(),
                 ));
             }
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(ItError::Invalid("idempotency key is invalid".into()));
             }
             let body = serde_json::json!({
@@ -993,7 +943,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
             if !valid_preview_token(token) {
                 return Err(ItError::Invalid("preview token is invalid".into()));
             }
-            if !key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(ItError::Invalid("idempotency key is invalid".into()));
             }
             let body = serde_json::json!({ "previewToken": token }).to_string();
@@ -1064,11 +1014,11 @@ mod revoke_tests {
         let key = revoke_key(&assignment, "Left the company");
         assert_eq!(key, revoke_key(&assignment, "  Left the company  "));
         assert_ne!(key, revoke_key(&assignment, "Role moved elsewhere"));
-        assert!(key_ok(&key));
+        assert!(valid_command_key(&key));
         assert!(key.len() <= 180);
-        assert!(key.starts_with("it-revoke-as-1-"));
-        assert!(!key_ok("short"));
-        assert!(!key_ok("bad key with spaces"));
+        assert!(key.starts_with("erpx-v1-"));
+        assert!(!valid_command_key("short"));
+        assert!(!valid_command_key("bad key with spaces"));
         let mut changed = sample();
         changed.version = 4;
         assert_ne!(key, revoke_key(&changed, "Left the company"));
