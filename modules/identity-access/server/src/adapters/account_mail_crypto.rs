@@ -39,7 +39,7 @@ impl AccountMailKeyring {
         let mut configured = BTreeMap::new();
         for (id, bytes) in keys {
             if id.is_empty()
-                || id.len() > 32
+                || id.chars().count() > 32
                 || !id
                     .bytes()
                     .all(|value| value.is_ascii_alphanumeric() || value == b'_' || value == b'-')
@@ -66,7 +66,7 @@ impl AccountMailKeyring {
         ciphertext: &str,
     ) -> Result<OpenedAccountMail, BusinessError> {
         validate_context(proof_id)?;
-        if ciphertext.len() > 40_000 {
+        if ciphertext.chars().count() > 40_000 {
             return Err(unavailable());
         }
         let pieces = ciphertext.split('.').collect::<Vec<_>>();
@@ -148,7 +148,7 @@ impl AccountMailCryptography for AccountMailKeyring {
 }
 fn validate_context(proof_id: &str) -> Result<(), BusinessError> {
     if proof_id.is_empty()
-        || proof_id.len() > 128
+        || proof_id.chars().count() > 128
         || !proof_id
             .bytes()
             .all(|value| value.is_ascii_alphanumeric() || value == b'_' || value == b'-')

@@ -69,7 +69,7 @@ pub trait PeopleGrantRepository {
 }
 
 fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hash.chars().count() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn bounded(snapshot: &GrantSnapshot) -> Result<(), BusinessError> {

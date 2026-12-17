@@ -187,7 +187,7 @@ pub struct PlatformSelectRequest<'a> {
 }
 
 fn valid_key(key: &str) -> bool {
-    (8..=128).contains(&key.len())
+    (8..=128).contains(&key.chars().count())
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))

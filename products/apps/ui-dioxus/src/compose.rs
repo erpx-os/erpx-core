@@ -58,7 +58,7 @@ pub fn post_draft(body: &str) -> Result<String, String> {
     if text.is_empty() {
         return Err("Write a post first.".to_owned());
     }
-    if text.encode_utf16().count() > 3000 {
+    if text.chars().count() > 3000 {
         return Err("Keep posts under 3,000 characters.".to_owned());
     }
     Ok(text.to_owned())
@@ -376,9 +376,13 @@ mod compose_tests {
         assert!(post_draft("   ").is_err());
         assert!(post_draft("").is_err());
         assert!(post_draft(&"x".repeat(3001)).is_err());
-        assert!(post_draft(&"\u{1f600}".repeat(1501)).is_err());
+        assert!(post_draft(&"\u{1f600}".repeat(3001)).is_err());
         assert_eq!(
-            post_draft(&"\u{1f600}".repeat(1500)).map(|text| text.encode_utf16().count()),
+            post_draft(&"\u{1f600}".repeat(3000)).map(|text| text.chars().count()),
+            Ok(3000)
+        );
+        assert_eq!(
+            post_draft(&"\u{390}".repeat(3000)).map(|text| text.chars().count()),
             Ok(3000)
         );
     }

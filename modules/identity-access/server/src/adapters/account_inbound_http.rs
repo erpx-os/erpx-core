@@ -98,7 +98,7 @@ impl CapturedHoldingMutation {
         for name in CONTEXT {
             let mut values = headers.get_all(name).iter();
             if let Some(value) = values.next() {
-                if value.len() > 256 {
+                if value.chars().count() > 256 {
                     invalid = true
                 } else {
                     selected.append(name, value.clone());

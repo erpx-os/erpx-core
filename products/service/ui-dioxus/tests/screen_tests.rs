@@ -1801,7 +1801,7 @@ fn role_gated_action_sets_follow_status_and_rights() {
     assert!(!denied.contains(&ExceptionAction::Approve));
     assert!(!denied.contains(&ExceptionAction::Reject));
     let allowed =
-        exception_actions_for("awaiting_review", true, Some("u2"), Some("u1"), None);
+        exception_actions_for("awaiting_review", true, Some("u2"), Some("u1"), Some("u3"));
     assert!(allowed.contains(&ExceptionAction::Approve));
     assert!(allowed.contains(&ExceptionAction::Reject));
     let self_review =
@@ -1821,4 +1821,22 @@ fn role_gated_action_sets_follow_status_and_rights() {
     assert!(!stranger.contains(&ExceptionAction::Acknowledge));
     let owner = exception_actions_for("open", true, Some("u1"), Some("u1"), None);
     assert!(owner.contains(&ExceptionAction::Acknowledge));
+}
+
+#[test]
+fn exception_actions_fail_closed_without_proven_actor_or_independence() {
+    assert!(exception_actions_for("open", false, None, Some("u1"), None).is_empty());
+    assert!(exception_actions_for("open", true, None, Some("u1"), None).is_empty());
+    assert!(exception_actions_for("resolved", true, None, Some("u1"), None).is_empty());
+    let unknown_owner =
+        exception_actions_for("awaiting_review", true, Some("u2"), None, Some("u3"));
+    assert!(!unknown_owner.contains(&ExceptionAction::Approve));
+    assert!(!unknown_owner.contains(&ExceptionAction::Reject));
+    let unknown_resolver =
+        exception_actions_for("awaiting_review", true, Some("u2"), Some("u1"), None);
+    assert!(!unknown_resolver.contains(&ExceptionAction::Approve));
+    assert!(!unknown_resolver.contains(&ExceptionAction::Reject));
+    let proven = exception_actions_for("awaiting_review", true, Some("u2"), Some("u1"), Some("u3"));
+    assert!(proven.contains(&ExceptionAction::Approve));
+    assert!(proven.contains(&ExceptionAction::Reject));
 }

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::port::AppsError;
 
-const CSS: &str = ".cal-root{font-family:var(--ui-font-sans,system-ui,sans-serif);color:var(--ui-ink-strong,#17202b);max-width:1100px;margin:0 auto;padding:24px 16px 48px}.cal-muted{color:var(--ui-muted,#62748a);font-size:14px}.cal-card{background:var(--ui-card,#fff);border:1px solid var(--ui-line,#d8e0ea);border-radius:12px;padding:16px;margin:16px 0}.cal-h2{font-size:20px;margin:0 0 4px}.cal-nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}.cal-month{font-size:16px;font-weight:650;min-width:150px;text-align:center}.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}.cal-wd{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ui-muted,#62748a);text-align:center;padding:4px 0}.cal-cell{min-height:64px;border:1px solid var(--ui-line,#e6ecf2);border-radius:8px;background:var(--ui-card,#fff);padding:6px;text-align:left;cursor:pointer}.cal-cell:disabled{cursor:default;color:var(--ui-muted,#62748a);background:var(--ui-paper,#f7f9fb)}.cal-cell-on{border-color:var(--ui-brand,#1d5fb8);background:var(--ui-brand-soft,#eef4fc)}.cal-day{display:block;font-weight:650}.cal-count{display:inline-block;font-size:12px;font-weight:600;color:var(--ui-brand,#1d5fb8);background:var(--ui-brand-soft,#eef4fc);border-radius:999px;padding:1px 8px;margin-top:4px}.cal-list{display:flex;flex-direction:column}.cal-row{border-top:1px solid var(--ui-line,#e6ecf2);padding:12px 8px}.cal-row-title{display:block;font-weight:600}.cal-row-sub{display:block;font-size:13px;color:var(--ui-muted,#62748a)}.cal-btn{min-height:44px;background:var(--ui-brand,#1d5fb8);color:var(--ui-on-brand,#fff);border:0;border-radius:8px;padding:10px 16px;cursor:pointer;font-size:14px}.cal-btn-ghost{background:none;color:var(--ui-brand,#1d5fb8);border:1px solid var(--ui-line-strong,#b9cbdf)}.cal-btn:disabled{opacity:.65;cursor:wait}.cal-input{min-height:44px;flex:1 1 220px;min-width:0;border:1px solid var(--ui-line-strong,#b9cbdf);border-radius:8px;padding:10px 12px;font-size:14px;color:var(--ui-ink-strong,#17202b)}.cal-search{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.cal-error{color:var(--ui-red,#b3261e);font-size:14px}.cal-root :focus-visible{outline:3px solid var(--ui-brand,#1d5fb8);outline-offset:2px}.cal-view{display:flex;margin:12px 0}.cal-seg{flex:1 1 0;min-height:44px;padding:10px 16px;border:1px solid var(--ui-line-strong,#b9cbdf);background:var(--ui-card,#fff);color:var(--ui-brand,#1d5fb8);cursor:pointer;font-size:14px}.cal-seg:first-child{border-radius:8px 0 0 8px}.cal-seg:last-child{border-radius:0 8px 8px 0}.cal-seg-on{background:var(--ui-brand,#1d5fb8);color:var(--ui-on-brand,#fff);border-color:var(--ui-brand,#1d5fb8)}@media (max-width:560px){.cal-root{padding:16px 12px 40px}.cal-card{padding:12px}.cal-nav{gap:6px}.cal-nav .cal-btn{flex:0 0 auto;padding:10px 12px}.cal-month{min-width:0;flex:1 1 auto;font-size:15px}.cal-grid{gap:4px}.cal-cell{min-height:52px;padding:4px}.cal-wd{padding:4px 0}}@media (prefers-reduced-motion:reduce){.cal-root,.cal-root *{transition:none!important;animation:none!important;scroll-behavior:auto!important}}";
+const CSS: &str = ".cal-root{font-family:var(--ui-font-sans,system-ui,sans-serif);color:var(--ui-ink-strong,#182534);max-width:1100px;margin:0 auto;padding:24px 16px 48px}.cal-muted{color:var(--ui-muted,#586577);font-size:14px}.cal-card{background:var(--ui-card,#fff);border:1px solid var(--ui-line,#dce2e9);border-radius:12px;padding:16px;margin:16px 0}.cal-h2{font-size:20px;margin:0 0 4px}.cal-nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}.cal-month{font-size:16px;font-weight:650;min-width:150px;text-align:center}.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}.cal-wd{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ui-muted,#586577);text-align:center;padding:4px 0}.cal-cell{min-height:64px;border:1px solid var(--ui-line,#dce2e9);border-radius:8px;background:var(--ui-card,#fff);padding:6px;text-align:left;cursor:pointer}.cal-cell:disabled{cursor:default;color:var(--ui-muted,#586577);background:var(--ui-paper,#f2f5f8)}.cal-cell-on{border-color:var(--ui-brand,#2f69f5);background:var(--ui-brand-soft,#eaf0ff)}.cal-day{display:block;font-weight:650}.cal-count{display:inline-block;font-size:12px;font-weight:600;color:var(--ui-brand,#2f69f5);background:var(--ui-brand-soft,#eaf0ff);border-radius:999px;padding:1px 8px;margin-top:4px}.cal-list{display:flex;flex-direction:column}.cal-row{border-top:1px solid var(--ui-line,#dce2e9);padding:12px 8px}.cal-row-title{display:block;font-weight:600}.cal-row-sub{display:block;font-size:13px;color:var(--ui-muted,#586577)}.cal-btn{min-height:44px;background:var(--ui-brand,#2f69f5);color:var(--ui-on-brand,#fff);border:0;border-radius:8px;padding:10px 16px;cursor:pointer;font-size:14px}.cal-btn-ghost{background:none;color:var(--ui-brand,#2f69f5);border:1px solid var(--ui-line-strong,#b9c4d1)}.cal-btn:disabled{opacity:.65;cursor:wait}.cal-input{min-height:44px;flex:1 1 220px;min-width:0;border:1px solid var(--ui-line-strong,#b9c4d1);border-radius:8px;padding:10px 12px;font-size:14px;color:var(--ui-ink-strong,#182534)}.cal-search{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.cal-error{color:var(--ui-red,#a43f39);font-size:14px}.cal-root :focus-visible{outline:3px solid var(--ui-brand,#2f69f5);outline-offset:2px}.cal-view{display:flex;margin:12px 0}.cal-seg{flex:1 1 0;min-height:44px;padding:10px 16px;border:1px solid var(--ui-line-strong,#b9c4d1);background:var(--ui-card,#fff);color:var(--ui-brand,#2f69f5);cursor:pointer;font-size:14px}.cal-seg:first-child{border-radius:8px 0 0 8px}.cal-seg:last-child{border-radius:0 8px 8px 0}.cal-seg-on{background:var(--ui-brand,#2f69f5);color:var(--ui-on-brand,#fff);border-color:var(--ui-brand,#2f69f5)}@media (max-width:560px){.cal-root{padding:16px 12px 40px}.cal-card{padding:12px}.cal-nav{gap:6px}.cal-nav .cal-btn{flex:0 0 auto;padding:10px 12px}.cal-month{min-width:0;flex:1 1 auto;font-size:15px}.cal-grid{gap:4px}.cal-cell{min-height:52px;padding:4px}.cal-wd{padding:4px 0}}@media (prefers-reduced-motion:reduce){.cal-root,.cal-root *{transition:none!important;animation:none!important;scroll-behavior:auto!important}}";
 
 const CTX_HEADERS: [&str; 6] = [
     "x-erpx-context-company",
@@ -178,7 +178,7 @@ pub fn fetch_milestones<T: Transport>(
     }
     let trimmed = tag.map(str::trim).filter(|value| !value.is_empty());
     if let Some(value) = trimmed {
-        if value.len() > 180 || value.chars().any(char::is_control) {
+        if value.chars().count() > 180 || value.chars().any(char::is_control) {
             return Err(AppsError::Invalid("tag is invalid".into()));
         }
     }
@@ -376,11 +376,11 @@ fn created_ms(row: &Value) -> Option<Option<i64>> {
 
 pub fn milestone_of(row: &Value) -> Option<Milestone> {
     let id = str_of(row, &["id"])?;
-    if id.is_empty() || id.len() > 180 || id.chars().any(char::is_control) {
+    if id.is_empty() || id.chars().count() > 180 || id.chars().any(char::is_control) {
         return None;
     }
     let body = str_of(row, &["body"])?;
-    if body.is_empty() || body.len() > 24_000 {
+    if body.is_empty() || body.chars().count() > 24_000 {
         return None;
     }
     let created_at = created_ms(row)?.filter(|value| *value >= 0)?;
@@ -1130,6 +1130,59 @@ mod tests {
             );
         }
         assert_eq!(CSS.matches("#fff").count(), CSS.matches(",#fff)").count());
+        for fallback in [
+            "var(--ui-ink-strong,#182534)",
+            "var(--ui-muted,#586577)",
+            "var(--ui-line,#dce2e9)",
+            "var(--ui-line-strong,#b9c4d1)",
+            "var(--ui-brand,#2f69f5)",
+            "var(--ui-brand-soft,#eaf0ff)",
+            "var(--ui-red,#a43f39)",
+            "var(--ui-paper,#f2f5f8)",
+        ] {
+            assert!(CSS.contains(fallback), "{fallback}");
+        }
+        for stale in [
+            "#17202b", "#62748a", "#d8e0ea", "#e6ecf2", "#b9cbdf", "#1d5fb8", "#eef4fc",
+            "#b3261e", "#f7f9fb",
+        ] {
+            assert!(!CSS.contains(stale), "{stale}");
+        }
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let row = serde_json::json!({
+            "id": "\u{390}".repeat(180),
+            "body": "\u{390}".repeat(24_000),
+            "created_at": 1
+        });
+        assert!(milestone_of(&row).is_some());
+        let row = serde_json::json!({
+            "id": "\u{390}".repeat(181),
+            "body": "ok",
+            "created_at": 1
+        });
+        assert!(milestone_of(&row).is_none());
+        let row = serde_json::json!({
+            "id": "x",
+            "body": "\u{1f600}".repeat(24_001),
+            "created_at": 1
+        });
+        assert!(milestone_of(&row).is_none());
+        let stub = Stub::new(vec![reply(200, &page_body())]);
+        let calls = stub.calls.clone();
+        let tag = "\u{390}".repeat(180);
+        assert!(
+            fetch_milestones(&stub, "http://127.0.0.1:4100", "acme", &[], None, Some(&tag))
+                .is_ok()
+        );
+        let tag = "\u{390}".repeat(181);
+        assert_eq!(
+            fetch_milestones(&stub, "http://127.0.0.1:4100", "acme", &[], None, Some(&tag)),
+            Err(AppsError::Invalid("tag is invalid".into()))
+        );
+        assert_eq!(calls.lock().expect("calls lock").len(), 1);
     }
 
     #[test]

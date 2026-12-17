@@ -295,7 +295,7 @@ fn identifier(value: &str) -> bool {
 }
 
 fn email(value: &str) -> bool {
-    if value.len() > MAX_EMAIL || !trimmed(value, 3, MAX_EMAIL) {
+    if value.chars().count() > MAX_EMAIL || !trimmed(value, 3, MAX_EMAIL) {
         return false;
     }
     let mut parts = value.split('@');

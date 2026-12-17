@@ -19,6 +19,12 @@ pub trait Transport {
         headers: &[(String, String)],
         body: &str,
     ) -> Result<TransportResponse, String>;
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String>;
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -37,6 +43,15 @@ impl Transport for Browser {
         body: &str,
     ) -> Result<TransportResponse, String> {
         self.send("POST", url, headers, Some(body))
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.send("PATCH", url, headers, Some(body))
     }
 }
 
@@ -1657,6 +1672,18 @@ mod tests {
                 body: String::new(),
             })
         }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: String::new(),
+            })
+        }
     }
 
     fn work(body: &str) -> WorkContext {
@@ -1731,6 +1758,7 @@ mod tests {
     struct Seq {
         queue: RefCell<VecDeque<TransportResponse>>,
         calls: Rc<RefCell<Vec<String>>>,
+        posts: Rc<RefCell<usize>>,
     }
 
     impl Seq {
@@ -1740,6 +1768,7 @@ mod tests {
                 Self {
                     queue: RefCell::new(bodies.into()),
                     calls: calls.clone(),
+                    posts: Rc::new(RefCell::new(0)),
                 },
                 calls,
             )
@@ -1767,6 +1796,21 @@ mod tests {
             _body: &str,
         ) -> Result<TransportResponse, String> {
             self.calls.borrow_mut().push(url.to_owned());
+            *self.posts.borrow_mut() += 1;
+            Ok(self
+                .queue
+                .borrow_mut()
+                .pop_front()
+                .expect("scripted response"))
+        }
+
+        fn patch(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.calls.borrow_mut().push(url.to_owned());
             Ok(self
                 .queue
                 .borrow_mut()
@@ -1783,6 +1827,7 @@ mod tests {
     }
 
     const HEALTH: &str = r#"{"client":{"apiMin":1,"apiMax":1,"schemaVersion":1,"schemaMin":1,"schemaMax":1,"writesAllowed":true}}"#;
+    const HEALTH_V2: &str = r#"{"status":"ok","client":{"apiMin":2,"apiMax":2,"schemaVersion":2,"schemaMin":2,"schemaMax":2,"writesAllowed":true},"attachments":{}}"#;
     const CTX_A: &str = r#"{"data":{"valid":true,"companyId":"co-a","companySlug":"a","companyName":"A Co","options":[{"id":"as-a","role":"employee","branchSlug":"hq","departmentSlug":"ops","modules":[]}],"selection":{"assignmentId":"as-a","revision":7,"assignmentVersion":3},"context":{"iam":{"permissions":["alpha.read"]},"modules":[],"sections":[],"expiresAt":1893456000000}}}"#;
     const CTX_B: &str = r#"{"data":{"valid":true,"companyId":"co-b","companySlug":"b","companyName":"B Co","options":[{"id":"as-b","role":"reviewer","branchSlug":"north","departmentSlug":"ops","modules":[]}],"selection":{"assignmentId":"as-b","revision":11,"assignmentVersion":2},"context":{"iam":{"permissions":["bravo.read"]},"modules":[],"sections":[],"expiresAt":1893456000000}}}"#;
     const PAGE_A: &str = r#"{"data":{"items":[{"id":"n-a","category":"work","message":"A row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-a"}],"nextCursor":null,"hasMore":false}}"#;
@@ -2222,6 +2267,70 @@ mod tests {
 
         assert!(error.to_string().contains("does not overlap"), "{error}");
         assert!(calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn second_version_server_refuses_writes_with_zero_posts() {
+        let (seq, calls) = Seq::new(vec![ok(HEALTH_V2)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        let error = inbox.refresh().unwrap_err();
+        assert!(matches!(&error, HttpError::Blocked(_)), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("client api 1..1 does not overlap server api 2..2"),
+            "{error}"
+        );
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+        assert_eq!(calls.borrow().len(), 1);
+        assert!(calls.borrow()[0].ends_with("/api/health"));
+
+        let (seq, calls) = Seq::new(vec![ok(HEALTH_V2)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        let error = inbox.save_preference(Some("inbox"), 1).unwrap_err();
+        assert!(
+            error.to_string().contains("does not overlap server api 2..2"),
+            "{error}"
+        );
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+        assert_eq!(calls.borrow().len(), 1);
+        assert!(calls.borrow()[0].ends_with("/api/health"));
+
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH_V2),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        let error = inbox.refresh().unwrap_err();
+        assert!(
+            error.to_string().contains("does not overlap server api 2..2"),
+            "{error}"
+        );
+        let error = inbox.complete(1).unwrap_err();
+        assert!(
+            error.to_string().contains("does not overlap server api 2..2"),
+            "{error}"
+        );
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+        assert_eq!(calls.borrow().len(), 5);
+        assert!(!inbox.items()[0].done);
+        assert!(inbox.pending_completions().is_empty());
+
+        let schema = evaluate_probe(&ok(
+            r#"{"client":{"apiMin":1,"apiMax":1,"schemaVersion":9,"schemaMin":1,"schemaMax":1,"writesAllowed":true}}"#,
+        ));
+        assert!(!schema.compatible);
+        assert!(!schema.allows_writes());
+        assert!(
+            schema.reason.contains("outside supported range"),
+            "{}",
+            schema.reason
+        );
     }
 
     #[test]

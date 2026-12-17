@@ -201,7 +201,7 @@ fn target<'a>(
     method: RouteMethod,
 ) -> Result<&'a (LaneTarget, Arc<dyn NativeRouteBackend>), BusinessError> {
     let host = unique_header(headers, header::HOST)?
-        .filter(|host| !host.is_empty() && host.len() <= 255)
+        .filter(|host| !host.is_empty() && host.chars().count() <= 255)
         .ok_or_else(missing)?;
     let found = state
         .targets

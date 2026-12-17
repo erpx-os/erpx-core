@@ -2,9 +2,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use erpx_client::{Transport, TransportResponse};
-use erpx_forms_product_ui::port::{Config, FormError, FormPort, HttpFormPort, Submission};
+use erpx_forms_product_ui::port::{Config, Field, FormError, FormPort, HttpFormPort, Submission};
 use erpx_forms_product_ui::screens::{
-    Attempt, View, intro_text, media_url, show_approved, view_for,
+    Attempt, Invalid, View, intro_text, invalid_fields, media_url, show_approved, view_for,
 };
 use serde_json::{Value, json};
 
@@ -429,4 +429,132 @@ fn submit_scalar_bounds_and_bad_key_make_no_call() {
         .unwrap_err();
     assert!(matches!(error, FormError::Invalid(_)), "{error:?}");
     assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn preview_fallback_without_media_hides_approved_landmark() {
+    let body = json!({"data":{"id":"form-1","name":"Contact","version":2,"preview":{"headline":"Preview hi","summary":"Preview sum"},"presentation":{"ready":true,"blockers":[],"content":null,"media":null},"consentRequired":true}}).to_string();
+    let loaded = load_with(200, &body).unwrap();
+    assert_eq!(loaded.headline.as_deref(), Some("Preview hi"));
+    assert_eq!(loaded.summary.as_deref(), Some("Preview sum"));
+    assert!(!loaded.approved_text);
+    assert!(!show_approved(&loaded));
+}
+
+#[test]
+fn approved_text_without_media_shows_approved_landmark() {
+    let body = json!({"data":{"id":"form-1","name":"Contact","version":2,"preview":{"headline":"Preview hi","summary":"Preview sum"},"presentation":{"ready":true,"blockers":[],"content":{"id":"content-1","version":3,"headline":"Approved hi","summary":"Approved sum"},"media":null},"consentRequired":true}}).to_string();
+    let loaded = load_with(200, &body).unwrap();
+    assert_eq!(loaded.headline.as_deref(), Some("Approved hi"));
+    assert!(loaded.approved_text);
+    assert!(show_approved(&loaded));
+}
+
+#[test]
+fn preview_fallback_with_media_shows_approved_landmark() {
+    let loaded = load_with(200, &ready_body()).unwrap();
+    assert!(loaded.approved_text);
+    assert!(show_approved(&loaded));
+    let body = json!({"data":{"id":"form-1","name":"Contact","version":2,"preview":{"headline":"Preview hi","summary":"Preview sum"},"presentation":{"ready":true,"blockers":[],"content":null,"media":{"id":"pub-1","altText":"Acme mark","revision":1}},"consentRequired":true}}).to_string();
+    let loaded = load_with(200, &body).unwrap();
+    assert!(!loaded.approved_text);
+    assert!(show_approved(&loaded));
+}
+
+#[test]
+fn invalid_fields_marks_only_the_failed_field() {
+    assert_eq!(
+        invalid_fields(Some(Field::Name)),
+        Invalid {
+            name: true,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        invalid_fields(Some(Field::Detail)),
+        Invalid {
+            detail: true,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        invalid_fields(Some(Field::Brief)),
+        Invalid {
+            brief: true,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        invalid_fields(Some(Field::Consent)),
+        Invalid {
+            consent: true,
+            ..Default::default()
+        }
+    );
+    assert_eq!(invalid_fields(Some(Field::Source)), Invalid::default());
+    assert_eq!(invalid_fields(Some(Field::Campaign)), Invalid::default());
+    assert_eq!(invalid_fields(None), Invalid::default());
+}
+
+#[test]
+fn invalid_field_follows_validation_precedence() {
+    assert_eq!(submission().invalid_field(), None);
+
+    let mut draft = submission();
+    draft.consent = false;
+    assert_eq!(draft.invalid_field(), Some(Field::Consent));
+    assert_eq!(
+        draft.normalized().unwrap_err().message(),
+        "Agree to be contacted about this request."
+    );
+
+    let mut draft = submission();
+    draft.consent = false;
+    draft.contact_name = "A".into();
+    assert_eq!(draft.invalid_field(), Some(Field::Consent));
+
+    let mut draft = submission();
+    draft.contact_name = " A ".into();
+    assert_eq!(draft.invalid_field(), Some(Field::Name));
+    assert_eq!(
+        draft.normalized().unwrap_err().message(),
+        "Name must be between 2 and 160 characters."
+    );
+
+    let mut draft = submission();
+    draft.contact_detail = "ab".into();
+    assert_eq!(draft.invalid_field(), Some(Field::Detail));
+    assert_eq!(
+        draft.normalized().unwrap_err().message(),
+        "Contact detail must be between 3 and 2000 characters."
+    );
+
+    let mut draft = submission();
+    draft.brief = "ab".into();
+    assert_eq!(draft.invalid_field(), Some(Field::Brief));
+    assert_eq!(
+        draft.normalized().unwrap_err().message(),
+        "Brief must be between 3 and 3000 characters."
+    );
+}
+
+#[test]
+fn fields_sit_in_a_real_form_with_a_submit_button() {
+    let src = include_str!("../src/screens.rs");
+    assert!(src.contains("form {"), "fields must sit in a form element");
+    assert!(src.contains("event.prevent_default();"));
+    assert!(src.contains("on_submit.call(())"));
+    assert!(src.contains("type: \"submit\""));
+    assert!(!src.contains("onclick: move |_| on_submit.call(())"));
+}
+
+#[test]
+fn consent_error_is_associated_with_the_checkbox() {
+    let src = include_str!("../src/screens.rs");
+    assert!(src.contains("id: \"frm-consent\""));
+    assert!(src.contains("aria_invalid: bad.consent"));
+    assert!(src.contains("aria_describedby: \"{consent_by}\""));
+    assert!(src.contains("aria_invalid: bad.name"));
+    assert!(src.contains("aria_invalid: bad.detail"));
+    assert!(src.contains("aria_invalid: bad.brief"));
 }

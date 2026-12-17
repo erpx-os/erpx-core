@@ -345,7 +345,7 @@ impl DirectorySourceReviewStore {
         now: i64,
     ) -> Result<DirectorySourceReviewResult, Error> {
         require_admin(c, current, "iam.directory.manage", now).await?;
-        if reason.trim().is_empty() || reason.len() > 4096 {
+        if reason.trim().is_empty() || reason.chars().count() > 4096 {
             return Err(review_error("DIRECTORY_SOURCE_REASON_REQUIRED").into());
         }
         let selected = binding(change)?;

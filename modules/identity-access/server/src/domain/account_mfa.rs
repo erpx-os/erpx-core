@@ -16,7 +16,7 @@ pub fn recent_authentication(authenticated_at: i64, now: i64) -> Result<(), Busi
     Ok(())
 }
 pub fn valid_code(code: &str) -> bool {
-    code.len() == 6 && code.bytes().all(|value| value.is_ascii_digit())
+    code.chars().count() == 6 && code.bytes().all(|value| value.is_ascii_digit())
 }
 pub fn candidate_counters(now: i64) -> [i64; 3] {
     let counter = now / MFA_STEP_MS;

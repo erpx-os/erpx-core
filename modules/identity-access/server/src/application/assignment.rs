@@ -200,7 +200,7 @@ pub async fn revoke_assignment<R: AssignmentRepository>(
     require_current(repository, actor, true, now).await?;
     let identity = revocation_identity(actor, key.as_str(), id, &input, REVOKE_OPERATION);
     let hash = repository.digest(&identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     if let Some(prior) = receipt_value(

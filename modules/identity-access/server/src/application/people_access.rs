@@ -88,7 +88,7 @@ pub trait PeopleRelationshipRepository {
 }
 
 fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hash.chars().count() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Bound the reviewed source so a preview cannot fingerprint an unbounded scan.

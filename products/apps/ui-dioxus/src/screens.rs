@@ -160,7 +160,7 @@ pub fn parse_field(field: &MenuFieldDef, raw: &str) -> Result<Option<Value>, Str
             if !valid_date_text(text) {
                 return Err(format!("{} needs a valid date as YYYY-MM-DD.", field.label));
             }
-            if let Some(error) = length_error(field, text.len() as i64) {
+            if let Some(error) = length_error(field, text.chars().count() as i64) {
                 return Err(error);
             }
             Ok(Some(Value::String(text.to_owned())))
@@ -738,7 +738,7 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             Some(Err(error)) => Some(error.clone()),
             _ => None,
         };
-        if browse_cleared(post_error.as_ref()) || browse_cleared(notice_error.as_ref()) {
+        if list_cleared(post_error.as_ref()) || list_cleared(notice_error.as_ref()) {
             if shown_posts.read().is_some() {
                 shown_posts.set(None);
             }
@@ -778,7 +778,7 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let shown_posts_now = if browse_cleared(post_error_now.as_ref()) {
+    let shown_posts_now = if list_cleared(post_error_now.as_ref()) {
         None
     } else {
         shown_posts.read().clone()
@@ -907,7 +907,7 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let post_detail_ready = opened_post_id.is_some()
         && matches!(view((*got_post_record).as_ref()), View::Ready(Some(_)));
     let status_text =
-        if browse_cleared(post_error.as_ref()) || browse_cleared(notice_error.as_ref()) {
+        if list_cleared(post_error.as_ref()) || list_cleared(notice_error.as_ref()) {
             String::new()
         } else if waiting {
             "Loading…".to_owned()
@@ -1113,7 +1113,7 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             Some(Err(error)) => Some(error.clone()),
             _ => None,
         };
-        if browse_cleared(error.as_ref()) {
+        if list_cleared(error.as_ref()) {
             if shown_posts.read().is_some() {
                 shown_posts.set(None);
             }
@@ -1141,7 +1141,7 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let shown_now = if browse_cleared(list_error_now.as_ref()) {
+    let shown_now = if list_cleared(list_error_now.as_ref()) {
         None
     } else {
         shown_posts.read().clone()
@@ -1170,7 +1170,7 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let want = picked.read().clone();
     let query_text = query.read().clone();
     let hits = filter_rows(rows.clone(), &query_text);
-    let status_text = if browse_cleared(list_error.as_ref()) {
+    let status_text = if list_cleared(list_error.as_ref()) {
         String::new()
     } else if waiting {
         "Loading…".to_owned()
@@ -1518,7 +1518,7 @@ pub fn PostComments(
             Some(Err(error)) => Some(error.clone()),
             _ => None,
         };
-        let list_denied = browse_cleared(list_error.as_ref());
+        let list_denied = list_cleared(list_error.as_ref());
         let denied = list_denied || browse_cleared(publish_error.as_ref());
         if denied {
             if shown.read().is_some() {
@@ -1595,7 +1595,7 @@ pub fn PostComments(
         (Some(Err(error)), Some(_)) => Some(error.clone()),
         _ => None,
     };
-    let denied = browse_cleared(list_error.as_ref()) || browse_cleared(publish_error.as_ref());
+    let denied = list_cleared(list_error.as_ref()) || browse_cleared(publish_error.as_ref());
     if denied {
         rows.clear();
         ready_for_post = false;
@@ -1857,7 +1857,7 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             Some(Err(error)) => Some(error.clone()),
             _ => None,
         };
-        if browse_cleared(error.as_ref()) {
+        if list_cleared(error.as_ref()) {
             if picked.read().is_some() {
                 picked.set(None);
             }
@@ -1873,7 +1873,7 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         View::Wait => (Vec::new(), None),
     };
     let waiting = (*got).is_none();
-    let want = if browse_cleared(list_error.as_ref()) {
+    let want = if list_cleared(list_error.as_ref()) {
         None
     } else {
         picked.read().clone()
@@ -2103,6 +2103,13 @@ pub fn restore_entry(list: &[MenuEntry], stamp: &str, id: &str) -> Option<MenuEn
 
 pub fn browse_cleared(error: Option<&AppsError>) -> bool {
     matches!(error, Some(AppsError::Unauthorized))
+}
+
+pub fn list_cleared(error: Option<&AppsError>) -> bool {
+    matches!(
+        error,
+        Some(AppsError::Unauthorized | AppsError::Forbidden(_))
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2614,7 +2621,7 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             Some(Err(error)) => Some(error.clone()),
             _ => None,
         };
-        if browse_cleared(schema_error.as_ref()) || browse_cleared(submit_error_now.as_ref()) {
+        if list_cleared(schema_error.as_ref()) || browse_cleared(submit_error_now.as_ref()) {
             if !seen.read().is_empty() {
                 seen.set(Vec::new());
             }
@@ -3319,6 +3326,14 @@ mod menu_form_tests {
         assert_ne!(menu_stamp("acme", "a"), menu_stamp("acme", "b"));
         assert_ne!(menu_stamp("acme", "a"), menu_stamp("northstar", "a"));
         assert!(browse_cleared(Some(&AppsError::Unauthorized)));
+        assert!(!browse_cleared(Some(&AppsError::Forbidden("x".to_owned()))));
+        assert!(list_cleared(Some(&AppsError::Unauthorized)));
+        assert!(list_cleared(Some(&AppsError::Forbidden("x".to_owned()))));
+        assert!(!list_cleared(Some(&AppsError::NotFound)));
+        assert!(!list_cleared(Some(&AppsError::Unavailable("x".to_owned()))));
+        assert!(!list_cleared(Some(&AppsError::Invalid("x".to_owned()))));
+        assert!(!list_cleared(Some(&AppsError::Conflict("x".to_owned()))));
+        assert!(!list_cleared(None));
         assert!(!browse_cleared(Some(&AppsError::NotFound)));
         assert!(!browse_cleared(Some(&AppsError::Unavailable(
             "x".to_owned()
@@ -3474,6 +3489,23 @@ mod menu_form_tests {
             );
         }
         assert_eq!(CSS.matches("#fff").count(), CSS.matches(",#fff)").count());
+        for fallback in [
+            "var(--ui-ink-strong,#182534)",
+            "var(--ui-muted,#586577)",
+            "var(--ui-line,#dce2e9)",
+            "var(--ui-line-strong,#b9c4d1)",
+            "var(--ui-brand,#2f69f5)",
+            "var(--ui-brand-soft,#eaf0ff)",
+            "var(--ui-red,#a43f39)",
+        ] {
+            assert!(CSS.contains(fallback), "{fallback}");
+        }
+        for stale in [
+            "#17202b", "#62748a", "#d8e0ea", "#e6ecf2", "#b9cbdf", "#1d5fb8", "#eef4fc",
+            "#b3261e", "#f7f9fb",
+        ] {
+            assert!(!CSS.contains(stale), "{stale}");
+        }
     }
 
     #[test]

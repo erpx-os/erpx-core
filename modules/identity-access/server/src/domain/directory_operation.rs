@@ -360,7 +360,7 @@ impl DirectoryChangeInput {
     }
     pub fn validate(mut self) -> Result<Self, BusinessError> {
         self.reason = self.reason.trim().to_owned();
-        if self.connection_id.is_empty() || self.connection_id.len() > 500 {
+        if self.connection_id.is_empty() || self.connection_id.chars().count() > 500 {
             return Err(request_invalid());
         }
         if self.expected_version < 1 || self.expected_version > i64::from(i32::MAX) {
@@ -375,7 +375,7 @@ impl DirectoryChangeInput {
         if self
             .affected_company_ids
             .iter()
-            .any(|id| id.is_empty() || id.len() > 500)
+            .any(|id| id.is_empty() || id.chars().count() > 500)
         {
             return Err(request_invalid());
         }
@@ -387,7 +387,7 @@ impl DirectoryChangeInput {
 }
 
 fn id_ok(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 500
+    !id.is_empty() && id.chars().count() <= 500
 }
 fn text_ok(value: &str) -> bool {
     let value = value.trim();
@@ -418,7 +418,7 @@ fn username_ok(value: &str) -> bool {
 }
 fn unc_ok(value: &str) -> bool {
     value.starts_with("\\\\")
-        && value.len() <= 500
+        && value.chars().count() <= 500
         && !value
             .split(['\\', '/'])
             .any(|part| part.contains(char::is_whitespace))
@@ -464,13 +464,13 @@ fn validate_windows_policy(policy: &WindowsPolicyDefinition) -> Result<(), Busin
     }
     if let Some(wallpaper) = &policy.wallpaper {
         let lower = wallpaper.to_ascii_lowercase();
-        if wallpaper.len() > 500
+        if wallpaper.chars().count() > 500
             || !(lower.ends_with(".bmp")
                 || lower.ends_with(".jpg")
                 || lower.ends_with(".jpeg")
                 || lower.ends_with(".jpe"))
             || !(wallpaper.starts_with("\\\\")
-                || (wallpaper.len() > 2
+                || (wallpaper.chars().count() > 2
                     && wallpaper.as_bytes()[1] == b':'
                     && wallpaper.as_bytes()[2] == b'\\'))
             || wallpaper.contains(['\r', '\n'])
@@ -488,7 +488,7 @@ fn validate_windows_policy(policy: &WindowsPolicyDefinition) -> Result<(), Busin
         .collect::<BTreeSet<_>>();
     if letters.len() != policy.drives.len()
         || policy.drives.iter().any(|drive| {
-            drive.letter.len() != 1
+            drive.letter.chars().count() != 1
                 || !drive.letter.as_bytes()[0].is_ascii_uppercase()
                 || !(b'D'..=b'Z').contains(&drive.letter.as_bytes()[0])
                 || !unc_ok(&drive.path)

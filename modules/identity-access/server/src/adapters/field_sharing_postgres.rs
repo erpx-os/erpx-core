@@ -64,13 +64,13 @@ fn detach_successor_proof_invalid() -> FieldSharingError {
 
 fn successor_proof_text(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value.chars().any(char::is_control)
         && !value.chars().any(char::is_whitespace)
 }
 
 fn successor_proof_hex64(value: &str) -> bool {
-    value.len() == 64
+    value.chars().count() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))

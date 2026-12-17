@@ -166,6 +166,7 @@ pub(crate) mod account_iam_postgres;
 pub(crate) mod account_join_postgres;
 pub(crate) mod iam_console_http;
 pub(crate) mod iam_console_postgres;
+pub(crate) mod iam_my_access_backend;
 pub(crate) mod iam_mutation_guards;
 pub(crate) mod iam_overview_pg;
 pub(crate) mod iam_overview_sources;
@@ -179,6 +180,7 @@ pub(crate) mod pms_social_event_recipients;
 pub mod routine_owner;
 
 pub(crate) mod control_read_plan;
+pub(crate) mod control_read_plan_execute;
 pub(crate) mod native_read_plan;
 #[cfg(feature = "position-gpo-connector")]
 pub(crate) mod position_gpo_directory;

@@ -39,7 +39,7 @@ impl PermissionCatalog {
         if definitions.is_empty()
             || definitions.iter().any(|d| {
                 d.id.is_empty()
-                    || d.id.len() > 200
+                    || d.id.chars().count() > 200
                     || !ids.insert(&d.id)
                     || !matches!(d.risk.as_str(), "normal" | "privileged")
                     || d.permitted_scopes.as_ref().is_some_and(|scopes| {

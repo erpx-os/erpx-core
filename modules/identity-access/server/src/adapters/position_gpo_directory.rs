@@ -285,24 +285,24 @@ impl ConnectorProfile {
             || self
                 .allowed_hosts
                 .iter()
-                .any(|host| host.is_empty() || host.len() > 1024)
+                .any(|host| host.is_empty() || host.chars().count() > 1024)
             || self
                 .connection_ids
                 .iter()
-                .any(|id| id.is_empty() || id.len() > 200)
+                .any(|id| id.is_empty() || id.chars().count() > 200)
             || self
                 .ca_pem
                 .as_ref()
-                .is_some_and(|value| value.len() > 65_536)
+                .is_some_and(|value| value.chars().count() > 65_536)
             || self
                 .tls_server_name
                 .as_ref()
-                .is_some_and(|value| value.len() > 1024)
+                .is_some_and(|value| value.chars().count() > 1024)
             || self.identity_aliases.len() > 20_000
             || self.write_operations.len() > 64
             || self.write_operations.iter().any(|value| {
                 value.is_empty()
-                    || value.len() > 80
+                    || value.chars().count() > 80
                     || !value.bytes().all(|byte| {
                         byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
                     })
@@ -322,12 +322,12 @@ impl ConnectorProfile {
             self.samba_runner_url.as_deref(),
             self.samba_runner_token.as_deref(),
         ) {
-            (Some(url), Some(token)) if token.len() >= 32 => Some((url, token)),
+            (Some(url), Some(token)) if token.chars().count() >= 32 => Some((url, token)),
             _ => match (
                 self.windows_runner_url.as_deref(),
                 self.windows_runner_token.as_deref(),
             ) {
-                (Some(url), Some(token)) if token.len() >= 32 => Some((url, token)),
+                (Some(url), Some(token)) if token.chars().count() >= 32 => Some((url, token)),
                 _ => None,
             },
         };

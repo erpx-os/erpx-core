@@ -195,6 +195,7 @@ pub struct Presentation {
     pub headline: Option<String>,
     pub summary: Option<String>,
     pub media: Option<Media>,
+    pub approved_text: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,34 +214,73 @@ pub struct Submission {
     pub campaign_id: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Name,
+    Detail,
+    Brief,
+    Consent,
+    Source,
+    Campaign,
+}
+
 impl Submission {
-    pub fn normalized(&self) -> Result<Self, FormError> {
-        let invalid = |message: &str| FormError::Invalid(message.to_owned());
+    fn check(&self) -> Result<(), (Field, FormError)> {
+        let invalid = |field: Field, message: &str| (field, FormError::Invalid(message.to_owned()));
         if !self.consent {
-            return Err(invalid("Agree to be contacted about this request."));
+            return Err(invalid(
+                Field::Consent,
+                "Agree to be contacted about this request.",
+            ));
         }
-        let campaign_id = match &self.campaign_id {
-            None => None,
+        match &self.campaign_id {
+            None => {}
             Some(value)
                 if !value.is_empty()
                     && scalars(value) <= 200
-                    && !value.chars().any(char::is_control) =>
-            {
-                Some(value.clone())
-            }
-            Some(_) => return Err(invalid("Campaign ID is unavailable.")),
-        };
+                    && !value.chars().any(char::is_control) => {}
+            Some(_) => return Err(invalid(Field::Campaign, "Campaign ID is unavailable.")),
+        }
+        if bounded_text(&self.contact_name, 2, 160).is_none() {
+            return Err(invalid(
+                Field::Name,
+                "Name must be between 2 and 160 characters.",
+            ));
+        }
+        if bounded_text(&self.contact_detail, 3, 2000).is_none() {
+            return Err(invalid(
+                Field::Detail,
+                "Contact detail must be between 3 and 2000 characters.",
+            ));
+        }
+        if bounded_text(&self.brief, 3, 3000).is_none() {
+            return Err(invalid(
+                Field::Brief,
+                "Brief must be between 3 and 3000 characters.",
+            ));
+        }
+        if bounded_text(&self.source, 2, 120).is_none() {
+            return Err(invalid(
+                Field::Source,
+                "Source must be between 2 and 120 characters.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn invalid_field(&self) -> Option<Field> {
+        self.check().err().map(|(field, _)| field)
+    }
+
+    pub fn normalized(&self) -> Result<Self, FormError> {
+        self.check().map_err(|(_, error)| error)?;
         Ok(Self {
-            contact_name: bounded_text(&self.contact_name, 2, 160)
-                .ok_or_else(|| invalid("Name must be between 2 and 160 characters."))?,
-            contact_detail: bounded_text(&self.contact_detail, 3, 2000)
-                .ok_or_else(|| invalid("Contact detail must be between 3 and 2000 characters."))?,
-            brief: bounded_text(&self.brief, 3, 3000)
-                .ok_or_else(|| invalid("Brief must be between 3 and 3000 characters."))?,
+            contact_name: bounded_text(&self.contact_name, 2, 160).unwrap_or_default(),
+            contact_detail: bounded_text(&self.contact_detail, 3, 2000).unwrap_or_default(),
+            brief: bounded_text(&self.brief, 3, 3000).unwrap_or_default(),
             consent: true,
-            source: bounded_text(&self.source, 2, 120)
-                .ok_or_else(|| invalid("Source must be between 2 and 120 characters."))?,
-            campaign_id,
+            source: bounded_text(&self.source, 2, 120).unwrap_or_default(),
+            campaign_id: self.campaign_id.clone(),
         })
     }
 }
@@ -399,10 +439,11 @@ fn parse_presentation(body: &str, want_id: &str) -> Result<Presentation, FormErr
             "The approved form presentation is currently unavailable.".into(),
         ));
     }
-    let headline = approved_text(&presentation, "headline")
-        .or_else(|| preview.get("headline").and_then(opt_text));
-    let summary = approved_text(&presentation, "summary")
-        .or_else(|| preview.get("summary").and_then(opt_text));
+    let approved_headline = approved_text(&presentation, "headline");
+    let approved_summary = approved_text(&presentation, "summary");
+    let has_approved = approved_headline.is_some() || approved_summary.is_some();
+    let headline = approved_headline.or_else(|| preview.get("headline").and_then(opt_text));
+    let summary = approved_summary.or_else(|| preview.get("summary").and_then(opt_text));
     Ok(Presentation {
         id: id.to_owned(),
         name: name.to_owned(),
@@ -410,6 +451,7 @@ fn parse_presentation(body: &str, want_id: &str) -> Result<Presentation, FormErr
         headline,
         summary,
         media: media_of(&presentation),
+        approved_text: has_approved,
     })
 }
 

@@ -130,7 +130,7 @@ async fn load(file: &Path) -> Result<Generation, BusinessError> {
     let mut checked = BTreeMap::new();
     for (name, profile) in profiles {
         if name.is_empty()
-            || name.len() > 80
+            || name.chars().count() > 80
             || !name
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
@@ -141,26 +141,26 @@ async fn load(file: &Path) -> Result<Generation, BusinessError> {
             || profile
                 .allowed_hosts
                 .iter()
-                .any(|host| host.is_empty() || host.len() > 1024)
+                .any(|host| host.is_empty() || host.chars().count() > 1024)
             || profile
                 .connection_ids
                 .iter()
-                .any(|id| id.is_empty() || id.len() > 200)
-            || profile.bind_dn.as_ref().is_some_and(|v| v.len() > 16_384)
+                .any(|id| id.is_empty() || id.chars().count() > 200)
+            || profile.bind_dn.as_ref().is_some_and(|v| v.chars().count() > 16_384)
             || profile
                 .bind_password
                 .as_ref()
-                .is_some_and(|v| v.len() > 65_536)
-            || profile.ca_pem.as_ref().is_some_and(|v| v.len() > 65_536)
+                .is_some_and(|v| v.chars().count() > 65_536)
+            || profile.ca_pem.as_ref().is_some_and(|v| v.chars().count() > 65_536)
             || profile
                 .tls_server_name
                 .as_ref()
-                .is_some_and(|v| v.len() > 1024)
+                .is_some_and(|v| v.chars().count() > 1024)
             || profile.identity_aliases.len() > 20_000
             || profile
                 .identity_aliases
                 .iter()
-                .any(|(key, value)| key.len() > 4096 || value.len() > 4096)
+                .any(|(key, value)| key.chars().count() > 4096 || value.chars().count() > 4096)
         {
             return Err(unavailable());
         }

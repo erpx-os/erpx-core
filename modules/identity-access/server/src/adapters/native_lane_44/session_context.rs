@@ -255,9 +255,9 @@ pub fn router_with_service(
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
-            || target.host.len() > 255
+            || target.host.chars().count() > 255
             || target.holding_slug.is_empty()
-            || target.holding_slug.len() > 128
+            || target.holding_slug.chars().count() > 128
             || !target.holding_slug.bytes().all(|byte| {
                 byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
             })
@@ -292,7 +292,7 @@ pub fn router_with_service(
 
 fn holding_query(request: &Request) -> Result<String, BusinessError> {
     let query = request.uri().query().ok_or_else(invalid)?;
-    if query.len() > 128 {
+    if query.chars().count() > 128 {
         return Err(invalid());
     }
     let mut parts = query.split('&');
@@ -301,7 +301,7 @@ fn holding_query(request: &Request) -> Result<String, BusinessError> {
         return Err(invalid());
     }
     let (name, value) = first.split_once('=').ok_or_else(invalid)?;
-    if name != "holding" || value.is_empty() || value.len() > 128 {
+    if name != "holding" || value.is_empty() || value.chars().count() > 128 {
         return Err(invalid());
     }
     if !value.bytes().all(|byte| {
@@ -381,7 +381,7 @@ async fn context(State(state): State<Arc<StateData>>, request: Request) -> Respo
 fn loopback_origin(origin: &str) -> bool {
     for prefix in ["http://127.0.0.1:", "http://[::1]:", "http://localhost:"] {
         if let Some(rest) = origin.strip_prefix(prefix)
-            && !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()) && rest.len() <= 5
+            && !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()) && rest.chars().count() <= 5
             {
                 return true;
             }

@@ -170,7 +170,7 @@ pub fn unavailable() -> BusinessError {
 pub fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -178,7 +178,7 @@ pub fn valid_id(value: &str) -> bool {
 
 pub fn valid_email(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 320
+        && value.chars().count() <= 320
         && !value.chars().any(char::is_control)
         && value
             .split_once('@')
@@ -187,7 +187,7 @@ pub fn valid_email(value: &str) -> bool {
 
 /// The caller supplies a token *hash*, never a raw invitation token.
 pub fn valid_token_hash(value: &str) -> bool {
-    (32..=128).contains(&value.len())
+    (32..=128).contains(&value.chars().count())
         && value
             .bytes()
             .all(|b| b.is_ascii_hexdigit() || b == b'-' || b == b'_')

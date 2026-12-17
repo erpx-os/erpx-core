@@ -87,7 +87,7 @@ impl DirectoryConnectionInput {
             ));
         }
         if let Some(id) = &self.id {
-            if id.is_empty() || id.len() > 200 {
+            if id.is_empty() || id.chars().count() > 200 {
                 return Err(connection_invalid(
                     "CONNECTION_ID_INVALID",
                     "Choose an approved Directory connection.",
@@ -96,7 +96,7 @@ impl DirectoryConnectionInput {
         }
         let profile = &self.config.secret_profile;
         if profile.is_empty()
-            || profile.len() > 80
+            || profile.chars().count() > 80
             || !profile
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
@@ -106,7 +106,7 @@ impl DirectoryConnectionInput {
                 "Choose an approved private credential profile.",
             ));
         }
-        if self.config.authority.trim().len() < 3 || self.config.authority.len() > 200 {
+        if self.config.authority.trim().chars().count() < 3 || self.config.authority.chars().count() > 200 {
             return Err(connection_invalid(
                 "DIRECTORY_AUTHORITY_INVALID",
                 "Enter the Directory authority.",
@@ -121,14 +121,14 @@ impl DirectoryConnectionInput {
                     ));
                 }
                 let ldaps = self.config.ldap_url.as_deref().unwrap_or_default();
-                if !ldaps.starts_with("ldaps://") || ldaps.len() > 2048 {
+                if !ldaps.starts_with("ldaps://") || ldaps.chars().count() > 2048 {
                     return Err(connection_invalid(
                         "LDAP_CONFIGURATION_REQUIRED",
                         "LDAPS URL and base DN are required.",
                     ));
                 }
                 let base = self.config.base_dn.as_deref().unwrap_or_default();
-                if base.trim().is_empty() || base.len() > 2048 {
+                if base.trim().is_empty() || base.chars().count() > 2048 {
                     return Err(connection_invalid(
                         "LDAP_CONFIGURATION_REQUIRED",
                         "LDAPS URL and base DN are required.",
@@ -146,7 +146,7 @@ impl DirectoryConnectionInput {
                     connection_invalid("TENANT_REQUIRED", "Choose a concrete Entra tenant.")
                 })?;
                 if tenant.is_empty()
-                    || tenant.len() > 200
+                    || tenant.chars().count() > 200
                     || !tenant
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-'))
@@ -235,7 +235,7 @@ impl ObservationBudget {
         Self { bytes: 0, edges: 0 }
     }
     pub fn text(&mut self, text: &str) -> Result<(), BusinessError> {
-        if text.len() > 16_384 {
+        if text.chars().count() > 16_384 {
             return Err(incomplete());
         }
         self.bytes = self.bytes.checked_add(text.len()).ok_or_else(incomplete)?;
@@ -343,7 +343,7 @@ impl CompleteDirectorySnapshot {
     }
 }
 fn checked_identifier(id: &str) -> Result<(), BusinessError> {
-    if id.is_empty() || id.len() > 4096 {
+    if id.is_empty() || id.chars().count() > 4096 {
         return Err(incomplete());
     }
     Ok(())

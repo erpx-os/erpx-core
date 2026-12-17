@@ -36,8 +36,8 @@ use crate::application::iam_console::{
     IamMyAccessPorts,
 };
 use crate::domain::iam_console::{
-    AuditCursor, EvidenceTarget, IamConsoleActor, assert_company_scope, authorize, require_fresh,
-    text_of,
+    AuditCursor, EvidenceTarget, IamConsoleActor, assert_company_scope, authorize,
+    company_scope_required, require_fresh, text_of,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
@@ -845,7 +845,9 @@ impl IamMyAccessPorts for PgIamMyAccess<'_> {
         now: i64,
     ) -> IamConsoleFuture<'a, Vec<Value>> {
         Box::pin(async move {
-            let _ = holding_id;
+            if holding_id != self.holding_id {
+                return Err(company_scope_required());
+            }
             let sql = "SELECT a.*,n.display_name company_name,s.display_name scope_name,m.status identity_status,m.login_policy,iam_assignment_active(a.id,$1) active FROM assignments a LEFT JOIN organization_nodes n ON n.id=a.company_id LEFT JOIN organization_nodes s ON s.id=a.scope_node_id LEFT JOIN iam_members m ON m.user_id=a.user_id AND m.company_id=a.company_id WHERE a.user_id=$2 ORDER BY n.display_name,a.role";
             let rows = sqlx::query(sql)
                 .bind(now)
@@ -875,13 +877,17 @@ impl IamMyAccessPorts for PgIamMyAccess<'_> {
         id: &'a str,
     ) -> IamConsoleFuture<'a, Option<Value>> {
         Box::pin(async move {
-            let _ = holding_id;
+            if company_id != "platform"
+                && holding_id.is_some_and(|holding| holding != self.holding_id)
+            {
+                return Err(company_scope_required());
+            }
             let connection: &mut PgConnection = if company_id == "platform" {
                 self.control_conn()
             } else {
                 &mut *self.connection
             };
-            let sql = "SELECT r.id,r.name,v.published_revision revision,v.permissions_json permissions FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' LIMIT 1";
+            let sql = "SELECT r.id,r.name,v.published_revision revision,v.permissions_json permissions FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' ORDER BY CASE WHEN r.company_id=$2 THEN 0 ELSE 1 END LIMIT 1";
             let row = sqlx::query(sql)
                 .bind(id)
                 .bind(company_id)

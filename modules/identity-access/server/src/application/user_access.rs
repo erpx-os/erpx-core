@@ -92,7 +92,7 @@ async fn digest<R: UserAccessRepository>(
     identity: &str,
 ) -> Result<String, R::Error> {
     let hash = repository.digest(identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     Ok(hash)

@@ -69,7 +69,7 @@ async fn search_principals_with<'c, E>(
 where
     E: Executor<'c, Database = Postgres>,
 {
-    if needle.is_empty() || needle.len() > 200 || needle.chars().any(char::is_control) {
+    if needle.is_empty() || needle.chars().count() > 200 || needle.chars().any(char::is_control) {
         return Ok(Vec::new());
     }
     let pattern = format!("%{needle}%");

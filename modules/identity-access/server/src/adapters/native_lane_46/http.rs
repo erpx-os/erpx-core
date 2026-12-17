@@ -47,7 +47,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -107,7 +107,7 @@ pub fn router_with_readers(
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
-            || target.host.len() > 255
+            || target.host.chars().count() > 255
             || !valid_slug(&target.holding_slug)
             || configured
                 .insert((target.host.clone(), target.holding_slug.clone()), reader)
@@ -169,7 +169,7 @@ async fn read(
 ) -> Response {
     let result = async {
         let host = unique_header(request.headers(), header::HOST)?
-            .filter(|host| !host.is_empty() && host.len() <= 255)
+            .filter(|host| !host.is_empty() && host.chars().count() <= 255)
             .ok_or_else(missing)?;
         let reader = state
             .targets

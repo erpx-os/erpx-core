@@ -22,7 +22,7 @@ fn unavailable() -> BusinessError {
 }
 
 fn valid_identifier(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 128 && !value.bytes().any(|byte| byte == 0)
+    !value.is_empty() && value.chars().count() <= 128 && !value.bytes().any(|byte| byte == 0)
 }
 
 /// Current active `commerce.purchase` or `inventory.prepare` assignments in the

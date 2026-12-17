@@ -3,7 +3,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::wire::{cursor_suffix, error_code, error_message, escape};
+use erpx_client::wire::{cursor_suffix, error_code, error_message, escape, valid_command_key};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
@@ -562,10 +562,7 @@ fn notice_detail_of(row: &Value) -> Option<Notice> {
 }
 
 fn key_ok(value: &str) -> bool {
-    (8..=180).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+    valid_command_key(value)
 }
 
 fn origin_of_base(base: &str) -> Option<String> {
@@ -591,7 +588,7 @@ fn origin_of_base(base: &str) -> Option<String> {
 }
 
 fn menu_id_ok(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 180 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 180 && !value.chars().any(char::is_control)
 }
 
 fn check_menu_ref(slug: &str, menu_id: &str) -> Result<(), AppsError> {
@@ -605,12 +602,14 @@ fn check_menu_ref(slug: &str, menu_id: &str) -> Result<(), AppsError> {
 }
 
 fn bounded_text(value: &str, max: usize) -> bool {
-    !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+    !value.trim().is_empty()
+        && value.chars().count() <= max
+        && !value.chars().any(char::is_control)
 }
 
 fn identifier_ok(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 64
+        && value.chars().count() <= 64
         && value.as_bytes()[0].is_ascii_lowercase()
         && value
             .bytes()
@@ -619,7 +618,7 @@ fn identifier_ok(value: &str) -> bool {
 
 fn binding_ok(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 80
+        && value.chars().count() <= 80
         && value.as_bytes()[0].is_ascii_lowercase()
         && !matches!(value.chars().next_back(), Some('.' | '_' | '-'))
         && !value.contains("..")
@@ -1158,7 +1157,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             if text.is_empty() {
                 return Err(AppsError::Invalid("post text is required".into()));
             }
-            if text.encode_utf16().count() > 3000 {
+            if text.chars().count() > 3000 {
                 return Err(AppsError::Invalid("post text is too long".into()));
             }
             if !key_ok(idempotency_key) {
@@ -1777,6 +1776,38 @@ mod menu_tests {
             Err(AppsError::Invalid("post text is too long".into()))
         );
         assert_eq!(calls.lock().expect("calls lock").len(), 0);
+    }
+
+    #[test]
+    fn text_and_key_bounds_count_unicode_scalars() {
+        assert!(bounded_text(&"\u{390}".repeat(120), 120));
+        assert!(!bounded_text(&"\u{390}".repeat(121), 120));
+        assert!(menu_id_ok(&"\u{390}".repeat(180)));
+        assert!(!menu_id_ok(&"\u{390}".repeat(181)));
+        assert!(key_ok("key-00000001"));
+        assert!(key_ok("erpx-v1-abc"));
+        assert!(key_ok(&"a".repeat(180)));
+        assert!(!key_ok("short"));
+        assert!(!key_ok("has space in key"));
+        assert!(!key_ok(&"a".repeat(181)));
+    }
+
+    #[test]
+    fn publish_post_counts_unicode_scalars() {
+        let stub = Stub::new(vec![reply(
+            201,
+            r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let thai = "\u{390}".repeat(3000);
+        assert!(run(port.publish_post(&thai, PostAudience::Holding, "key-00000001")).is_ok());
+        let emoji = "\u{1f600}".repeat(3001);
+        assert_eq!(
+            run(port.publish_post(&emoji, PostAudience::Holding, "key-00000001")),
+            Err(AppsError::Invalid("post text is too long".into()))
+        );
+        assert_eq!(calls.lock().expect("calls lock").len(), 1);
     }
 
     #[test]

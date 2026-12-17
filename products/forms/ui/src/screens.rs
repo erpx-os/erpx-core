@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_client::wire::{escape, valid_command_key};
 
-use crate::port::{Config, FormError, FormPort, Presentation, Receipt, Submission};
+use crate::port::{Config, Field, FormError, FormPort, Presentation, Receipt, Submission};
 
 const CSS: &str = ".frm-root{font-family:var(--ui-font-sans,system-ui,sans-serif);color:var(--ui-ink-strong,#17202b);background:var(--ui-card,#fff)}\
 .frm-card{max-width:680px;margin:3rem auto;padding:var(--ui-space-4,1rem)}\
@@ -64,9 +64,37 @@ pub fn intro_text(presentation: &Presentation) -> String {
 }
 
 pub fn show_approved(presentation: &Presentation) -> bool {
-    presentation.headline.is_some()
-        || presentation.summary.is_some()
-        || presentation.media.is_some()
+    presentation.approved_text || presentation.media.is_some()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Invalid {
+    pub name: bool,
+    pub detail: bool,
+    pub brief: bool,
+    pub consent: bool,
+}
+
+pub fn invalid_fields(field: Option<Field>) -> Invalid {
+    match field {
+        Some(Field::Name) => Invalid {
+            name: true,
+            ..Default::default()
+        },
+        Some(Field::Detail) => Invalid {
+            detail: true,
+            ..Default::default()
+        },
+        Some(Field::Brief) => Invalid {
+            brief: true,
+            ..Default::default()
+        },
+        Some(Field::Consent) => Invalid {
+            consent: true,
+            ..Default::default()
+        },
+        _ => Invalid::default(),
+    }
 }
 
 pub fn media_url(base_url: &str, holding_slug: &str, media_id: &str) -> String {
@@ -97,7 +125,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
         async move { p.load(&c) }
     });
     let mut attempt = use_signal(|| None::<Attempt>);
-    let mut local_error = use_signal(|| None::<FormError>);
+    let mut local_error = use_signal(|| None::<(Option<Field>, FormError)>);
     let contact_name = use_signal(String::new);
     let contact_detail = use_signal(String::new);
     let brief = use_signal(String::new);
@@ -189,7 +217,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 let normalized = match draft.normalized() {
                     Ok(value) => value,
                     Err(error) => {
-                        local_error.set(Some(error));
+                        local_error.set(Some((draft.invalid_field(), error)));
                         return;
                     }
                 };
@@ -205,9 +233,12 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                         return;
                     }
                     if matches!(view_for_submit, View::Uncertain(_)) {
-                        local_error.set(Some(FormError::Invalid(
-                            "Retry the submitted request first. Your newer details are still here."
-                                .into(),
+                        local_error.set(Some((
+                            None,
+                            FormError::Invalid(
+                                "Retry the submitted request first. Your newer details are still here."
+                                    .into(),
+                            ),
                         )));
                         return;
                     }
@@ -225,7 +256,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                         let mut s = submit;
                         s.restart();
                     }
-                    None => local_error.set(Some(unavailable_key())),
+                    None => local_error.set(Some((None, unavailable_key()))),
                 }
             });
             form_element(
@@ -261,7 +292,7 @@ fn form_element(
     presentation: &Presentation,
     config: &Config,
     view: &View,
-    local: Option<&FormError>,
+    local: Option<&(Option<Field>, FormError)>,
     name_now: String,
     detail_now: String,
     brief_now: String,
@@ -306,9 +337,13 @@ fn form_element(
     } else {
         "Send request"
     };
-    let has_error = local.is_some();
-    let described_by = if has_error { "frm-form-error" } else { "" };
-    let invalid = if has_error { "true" } else { "false" };
+    let bad = local
+        .map(|(field, _)| invalid_fields(*field))
+        .unwrap_or_default();
+    let name_by = if bad.name { "frm-form-error" } else { "" };
+    let detail_by = if bad.detail { "frm-form-error" } else { "" };
+    let brief_by = if bad.brief { "frm-form-error" } else { "" };
+    let consent_by = if bad.consent { "frm-form-error" } else { "" };
     rsx! {
         div { class: "frm-root",
             style { "{CSS}" }
@@ -331,7 +366,11 @@ fn form_element(
                         }
                     }
                 }
-                div {
+                form {
+                    onsubmit: move |event| {
+                        event.prevent_default();
+                        on_submit.call(());
+                    },
                     label { class: "frm-label", r#for: "frm-name", "Name" }
                     input {
                         id: "frm-name",
@@ -340,8 +379,8 @@ fn form_element(
                         autocomplete: "name",
                         minlength: "2",
                         maxlength: "160",
-                        aria_invalid: "{invalid}",
-                        aria_describedby: "{described_by}",
+                        aria_invalid: bad.name,
+                        aria_describedby: "{name_by}",
                         value: "{name_now}",
                         oninput: move |event| {
                             name_sig.set(event.value());
@@ -356,8 +395,8 @@ fn form_element(
                         rows: "3",
                         minlength: "3",
                         maxlength: "2000",
-                        aria_invalid: "{invalid}",
-                        aria_describedby: "{described_by}",
+                        aria_invalid: bad.detail,
+                        aria_describedby: "{detail_by}",
                         value: "{detail_now}",
                         oninput: move |event| {
                             detail_sig.set(event.value());
@@ -372,8 +411,8 @@ fn form_element(
                         rows: "3",
                         minlength: "3",
                         maxlength: "3000",
-                        aria_invalid: "{invalid}",
-                        aria_describedby: "{described_by}",
+                        aria_invalid: bad.brief,
+                        aria_describedby: "{brief_by}",
                         value: "{brief_now}",
                         oninput: move |event| {
                             brief_sig.set(event.value());
@@ -386,6 +425,8 @@ fn form_element(
                             id: "frm-consent",
                             r#type: "checkbox",
                             checked: consent_now,
+                            aria_invalid: bad.consent,
+                            aria_describedby: "{consent_by}",
                             onclick: move |_| {
                                 let now = *consent_sig.read();
                                 consent_sig.set(!now);
@@ -398,9 +439,8 @@ fn form_element(
                     div {
                         button {
                             class: "frm-btn",
-                            type: "button",
+                            type: "submit",
                             disabled: submitting,
-                            onclick: move |_| on_submit.call(()),
                             "{button_label}"
                         }
                         if matches!(view, View::Uncertain(_)) {
@@ -436,7 +476,7 @@ fn form_element(
                         },
                         _ => rsx! { span {} },
                     }
-                    if let Some(error) = local {
+                    if let Some((_, error)) = local {
                         p { id: "frm-form-error", class: "frm-error", role: "alert", "{error.message()}" }
                     }
                 }

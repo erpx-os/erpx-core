@@ -15,6 +15,7 @@ struct Call {
 struct Mock {
     get: RefCell<Vec<Result<TransportResponse, String>>>,
     post: RefCell<Vec<Result<TransportResponse, String>>>,
+    patch: RefCell<Vec<Result<TransportResponse, String>>>,
     calls: RefCell<Vec<Call>>,
     health: RefCell<Vec<Result<TransportResponse, String>>>,
     probes: RefCell<Vec<Call>>,
@@ -28,6 +29,7 @@ impl Mock {
         Self {
             get: RefCell::new(get),
             post: RefCell::new(post),
+            patch: RefCell::new(Vec::new()),
             calls: RefCell::new(Vec::new()),
             health: RefCell::new(Vec::new()),
             probes: RefCell::new(Vec::new()),
@@ -36,6 +38,11 @@ impl Mock {
 
     fn with_health(self, health: Vec<Result<TransportResponse, String>>) -> Self {
         *self.health.borrow_mut() = health;
+        self
+    }
+
+    fn with_patch(self, patch: Vec<Result<TransportResponse, String>>) -> Self {
+        *self.patch.borrow_mut() = patch;
         self
     }
 }
@@ -83,6 +90,25 @@ impl Transport for Mock {
         let mut queue = self.post.borrow_mut();
         if queue.is_empty() {
             return Err("no canned POST response".into());
+        }
+        queue.remove(0)
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.calls.borrow_mut().push(Call {
+            method: "PATCH",
+            url: url.to_owned(),
+            headers: headers.to_vec(),
+            body: body.to_owned(),
+        });
+        let mut queue = self.patch.borrow_mut();
+        if queue.is_empty() {
+            return Err("no canned PATCH response".into());
         }
         queue.remove(0)
     }
@@ -1699,4 +1725,66 @@ fn save_preference_401_marks_the_session_expired() {
     assert!(error.is_session_expired());
     assert!(inbox.session_expired());
     assert_eq!(inbox.preference(), None);
+}
+
+#[test]
+fn patch_passes_method_url_headers_and_body_through_unchanged() {
+    let mock = Mock::new(vec![], vec![]).with_patch(vec![ok(
+        r#"{"data":{"displayName":"ภาษาไทย"}}"#,
+    )]);
+    let mut headers = vec![("cookie".to_owned(), "session=test".to_owned())];
+    headers.extend(stamped());
+    headers.push(("content-type".to_owned(), "application/json".to_owned()));
+    let body = r#"{"displayName":"ภาษาไทย \"Q\" & <tag>","expectedRevision":7}"#;
+
+    let response = mock
+        .patch(
+            "https://acme.example.test/api/v1/holdings/acme/account/profile?from=inbox%20link",
+            &headers,
+            body,
+        )
+        .unwrap();
+
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.body,
+        r#"{"data":{"displayName":"ภาษาไทย"}}"#
+    );
+    let calls = mock.calls.borrow();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "PATCH");
+    assert_eq!(
+        calls[0].url,
+        "https://acme.example.test/api/v1/holdings/acme/account/profile?from=inbox%20link"
+    );
+    assert_eq!(calls[0].headers, headers);
+    assert_eq!(calls[0].body, body);
+}
+
+#[test]
+fn patch_transport_failure_surfaces_unchanged() {
+    let mock = Mock::new(vec![], vec![]).with_patch(vec![Err("connection refused".into())]);
+    let headers = vec![
+        ("cookie".to_owned(), "session=test".to_owned()),
+        ("content-type".to_owned(), "application/json".to_owned()),
+    ];
+    let body = r#"{"displayName":"Ada"}"#;
+
+    match mock.patch(
+        "https://acme.example.test/api/v1/holdings/acme/account/profile",
+        &headers,
+        body,
+    ) {
+        Ok(response) => panic!("patch succeeded with status {}", response.status),
+        Err(error) => assert_eq!(error, "connection refused".to_string()),
+    }
+    let calls = mock.calls.borrow();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "PATCH");
+    assert_eq!(
+        calls[0].url,
+        "https://acme.example.test/api/v1/holdings/acme/account/profile"
+    );
+    assert_eq!(calls[0].headers, headers);
+    assert_eq!(calls[0].body, body);
 }

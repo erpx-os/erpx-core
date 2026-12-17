@@ -213,7 +213,7 @@ const DETACH_SUCCESSOR_PROOF_MAX_AGE_MS: i64 = 86_400_000;
 
 fn successor_proof_text(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value.chars().any(char::is_control)
         && !value.chars().any(char::is_whitespace)
 }

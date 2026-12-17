@@ -5,7 +5,7 @@
 /// letting arbitrary control characters or unbounded values reach audiences.
 pub(crate) fn valid_environment(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 64
+        && value.chars().count() <= 64
         && value
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')

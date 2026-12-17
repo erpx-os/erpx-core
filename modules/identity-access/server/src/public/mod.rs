@@ -168,6 +168,7 @@ pub mod native_r3_account_work_context;
 pub mod directory_runtime;
 pub mod iam_console;
 pub mod iam_console_http;
+pub mod iam_my_access_backend;
 pub mod iam_mutation_guards;
 pub mod iam_roles;
 pub mod iam_roles_http;
@@ -287,7 +288,15 @@ pub mod control_read_plan {
         queued_assignment_version, require_queued_account_authority,
         require_queued_account_authority_pre_version, require_queued_permission_authority,
         require_queued_permission_authority_pre_version, router_for_holdings,
+        router_for_holdings_with_executor,
     };
+    pub use crate::adapters::control_read_plan_execute::{
+        ControlReadExecuteFuture, ControlReadExecutePort, ControlReadExecuteRequest,
+        PgControlReadExecutor, PlanClass, classify, execute_statement, executes_plan,
+        pg_sql, placeholder_count, resolves_plan, row_to_json,
+    };
+    pub const CONTROL_READ_EXECUTE_MAX_ROWS: usize =
+        crate::adapters::control_read_plan_execute::MAX_ROWS;
 }
 
 /// Queued IAM steps 6–7 port: the `loadIamAuthority` re-read,

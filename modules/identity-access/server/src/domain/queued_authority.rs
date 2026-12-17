@@ -45,14 +45,14 @@ fn present_optional<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 }
 impl QueuedWorkBinding {
     pub fn parse(source: &str) -> Result<Self, BusinessError> {
-        if source.len() > 16384 {
+        if source.chars().count() > 16384 {
             return Err(changed());
         }
         serde_json::from_str(source).map_err(|_| changed())
     }
     pub fn to_json(&self) -> Result<String, BusinessError> {
         let json = serde_json::to_string(self).map_err(|_| changed())?;
-        if json.len() > 16384 {
+        if json.chars().count() > 16384 {
             return Err(changed());
         }
         Ok(json)

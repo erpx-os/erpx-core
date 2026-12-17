@@ -279,6 +279,10 @@ pub fn exception_actions_for(
 ) -> Vec<ExceptionAction> {
     let actor = actor_id.filter(|value| !value.is_empty());
     let owner = owner_id.filter(|value| !value.is_empty());
+    let resolver = resolved_by.filter(|value| !value.is_empty());
+    if owner.is_some() && actor.is_none() {
+        return Vec::new();
+    }
     ExceptionAction::ALL
         .iter()
         .copied()
@@ -291,15 +295,9 @@ pub fn exception_actions_for(
                     return false;
                 }
                 if matches!(action, ExceptionAction::Approve | ExceptionAction::Reject)
-                    && actor.is_some()
-                    && owner.is_some()
-                    && actor == owner
-                {
-                    return false;
-                }
-                if matches!(action, ExceptionAction::Approve | ExceptionAction::Reject)
-                    && actor.is_some()
-                    && resolved_by == actor
+                    && !(actor.is_some()
+                        && owner.is_some_and(|known| actor != Some(known))
+                        && resolver.is_some_and(|known| actor != Some(known)))
                 {
                     return false;
                 }
@@ -1397,6 +1395,7 @@ fn exception_action_view(
     saving: bool,
     saved: Option<&Exception>,
     error: Option<&ServiceError>,
+    key_error: Option<&str>,
     h: ExceptionHandlers,
 ) -> Element {
     let actions = exception_actions_for(
@@ -1440,6 +1439,9 @@ fn exception_action_view(
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
                     }
                 }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
             }
             if !can_write {
                 div { class: "svc-notice",
@@ -2898,7 +2900,7 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
     let mut reason = use_signal(String::new);
     let mut action_pick = use_signal(|| ExceptionAction::Acknowledge);
     let mut draft = use_signal(|| None::<ExceptionDraft>);
-    let mut attempts = use_signal(|| 0_u64);
+    let mut exc_key_error = use_signal(|| None::<String>);
     let fourth = port.clone();
     let excact = use_resource(move || {
         let p = fourth.clone();
@@ -3018,11 +3020,13 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
         let mut l = list;
         l.restart();
         draft.set(None);
+        exc_key_error.set(None);
         owner_pick.set(String::new());
         resolution.set(String::new());
         priority_pick.set(String::new());
         reason.set(String::new());
     });
+    let exc_key_error_now = exc_key_error.read().clone();
     let handlers = ExceptionHandlers {
         pick: Callback::new(move |act: ExceptionAction| action_pick.set(act)),
         owner: Callback::new(move |value: String| owner_pick.set(value)),
@@ -3048,8 +3052,13 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
                 ) {
                     return;
                 }
-                let next = attempts.read().saturating_add(1);
-                attempts.set(next);
+                let Some(key) = intent_key() else {
+                    exc_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                exc_key_error.set(None);
                 draft.set(Some(ExceptionDraft {
                     id: exc.id.clone(),
                     action: action_now,
@@ -3070,14 +3079,17 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
                         None
                     },
                     reason: text.trim().to_owned(),
-                    key: format!("svc-exc:{}:{}:{}", exc.id, exc.version, next),
+                    key,
                 }));
             })
         },
         refresh,
         retry: retry_act,
         retry_roster,
-        dismiss: Callback::new(move |_: ()| draft.set(None)),
+        dismiss: Callback::new(move |_: ()| {
+            draft.set(None);
+            exc_key_error.set(None);
+        }),
     };
     rsx! {
         div { class: "svc-root",
@@ -3106,6 +3118,7 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
                             onclick: move |_| {
                                 picked.set(Some(row.id.clone()));
                                 draft.set(None);
+                                exc_key_error.set(None);
                                 owner_pick.set(String::new());
                                 resolution.set(String::new());
                                 priority_pick.set(String::new());
@@ -3130,7 +3143,7 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
                             div {
                                 {exception_detail(detail)}
                                 if let Some(shown) = &shown_exc {
-                                    {exception_action_view(shown, detail.can_write, detail.can_review, detail.actor_id.as_deref(), detail.owner_id.as_deref(), view((*got_roster).as_ref()), &owner_now, &resolution.read().clone(), &priority_now, &reason.read().clone(), action_now, saving, saved_exc.as_ref(), action_error.as_ref(), handlers)}
+                                    {exception_action_view(shown, detail.can_write, detail.can_review, detail.actor_id.as_deref(), detail.owner_id.as_deref(), view((*got_roster).as_ref()), &owner_now, &resolution.read().clone(), &priority_now, &reason.read().clone(), action_now, saving, saved_exc.as_ref(), action_error.as_ref(), exc_key_error_now.as_deref(), handlers)}
                                 }
                             }
                         },
@@ -3162,7 +3175,7 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
     let mut reason = use_signal(String::new);
     let mut action_pick = use_signal(|| ExceptionAction::Acknowledge);
     let mut draft = use_signal(|| None::<ExceptionDraft>);
-    let mut attempts = use_signal(|| 0_u64);
+    let mut exc_key_error = use_signal(|| None::<String>);
     let third = port.clone();
     let excact = use_resource(move || {
         let p = third.clone();
@@ -3268,11 +3281,13 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
         let mut r = record;
         r.restart();
         draft.set(None);
+        exc_key_error.set(None);
         owner_pick.set(String::new());
         resolution.set(String::new());
         priority_pick.set(String::new());
         reason.set(String::new());
     });
+    let exc_key_error_now = exc_key_error.read().clone();
     let handlers = ExceptionHandlers {
         pick: Callback::new(move |act: ExceptionAction| action_pick.set(act)),
         owner: Callback::new(move |value: String| owner_pick.set(value)),
@@ -3298,8 +3313,13 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
                 ) {
                     return;
                 }
-                let next = attempts.read().saturating_add(1);
-                attempts.set(next);
+                let Some(key) = intent_key() else {
+                    exc_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                exc_key_error.set(None);
                 draft.set(Some(ExceptionDraft {
                     id: exc.id.clone(),
                     action: action_now,
@@ -3320,14 +3340,17 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
                         None
                     },
                     reason: text.trim().to_owned(),
-                    key: format!("svc-exc:{}:{}:{}", exc.id, exc.version, next),
+                    key,
                 }));
             })
         },
         refresh,
         retry: retry_act,
         retry_roster,
-        dismiss: Callback::new(move |_: ()| draft.set(None)),
+        dismiss: Callback::new(move |_: ()| {
+            draft.set(None);
+            exc_key_error.set(None);
+        }),
     };
     rsx! {
         div { class: "svc-root",
@@ -3341,7 +3364,7 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
                         div {
                             {exception_detail(detail)}
                             if let Some(shown) = &shown_exc {
-                                {exception_action_view(shown, detail.can_write, detail.can_review, detail.actor_id.as_deref(), detail.owner_id.as_deref(), view((*got_roster).as_ref()), &owner_now, &resolution.read().clone(), &priority_now, &reason.read().clone(), action_now, saving, saved_exc.as_ref(), action_error.as_ref(), handlers)}
+                                {exception_action_view(shown, detail.can_write, detail.can_review, detail.actor_id.as_deref(), detail.owner_id.as_deref(), view((*got_roster).as_ref()), &owner_now, &resolution.read().clone(), &priority_now, &reason.read().clone(), action_now, saving, saved_exc.as_ref(), action_error.as_ref(), exc_key_error_now.as_deref(), handlers)}
                             }
                         }
                     },
@@ -3508,12 +3531,7 @@ mod tests {
         );
         assert_eq!(
             exception_actions("awaiting_review", true),
-            vec![
-                ExceptionAction::Approve,
-                ExceptionAction::Reject,
-                ExceptionAction::Assign,
-                ExceptionAction::Cancel,
-            ]
+            vec![ExceptionAction::Assign, ExceptionAction::Cancel]
         );
         assert!(exception_actions("awaiting_review", false).is_empty());
         assert_eq!(
@@ -3538,7 +3556,13 @@ mod tests {
             exception_actions_for("open", false, Some("user2"), Some("user1"), None).is_empty()
         );
         assert_eq!(
-            exception_actions_for("awaiting_review", true, Some("user2"), Some("user1"), None),
+            exception_actions_for(
+                "awaiting_review",
+                true,
+                Some("user2"),
+                Some("user1"),
+                Some("user3")
+            ),
             vec![
                 ExceptionAction::Approve,
                 ExceptionAction::Reject,
@@ -3575,6 +3599,51 @@ mod tests {
                 ExceptionAction::Cancel
             ]
         );
+    }
+
+    #[test]
+    fn exception_actions_fail_closed_when_actor_unknown() {
+        assert!(exception_actions_for("open", false, None, Some("user1"), None).is_empty());
+        assert!(exception_actions_for("open", false, Some(""), Some("user1"), None).is_empty());
+        assert!(exception_actions_for("acknowledged", false, None, Some("user1"), None).is_empty());
+        assert!(
+            exception_actions_for("awaiting_review", true, None, Some("user1"), Some("user3"))
+                .is_empty()
+        );
+        assert!(exception_actions_for("resolved", true, None, Some("user1"), None).is_empty());
+        assert!(exception_actions_for("closed", true, None, Some("user1"), None).is_empty());
+    }
+
+    #[test]
+    fn exception_review_requires_proven_independence() {
+        let unknown_owner =
+            exception_actions_for("awaiting_review", true, Some("user2"), None, Some("user3"));
+        assert!(!unknown_owner.contains(&ExceptionAction::Approve));
+        assert!(!unknown_owner.contains(&ExceptionAction::Reject));
+        assert!(unknown_owner.contains(&ExceptionAction::Assign));
+        let unknown_resolver =
+            exception_actions_for("awaiting_review", true, Some("user2"), Some("user1"), None);
+        assert!(!unknown_resolver.contains(&ExceptionAction::Approve));
+        assert!(!unknown_resolver.contains(&ExceptionAction::Reject));
+        assert!(unknown_resolver.contains(&ExceptionAction::Cancel));
+        let proven = exception_actions_for(
+            "awaiting_review",
+            true,
+            Some("user2"),
+            Some("user1"),
+            Some("user3"),
+        );
+        assert!(proven.contains(&ExceptionAction::Approve));
+        assert!(proven.contains(&ExceptionAction::Reject));
+    }
+
+    #[test]
+    fn intent_key_mints_fresh_hex_nonce() {
+        let first = intent_key().expect("intent key");
+        let second = intent_key().expect("intent key");
+        assert_eq!(first.len(), 32);
+        assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_ne!(first, second);
     }
 
     #[test]

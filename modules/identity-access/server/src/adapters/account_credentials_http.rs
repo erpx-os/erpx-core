@@ -132,7 +132,7 @@ async fn reset_link(State(state): State<CredentialHttpState>, request: Request) 
         if parts
             .uri
             .query()
-            .is_some_and(|query| query.len() > MAX_LINK_QUERY_BYTES)
+            .is_some_and(|query| query.chars().count() > MAX_LINK_QUERY_BYTES)
         {
             return Err(BusinessError::invalid(
                 "INVALID_RETURN_PATH",
@@ -344,7 +344,7 @@ async fn verify_link(State(state): State<CredentialHttpState>, request: Request)
         let proof = presented(&headers, &RequestAudience::Account)?;
         if uri
             .query()
-            .is_some_and(|value| value.len() > MAX_LINK_QUERY_BYTES)
+            .is_some_and(|value| value.chars().count() > MAX_LINK_QUERY_BYTES)
         {
             return Err(BusinessError::invalid(
                 "INVALID_VERIFICATION_LINK",

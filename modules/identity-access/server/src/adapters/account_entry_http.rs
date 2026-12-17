@@ -99,7 +99,7 @@ fn unique_header(
 
 fn valid_command_key(key: &str) -> bool {
     // `serviceCommandBody`: /^[a-zA-Z0-9:_.-]{8,180}$/
-    (8..=KEY_BODY_LIMIT).contains(&key.len())
+    (8..=KEY_BODY_LIMIT).contains(&key.chars().count())
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
@@ -125,7 +125,7 @@ fn registered_origin_ok(origin: &str, host: &str) -> bool {
     rest.strip_prefix(host).is_some_and(|port| {
         port.strip_prefix(':').is_some_and(|digits| {
             !digits.is_empty()
-                && digits.len() <= 5
+                && digits.chars().count() <= 5
                 && digits.bytes().all(|b| b.is_ascii_digit())
                 && digits.parse::<u16>().is_ok_and(|value| value > 0)
         })

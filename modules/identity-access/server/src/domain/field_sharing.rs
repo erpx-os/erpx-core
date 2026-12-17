@@ -148,7 +148,7 @@ impl FieldSharingPolicy {
 
     pub fn validate(&self) -> Result<(), BusinessError> {
         if !valid_text(&self.app_id)
-            || self.module_id.len() > 200
+            || self.module_id.chars().count() > 200
             || self.module_id.chars().any(char::is_control)
             || !valid_text(&self.record_type)
             || !valid_text(&self.field_id)
@@ -399,7 +399,7 @@ impl InstallationPair {
 
 pub fn propose_pair(input: ProposePair) -> Result<InstallationPair, BusinessError> {
     if !valid_text(&input.agreement_ref)
-        || input.agreement_ref.len() > 500
+        || input.agreement_ref.chars().count() > 500
         || !hex64(&input.peer_fingerprint)
         || !hex64(&input.grant_revision)
         || !valid_text(&input.initiator_person_id)
@@ -771,7 +771,7 @@ impl FieldRevocationTombstone {
             }
             RevocationScope::Field { key } => {
                 valid_text(&key.app_id)
-                    && key.module_id.len() <= 200
+                    && key.module_id.chars().count() <= 200
                     && !key.module_id.chars().any(char::is_control)
                     && valid_text(&key.record_type)
                     && valid_text(&key.field_id)
@@ -1258,7 +1258,7 @@ pub struct FieldPublication {
 impl FieldPublication {
     pub fn validate(&self) -> Result<(), BusinessError> {
         if !valid_text(&self.key.app_id)
-            || self.key.module_id.len() > 200
+            || self.key.module_id.chars().count() > 200
             || self.key.module_id.chars().any(char::is_control)
             || !valid_text(&self.key.record_type)
             || !valid_text(&self.key.field_id)
@@ -1323,7 +1323,7 @@ pub struct PublishedField {
 impl PublishedField {
     pub fn validate(&self) -> Result<(), BusinessError> {
         if !valid_text(&self.key.app_id)
-            || self.key.module_id.len() > 200
+            || self.key.module_id.chars().count() > 200
             || self.key.module_id.chars().any(char::is_control)
             || !valid_text(&self.key.record_type)
             || !valid_text(&self.key.field_id)
@@ -1447,13 +1447,13 @@ pub fn project_publication<V: Clone>(
 
 fn valid_text(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value.chars().any(char::is_control)
         && !value.chars().any(char::is_whitespace)
 }
 
 fn hex64(value: &str) -> bool {
-    value.len() == 64
+    value.chars().count() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -2258,7 +2258,7 @@ impl ReceiptOutcome {
 
 fn valid_field_key(key: &FieldSharingKey) -> bool {
     valid_text(&key.app_id)
-        && key.module_id.len() <= 200
+        && key.module_id.chars().count() <= 200
         && !key.module_id.chars().any(char::is_control)
         && valid_text(&key.record_type)
         && valid_text(&key.field_id)

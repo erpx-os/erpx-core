@@ -41,7 +41,7 @@ pub fn changed() -> BusinessError {
     )
 }
 pub fn opaque_handle(value: &str) -> bool {
-    value.len() == 64
+    value.chars().count() == 64
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
