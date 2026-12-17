@@ -2481,7 +2481,13 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let x_busy = x_intent.read().is_some() && (*got_x_done).is_none();
     let x_uncertain = x_error.as_ref().is_some_and(retryable);
     let x_problem_now = x_problem.read().clone();
-    let x_submit_id = o_loaded_id.clone().unwrap_or_default();
+    let x_submit_id_reserve = o_loaded_id.clone().unwrap_or_default();
+    let x_submit_id_issue = x_submit_id_reserve.clone();
+    let x_submit_id_complete = x_submit_id_reserve.clone();
+    let x_submit_id_report = x_submit_id_reserve.clone();
+    let x_submit_id_pass = x_submit_id_reserve.clone();
+    let x_submit_id_fail = x_submit_id_reserve.clone();
+    let x_submit_id_rework = x_submit_id_reserve.clone();
     let x_r_reserve_now = x_r_reserve.read().clone();
     let x_r_issue_now = x_r_issue.read().clone();
     let x_r_report_now = x_r_report.read().clone();
@@ -2903,7 +2909,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                         type: "button",
                                         disabled: x_busy,
                                         onclick: move |_| {
-                                            if x_submit_id.is_empty() || o_version_now < 1 {
+                                            if x_submit_id_reserve.is_empty() || o_version_now < 1 {
                                                 return;
                                             }
                                             if !reason_ok(&x_r_reserve.read()) {
@@ -2933,7 +2939,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                             x_problem.set(None);
                                             let prior = x_intent.read().clone();
                                             let wanted = ExecIntent {
-                                                id: x_submit_id.clone(),
+                                                id: x_submit_id_reserve.clone(),
                                                 version: o_version_now,
                                                 reason: x_r_reserve.read().trim().to_owned(),
                                                 kind: ExecKind::Reserve { expires_at },
@@ -2997,7 +3003,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                         type: "button",
                                         disabled: x_busy,
                                         onclick: move |_| {
-                                            if x_submit_id.is_empty() || o_version_now < 1 {
+                                            if x_submit_id_issue.is_empty() || o_version_now < 1 {
                                                 return;
                                             }
                                             if !reason_ok(&x_r_issue.read()) {
@@ -3016,7 +3022,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                             x_problem.set(None);
                                             let prior = x_intent.read().clone();
                                             let wanted = ExecIntent {
-                                                id: x_submit_id.clone(),
+                                                id: x_submit_id_issue.clone(),
                                                 version: o_version_now,
                                                 reason: x_r_issue.read().trim().to_owned(),
                                                 kind: ExecKind::Issue { allocations },
@@ -3099,7 +3105,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                         type: "button",
                                         disabled: x_busy,
                                         onclick: move |_| {
-                                            if x_submit_id.is_empty() || o_version_now < 1 {
+                                            if x_submit_id_complete.is_empty() || o_version_now < 1 {
                                                 return;
                                             }
                                             if !reason_ok(&x_r_complete.read()) {
@@ -3118,7 +3124,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                             x_problem.set(None);
                                             let prior = x_intent.read().clone();
                                             let wanted = ExecIntent {
-                                                id: x_submit_id.clone(),
+                                                id: x_submit_id_complete.clone(),
                                                 version: o_version_now,
                                                 reason: x_r_complete.read().trim().to_owned(),
                                                 kind: ExecKind::Complete { operation },
@@ -3209,7 +3215,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                         type: "button",
                                         disabled: x_busy,
                                         onclick: move |_| {
-                                            if x_submit_id.is_empty() || o_version_now < 1 {
+                                            if x_submit_id_report.is_empty() || o_version_now < 1 {
                                                 return;
                                             }
                                             if !reason_ok(&x_r_report.read()) {

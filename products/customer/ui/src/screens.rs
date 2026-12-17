@@ -547,7 +547,7 @@ fn head(title: &str, slug: &str) -> Element {
     }
 }
 
-fn fail_block(error: &CustomerError, retry: Callback<()>) -> Element {
+pub(crate) fn fail_block(error: &CustomerError, retry: Callback<()>) -> Element {
     if *error == CustomerError::Unauthorized {
         rsx! {
             div { class: "cus-signin", role: "alert",

@@ -41,6 +41,8 @@ async fn plan_executor_reads_guards_locks_and_writes_on_postgres() {
     .execute(&mut admin)
     .await
     .unwrap();
+    let cleanup_name = name.clone();
+    let cleanup_options = admin_options.clone();
     let result = tokio::spawn(async move {
         sqlx::raw_sql(AssertSqlSafe(format!(
             "REVOKE CONNECT ON DATABASE \"{name}\" FROM PUBLIC; COMMENT ON DATABASE \"{name}\" IS '{lease}'"
@@ -65,10 +67,13 @@ async fn plan_executor_reads_guards_locks_and_writes_on_postgres() {
     let (mut admin, name, lease) = match result {
         Ok(values) => values,
         Err(error) => {
+            let mut cleanup_admin = PgConnection::connect_with(&cleanup_options)
+                .await
+                .unwrap();
             let drop_result = sqlx::raw_sql(AssertSqlSafe(format!(
-                "DROP DATABASE IF EXISTS \"{name}\""
+                "DROP DATABASE IF EXISTS \"{cleanup_name}\""
             )))
-            .execute(&mut admin)
+            .execute(&mut cleanup_admin)
             .await;
             drop(drop_result);
             std::panic::resume_unwind(error.into_panic());

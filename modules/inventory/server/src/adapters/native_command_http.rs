@@ -1037,10 +1037,10 @@ mod tests {
         .await;
         assert_eq!(status, 503, "{payload}");
         assert_eq!(payload["error"]["code"], "INVENTORY_PLAN_EXECUTE_UNAVAILABLE");
-        let (executor, _) = make_executor(
-            json!({"rows": [{"id": 1}; crate::adapters::inventory_plan_execute::MAX_ROWS + 1]}),
-            false,
-        );
+        let oversized_rows: Vec<Value> = (0..=crate::adapters::inventory_plan_execute::MAX_ROWS)
+            .map(|_| json!({"id": 1}))
+            .collect();
+        let (executor, _) = make_executor(json!({"rows": oversized_rows}), false);
         let (state, _) = plan_state(Some(executor));
         let (status, payload) = planned_with(
             state,

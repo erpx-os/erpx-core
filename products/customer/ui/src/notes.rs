@@ -553,3 +553,634 @@ pub fn note_create_key() -> Option<String> {
 pub fn note_change_key() -> Option<String> {
     mint_key("chg")
 }
+
+fn channel_options(current: &str, on_pick: Callback<String>, disabled: bool) -> Element {
+    rsx! {
+        select {
+            class: "cus-input",
+            disabled,
+            onchange: move |event| on_pick.call(event.value()),
+            for channel in NOTE_CHANNELS {
+                option {
+                    key: "{channel}",
+                    value: "{channel}",
+                    selected: current == channel,
+                    "{channel_label(channel)}"
+                }
+            }
+        }
+    }
+}
+
+fn create_section(
+    state: &NoteCreateView,
+    chan: &str,
+    when_text: &str,
+    text: &str,
+    on_chan: Callback<String>,
+    on_when: Callback<String>,
+    on_text: Callback<String>,
+    on_submit: Callback<()>,
+    on_retry: Callback<()>,
+    on_refresh: Callback<()>,
+) -> Element {
+    match state {
+        NoteCreateView::Hidden => rsx! {
+            span {}
+        },
+        NoteCreateView::Ready => rsx! {
+            div { class: "cus-ack",
+                p { class: "cus-muted", "Record a contact with this customer. Your permission is checked again when the note is saved." }
+                label { class: "cus-support-label", r#for: "cus-note-channel", "Channel" }
+                {channel_options(chan, on_chan, false)}
+                label { class: "cus-support-label", r#for: "cus-note-when", "Contact time" }
+                input {
+                    id: "cus-note-when",
+                    class: "cus-input",
+                    r#type: "datetime-local",
+                    value: "{when_text}",
+                    oninput: move |event| on_when.call(event.value()),
+                }
+                label { class: "cus-support-label", r#for: "cus-note-body", "Contact summary" }
+                textarea {
+                    id: "cus-note-body",
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{text}",
+                    placeholder: "Summarize the contact",
+                    oninput: move |event| on_text.call(event.value()),
+                }
+                if note_body_error(text).is_some() && !text.is_empty() {
+                    p { class: "cus-error", role: "alert", "{note_body_error(text).unwrap_or_default()}" }
+                }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn",
+                        type: "button",
+                        disabled: note_body_error(text).is_some() || occurred_ms(when_text).is_none(),
+                        onclick: move |_| on_submit.call(()),
+                        "Save internal note"
+                    }
+                }
+            }
+        },
+        NoteCreateView::Sending => rsx! {
+            div { class: "cus-ack",
+                p { class: "cus-muted", role: "status", "Saving contact note…" }
+                {channel_options(chan, on_chan.clone(), true)}
+                input {
+                    class: "cus-input",
+                    r#type: "datetime-local",
+                    value: "{when_text}",
+                    disabled: true,
+                }
+                textarea {
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{text}",
+                    disabled: true,
+                }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn",
+                        type: "button",
+                        disabled: true,
+                        "Saving…"
+                    }
+                }
+            }
+        },
+        NoteCreateView::Recorded(outcome) => rsx! {
+            div { class: "cus-ack", role: "status",
+                p { class: "cus-empty-title", "Contact note saved" }
+                p { class: "cus-muted", "Note recorded {outcome.id} ({outcome.status}). Reload the notes to review the updated record." }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn cus-btn-ghost",
+                        type: "button",
+                        onclick: move |_| on_refresh.call(()),
+                        "Reload notes"
+                    }
+                }
+            }
+        },
+        NoteCreateView::Failed(error) => rsx! {
+            div { class: "cus-ack",
+                textarea {
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{text}",
+                    disabled: true,
+                }
+                div { class: "cus-load-error",
+                    p { class: "cus-error", role: "alert", "{error_line(error)}" }
+                    div { class: "cus-ack-actions",
+                        if retryable(error) {
+                            button {
+                                class: "cus-btn cus-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_retry.call(()),
+                                "Try again"
+                            }
+                        }
+                        if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
+                            button {
+                                class: "cus-btn cus-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_refresh.call(()),
+                                "Refresh notes"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+}
+
+fn change_section(
+    note: &NoteRow,
+    state: &NoteChangeView,
+    action: &str,
+    text: &str,
+    reason: &str,
+    on_action: Callback<String>,
+    on_text: Callback<String>,
+    on_reason: Callback<String>,
+    on_open: Callback<String>,
+    on_submit: Callback<()>,
+    on_retry: Callback<()>,
+    on_refresh: Callback<()>,
+) -> Element {
+    match state {
+        NoteChangeView::Hidden => {
+            if note.can_change {
+                let id = note.id.clone();
+                rsx! {
+                    div { class: "cus-ack-actions",
+                        button {
+                            class: "cus-btn cus-btn-ghost",
+                            type: "button",
+                            onclick: move |_| on_open.call(id.clone()),
+                            "Correct or archive"
+                        }
+                    }
+                }
+            } else {
+                rsx! {
+                    span {}
+                }
+            }
+        }
+        NoteChangeView::Ready => rsx! {
+            div { class: "cus-ack",
+                label { class: "cus-support-label", "Action" }
+                select {
+                    class: "cus-input",
+                    onchange: move |event| on_action.call(event.value()),
+                    option { value: "correct", selected: action == "correct", "Correct note" }
+                    option { value: "archive", selected: action == "archive", "Archive note" }
+                }
+                label { class: "cus-support-label", "Corrected summary" }
+                textarea {
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{text}",
+                    oninput: move |event| on_text.call(event.value()),
+                }
+                label { class: "cus-support-label", "Reason" }
+                textarea {
+                    class: "cus-input",
+                    rows: "2",
+                    value: "{reason}",
+                    placeholder: "Why is this change being made",
+                    oninput: move |event| on_reason.call(event.value()),
+                }
+                if note_change_error(text, reason).is_some() && !reason.is_empty() {
+                    p { class: "cus-error", role: "alert", "{note_change_error(text, reason).unwrap_or_default()}" }
+                }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn",
+                        type: "button",
+                        disabled: note_change_error(text, reason).is_some(),
+                        onclick: move |_| on_submit.call(()),
+                        "Save with history"
+                    }
+                }
+            }
+        },
+        NoteChangeView::Sending => rsx! {
+            div { class: "cus-ack",
+                p { class: "cus-muted", role: "status", "Saving contact note…" }
+                textarea {
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{text}",
+                    disabled: true,
+                }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn",
+                        type: "button",
+                        disabled: true,
+                        "Saving…"
+                    }
+                }
+            }
+        },
+        NoteChangeView::Recorded(outcome) => rsx! {
+            div { class: "cus-ack", role: "status",
+                p { class: "cus-empty-title", "Contact note updated" }
+                p { class: "cus-muted", "Note recorded {outcome.id} ({outcome.status}). Reload the notes to review the updated record." }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn cus-btn-ghost",
+                        type: "button",
+                        onclick: move |_| on_refresh.call(()),
+                        "Reload notes"
+                    }
+                }
+            }
+        },
+        NoteChangeView::Failed(error) => rsx! {
+            div { class: "cus-ack",
+                textarea {
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{text}",
+                    disabled: true,
+                }
+                div { class: "cus-load-error",
+                    p { class: "cus-error", role: "alert", "{error_line(error)}" }
+                    div { class: "cus-ack-actions",
+                        if retryable(error) {
+                            button {
+                                class: "cus-btn cus-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_retry.call(()),
+                                "Try again"
+                            }
+                        }
+                        if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
+                            button {
+                                class: "cus-btn cus-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_refresh.call(()),
+                                "Refresh notes"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+}
+
+fn history_block(
+    view: &NotesView,
+    note: &NoteRow,
+    open: bool,
+    on_toggle: Callback<String>,
+) -> Element {
+    let rows = note_history(view, &note.id);
+    if rows.is_empty() {
+        return rsx! {
+            span {}
+        };
+    }
+    let id = note.id.clone();
+    let count = rows.len();
+    rsx! {
+        div { class: "cus-ack-actions",
+            button {
+                class: "cus-btn cus-btn-ghost",
+                type: "button",
+                aria_pressed: if open { "true" } else { "false" },
+                onclick: move |_| on_toggle.call(id.clone()),
+                "Change history ({count})"
+            }
+        }
+        if open {
+            div {
+                for entry in rows {
+                    div { key: "{entry.id}", class: "cus-note-history",
+                        p { class: "cus-note-meta",
+                            "Version {entry.version} · {entry.action} · {entry.actor_id} · {entry.reason}"
+                        }
+                        p { class: "cus-note-body", "{entry.body}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn local_create_view(
+    loaded: &NotesView,
+    intent: Option<&NoteCreateIntent>,
+    local: Option<&CustomerError>,
+    result: Option<&Result<Option<NoteResult>, CustomerError>>,
+) -> NoteCreateView {
+    if intent.is_none() {
+        if let Some(error) = local {
+            return NoteCreateView::Failed(error.clone());
+        }
+    }
+    note_create_view_for(loaded.can_create, intent, result)
+}
+
+fn local_change_view(
+    note: &NoteRow,
+    open: bool,
+    intent: Option<&NoteChangeIntent>,
+    local: Option<&CustomerError>,
+    result: Option<&Result<Option<NoteResult>, CustomerError>>,
+) -> NoteChangeView {
+    let matches = intent.is_some_and(|seen| {
+        seen.input.id == note.id && seen.input.expected_version == note.version
+    });
+    if !matches && open {
+        if let Some(error) = local {
+            return NoteChangeView::Failed(error.clone());
+        }
+    }
+    note_change_view_for(note, open, intent, result)
+}
+
+#[allow(non_snake_case)]
+pub fn CustomerNotes(port: Arc<dyn CustomerPort>, customer_id: String) -> Element {
+    let want = customer_id.clone();
+    let load_port = port.clone();
+    let load = use_resource(move || {
+        let p = load_port.clone();
+        let want = want.clone();
+        async move {
+            let org = p.active_organization();
+            let outcome = p.list_notes(&want).await;
+            if org_changed(&org, &p.active_organization()) {
+                Err(stale_org_error())
+            } else {
+                outcome
+            }
+        }
+    });
+    let mut create_intent = use_signal(|| None::<NoteCreateIntent>);
+    let mut create_local = use_signal(|| None::<CustomerError>);
+    let mut chan = use_signal(|| "phone".to_owned());
+    let mut when = use_signal(String::new);
+    let mut draft = use_signal(String::new);
+    let create_port = port.clone();
+    let create_submit = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            match create_intent.read().clone() {
+                Some(intent) => {
+                    let org = p.active_organization();
+                    let outcome = p.create_note(&intent.input, &intent.key).await.map(Some);
+                    if org_changed(&org, &p.active_organization()) {
+                        Err(stale_org_error())
+                    } else {
+                        outcome
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut change_intent = use_signal(|| None::<NoteChangeIntent>);
+    let mut change_local = use_signal(|| None::<CustomerError>);
+    let mut open_note = use_signal(|| None::<String>);
+    let mut ch_action = use_signal(|| "correct".to_owned());
+    let mut ch_draft = use_signal(String::new);
+    let mut ch_reason = use_signal(String::new);
+    let change_port = port.clone();
+    let change_submit = use_resource(move || {
+        let p = change_port.clone();
+        async move {
+            match change_intent.read().clone() {
+                Some(intent) => {
+                    let org = p.active_organization();
+                    let outcome = p.change_note(&intent.input, &intent.key).await.map(Some);
+                    if org_changed(&org, &p.active_organization()) {
+                        Err(stale_org_error())
+                    } else {
+                        outcome
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut open_history = use_signal(|| None::<String>);
+    let got = load.read();
+    let got_create = create_submit.read();
+    let got_change = change_submit.read();
+    let retry_load = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        create_intent.set(None);
+        create_local.set(None);
+        change_intent.set(None);
+        change_local.set(None);
+        open_note.set(None);
+        let mut c = create_submit;
+        c.restart();
+        let mut h = change_submit;
+        h.restart();
+        let mut r = load;
+        r.restart();
+    });
+    let retry_create = Callback::new(move |_: ()| {
+        let mut c = create_submit;
+        c.restart();
+    });
+    let retry_change = Callback::new(move |_: ()| {
+        let mut h = change_submit;
+        h.restart();
+    });
+    match view((*got).as_ref()) {
+        View::Wait => rsx! {
+            div { class: "cus-notes",
+                p { class: "cus-muted", "Loading contact notes…" }
+            }
+        },
+        View::Fail(error) => rsx! {
+            div { class: "cus-notes",
+                {fail_block(error, retry_load)}
+            }
+        },
+        View::Ready(loaded) => {
+            let loaded = loaded.clone();
+            let create_state = local_create_view(
+                &loaded,
+                create_intent.read().as_ref(),
+                create_local.read().as_ref(),
+                (*got_create).as_ref(),
+            );
+            let open_now = open_note.read().clone();
+            let intent_now = change_intent.read().clone();
+            let local_now = change_local.read().clone();
+            let rows: Vec<(NoteRow, NoteChangeView, bool)> = loaded
+                .notes
+                .iter()
+                .map(|note| {
+                    let open = open_now.as_deref() == Some(note.id.as_str());
+                    let state = local_change_view(
+                        note,
+                        open,
+                        intent_now.as_ref(),
+                        local_now.as_ref(),
+                        (*got_change).as_ref(),
+                    );
+                    let hist_open = open_history.read().as_deref() == Some(note.id.as_str());
+                    (note.clone(), state, hist_open)
+                })
+                .collect();
+            let chan_now = chan.read().clone();
+            let when_now = when.read().clone();
+            let draft_now = draft.read().clone();
+            let action_now = ch_action.read().clone();
+            let ch_text_now = ch_draft.read().clone();
+            let reason_now = ch_reason.read().clone();
+            let on_chan = Callback::new(move |text: String| chan.set(text));
+            let on_when = Callback::new(move |text: String| when.set(text));
+            let on_text = Callback::new(move |text: String| {
+                draft.set(text);
+                create_local.set(None);
+            });
+            let source_view = loaded.clone();
+            let on_create = Callback::new(move |_: ()| {
+                let at = occurred_ms(&when.read());
+                let text = draft.read().clone();
+                match (at, note_body_error(&text)) {
+                    (None, _) => create_local.set(Some(CustomerError::Invalid(
+                        "Choose a valid contact time.".to_owned(),
+                    ))),
+                    (_, Some(message)) => {
+                        create_local.set(Some(CustomerError::Invalid(message)))
+                    }
+                    (Some(at), None) => {
+                        let (customer_id, order_id, version) = source_view.create_source();
+                        let input = NoteCreateInput {
+                            customer_id,
+                            order_id,
+                            expected_version: version,
+                            channel: chan.read().clone(),
+                            occurred_at: at,
+                            body: text,
+                        };
+                        let key = match create_intent.read().as_ref() {
+                            Some(old) if old.input == input => Some(old.key.clone()),
+                            _ => note_create_key(),
+                        };
+                        match key {
+                            Some(key) => {
+                                create_local.set(None);
+                                create_intent.set(Some(NoteCreateIntent { input, key }));
+                                let mut c = create_submit;
+                                c.restart();
+                            }
+                            None => {
+                                create_local
+                                    .set(Some(crate::screens::entropy_error()))
+                            }
+                        }
+                    }
+                }
+            });
+            let open_view = loaded.clone();
+            let on_open = Callback::new(move |id: String| {
+                if open_note.read().as_deref() == Some(id.as_str()) {
+                    open_note.set(None);
+                } else {
+                    if let Some(note) = open_view.notes.iter().find(|note| note.id == id) {
+                        ch_draft.set(note.body.clone());
+                    }
+                    ch_action.set("correct".to_owned());
+                    ch_reason.set(String::new());
+                    change_local.set(None);
+                    open_note.set(Some(id));
+                }
+            });
+            let on_toggle_history = Callback::new(move |id: String| {
+                if open_history.read().as_deref() == Some(id.as_str()) {
+                    open_history.set(None);
+                } else {
+                    open_history.set(Some(id));
+                }
+            });
+            let change_view = loaded.clone();
+            let on_change = Callback::new(move |id: String| {
+                let note = change_view.notes.iter().find(|note| note.id == id).cloned();
+                let Some(note) = note else { return };
+                let text = ch_draft.read().clone();
+                let reason = ch_reason.read().clone();
+                match note_change_error(&text, &reason) {
+                    Some(message) => {
+                        change_local.set(Some(CustomerError::Invalid(message)))
+                    }
+                    None => {
+                        let input = NoteChangeInput {
+                            id: note.id.clone(),
+                            expected_version: note.version,
+                            action: ch_action.read().clone(),
+                            body: text,
+                            reason,
+                        };
+                        let key = match change_intent.read().as_ref() {
+                            Some(old) if old.input == input => Some(old.key.clone()),
+                            _ => note_change_key(),
+                        };
+                        match key {
+                            Some(key) => {
+                                change_local.set(None);
+                                change_intent.set(Some(NoteChangeIntent { input, key }));
+                                let mut h = change_submit;
+                                h.restart();
+                            }
+                            None => {
+                                change_local
+                                    .set(Some(crate::screens::entropy_error()))
+                            }
+                        }
+                    }
+                }
+            });
+            let on_ch_action = Callback::new(move |text: String| ch_action.set(text));
+            let on_ch_text = Callback::new(move |text: String| {
+                ch_draft.set(text);
+                change_local.set(None);
+            });
+            let on_ch_reason = Callback::new(move |text: String| {
+                ch_reason.set(text);
+                change_local.set(None);
+            });
+            rsx! {
+                div { class: "cus-notes",
+                    {create_section(&create_state, &chan_now, &when_now, &draft_now, on_chan, on_when, on_text, on_create, retry_create, refresh)}
+                    if rows.is_empty() {
+                        p { class: "cus-muted", "No contact notes for this customer yet." }
+                    }
+                    div {
+                        for row in rows {
+                            div { key: "{row.0.id}", class: "cus-note-item",
+                                p { class: "cus-note-meta",
+                                    "{channel_label(&row.0.channel)} · {format_day(row.0.occurred_at)} · {row.0.status}"
+                                }
+                                p { class: "cus-note-body", "{row.0.body}" }
+                                {change_section(&row.0, &row.1, &action_now, &ch_text_now, &reason_now, on_ch_action.clone(), on_ch_text.clone(), on_ch_reason.clone(), on_open.clone(), {
+                                    let id = row.0.id.clone();
+                                    Callback::new(move |_: ()| on_change.call(id.clone()))
+                                }, retry_change, refresh)}
+                                {history_block(&loaded, &row.0, row.2, on_toggle_history.clone())}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

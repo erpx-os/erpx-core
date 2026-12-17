@@ -9,8 +9,9 @@ use erpx_client::new_intent_nonce;
 use crate::port::{
     BookingError, BookingPort, ChangeKind, ChangeQuote, ChangeReceipt, DocumentEntry, DocumentRow,
     EditRoom, Guest, GuestDocument, Hotel, HotelRecord, ManageRate, ManagedBooking, ManagedRoom,
-    PaymentStatus, Purchases, Quote, QuoteGrant, QuoteLine, Receipt, ReserveIn, RoomChoice,
-    SearchInput, check_room, uuid_key, validate_guest, validate_search,
+    PaymentStatus, Purchases, Quote, QuoteGrant, QuoteLine, RECOVERY_MESSAGE, Receipt,
+    ReserveIn, RoomChoice, SearchInput, check_room, uuid_key, validate_guest, validate_recover,
+    validate_search,
 };
 
 const CSS: &str = include_str!("booking.css");
@@ -276,6 +277,10 @@ pub fn guest_of(
         ));
     }
     Ok((guest, notes))
+}
+
+pub fn recover_of(number: &str, email: &str) -> Result<(String, String), BookingError> {
+    validate_recover(number, email)
 }
 
 pub fn edit_of(
@@ -1116,6 +1121,131 @@ fn entry_row_view(entry: &DocumentEntry) -> Element {
     }
 }
 
+#[component]
+fn RecoverPanel(port: BookPort) -> Element {
+    RecoverForm(port.0)
+}
+
+#[allow(non_snake_case)]
+fn RecoverForm(port: Arc<dyn BookingPort>) -> Element {
+    let mut number = use_signal(String::new);
+    let mut email = use_signal(String::new);
+    let mut local_error = use_signal(|| None::<String>);
+    let mut intent = use_signal(|| None::<(String, String)>);
+    let recover_port = port.clone();
+    let recover_res = use_resource(move || {
+        let p = recover_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some((want_number, want_email)) => Some(p.recover(&want_number, &want_email).await),
+                None => None,
+            }
+        }
+    });
+    let got = recover_res.read();
+    let state: Option<Option<Result<String, BookingError>>> = (*got).clone();
+    let sent_message: Option<String> = match &state {
+        Some(Some(Ok(message))) => Some(message.clone()),
+        _ => None,
+    };
+    let send_error: Option<BookingError> = match &state {
+        Some(Some(Err(error))) => Some(error.clone()),
+        _ => None,
+    };
+    let sending = intent.read().is_some() && state.is_none();
+    let on_send = Callback::new(move |_: ()| {
+        match recover_of(&number.read(), &email.read()) {
+            Ok(pair) => {
+                local_error.set(None);
+                intent.set(Some(pair));
+                let mut r = recover_res;
+                r.restart();
+            }
+            Err(error) => local_error.set(Some(error_line(&error))),
+        }
+    });
+    let number_now = number.read().clone();
+    let email_now = email.read().clone();
+    let error_now = local_error.read().clone();
+    rsx! {
+        div {
+            h3 { class: "bk-h3", "Find your booking" }
+            p { class: "bk-muted", "Enter the confirmation number and booking email. If they match a booking, a private access link will be emailed to you." }
+            div { class: "bk-form",
+                div {
+                    label { class: "bk-label", r#for: "bk-rc-number", "Confirmation number" }
+                    input {
+                        id: "bk-rc-number",
+                        class: "bk-input",
+                        r#type: "text",
+                        required: true,
+                        autocomplete: "off",
+                        disabled: sending,
+                        value: "{number_now}",
+                        oninput: move |event| {
+                            number.set(event.value());
+                            local_error.set(None);
+                            intent.set(None);
+                            let mut r = recover_res;
+                            r.restart();
+                        },
+                    }
+                }
+                div {
+                    label { class: "bk-label", r#for: "bk-rc-email", "Booking email" }
+                    input {
+                        id: "bk-rc-email",
+                        class: "bk-input",
+                        r#type: "email",
+                        required: true,
+                        autocomplete: "email",
+                        disabled: sending,
+                        value: "{email_now}",
+                        oninput: move |event| {
+                            email.set(event.value());
+                            local_error.set(None);
+                            intent.set(None);
+                            let mut r = recover_res;
+                            r.restart();
+                        },
+                    }
+                }
+            }
+            if let Some(message) = &error_now {
+                p { class: "bk-error", role: "alert", "{message}" }
+            }
+            if let Some(error) = &send_error {
+                div {
+                    p { class: "bk-error", role: "alert", "{error_line(error)}" }
+                    if retryable(error) {
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            disabled: sending,
+                            onclick: move |_| on_send.call(()),
+                            "Try again"
+                        }
+                    }
+                }
+            }
+            if let Some(message) = &sent_message {
+                p { class: "bk-notice", role: "status", "{message}" }
+            }
+            div { class: "bk-actions",
+                button {
+                    class: "bk-btn",
+                    disabled: sending,
+                    onclick: move |_| on_send.call(()),
+                    if sending {
+                        "Sending…"
+                    } else {
+                        "Email a private link"
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct ReserveCall {
     input: ReserveIn,
@@ -1940,9 +2070,13 @@ pub fn ManageRecord(port: Arc<dyn BookingPort>, holding_slug: String, token: Str
             section { class: "bk-card", aria_label: "Your booking",
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
+                    View::Fail(error) => rsx! {
+                        {fail_block(error, retry)}
+                        RecoverPanel { port: BookPort(port.clone()) }
+                    },
                     View::Ready(booking) => rsx! {
                         ManagePanel { port: BookPort(port.clone()), token: token.clone(), booking: booking.clone(), refresh: refresh, open_doc: open_doc }
+                        RecoverPanel { port: BookPort(port.clone()) }
                     },
                 }
             }
@@ -1992,6 +2126,19 @@ pub fn DocumentRecord(
                     View::Ready(Some(document)) => document_view(document),
                     View::Ready(None) => not_found("Document not found"),
                 }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RecoverRecord(port: Arc<dyn BookingPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "bk-root",
+            style { "{CSS}" }
+            {head("Find your booking", &holding_slug)}
+            section { class: "bk-card", aria_label: "Find your booking",
+                RecoverPanel { port: BookPort(port) }
             }
         }
     }

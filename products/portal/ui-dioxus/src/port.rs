@@ -192,6 +192,8 @@ pub trait PortalPort: Send + Sync {
     fn get_quick_access<'a>(&'a self) -> Fut<'a, QuickAccess>;
     fn list_tickets<'a>(&'a self) -> Fut<'a, TicketProjection>;
 
+    fn get_ticket<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TicketItem>>;
+
     fn submit_record_action<'a>(
         &'a self,
         _binding_id: &'a str,
@@ -258,13 +260,6 @@ pub trait PortalPort: Send + Sync {
         })
     }
 
-    fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TicketItem>> {
-        Box::pin(async move {
-            Err(PortalError::Unavailable(
-                "Customer ticket detail is not available in this workspace.".into(),
-            ))
-        })
-    }
 }
 
 pub struct HttpPortalPort<T: Transport> {

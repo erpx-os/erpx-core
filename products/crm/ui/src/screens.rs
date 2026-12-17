@@ -4,9 +4,9 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityCreate,
-    ActivityPage, CrmError, CrmPort, Lead, LeadPage, LinkedSales, Opportunity,
-    OpportunityChange, activity_change_receipt_matches, activity_create_receipt_matches,
-    valid_activity_date,
+    ActivityPage, CrmError, CrmPort, Lead, LeadPage, LeadQualify, LinkedSales, Opportunity,
+    OpportunityChange, QualifyCustomer, activity_change_receipt_matches,
+    activity_create_receipt_matches, valid_activity_date, valid_expected_value,
 };
 
 const CSS: &str = include_str!("crm.css");
@@ -602,6 +602,91 @@ pub fn build_change(
     })
 }
 
+const QUALIFY_VERSIONS_BLOCKED: &str =
+    "Record version is unavailable — reload the record before qualifying this lead.";
+const QUALIFY_LINK_BLOCKED: &str = "A separate reviewer must link this Account to a Finance \
+    customer before this lead can be qualified.";
+const QUALIFY_CUSTOMER_BLOCKED: &str =
+    "The reviewed Finance customer is not available — reload the record before qualifying this lead.";
+const QUALIFY_STATUS_BLOCKED: &str = "Only an open lead can be qualified.";
+const NONCE_BLOCKED_QUALIFY: &str =
+    "A secure reference could not be created, so no qualification was recorded. Try again.";
+
+pub fn reviewed_customers(opp: &Opportunity) -> Vec<QualifyCustomer> {
+    let Some(want) = opp.account_customer_id.as_deref() else {
+        return Vec::new();
+    };
+    opp.customers
+        .iter()
+        .filter(|customer| customer.id == want)
+        .cloned()
+        .collect()
+}
+
+pub fn qualify_block(opp: &Opportunity) -> Option<String> {
+    if opp.opportunity_id.is_some() {
+        return Some("This lead already has an opportunity.".to_owned());
+    }
+    if opp.status != "open" {
+        return Some(QUALIFY_STATUS_BLOCKED.to_owned());
+    }
+    if let Some(note) = owner_block(opp) {
+        return Some(note);
+    }
+    if !opp.lead_version.is_some_and(|version| version >= 1) {
+        return Some(QUALIFY_VERSIONS_BLOCKED.to_owned());
+    }
+    if opp.account_customer_id.is_none() {
+        return Some(QUALIFY_LINK_BLOCKED.to_owned());
+    }
+    if reviewed_customers(opp).is_empty() {
+        return Some(QUALIFY_CUSTOMER_BLOCKED.to_owned());
+    }
+    None
+}
+
+pub fn build_qualify(
+    opp: &Opportunity,
+    customer_id: &str,
+    expected_value: &str,
+    close_date: &str,
+    reason: &str,
+) -> Result<LeadQualify, String> {
+    if let Some(note) = qualify_block(opp) {
+        return Err(note);
+    }
+    let customer = customer_id.trim();
+    if !reviewed_customers(opp)
+        .iter()
+        .any(|item| item.id == customer)
+    {
+        return Err("Choose the reviewed Finance customer for this lead.".to_owned());
+    }
+    let value = expected_value.trim();
+    if !valid_expected_value(value) {
+        return Err("Enter the expected net value, for example 12500.00.".to_owned());
+    }
+    if !valid_activity_date(close_date.trim()) {
+        return Err("Use a valid expected close date.".to_owned());
+    }
+    let trimmed = reason.trim();
+    let reason_len = trimmed.encode_utf16().count();
+    if !(3..=2_000).contains(&reason_len) {
+        return Err(
+            "Add a reason of at least 3 characters before qualifying this lead.".to_owned(),
+        );
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_QUALIFY.to_owned())?;
+    Ok(LeadQualify {
+        customer_id: customer.to_owned(),
+        expected_value: value.to_owned(),
+        close_date: close_date.trim().to_owned(),
+        expected_version: opp.lead_version.unwrap_or_default(),
+        reason: trimmed.to_owned(),
+        intent,
+    })
+}
+
 pub const ACTIVITY_TYPES: [&str; 4] = ["call", "email", "meeting", "task"];
 
 pub fn activity_type_label(kind: &str) -> String {
@@ -930,6 +1015,24 @@ pub fn OpportunityPanel(
             }
         }
     });
+    let mut q_customer = use_signal(String::new);
+    let mut q_value = use_signal(String::new);
+    let mut q_close = use_signal(String::new);
+    let mut q_reason = use_signal(String::new);
+    let mut q_intent = use_signal(|| None::<LeadQualify>);
+    let mut q_validation = use_signal(|| None::<String>);
+    let third = port.clone();
+    let qualify_lead_id = lead_id.clone();
+    let qualify_submit = use_resource(move || {
+        let p = third.clone();
+        let qualify_lead_id = qualify_lead_id.clone();
+        async move {
+            match q_intent.read().clone() {
+                Some(qualify) => p.qualify_lead(&qualify_lead_id, &qualify).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
     let got_opp = opp_res.read();
     let opp_waiting = (*got_opp).is_none();
     let (opportunity, opp_error, opp_missing) = match (*got_opp).as_ref() {
@@ -960,6 +1063,23 @@ pub fn OpportunityPanel(
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held_uncertain = matches!(&submit_error, Some(CrmError::Unavailable(_)));
+    let got_qualify = qualify_submit.read();
+    let (qualify_receipt, qualify_error) = match ((*got_qualify).as_ref(), q_intent.read().clone())
+    {
+        (Some(Ok(Some(done))), Some(_)) if done.id == lead_id => (Some(done.clone()), None),
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(CrmError::Unavailable(
+                "The recorded response did not match this qualification. Retry this qualification or reload the record."
+                    .to_owned(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let qualify_submitting = q_intent.read().is_some() && (*got_qualify).is_none();
+    let qualify_held = matches!(&qualify_error, Some(CrmError::Unavailable(_)));
+    let qualify_locked = qualify_submitting || qualify_held;
     let actions = opportunity
         .as_ref()
         .map(stage_actions)
@@ -983,7 +1103,35 @@ pub fn OpportunityPanel(
         let mut r = submit;
         r.restart();
     });
+    let retry_qualify = Callback::new(move |_: ()| {
+        q_validation.set(None);
+        let mut s = qualify_submit;
+        s.restart();
+        let mut o = opp_res;
+        o.restart();
+    });
     let opp_for_submit = opportunity.clone();
+    let opp_for_qualify = opportunity.clone();
+    let reviewed_now: Vec<QualifyCustomer> = opportunity
+        .as_ref()
+        .map(reviewed_customers)
+        .unwrap_or_default();
+    let qualify_note = opportunity.as_ref().and_then(qualify_block);
+    let value_label = opportunity
+        .as_ref()
+        .map(|opp| {
+            if opp.company_currency.is_empty() {
+                "Expected net value".to_owned()
+            } else {
+                format!("Expected net value ({})", opp.company_currency)
+            }
+        })
+        .unwrap_or_else(|| "Expected net value".to_owned());
+    let q_customer_now = q_customer.read().clone();
+    let q_value_now = q_value.read().clone();
+    let q_close_now = q_close.read().clone();
+    let q_reason_now = q_reason.read().clone();
+    let q_validation_now = q_validation.read().clone();
     let expected_text = match opportunity.as_ref() {
         Some(opp) => match opp.expected_minor {
             Some(minor) => money(minor, &opp.currency),
@@ -1037,6 +1185,151 @@ pub fn OpportunityPanel(
                             p { class: "crm-empty-title", "No opportunity yet" }
                             p { class: "crm-muted",
                                 "Qualifying this lead creates its opportunity at the discovery stage."
+                            }
+                        }
+                        if opp.account_customer_id.is_some() {
+                            p { class: "crm-muted", "Finance customer link has been reviewed." }
+                        }
+                        if opp.account_customer_id.is_none() {
+                            p { class: "crm-muted",
+                                "A separate reviewer must link this Account to a Finance customer first."
+                            }
+                        }
+                        if let Some(note) = &qualify_note {
+                            p { class: "crm-muted", role: "status", "{note}" }
+                        } else if let Some(done) = &qualify_receipt {
+                            div { class: "crm-done", role: "status",
+                                p { class: "crm-empty-title", "Lead qualified" }
+                                p { class: "crm-muted",
+                                    "Opportunity {done.opportunity_id} created at discovery (lead version {done.version})."
+                                }
+                                button {
+                                    class: "crm-btn crm-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        q_intent.set(None);
+                                        q_customer.set(String::new());
+                                        q_value.set(String::new());
+                                        q_close.set(String::new());
+                                        q_reason.set(String::new());
+                                        let mut s = qualify_submit;
+                                        s.restart();
+                                        let mut o = opp_res;
+                                        o.restart();
+                                    },
+                                    "Reload record"
+                                }
+                            }
+                        } else {
+                            label { class: "crm-form-label", r#for: "crm-qualify-customer",
+                                "Reviewed customer identity"
+                                select {
+                                    id: "crm-qualify-customer",
+                                    class: "crm-input",
+                                    value: "{q_customer_now}",
+                                    disabled: qualify_locked,
+                                    onchange: move |event| q_customer.set(event.value()),
+                                    option { value: "", "Select the reviewed customer" }
+                                    for customer in reviewed_now.clone() {
+                                        option { key: "{customer.id}", value: "{customer.id}",
+                                            if customer.name.is_empty() { "{customer.id}" } else { "{customer.name}" }
+                                        }
+                                    }
+                                }
+                            }
+                            label { class: "crm-form-label", r#for: "crm-qualify-value",
+                                "{value_label}"
+                                input {
+                                    id: "crm-qualify-value",
+                                    class: "crm-input",
+                                    inputmode: "decimal",
+                                    value: "{q_value_now}",
+                                    disabled: qualify_locked,
+                                    oninput: move |event| q_value.set(event.value()),
+                                }
+                            }
+                            label { class: "crm-form-label", r#for: "crm-qualify-close",
+                                "Expected close date"
+                                input {
+                                    id: "crm-qualify-close",
+                                    class: "crm-input",
+                                    type: "date",
+                                    value: "{q_close_now}",
+                                    disabled: qualify_locked,
+                                    oninput: move |event| q_close.set(event.value()),
+                                }
+                            }
+                            label { class: "crm-form-label", r#for: "crm-qualify-reason",
+                                "Reason"
+                                input {
+                                    id: "crm-qualify-reason",
+                                    class: "crm-input",
+                                    value: "{q_reason_now}",
+                                    disabled: qualify_locked,
+                                    oninput: move |event| q_reason.set(event.value()),
+                                }
+                            }
+                            if let Some(message) = &q_validation_now {
+                                p { class: "crm-error", role: "alert", "{message}" }
+                            }
+                            if let Some(error) = &qualify_error {
+                                {fail_block(error, retry_qualify)}
+                            }
+                            button {
+                                class: "crm-btn",
+                                type: "button",
+                                disabled: qualify_locked,
+                                onclick: move |_| {
+                                    let Some(found) = opp_for_qualify.clone() else {
+                                        return;
+                                    };
+                                    if qualify_held {
+                                        let Some(prev) = q_intent.read().clone() else {
+                                            return;
+                                        };
+                                        let same = q_customer.read().trim()
+                                                == prev.customer_id.as_str()
+                                            && q_value.read().trim()
+                                                == prev.expected_value.as_str()
+                                            && q_close.read().trim()
+                                                == prev.close_date.as_str()
+                                            && q_reason.read().trim() == prev.reason.as_str();
+                                        if same {
+                                            q_validation.set(None);
+                                            let mut s = qualify_submit;
+                                            s.restart();
+                                        } else {
+                                            q_validation.set(Some(
+                                                "This lead is already being qualified. Retry the recorded qualification or reload the record."
+                                                    .to_owned(),
+                                            ));
+                                        }
+                                        return;
+                                    }
+                                    match build_qualify(
+                                        &found,
+                                        &q_customer.read(),
+                                        &q_value.read(),
+                                        &q_close.read(),
+                                        &q_reason.read(),
+                                    ) {
+                                        Ok(mut qualify) => {
+                                            q_validation.set(None);
+                                            if let Some(prev) = q_intent.read().clone() {
+                                                let mut held = qualify.clone();
+                                                held.intent = prev.intent.clone();
+                                                if held == prev {
+                                                    qualify.intent = prev.intent;
+                                                }
+                                            }
+                                            q_intent.set(Some(qualify));
+                                            let mut s = qualify_submit;
+                                            s.restart();
+                                        }
+                                        Err(message) => q_validation.set(Some(message)),
+                                    }
+                                },
+                                if qualify_submitting { "Qualifying…" } else { "Qualify and create opportunity" }
                             }
                         }
                     } else if !is_open_stage(&opp.stage) && !is_closed_stage(&opp.stage) {

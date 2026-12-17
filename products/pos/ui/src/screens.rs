@@ -1178,8 +1178,9 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             .find(|refund| refund_reviewable(found, refund))
             .cloned()
     });
-    let review_id = review_refund.as_ref().map(|refund| refund.id.clone());
-    let review_version = review_refund.as_ref().map_or(0, |refund| refund.version);
+    let review_panel = review_refund.as_ref().map(|refund| {
+        (refund.id.clone(), refund.id.clone(), refund.version)
+    });
     let review_requested = pending_refund
         .as_ref()
         .is_some_and(|refund| refund.state == "requested");
@@ -1704,7 +1705,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         if !refunds_known {
                             p { class: "pos-muted", "Return status could not be checked from the server, so a new return request stays blocked until the ticket refresh confirms it." }
                         }
-                        if let Some(review_id_value) = &review_id {
+                        if let Some((toggle_id, ask_id, panel_version)) = review_panel.clone() {
                             p { class: "pos-muted", role: "status", "This return needs an independent review before any money is paid back. The person who requested it cannot approve or reject it." }
                             button {
                                 class: "pos-btn pos-btn-ghost",
@@ -1712,18 +1713,18 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                                 disabled: busy || rev_uncertain_now,
                                 aria_label: "Review this return",
                                 onclick: move |_| {
-                                    if rev_ask.read().as_ref() == Some(review_id_value) {
+                                    if rev_ask.read().as_ref() == Some(&toggle_id) {
                                         rev_ask.set(None);
                                         rev_target.set(None);
                                     } else {
-                                        rev_ask.set(Some(review_id_value.clone()));
-                                        rev_target.set(Some((review_id_value.clone(), review_version)));
+                                        rev_ask.set(Some(toggle_id.clone()));
+                                        rev_target.set(Some((toggle_id.clone(), panel_version)));
                                         rev_reason.set(String::new());
                                     }
                                 },
-                                if rev_ask.read().as_ref() == Some(review_id_value) { "Close review" } else { "Review return" }
+                                if rev_ask.read().as_ref() == Some(&ask_id) { "Close review" } else { "Review return" }
                             }
-                            if rev_ask.read().as_ref() == Some(review_id_value) {
+                            if rev_ask.read().as_ref() == Some(&ask_id) {
                                 div { class: "pos-field",
                                     span { "Review reason" }
                                     input {
@@ -2397,7 +2398,7 @@ pub fn KitchenList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             Some(Ok(page)) => page.clone(),
             _ => return,
         };
-        if let Some(held) = adv_act.read().clone() {
+        if let Some(held) = (*adv_act.read()).clone() {
             if kitchen_adv_landed(&fresh, &held) {
                 let target = kitchen_action(&held.2)
                     .map(|(_, target)| target)
