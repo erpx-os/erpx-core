@@ -132,6 +132,7 @@ impl Registry {
         check_command_id(command_id)?;
         if let Some((original, receipt)) = self.commands.get(command_id) {
             if original == &manifest {
+                trust.verify(&manifest).map_err(Error::Trust)?;
                 return Ok(receipt.clone());
             }
             return Err(Error::CommandConflict(command_id.to_string()));

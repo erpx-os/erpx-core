@@ -1,10 +1,11 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use erpx_catalog::{
-    Ed25519Trust, Manifest, ProductId, Registry, Surface, TrustError, TrustPort, TrustedEntry,
-    Version, signing_payload,
+    Ed25519Trust, Error, FileStore, Manifest, ProductId, Registry, RegistryStore, Surface,
+    TrustError, TrustPort, TrustedEntry, Version, signing_payload,
 };
 
 const SAMPLE: &str = include_str!("fixtures/external-product.json");
@@ -318,4 +319,244 @@ fn snapshot_without_matching_entry_denies() {
         fresh_trust(vec![wrong_product]).verify(&manifest),
         Err(TrustError::UnknownSigner(PUBLISHER.to_string()))
     );
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("erpx-catalog-trust-{}-{next}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn package_manifest() -> Manifest {
+    let mut manifest = signed();
+    manifest.digest = PACKAGE_DIGEST.to_string();
+    manifest.signature = Some(PACKAGE_SIGNATURE.to_string());
+    manifest
+}
+
+fn product() -> ProductId {
+    ProductId::new(PRODUCT).unwrap()
+}
+
+fn granted() -> BTreeSet<String> {
+    ["kitchen.read", "kitchen.write"]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn fresh_snapshot_installs_signed_package_and_opens() {
+    let authority = fresh_trust(vec![entry()]);
+    let trust = authority.package(PACKAGE);
+    let mut registry = registry();
+    let receipt = registry
+        .install(&trust, "install-fresh", package_manifest())
+        .unwrap();
+    assert_eq!(receipt.product_id, product());
+    assert_eq!(receipt.version, Version::new(1, 4, 0));
+    assert_eq!(receipt.digest, PACKAGE_DIGEST);
+    registry.enable(&trust, &product()).unwrap();
+    let opened = registry
+        .open(&product(), Surface::Shell, &granted(), Some("acme"))
+        .unwrap();
+    assert_eq!(opened.version, Version::new(1, 4, 0));
+    assert_eq!(opened.route, "/kitchen");
+}
+
+#[test]
+fn stale_or_future_snapshot_blocks_install_before_staging() {
+    let registry = registry();
+    assert!(matches!(
+        snapshot_trust(vec![entry()], NOW, 3600, NOW + 3600),
+        Err(TrustError::Expired)
+    ));
+    assert!(matches!(
+        snapshot_trust(vec![entry()], NOW + 60, 3600, NOW),
+        Err(TrustError::Expired)
+    ));
+    assert_eq!(registry.staged_version(&product()), None);
+}
+
+#[test]
+fn revoked_snapshot_entry_blocks_install_without_recording_command() {
+    let authority = fresh_trust(vec![entry(), entry().revoked()]);
+    let mut registry = registry();
+    assert_eq!(
+        registry.install(
+            &authority.package(PACKAGE),
+            "install-revoked",
+            package_manifest()
+        ),
+        Err(Error::Trust(TrustError::Revoked))
+    );
+    assert_eq!(registry.staged_version(&product()), None);
+    let live = fresh_trust(vec![entry()]);
+    registry
+        .install(
+            &live.package(PACKAGE),
+            "install-revoked",
+            package_manifest(),
+        )
+        .unwrap();
+    assert_eq!(
+        registry.staged_version(&product()),
+        Some(Version::new(1, 4, 0))
+    );
+}
+
+#[test]
+fn expired_key_blocks_install_without_staging() {
+    let authority = fresh_trust(vec![entry().expires_at(NOW)]);
+    let mut registry = registry();
+    assert_eq!(
+        registry.install(
+            &authority.package(PACKAGE),
+            "install-expired-key",
+            package_manifest()
+        ),
+        Err(Error::Trust(TrustError::Expired))
+    );
+    assert_eq!(registry.staged_version(&product()), None);
+    assert_eq!(registry.active_version(&product()), None);
+}
+
+#[test]
+fn wrong_package_bytes_block_install_without_recording_command() {
+    let authority = fresh_trust(vec![entry()]);
+    let mut registry = registry();
+    assert_eq!(
+        registry.install(
+            &authority.package(b"example-kitchen-package-v2"),
+            "install-wrong-bytes",
+            package_manifest()
+        ),
+        Err(Error::Trust(TrustError::DigestMismatch))
+    );
+    assert_eq!(registry.staged_version(&product()), None);
+    registry
+        .install(
+            &authority.package(PACKAGE),
+            "install-wrong-bytes",
+            package_manifest(),
+        )
+        .unwrap();
+    assert_eq!(
+        registry.staged_version(&product()),
+        Some(Version::new(1, 4, 0))
+    );
+}
+
+#[test]
+fn replay_after_reload_reverifies_trust() {
+    let tmp = TempDir::new();
+    let store = FileStore::new(tmp.path().join("registry.json"));
+    let authority = fresh_trust(vec![entry()]);
+    let mut registry = registry();
+    let receipt = registry
+        .install(
+            &authority.package(PACKAGE),
+            "install-replay",
+            package_manifest(),
+        )
+        .unwrap();
+    registry
+        .enable(&authority.package(PACKAGE), &product())
+        .unwrap();
+    store.save(&registry).unwrap();
+
+    let mut loaded = store.load().unwrap().unwrap();
+    let revoked = fresh_trust(vec![entry().revoked()]);
+    assert_eq!(
+        loaded.install(
+            &revoked.package(PACKAGE),
+            "install-replay",
+            package_manifest()
+        ),
+        Err(Error::Trust(TrustError::Revoked))
+    );
+    assert_eq!(
+        loaded.install(
+            &authority.package(b"example-kitchen-package-v2"),
+            "install-replay",
+            package_manifest()
+        ),
+        Err(Error::Trust(TrustError::DigestMismatch))
+    );
+    let replay = loaded
+        .install(
+            &authority.package(PACKAGE),
+            "install-replay",
+            package_manifest(),
+        )
+        .unwrap();
+    assert_eq!(replay, receipt);
+    assert_eq!(
+        loaded.active_version(&product()),
+        Some(Version::new(1, 4, 0))
+    );
+}
+
+#[test]
+fn enable_after_reload_reverifies_revoked_and_expired_key() {
+    let tmp = TempDir::new();
+    let store = FileStore::new(tmp.path().join("registry.json"));
+    let authority = fresh_trust(vec![entry()]);
+    let mut registry = registry();
+    registry
+        .install(
+            &authority.package(PACKAGE),
+            "install-enable-reload",
+            package_manifest(),
+        )
+        .unwrap();
+    registry
+        .enable(&authority.package(PACKAGE), &product())
+        .unwrap();
+    store.save(&registry).unwrap();
+
+    let mut loaded = store.load().unwrap().unwrap();
+    let revoked = fresh_trust(vec![entry().revoked()]);
+    assert_eq!(
+        loaded.enable(&revoked.package(PACKAGE), &product()),
+        Err(Error::Trust(TrustError::Revoked))
+    );
+    assert_eq!(
+        loaded.active_version(&product()),
+        Some(Version::new(1, 4, 0))
+    );
+    let expired = fresh_trust(vec![entry().expires_at(NOW)]);
+    assert_eq!(
+        loaded.enable(&expired.package(PACKAGE), &product()),
+        Err(Error::Trust(TrustError::Expired))
+    );
+    assert_eq!(
+        loaded.active_version(&product()),
+        Some(Version::new(1, 4, 0))
+    );
+    let live = fresh_trust(vec![entry()]);
+    loaded.enable(&live.package(PACKAGE), &product()).unwrap();
+    let opened = loaded
+        .open(&product(), Surface::Shell, &granted(), Some("acme"))
+        .unwrap();
+    assert_eq!(opened.version, Version::new(1, 4, 0));
+    assert_eq!(opened.route, "/kitchen");
 }
