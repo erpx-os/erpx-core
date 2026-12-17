@@ -7,11 +7,14 @@ use erpx_platform_runtime_server::public::http_support::{
     body::to_bytes, header, routing::post, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
+use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
 const BODY_LIMIT: usize = 32 * 1024;
 pub type StatementFuture<'a> =
     Pin<Box<dyn Future<Output = Result<NotificationStatement, BusinessError>> + Send + 'a>>;
+pub type StatementExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<Value>, BusinessError>> + Send + 'a>>;
 pub struct StatementRequest<'a> {
     pub host: &'a str,
     pub headers: &'a HeaderMap,
@@ -19,6 +22,10 @@ pub struct StatementRequest<'a> {
 }
 pub trait StatementBackend: Send + Sync {
     fn statement<'a>(&'a self, request: StatementRequest<'a>) -> StatementFuture<'a>;
+
+    fn execute_plan<'a>(&'a self, _request: StatementRequest<'a>) -> StatementExecuteFuture<'a> {
+        Box::pin(async { Ok(None) })
+    }
 }
 #[derive(Clone)]
 pub struct StatementTarget {
@@ -102,13 +109,26 @@ async fn statement(
             .map_err(|_| malformed())?;
         let input: NotificationStatementInput =
             serde_json::from_slice(&bytes).map_err(|_| malformed())?;
-        t.backend
+        if let Some(value) = t
+            .backend
+            .execute_plan(StatementRequest {
+                host: &t.host,
+                headers: &headers,
+                input: input.clone(),
+            })
+            .await?
+        {
+            return Ok(value);
+        }
+        let statement = t
+            .backend
             .statement(StatementRequest {
                 host: &t.host,
                 headers: &headers,
                 input,
             })
-            .await
+            .await?;
+        serde_json::to_value(statement).map_err(|_| malformed())
     }
     .await;
     match result {
@@ -133,13 +153,26 @@ async fn system_statement(
             .map_err(|_| malformed())?;
         let input: NotificationStatementInput =
             serde_json::from_slice(&bytes).map_err(|_| malformed())?;
-        t.backend
+        if let Some(value) = t
+            .backend
+            .execute_plan(StatementRequest {
+                host: &t.host,
+                headers: &headers,
+                input: input.clone(),
+            })
+            .await?
+        {
+            return Ok(value);
+        }
+        let statement = t
+            .backend
             .statement(StatementRequest {
                 host: &t.host,
                 headers: &headers,
                 input,
             })
-            .await
+            .await?;
+        serde_json::to_value(statement).map_err(|_| malformed())
     }
     .await;
     match result {
@@ -197,13 +230,26 @@ async fn holding_statement(
             .map_err(|_| malformed())?;
         let input: NotificationStatementInput =
             serde_json::from_slice(&bytes).map_err(|_| malformed())?;
-        t.backend
+        if let Some(value) = t
+            .backend
+            .execute_plan(StatementRequest {
+                host: &t.host,
+                headers: &headers,
+                input: input.clone(),
+            })
+            .await?
+        {
+            return Ok(value);
+        }
+        let statement = t
+            .backend
             .statement(StatementRequest {
                 host: &t.host,
                 headers: &headers,
                 input,
             })
-            .await
+            .await?;
+        serde_json::to_value(statement).map_err(|_| malformed())
     }
     .await;
     match result {
@@ -697,5 +743,139 @@ mod tests {
             (StatusCode::NOT_FOUND, NOT_FOUND.to_owned())
         );
         assert_eq!(backend.seen.lock().unwrap().len(), 1);
+    }
+
+    struct ExecutingBackend {
+        seen: Mutex<Vec<String>>,
+        statements: Mutex<usize>,
+        mode: Mutex<&'static str>,
+    }
+
+    impl ExecutingBackend {
+        fn new(mode: &'static str) -> Self {
+            Self {
+                seen: Mutex::new(Vec::new()),
+                statements: Mutex::new(0),
+                mode: Mutex::new(mode),
+            }
+        }
+    }
+
+    impl StatementBackend for ExecutingBackend {
+        fn statement<'a>(&'a self, _request: StatementRequest<'a>) -> StatementFuture<'a> {
+            *self.statements.lock().unwrap() += 1;
+            Box::pin(async {
+                Ok(NotificationStatement {
+                    sql: "INSERT INTO t VALUES(?,?,?,?,?,?,?,?)".to_owned(),
+                    values: vec![json!("record-1"), json!(3)],
+                })
+            })
+        }
+
+        fn execute_plan<'a>(&'a self, request: StatementRequest<'a>) -> StatementExecuteFuture<'a> {
+            self.seen.lock().unwrap().push(format!(
+                "{}|{}|{}|{}",
+                request.host,
+                request.input.company_id,
+                request.input.record_id,
+                request.input.idempotency_key
+            ));
+            let mode = *self.mode.lock().unwrap();
+            Box::pin(async move {
+                match mode {
+                    "execute" => Ok(Some(json!({
+                        "sql": "INSERT INTO staff_notifications VALUES(?,?,?,?,?,?,?,?)",
+                        "values": ["record-1", 3],
+                        "affected": 1,
+                    }))),
+                    "deny" => Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    )),
+                    _ => Ok(None),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn holding_route_executes_with_full_payload_before_planning() {
+        let backend = Arc::new(ExecutingBackend::new("execute"));
+        let app_state = holding_state(target(
+            backend.clone() as Arc<dyn StatementBackend>
+        ));
+        let response = statement(
+            State(app_state.clone()),
+            Path("acme".into()),
+            post(&["acme.example.test"], &["https://acme.example.test"], BODY),
+        )
+        .await;
+        assert_eq!(reply(response).await.0, StatusCode::OK);
+        let response = statement(
+            State(app_state.clone()),
+            Path("acme".into()),
+            post(&["acme.example.test"], &["https://acme.example.test"], BODY),
+        )
+        .await;
+        let (status, text) = reply(response).await;
+        assert_eq!(status, StatusCode::OK);
+        let payload: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(payload["data"]["affected"], json!(1));
+        assert_eq!(
+            backend.seen.lock().unwrap().as_slice(),
+            [
+                "acme.example.test|company-1|record-1|key-1",
+                "acme.example.test|company-1|record-1|key-1",
+            ]
+        );
+        assert_eq!(*backend.statements.lock().unwrap(), 0);
+        let missing = statement(
+            State(app_state.clone()),
+            Path("unknown".into()),
+            post(&["acme.example.test"], &["https://acme.example.test"], BODY),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        let forbidden = statement(
+            State(app_state),
+            Path("acme".into()),
+            post(&["acme.example.test"], &["https://evil.test"], BODY),
+        )
+        .await;
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+        assert_eq!(backend.seen.lock().unwrap().len(), 2);
+        assert_eq!(*backend.statements.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn deferral_keeps_planning_and_denial_fails_closed() {
+        let deferring = Arc::new(ExecutingBackend::new("defer"));
+        let app_state = holding_state(target(
+            deferring.clone() as Arc<dyn StatementBackend>
+        ));
+        let response = statement(
+            State(app_state),
+            Path("acme".into()),
+            post(&["acme.example.test"], &["https://acme.example.test"], BODY),
+        )
+        .await;
+        assert_eq!(reply(response).await, (StatusCode::OK, SUCCESS.to_owned()));
+        assert_eq!(*deferring.statements.lock().unwrap(), 1);
+        let denying = Arc::new(ExecutingBackend::new("deny"));
+        let app_state = holding_state(target(
+            denying.clone() as Arc<dyn StatementBackend>
+        ));
+        let response = statement(
+            State(app_state),
+            Path("acme".into()),
+            post(&["acme.example.test"], &["https://acme.example.test"], BODY),
+        )
+        .await;
+        let (status, text) = reply(response).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let payload: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(payload["error"]["code"], json!("PLAN_DENIED"));
+        assert_eq!(*denying.statements.lock().unwrap(), 0);
     }
 }

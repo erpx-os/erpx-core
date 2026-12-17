@@ -235,7 +235,7 @@ fn valid_fragment(value: Option<&str>, required: bool) -> Result<Option<String>,
         None if required => Err(invalid().into()),
         None => Ok(None),
         Some(raw) => {
-            if raw.is_empty() || raw.len() > 4_000 || raw.contains(';')
+            if raw.is_empty() || raw.chars().count() > 4_000 || raw.contains(';')
                 || raw.contains("--") || raw.contains("/*") || raw.contains("*/")
             {
                 return Err(invalid().into());
@@ -453,6 +453,12 @@ mod tests {
     fn predicates_need_owner_policy() {
         assert!(statement_for(AGENT_REPLY_CLAIM, 5, None, None).is_none());
         assert!(statement_for(AGENT_REPLY_CLAIM, 5, None, Some("TRUE")).is_some());
+    }
+
+    #[test]
+    fn fragment_bounds_count_unicode_scalars() {
+        assert!(valid_fragment(Some(&"é".repeat(4_000)), false).is_ok());
+        assert!(valid_fragment(Some(&"é".repeat(4_001)), false).is_err());
     }
 
     #[test]

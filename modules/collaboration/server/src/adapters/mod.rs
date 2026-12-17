@@ -15,6 +15,7 @@ pub(crate) mod work_task_social_classifier;
 pub(crate) mod field_service_notifications;
 pub(crate) mod service_count_flow_notification;
 
+pub(crate) mod collaboration_plan_execute;
 pub(crate) mod collaboration_work;
 
 pub(crate) mod collaboration_work_pg;

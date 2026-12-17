@@ -43,7 +43,7 @@ impl CurrentCommerceRequestLinks {
     }
 }
 pub async fn inspect_commerce_request_links(c: &mut PgConnection, order: &str) -> Result<CurrentCommerceRequestLinks, Error> {
-    if order.len() > 2_097_152 { return Err(PersistenceError::new("PROCUREMENT_LINK_LIMIT_EXCEEDED").into()); }
+    if order.chars().count() > 2_097_152 { return Err(PersistenceError::new("PROCUREMENT_LINK_LIMIT_EXCEEDED").into()); }
     let unit = unit(c).await?;
     let image = image(c, order).await?;
     Ok(CurrentCommerceRequestLinks { unit, order: order.to_owned(), image })

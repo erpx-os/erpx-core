@@ -62,7 +62,7 @@ impl NativeLedgerCommand {
             })
             .ok_or_else(invalid)?;
         let request_hash = envelope_string(raw, "requestHash", 128)?
-            .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+            .filter(|value| value.chars().count() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(invalid)?;
         let result = envelope_value(raw, "result", 64 * 1024)?.ok_or_else(invalid)?;
         let authority = envelope_value(raw, "authority", 16 * 1024)?
@@ -245,6 +245,20 @@ mod tests {
     fn rejects_bad_envelope() {
         assert!(NativeCommand::parse(&json!({"kind":"x"})).is_err());
         assert!(NativeCommand::parse(&json!({"kind":"bad kind","values":[1]})).is_err());
+    }
+
+    #[test]
+    fn request_hash_bound_counts_unicode_scalars() {
+        let raw = json!({
+            "kind":"procurement_stmt_8",
+            "values":["a",2],
+            "operation":"procurement.invoice-policy.update",
+            "recordId":"co-1",
+            "requestHash":"é".repeat(64),
+            "result":{"version":2},
+            "authority":{"companyId":"co-1"}
+        });
+        assert!(NativeLedgerCommand::parse(&raw).is_err());
     }
 
     #[test]

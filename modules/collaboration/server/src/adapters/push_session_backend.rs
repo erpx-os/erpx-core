@@ -300,7 +300,7 @@ impl PushLandingPort for StaticPushLandingPort {
 
 fn valid_routing_host(host: &str) -> bool {
     !host.is_empty()
-        && host.len() <= 253
+        && host.chars().count() <= 253
         && !host
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '@' | '?'))
@@ -308,7 +308,7 @@ fn valid_routing_host(host: &str) -> bool {
 
 fn valid_landing_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -316,7 +316,7 @@ fn valid_landing_slug(slug: &str) -> bool {
 
 fn valid_path_segment(segment: &str) -> bool {
     !segment.is_empty()
-        && segment.len() <= 128
+        && segment.chars().count() <= 128
         && !segment
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '#' | '?'))

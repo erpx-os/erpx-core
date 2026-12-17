@@ -6,8 +6,8 @@
 //! receipt/audit/outbox ledger in that same unit. It never opens a transaction,
 //! never mints authority and never accepts caller SQL.
 use crate::adapters::native_command_http::{
-    NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
-    NativeCommandHttpResponse,
+    NativeCommandHttpBackend, NativeCommandHttpExecuteFuture, NativeCommandHttpFuture,
+    NativeCommandHttpRequest, NativeCommandHttpResponse,
 };
 use crate::application::native_command::{
     admit, execute_native_command, NativeCommandFuture, NativeCommandRepository,
@@ -298,7 +298,7 @@ pub(crate) async fn write_ledger(
 
 /// Guard that a caller Company is present before any owner write.
 pub(crate) fn require_company(company: &str) -> Result<(), BusinessError> {
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(BusinessError::new(
             FailureKind::Forbidden,
             "COLLABORATION_NATIVE_COMPANY_REQUIRED",
@@ -327,74 +327,166 @@ impl<C: Clock + Send + Sync + 'static> PgCollaborationNativeBackend<C> {
     pub fn new(pool: DatabasePool, clock: Arc<C>) -> Self {
         Self { pool, clock }
     }
+
+    fn resolve(
+        &self,
+        request: &NativeCommandHttpRequest<'_>,
+    ) -> Result<(String, String, String, NativeCommand, String, i64), BusinessError> {
+        let company = header(request.headers, "x-erpx-context-company")
+            .or_else(|| {
+                request
+                    .command
+                    .authority
+                    .as_ref()
+                    .and_then(|value| value.get("companyId"))
+                    .and_then(Value::as_str)
+            })
+            .ok_or_else(native_command::context_invalid)?
+            .to_owned();
+        require_company(&company)?;
+        let actor = header(request.headers, "x-erpx-context-user")
+            .unwrap_or("system")
+            .to_owned();
+        let assignment = header(request.headers, "x-erpx-context-assignment")
+            .unwrap_or("")
+            .to_owned();
+        let command = request.command.clone();
+        let key = request.key.as_str().to_owned();
+        let now = if command.now > 0 {
+            command.now
+        } else {
+            self.clock.now().get()
+        };
+        Ok((company, actor, assignment, command, key, now))
+    }
+
+    async fn run_execute(
+        &self,
+        company: &str,
+        actor: &str,
+        assignment: &str,
+        command: &NativeCommand,
+        key: &str,
+        now: i64,
+    ) -> Result<(Value, u64), BusinessError> {
+        let company_owned = company.to_owned();
+        let actor_owned = actor.to_owned();
+        let assignment_owned = assignment.to_owned();
+        let command_owned = command.clone();
+        let key_owned = key.to_owned();
+        let pool = self.pool.clone();
+        let written = PgUnitOfWork::new(pool)
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let command = command_owned.clone();
+                let key = key_owned.clone();
+                let company = company_owned.clone();
+                let actor = actor_owned.clone();
+                let assignment = assignment_owned.clone();
+                Box::pin(async move {
+                    let rows = {
+                        let mut repository = PgNativeCommandRepository::new(connection);
+                        execute_native_command(&command, &key, &mut repository)
+                            .await?
+                            .rows
+                    };
+                    let result = write_ledger(
+                        connection,
+                        LedgerWrite {
+                            key: &key,
+                            actor: &actor,
+                            assignment: &assignment,
+                            company: &company,
+                            now,
+                            command: &command,
+                            rows,
+                        },
+                    )
+                    .await?;
+                    Ok((result, rows))
+                })
+            })
+            .await
+            .map_err(business)?;
+        Ok(written)
+    }
+
+    fn planned_data(
+        command: &NativeCommand,
+        key: &str,
+        company: &str,
+        actor: &str,
+        assignment: &str,
+        now: i64,
+    ) -> Result<Value, BusinessError> {
+        let family = admit(command)?;
+        let receipt = Receipt::from_command(command, key, 0, company).map_err(business)?;
+        let receipt_index = family.len();
+        let mut statements: Vec<Value> = family
+            .iter()
+            .map(|statement| json!({"sql": statement.sql, "values": statement.values}))
+            .collect();
+        statements.push(json!({
+            "sql": plan_template(RECEIPT_SQL),
+            "values": [
+                key,
+                receipt.operation,
+                actor,
+                receipt.request_hash,
+                receipt.record_id,
+                receipt.result_json,
+                now,
+                receipt.authority_json,
+            ],
+        }));
+        statements.push(json!({
+            "sql": plan_template(AUDIT_SQL),
+            "values": [
+                format!("collab-native-audit-{key}"),
+                key,
+                actor,
+                assignment,
+                receipt.operation,
+                receipt.record_type,
+                receipt.record_id,
+                receipt.record_version,
+                now,
+            ],
+        }));
+        statements.push(json!({
+            "sql": plan_template(OUTBOX_SQL),
+            "values": [
+                format!("collab-native-outbox-{key}"),
+                key,
+                receipt.operation,
+                receipt.record_type,
+                receipt.record_id,
+                receipt.record_version,
+                receipt.result_json,
+                now,
+            ],
+        }));
+        let result: Value =
+            serde_json::from_str(&receipt.result_json).map_err(|_| native_command::invalid())?;
+        Ok(json!({
+            "kind": command.kind,
+            "statements": statements,
+            "receiptIndex": receipt_index,
+            "result": result,
+        }))
+    }
 }
 
 impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for PgCollaborationNativeBackend<C> {
     fn execute<'a>(&'a self, request: NativeCommandHttpRequest<'a>) -> NativeCommandHttpFuture<'a> {
         Box::pin(async move {
-            let company = header(request.headers, "x-erpx-context-company")
-                .or_else(|| {
-                    request
-                        .command
-                        .authority
-                        .as_ref()
-                        .and_then(|value| value.get("companyId"))
-                        .and_then(Value::as_str)
-                })
-                .ok_or_else(native_command::context_invalid)?
-                .to_owned();
-            require_company(&company)?;
-            let actor = header(request.headers, "x-erpx-context-user")
-                .unwrap_or("system")
-                .to_owned();
-            let assignment = header(request.headers, "x-erpx-context-assignment")
-                .unwrap_or("")
-                .to_owned();
-            let command = request.command.clone();
-            let key = request.key.as_str().to_owned();
-            let now = if command.now > 0 {
-                command.now
-            } else {
-                self.clock.now().get()
-            };
+            let (company, actor, assignment, command, key, now) = self.resolve(&request)?;
             let kind = command.kind.clone();
-            let context_company = company.clone();
-            let pool = self.pool.clone();
-            let written = PgUnitOfWork::new(pool)
-                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                    let command = command.clone();
-                    let key = key.clone();
-                    let company = company.clone();
-                    let actor = actor.clone();
-                    let assignment = assignment.clone();
-                    Box::pin(async move {
-                        let rows = {
-                            let mut repository = PgNativeCommandRepository::new(connection);
-                            execute_native_command(&command, &key, &mut repository)
-                                .await?
-                                .rows
-                        };
-                        let result = write_ledger(
-                            connection,
-                            LedgerWrite {
-                                key: &key,
-                                actor: &actor,
-                                assignment: &assignment,
-                                company: &company,
-                                now,
-                                command: &command,
-                                rows,
-                            },
-                        )
-                        .await?;
-                        Ok(result)
-                    })
-                })
-                .await
-                .map_err(business)?;
+            let (written, _rows) = self
+                .run_execute(&company, &actor, &assignment, &command, &key, now)
+                .await?;
             Ok(NativeCommandHttpResponse {
                 data: written,
-                context: json!({"companyId": context_company, "kind": kind}),
+                context: json!({"companyId": company, "kind": kind}),
             })
         })
     }
@@ -410,99 +502,42 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for PgCollaborat
         request: NativeCommandHttpRequest<'a>,
     ) -> NativeCommandHttpFuture<'a> {
         Box::pin(async move {
-            let company = header(request.headers, "x-erpx-context-company")
-                .or_else(|| {
-                    request
-                        .command
-                        .authority
-                        .as_ref()
-                        .and_then(|value| value.get("companyId"))
-                        .and_then(Value::as_str)
-                })
-                .ok_or_else(native_command::context_invalid)?
-                .to_owned();
-            require_company(&company)?;
-            let actor = header(request.headers, "x-erpx-context-user")
-                .unwrap_or("system")
-                .to_owned();
-            let assignment = header(request.headers, "x-erpx-context-assignment")
-                .unwrap_or("")
-                .to_owned();
-            let command = request.command.clone();
-            let key = request.key.as_str().to_owned();
-            let now = if command.now > 0 {
-                command.now
-            } else {
-                self.clock.now().get()
-            };
+            let (company, actor, assignment, command, key, now) = self.resolve(&request)?;
             if command.result.is_none() {
                 return Err(native_command::invalid());
             }
-            let family = admit(&command)?;
-            let receipt =
-                Receipt::from_command(&command, &key, 0, &company).map_err(business)?;
-            let receipt_index = family.len();
-            // The caller-transaction plan contract is the owner's `?`
-            // template form (the TS driver binds positionally); the
-            // `$n` rendering is internal to the Rust sqlx execute path.
-            let mut statements: Vec<Value> = family
-                .iter()
-                .map(|statement| {
-                    json!({"sql": statement.sql, "values": statement.values})
-                })
-                .collect();
-            statements.push(json!({
-                "sql": plan_template(RECEIPT_SQL),
-                "values": [
-                    key,
-                    receipt.operation,
-                    actor,
-                    receipt.request_hash,
-                    receipt.record_id,
-                    receipt.result_json,
-                    now,
-                    receipt.authority_json,
-                ],
-            }));
-            let kind = command.kind.clone();
-            statements.push(json!({
-                "sql": plan_template(AUDIT_SQL),
-                "values": [
-                    format!("collab-native-audit-{key}"),
-                    key,
-                    actor,
-                    assignment,
-                    receipt.operation,
-                    receipt.record_type,
-                    receipt.record_id,
-                    receipt.record_version,
-                    now,
-                ],
-            }));
-            statements.push(json!({
-                "sql": plan_template(OUTBOX_SQL),
-                "values": [
-                    format!("collab-native-outbox-{key}"),
-                    key,
-                    receipt.operation,
-                    receipt.record_type,
-                    receipt.record_id,
-                    receipt.record_version,
-                    receipt.result_json,
-                    now,
-                ],
-            }));
-            let result: Value = serde_json::from_str(&receipt.result_json)
-                .map_err(|_| native_command::invalid())?;
+            let data = Self::planned_data(&command, &key, &company, &actor, &assignment, now)?;
             Ok(NativeCommandHttpResponse {
-                data: json!({
-                    "kind": kind,
-                    "statements": statements,
-                    "receiptIndex": receipt_index,
-                    "result": result,
-                }),
+                data,
                 context: json!({"companyId": company}),
             })
+        })
+    }
+
+    fn execute_plan<'a>(
+        &'a self,
+        request: NativeCommandHttpRequest<'a>,
+    ) -> NativeCommandHttpExecuteFuture<'a> {
+        Box::pin(async move {
+            let (company, actor, assignment, command, key, now) = self.resolve(&request)?;
+            let (written, rows) = self
+                .run_execute(&company, &actor, &assignment, &command, &key, now)
+                .await?;
+            let data = if command.result.is_some() {
+                let mut planned =
+                    Self::planned_data(&command, &key, &company, &actor, &assignment, now)?;
+                if let Value::Object(object) = &mut planned {
+                    object.insert("rows".to_owned(), json!(rows));
+                    object.insert("executed".to_owned(), json!(true));
+                }
+                planned
+            } else {
+                json!({"kind": command.kind, "rows": rows, "executed": true, "result": written})
+            };
+            Ok(Some(NativeCommandHttpResponse {
+                data,
+                context: json!({"companyId": company}),
+            }))
         })
     }
 }

@@ -165,7 +165,7 @@ pub fn decimal_to_minor(value: &str, scale: u32) -> Option<i64> {
     if !fraction.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    if fraction.len() > scale as usize && fraction.as_bytes()[scale as usize..].iter().any(|b| *b != b'0') {
+    if fraction.chars().count() > scale as usize && fraction.as_bytes()[scale as usize..].iter().any(|b| *b != b'0') {
         // Truncation past scale is rejected, but only when the dropped tail
         // is non-zero. This matches the retained check, which tests the
         // dropped tail for non-zero digits (trailing zeros compare clean).
@@ -279,11 +279,11 @@ fn valid_quantity(value: &str) -> bool {
         None => (value, None),
     };
     !head.is_empty()
-        && head.len() <= 12
+        && head.chars().count() <= 12
         && head.bytes().all(|b| b.is_ascii_digit())
         && tail.is_none_or(|fraction| {
             !fraction.is_empty()
-                && fraction.len() <= 3
+                && fraction.chars().count() <= 3
                 && fraction.bytes().all(|b| b.is_ascii_digit())
         })
 }
@@ -294,11 +294,11 @@ fn valid_price(value: &str) -> bool {
         None => (value, None),
     };
     !head.is_empty()
-        && head.len() <= 12
+        && head.chars().count() <= 12
         && head.bytes().all(|b| b.is_ascii_digit())
         && tail.is_none_or(|fraction| {
             !fraction.is_empty()
-                && fraction.len() <= 2
+                && fraction.chars().count() <= 2
                 && fraction.bytes().all(|b| b.is_ascii_digit())
         })
 }
@@ -315,7 +315,7 @@ fn is_iso_date(value: &str) -> bool {
     ) else {
         return false;
     };
-    if parts[0].len() != 4 || parts[1].len() != 2 || parts[2].len() != 2 {
+    if parts[0].chars().count() != 4 || parts[1].chars().count() != 2 || parts[2].chars().count() != 2 {
         return false;
     }
     if !(1..=12).contains(&month) || day < 1 {
@@ -609,6 +609,20 @@ mod tests {
         assert_eq!(quantity_milli("0"), None);
         assert_eq!(quantity_milli("-1"), None);
         assert_eq!(line_amounts(2500, 1000, 700), Some((2500, 175)));
+    }
+
+    #[test]
+    fn quantity_and_price_bounds_count_unicode_scalars() {
+        assert!(valid_quantity("12.345"));
+        assert!(valid_price("12.34"));
+        assert!(!valid_quantity("12.éé"));
+        assert!(!valid_quantity(&format!("{}.5", "é".repeat(12))));
+        assert!(!valid_price("12.éé"));
+        assert!(!valid_price(&format!("{}.5", "é".repeat(12))));
+        assert!(!valid_quantity("1234567890123"));
+        assert!(!valid_price("1.234"));
+        assert_eq!(decimal_to_minor("7.5", 2), Some(750));
+        assert_eq!(decimal_to_minor("1.é", 2), None);
     }
 
     #[test]

@@ -180,11 +180,11 @@ fn valid_quantity_shape(value: &str) -> bool {
         None => (value, None),
     };
     !head.is_empty()
-        && head.len() <= 12
+        && head.chars().count() <= 12
         && head.bytes().all(|b| b.is_ascii_digit())
         && tail.is_none_or(|fraction| {
             !fraction.is_empty()
-                && fraction.len() <= 3
+                && fraction.chars().count() <= 3
                 && fraction.bytes().all(|b| b.is_ascii_digit())
         })
 }
@@ -196,11 +196,11 @@ fn valid_amount_shape(value: &str) -> bool {
         None => (value, None),
     };
     !head.is_empty()
-        && head.len() <= 12
+        && head.chars().count() <= 12
         && head.bytes().all(|b| b.is_ascii_digit())
         && tail.is_none_or(|fraction| {
             !fraction.is_empty()
-                && fraction.len() <= 2
+                && fraction.chars().count() <= 2
                 && fraction.bytes().all(|b| b.is_ascii_digit())
         })
 }
