@@ -1,6 +1,6 @@
 # Foundation verification record
 
-The approved merge brought PR 1 into development at `d1f9fee6ee`. The first integrated Foundation checkpoint below is `c69acf59bb` on [draft PR 60](https://github.com/erpx-os/erpx-core/pull/60). Results are local development checks collected during this change series. The [first CI run](https://github.com/erpx-os/erpx-core/actions/runs/49788508625) failed the Benefits lint and affected verification jobs. Follow the pull request for later runs.
+The approved merge brought PR 1 into development at `d1f9fee6ee`. The first integrated Foundation checkpoint below is `c69acf59bb` on [draft PR 60](https://github.com/erpx-os/erpx-core/pull/60). Results are local development checks collected during this change series. The [first CI run](https://github.com/erpx-os/erpx-core/actions/runs/49788508625) failed the Benefits lint and affected verification jobs. Follow the pull request for later runs. Receipts after Batch N are recorded in the [Muse handoff](muse-handoff.md) batches; the P04-READY integration re-score of 2026-12-17 is the final section of [p04-ready-plan.md](p04-ready-plan.md). This file ending at Batch N is a stated gap, not a claim that later batches are absent.
 
 ## Scope and evidence
 

@@ -10,7 +10,8 @@ const DRAWER_CLOSE_ID: &str = "fx-drawer-close";
 const DRAWER_CANCEL_ID: &str = "fx-drawer-cancel";
 const DRAWER_DONE_ID: &str = "fx-drawer-complete";
 const DRAWER_RETRY_ID: &str = "fx-drawer-retry";
-const SIGN_IN_TEXT: &str = "Sign-in required — your session has expired. Sign in again, then try again.";
+const SIGN_IN_TEXT: &str =
+    "Sign-in required — your session has expired. Sign in again, then try again.";
 const STALE_CHOICE_TEXT: &str = "Your start page changed elsewhere. Showing the latest saved choice — review it, then save again.";
 const SAVED_CHOICE_TEXT: &str = "Start page saved.";
 const TASKS_ID: &str = "fx-tasks";
@@ -39,9 +40,7 @@ fn safe_link(href: &str) -> Option<&str> {
     if href.is_empty()
         || href.starts_with("//")
         || href.contains('\\')
-        || href
-            .chars()
-            .any(|ch| ch.is_control() || ch.is_whitespace())
+        || href.chars().any(|ch| ch.is_control() || ch.is_whitespace())
     {
         return None;
     }
@@ -53,10 +52,7 @@ fn safe_link(href: &str) -> Option<&str> {
         .strip_prefix("https://")
         .or_else(|| lower.strip_prefix("http://"))
     {
-        let host = rest
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or_default();
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
         return (!host.is_empty()).then_some(href);
     }
     let first = href.split(['/', '?', '#']).next().unwrap_or(href);
@@ -75,11 +71,7 @@ fn row_of(item: &erpx_client::Item, pending: &[u64], wire: String) -> Row {
         context: item.context.clone(),
         done: item.done,
         pending: pending.contains(&item.id),
-        href: item
-            .href
-            .as_deref()
-            .and_then(safe_link)
-            .map(str::to_owned),
+        href: item.href.as_deref().and_then(safe_link).map(str::to_owned),
     }
 }
 
@@ -122,9 +114,13 @@ fn is_conflict_message(message: &str) -> bool {
     message.contains("http 409")
 }
 
-fn visible_sections(
-    work: Option<&erpx_client::WorkContext>,
-) -> Vec<erpx_client::Section> {
+fn is_context_conflict_message(message: &str) -> bool {
+    message.contains("WORK_CONTEXT_CHANGED")
+        || message.contains("COMPANY_REQUIRED")
+        || message.contains("COMPANY_CONTEXT_REQUIRED")
+}
+
+fn visible_sections(work: Option<&erpx_client::WorkContext>) -> Vec<erpx_client::Section> {
     let Some(work) = work.filter(|work| work.valid()) else {
         return Vec::new();
     };
@@ -207,11 +203,7 @@ fn finance_active(
             || tiles.iter().any(|tile| area_term(tile) == "finance"))
 }
 
-fn sales_active(
-    area: Option<&str>,
-    sections: &[erpx_client::Section],
-    tiles: &[AreaTile],
-) -> bool {
+fn sales_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
     area == Some("sales")
         && (sections.iter().any(|section| section.id() == "sales")
             || tiles.iter().any(|tile| area_term(tile) == "sales"))
@@ -227,11 +219,7 @@ fn assets_active(
             || tiles.iter().any(|tile| area_term(tile) == "assets"))
 }
 
-fn pos_active(
-    area: Option<&str>,
-    sections: &[erpx_client::Section],
-    tiles: &[AreaTile],
-) -> bool {
+fn pos_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
     area == Some("pos")
         && (sections.iter().any(|section| section.id() == "pos")
             || tiles.iter().any(|tile| area_term(tile) == "pos"))
@@ -263,25 +251,19 @@ fn manufacturing_active(
     tiles: &[AreaTile],
 ) -> bool {
     area == Some("manufacturing")
-        && (sections.iter().any(|section| section.id() == "manufacturing")
+        && (sections
+            .iter()
+            .any(|section| section.id() == "manufacturing")
             || tiles.iter().any(|tile| area_term(tile) == "manufacturing"))
 }
 
-fn pms_active(
-    area: Option<&str>,
-    sections: &[erpx_client::Section],
-    tiles: &[AreaTile],
-) -> bool {
+fn pms_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
     area == Some("pms")
         && (sections.iter().any(|section| section.id() == "pms")
             || tiles.iter().any(|tile| area_term(tile) == "pms"))
 }
 
-fn crm_active(
-    area: Option<&str>,
-    sections: &[erpx_client::Section],
-    tiles: &[AreaTile],
-) -> bool {
+fn crm_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
     area == Some("crm")
         && (sections.iter().any(|section| section.id() == "crm")
             || tiles.iter().any(|tile| area_term(tile) == "crm"))
@@ -293,28 +275,26 @@ fn customer_active(
     tiles: &[AreaTile],
 ) -> bool {
     area == Some("customer_360")
-        && (sections.iter().any(|section| section.id() == "customer_360")
+        && (sections
+            .iter()
+            .any(|section| section.id() == "customer_360")
             || tiles.iter().any(|tile| area_term(tile) == "customer_360"))
 }
 
-fn legal_active(
-    area: Option<&str>,
-    sections: &[erpx_client::Section],
-    tiles: &[AreaTile],
-) -> bool {
+fn legal_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
     area == Some("legal")
         && (sections.iter().any(|section| section.id() == "legal")
             || tiles.iter().any(|tile| area_term(tile) == "legal"))
 }
 
-fn it_active(
-    area: Option<&str>,
-    sections: &[erpx_client::Section],
-    tiles: &[AreaTile],
-) -> bool {
+fn it_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
     area == Some("identity_access")
-        && (sections.iter().any(|section| section.id() == "identity_access")
-            || tiles.iter().any(|tile| area_term(tile) == "identity_access"))
+        && (sections
+            .iter()
+            .any(|section| section.id() == "identity_access")
+            || tiles
+                .iter()
+                .any(|tile| area_term(tile) == "identity_access"))
 }
 
 fn people_active(
@@ -323,7 +303,9 @@ fn people_active(
     tiles: &[AreaTile],
 ) -> bool {
     area == Some("people_payroll")
-        && (sections.iter().any(|section| section.id() == "people_payroll")
+        && (sections
+            .iter()
+            .any(|section| section.id() == "people_payroll")
             || tiles.iter().any(|tile| area_term(tile) == "people_payroll"))
 }
 
@@ -337,11 +319,7 @@ fn supply_active(
             || tiles.iter().any(|tile| area_term(tile) == "procurement"))
 }
 
-fn learn_active(
-    area: Option<&str>,
-    sections: &[erpx_client::Section],
-    tiles: &[AreaTile],
-) -> bool {
+fn learn_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
     area == Some("learning")
         && (sections.iter().any(|section| section.id() == "learning")
             || tiles.iter().any(|tile| area_term(tile) == "learning"))
@@ -363,17 +341,17 @@ fn service_active(
     tiles: &[AreaTile],
 ) -> bool {
     area == Some("field_service")
-        && (sections.iter().any(|section| section.id() == "field_service")
+        && (sections
+            .iter()
+            .any(|section| section.id() == "field_service")
             || tiles.iter().any(|tile| area_term(tile) == "field_service"))
 }
 
-fn apps_active(
-    area: Option<&str>,
-    sections: &[erpx_client::Section],
-    tiles: &[AreaTile],
-) -> bool {
+fn apps_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
     area == Some("collaboration")
-        && (sections.iter().any(|section| section.id() == "collaboration")
+        && (sections
+            .iter()
+            .any(|section| section.id() == "collaboration")
             || tiles.iter().any(|tile| area_term(tile) == "collaboration"))
 }
 
@@ -668,9 +646,7 @@ fn needs_replace(
 }
 
 fn pick(rows: &[Row], want: &str) -> Option<u64> {
-    rows.iter()
-        .find(|row| row.wire == want)
-        .map(|row| row.id)
+    rows.iter().find(|row| row.wire == want).map(|row| row.id)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -823,8 +799,14 @@ fn refresh_task<P: erpx_client::InboxPort + 'static>(
 ) {
     let result = {
         let mut inbox = state.write();
+        if inbox.0.work_context().is_none_or(|work| !work.valid()) {
+            let _ = inbox.0.fetch_work_context();
+        }
         let result = inbox.0.refresh();
-        if inbox.0.probe().is_some_and(|probe| probe.allows_writes()) {
+        let conflict = result
+            .as_ref()
+            .is_err_and(|message| is_context_conflict_message(message));
+        if !conflict && inbox.0.probe().is_some_and(|probe| probe.allows_writes()) {
             let _ = inbox.0.fetch_work_context();
             load_preference(&mut inbox.0);
         }
@@ -923,10 +905,7 @@ fn save_choice<P: erpx_client::InboxPort + 'static>(
         .preference()
         .map(|saved| saved.revision())
         .unwrap_or(0);
-    let result = state
-        .write()
-        .0
-        .save_preference(choice.as_deref(), expected);
+    let result = state.write().0.save_preference(choice.as_deref(), expected);
     match result {
         Ok(saved) => {
             draft.set(saved.section_id().map(str::to_owned));
@@ -952,19 +931,405 @@ fn save_choice<P: erpx_client::InboxPort + 'static>(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub struct Live;
+pub struct Live {
+    fingerprint: Option<String>,
+    blocked: Option<String>,
+}
 
 #[cfg(target_arch = "wasm32")]
-pub type Live = erpx_client::Browser;
+pub struct Live {
+    blocked: Option<String>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Live {
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+    ) -> Result<erpx_client::TransportResponse, String> {
+        use erpx_client::Transport as _;
+        if let Some(error) = &self.blocked {
+            return Err(error.clone());
+        }
+        match method {
+            "GET" => erpx_client::Browser.get(url, headers),
+            _ => erpx_client::Browser.post(url, headers, body.unwrap_or_default()),
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl erpx_client::Transport for Live {
+    fn get(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        self.send("GET", url, headers, None)
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<erpx_client::TransportResponse, String> {
+        self.send("POST", url, headers, Some(body))
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 pub fn live_transport() -> Live {
-    erpx_client::Browser
+    Live { blocked: None }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn live_transport() -> Live {
-    Live
+    match live_config() {
+        Ok(config) => client_transport(config.fingerprint),
+        Err(error) => blocked_transport(format!("client configuration invalid: {error}")),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn client_transport(fingerprint: Option<String>) -> Live {
+    Live {
+        fingerprint,
+        blocked: None,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn client_transport(_fingerprint: Option<String>) -> Live {
+    Live { blocked: None }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn blocked_transport(error: String) -> Live {
+    Live {
+        fingerprint: None,
+        blocked: Some(error),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn blocked_transport(error: String) -> Live {
+    Live {
+        blocked: Some(error),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn url_host_port(url: &str) -> Option<(String, String, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split('/').next()?;
+    let (_, host, port) = split_authority(authority)?;
+    let port = port.unwrap_or(if scheme == "https" { 443 } else { 80 });
+    Some((scheme, host, port))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pem_blocks(text: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("-----BEGIN CERTIFICATE-----") {
+        let after = &rest[start..];
+        let Some(end) = after.find("-----END CERTIFICATE-----") else {
+            break;
+        };
+        let end = end + 25;
+        blocks.push(after[..end].to_owned());
+        rest = &after[end..];
+    }
+    blocks
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const OPENSSL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[cfg(not(target_arch = "wasm32"))]
+const S_CLIENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(not(target_arch = "wasm32"))]
+const OPENSSL_OUTPUT_LIMIT: usize = 1 << 20;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn drain_limited(mut pipe: impl std::io::Read, limit: usize) -> (Vec<u8>, bool) {
+    let mut buf = Vec::new();
+    let mut overflow = false;
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                if overflow {
+                    continue;
+                }
+                if buf.len() + count > limit {
+                    overflow = true;
+                    buf.clear();
+                } else {
+                    buf.extend_from_slice(&chunk[..count]);
+                }
+            }
+        }
+    }
+    (buf, overflow)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn openssl_run(
+    args: &[&str],
+    stdin_data: Option<&[u8]>,
+    timeout: std::time::Duration,
+    require_success: bool,
+) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    let mut cmd = std::process::Command::new("openssl");
+    cmd.args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|error| format!("openssl unavailable: {error}"))?;
+    let mut stdin = child.stdin.take();
+    let writer = stdin_data.map(|data| {
+        let data = data.to_vec();
+        std::thread::spawn(move || {
+            if let Some(mut pipe) = stdin.take() {
+                let _ = pipe.write_all(&data);
+            }
+        })
+    });
+    let mut stdout_pipe = child.stdout.take();
+    let stdout_thread = std::thread::spawn(move || match stdout_pipe.take() {
+        Some(pipe) => drain_limited(pipe, OPENSSL_OUTPUT_LIMIT),
+        None => (Vec::new(), false),
+    });
+    let mut stderr_pipe = child.stderr.take();
+    let stderr_thread = std::thread::spawn(move || {
+        if let Some(pipe) = stderr_pipe.take() {
+            let _ = drain_limited(pipe, OPENSSL_OUTPUT_LIMIT);
+        }
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("openssl command timed out".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    let (stdout, overflow) = stdout_thread.join().unwrap_or_default();
+    let _ = stderr_thread.join();
+    if overflow {
+        return Err("openssl output too large".into());
+    }
+    if require_success && !status.success() {
+        return Err("openssl command failed".into());
+    }
+    Ok(stdout)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn presented_fingerprint(pem: &str) -> Result<String, String> {
+    let out = openssl_run(
+        &["x509", "-noout", "-fingerprint", "-sha256"],
+        Some(pem.as_bytes()),
+        OPENSSL_TIMEOUT,
+        true,
+    )?;
+    let text = String::from_utf8_lossy(&out);
+    text.rsplit('=')
+        .next()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "server certificate fingerprint unavailable".to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn b64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(ALPHABET[(n >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn connect_target(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pinned_chain(shown: &str, pin: &str) -> Result<String, String> {
+    let blocks = pem_blocks(shown);
+    let leaf = blocks
+        .first()
+        .ok_or_else(|| "pinned server certificate unavailable".to_owned())?;
+    let presented = presented_fingerprint(leaf)?;
+    if !erpx_client::fingerprint_matches(pin, &presented) {
+        return Err("trust anchor fingerprint mismatch".into());
+    }
+    Ok(blocks.join("\n"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct PinnedCert(std::path::PathBuf);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for PinnedCert {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pinned_temp_path(serial: u64) -> std::path::PathBuf {
+    let mut seed = [0u8; 8];
+    #[cfg(unix)]
+    {
+        use std::io::Read as _;
+        if let Ok(file) = std::fs::File::open("/dev/urandom") {
+            let mut limited = file.take(8);
+            let _ = limited.read_exact(&mut seed);
+        }
+    }
+    if seed == [0u8; 8] {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|dur| dur.as_nanos() as u64)
+            .unwrap_or_default();
+        let mut mixed = nanos
+            ^ (std::process::id() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ serial.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed ^= mixed >> 30;
+        mixed = mixed.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed ^= mixed >> 27;
+        mixed = mixed.wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^= mixed >> 31;
+        seed.copy_from_slice(&mixed.to_be_bytes());
+    }
+    std::env::temp_dir().join(format!(
+        "erpx-pin-{}-{:016x}-{}.pem",
+        std::process::id(),
+        u64::from_be_bytes(seed),
+        serial
+    ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pinned_curl_args(url: &str, pin: &str) -> Result<(String, PinnedCert), String> {
+    use std::io::Write;
+    let (scheme, host, port) =
+        url_host_port(url).ok_or_else(|| "pinned request URL is invalid".to_owned())?;
+    if scheme != "https" {
+        return Err("trust anchor fingerprint requires an https request".into());
+    }
+    let target = connect_target(&host, port);
+    let shown = openssl_run(
+        &[
+            "s_client",
+            "-showcerts",
+            "-connect",
+            &target,
+            "-servername",
+            &host,
+        ],
+        None,
+        S_CLIENT_TIMEOUT,
+        false,
+    )?;
+    let shown = String::from_utf8_lossy(&shown).into_owned();
+    let pem = pinned_chain(&shown, pin)?;
+    let pubkey = openssl_run(
+        &["x509", "-noout", "-pubkey"],
+        Some(pem.as_bytes()),
+        OPENSSL_TIMEOUT,
+        true,
+    )?;
+    let pubkey = String::from_utf8_lossy(&pubkey).into_owned();
+    let der = openssl_run(
+        &["pkey", "-pubin", "-outform", "DER"],
+        Some(pubkey.as_bytes()),
+        OPENSSL_TIMEOUT,
+        true,
+    )?;
+    let hashed = openssl_run(
+        &["dgst", "-sha256", "-binary"],
+        Some(&der),
+        OPENSSL_TIMEOUT,
+        true,
+    )?;
+    if hashed.is_empty() {
+        return Err("openssl command failed".into());
+    }
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    for _ in 0..16 {
+        let serial = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = pinned_temp_path(serial);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(pem.as_bytes()) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(error.to_string());
+                }
+                return Ok((format!("sha256//{}", b64_encode(&hashed)), PinnedCert(path)));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("pinned certificate file unavailable".into())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -976,13 +1341,37 @@ impl Live {
         headers: &[(String, String)],
         body: Option<&str>,
     ) -> Result<erpx_client::TransportResponse, String> {
+        if let Some(error) = &self.blocked {
+            return Err(error.clone());
+        }
+        let pinned = match &self.fingerprint {
+            Some(pin) => Some(pinned_curl_args(url, pin)?),
+            None => None,
+        };
         let mut cmd = std::process::Command::new("curl");
-        cmd.args(["-sS", "-X", method, "-w", "\n%{http_code}", "--max-time", "20"]);
+        cmd.args([
+            "-q",
+            "-sS",
+            "--proxy",
+            "",
+            "-X",
+            method,
+            "-w",
+            "\n%{http_code}",
+            "--max-time",
+            "20",
+            "--max-filesize",
+            "16777216",
+        ]);
+        if let Some((pin_arg, cert)) = &pinned {
+            cmd.args(["--pinnedpubkey", pin_arg, "--cacert"]);
+            cmd.arg(cert.0.as_os_str());
+        }
         for (name, value) in headers {
             cmd.args(["-H", &format!("{name}: {value}")]);
         }
         if let Some(body) = body {
-            cmd.args(["-d", body]);
+            cmd.args(["--data-raw", body]);
         }
         cmd.arg(url);
         let output = cmd.output().map_err(|error| error.to_string())?;
@@ -1083,9 +1472,13 @@ fn reflect_url(filter: Filter, query: &str, task: Option<&str>, tiles: bool) {
         return;
     };
     let location = window.location();
-    let Some(search) =
-        needs_replace(&location.search().unwrap_or_default(), filter, query, task, tiles)
-    else {
+    let Some(search) = needs_replace(
+        &location.search().unwrap_or_default(),
+        filter,
+        query,
+        task,
+        tiles,
+    ) else {
         return;
     };
     let url = format!(
@@ -1175,6 +1568,7 @@ struct ClientConfig {
     base: String,
     slug: String,
     anchor: String,
+    fingerprint: Option<String>,
     api_min: i64,
     api_max: i64,
     kind: Kind,
@@ -1293,9 +1687,25 @@ fn build_config(
             return Err("trust anchor does not match base URL".into());
         }
     }
-    if fingerprint.is_some() {
-        return Err("trust anchor fingerprint is not supported".into());
-    }
+    let fingerprint = match fingerprint {
+        Some(raw) => {
+            let normalized = erpx_client::normalize_fingerprint(raw)
+                .ok_or_else(|| "invalid trust anchor fingerprint".to_owned())?;
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = &normalized;
+                return Err("trust anchor fingerprint requires the native transport".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                match &base_parts {
+                    Some((scheme, _, _)) if scheme == "https" => Some(normalized),
+                    _ => return Err("trust anchor fingerprint requires an https base URL".into()),
+                }
+            }
+        }
+        None => None,
+    };
     if api_min < 0 || api_max < api_min {
         return Err("invalid client API version range".into());
     }
@@ -1303,6 +1713,7 @@ fn build_config(
         base: base.trim_end_matches('/').to_owned(),
         slug: slug.to_owned(),
         anchor: format!("{}://{}", anchor_parts.0, anchor_parts.2),
+        fingerprint,
         api_min,
         api_max,
         kind: transport_kind(),
@@ -1316,15 +1727,11 @@ fn resolve_config(
     host: Option<String>,
     origin: Option<String>,
 ) -> Result<ClientConfig, String> {
-    let base = inbox_base(
-        env_base
+    let base = inbox_base(env_base.filter(|value| !value.is_empty()).or_else(|| {
+        file.as_ref()
+            .and_then(|item| item.base.clone())
             .filter(|value| !value.is_empty())
-            .or_else(|| {
-                file.as_ref()
-                    .and_then(|item| item.base.clone())
-                    .filter(|value| !value.is_empty())
-            }),
-    );
+    }));
     let preferred = env_slug.or_else(|| file.as_ref().and_then(|item| item.slug.clone()));
     let slug = slug_from(preferred.as_deref(), host.as_deref());
     let anchor = file
@@ -1405,7 +1812,8 @@ impl FileParser {
 
     fn number(&mut self) -> Result<String, String> {
         let start = self.index;
-        while matches!(self.peek(), Some(ch) if ch.is_ascii_digit() || matches!(ch, '-' | '+' | '.' | 'e' | 'E')) {
+        while matches!(self.peek(), Some(ch) if ch.is_ascii_digit() || matches!(ch, '-' | '+' | '.' | 'e' | 'E'))
+        {
             self.index += 1;
         }
         if self.index == start {
@@ -1464,8 +1872,7 @@ impl FileParser {
                 self.index += 1;
                 let second = self.hex4()?;
                 if (0xdc00..0xe000).contains(&second) {
-                    let combined =
-                        0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00);
+                    let combined = 0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00);
                     return char::from_u32(combined)
                         .ok_or_else(|| "invalid client configuration".to_owned());
                 }
@@ -1663,21 +2070,20 @@ fn live_inbox() -> (
                 default_base(),
                 String::new(),
                 headers,
-                live_transport(),
+                blocked_transport(message.clone()),
             );
             return (erpx_client::Inbox::new(http), Some(message), String::new());
         }
     };
     let slug = config.slug.clone();
+    let transport = client_transport(config.fingerprint.clone());
     let mut http =
-        erpx_client::HttpInbox::new(config.base.clone(), slug.clone(), headers, live_transport());
+        erpx_client::HttpInbox::new(config.base.clone(), slug.clone(), headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
+    let _ = http.bootstrap();
     let error = http.refresh().err().map(|error| error.to_string());
-    if http.writes_allowed() {
-        let _ = http.fetch_work_context();
-    }
     let mut wrapped = erpx_client::Inbox::new(http);
     load_preference(&mut wrapped);
     (wrapped, error, slug)
@@ -1697,9 +2103,19 @@ fn live_finance_port() -> FinPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -1711,12 +2127,7 @@ fn live_finance_port() -> FinPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_finance_product_ui::HttpFinancePort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_finance_product_ui::HttpFinancePort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -1749,9 +2160,19 @@ fn live_sales_port() -> SalesPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -1763,12 +2184,7 @@ fn live_sales_port() -> SalesPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_sales_product_ui::HttpSalesPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_sales_product_ui::HttpSalesPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -1801,9 +2217,19 @@ fn live_assets_port() -> AssetPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -1815,12 +2241,7 @@ fn live_assets_port() -> AssetPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_assets_product_ui::HttpAssetsPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_assets_product_ui::HttpAssetsPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -1853,9 +2274,19 @@ fn live_pos_port() -> PosPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -1867,12 +2298,7 @@ fn live_pos_port() -> PosPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_pos_product_ui::HttpPosPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_pos_product_ui::HttpPosPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(pos_context(context));
     }
@@ -1922,9 +2348,19 @@ fn live_projects_port() -> ProjectsPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -1936,12 +2372,7 @@ fn live_projects_port() -> ProjectsPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_projects_product_ui::HttpProjectsPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_projects_product_ui::HttpProjectsPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -1973,9 +2404,19 @@ fn live_support_port() -> SupportPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -1987,12 +2428,7 @@ fn live_support_port() -> SupportPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_support_product_ui::HttpSupportPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_support_product_ui::HttpSupportPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -2025,9 +2461,19 @@ fn live_manufacturing_port() -> ManufacturingPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -2039,12 +2485,8 @@ fn live_manufacturing_port() -> ManufacturingPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_manufacturing_product_ui::HttpManufacturingPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http =
+        erpx_manufacturing_product_ui::HttpManufacturingPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -2077,9 +2519,19 @@ fn live_pms_port() -> PmsPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -2091,12 +2543,7 @@ fn live_pms_port() -> PmsPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_pms_product_ui::HttpPmsPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_pms_product_ui::HttpPmsPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -2129,9 +2576,19 @@ fn live_crm_port() -> CrmPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -2143,12 +2600,7 @@ fn live_crm_port() -> CrmPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_crm_product_ui::HttpCrmPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_crm_product_ui::HttpCrmPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -2180,9 +2632,19 @@ fn live_customer_port() -> CustomerPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -2194,12 +2656,7 @@ fn live_customer_port() -> CustomerPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_customer_product_ui::HttpCustomerPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_customer_product_ui::HttpCustomerPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -2232,9 +2689,19 @@ fn live_legal_port() -> LegalPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -2246,12 +2713,7 @@ fn live_legal_port() -> LegalPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_legal_product_ui::HttpLegalPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_legal_product_ui::HttpLegalPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -2284,9 +2746,19 @@ fn live_it_port() -> ItPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -2298,12 +2770,7 @@ fn live_it_port() -> ItPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_it_product_ui::HttpItPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_it_product_ui::HttpItPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -2336,9 +2803,19 @@ fn live_people_port() -> PeoplePort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -2350,12 +2827,7 @@ fn live_people_port() -> PeoplePort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_people_product_ui::HttpPeoplePort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_people_product_ui::HttpPeoplePort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -2388,9 +2860,19 @@ fn live_supply_port() -> SupplyPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -2402,12 +2884,7 @@ fn live_supply_port() -> SupplyPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_supply_product_ui::HttpSupplyPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_supply_product_ui::HttpSupplyPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -2440,9 +2917,19 @@ fn live_learn_port() -> LearnPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -2454,12 +2941,7 @@ fn live_learn_port() -> LearnPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_learn_product_ui::HttpLearnPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_learn_product_ui::HttpLearnPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -2492,9 +2974,19 @@ fn live_recruit_port() -> RecruitPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -2506,12 +2998,7 @@ fn live_recruit_port() -> RecruitPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_recruit_product_ui::HttpRecruitPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_recruit_product_ui::HttpRecruitPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -2544,9 +3031,19 @@ fn live_service_port() -> ServicePort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -2558,12 +3055,7 @@ fn live_service_port() -> ServicePort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_service_product_ui::HttpServicePort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_service_product_ui::HttpServicePort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -2596,9 +3088,19 @@ fn live_apps_port() -> AppsPort {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor) = match live_config() {
-        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
-        Err(_) => (default_base(), String::new(), String::new()),
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let headers = {
@@ -2610,12 +3112,7 @@ fn live_apps_port() -> AppsPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
-    let mut http = erpx_apps_product_ui::HttpAppsPort::new(
-        base,
-        slug,
-        headers,
-        live_transport(),
-    );
+    let mut http = erpx_apps_product_ui::HttpAppsPort::new(base, slug, headers, transport);
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -2660,10 +3157,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut drawer_focus = use_signal(|| 0usize);
     let mut error = use_signal(|| None::<String>);
     let notice = use_signal(|| None::<String>);
-    let land = landing(
-        state.read().0.work_context(),
-        state.read().0.preference(),
-    );
+    let land = landing(state.read().0.work_context(), state.read().0.preference());
     let mut area = use_signal(|| land.clone());
     let mut draft = use_signal(|| land.clone());
     let choice_message = use_signal(|| None::<String>);
@@ -2696,12 +3190,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             let rows_now = wire_rows(&guard.0, &pending_now);
             task_param(&rows_now, current_selected, current_want.as_deref())
         };
-        reflect_url(
-            current_filter,
-            &current_query,
-            task.as_deref(),
-            tiles_on,
-        );
+        reflect_url(current_filter, &current_query, task.as_deref(), tiles_on);
     });
     use_effect(move || {
         let wanted = want.read().clone();
@@ -2713,11 +3202,12 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             let load_failed = guard.1.is_some();
             let expired_now = guard.0.session_expired()
                 || guard.1.as_deref().is_some_and(is_expiry_message)
-                || guard
-                    .0
-                    .work_error()
-                    .is_some_and(is_expiry_message)
-                || error.read().clone().as_deref().is_some_and(is_expiry_message);
+                || guard.0.work_error().is_some_and(is_expiry_message)
+                || error
+                    .read()
+                    .clone()
+                    .as_deref()
+                    .is_some_and(is_expiry_message);
             let failed_now = load_failed
                 || error
                     .read()
@@ -2727,13 +3217,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             let more_now = guard.0.has_more();
             let pending_now = guard.0.pending_completions();
             let rows_now = wire_rows(&guard.0, &pending_now);
-            link(
-                &rows_now,
-                Some(&wanted),
-                expired_now,
-                failed_now,
-                more_now,
-            )
+            link(&rows_now, Some(&wanted), expired_now, failed_now, more_now)
         };
         match verdict {
             Link::Pick(id) => {
@@ -2764,16 +3248,30 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let probe_text = probe_line(state.read().0.probe());
     let expired = state.read().0.session_expired()
         || load_error.as_deref().is_some_and(is_expiry_message)
-        || state
-            .read()
-            .0
-            .work_error()
-            .is_some_and(is_expiry_message)
+        || state.read().0.work_error().is_some_and(is_expiry_message)
         || error
             .read()
             .clone()
             .as_deref()
             .is_some_and(is_expiry_message);
+    let conflict_message = error
+        .read()
+        .clone()
+        .filter(|message| is_context_conflict_message(message))
+        .or_else(|| {
+            load_error
+                .clone()
+                .filter(|message| is_context_conflict_message(message))
+        })
+        .or_else(|| {
+            state
+                .read()
+                .0
+                .work_error()
+                .filter(|message| is_context_conflict_message(message))
+                .map(str::to_owned)
+        });
+    let conflict = conflict_message.is_some();
     let work = state.read().0.work_context().cloned();
     let tiles = area_tiles(work.as_ref());
     let held_preference = state.read().0.preference().cloned();
@@ -2789,10 +3287,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             (
                 section.id().to_owned(),
                 section.label().to_owned(),
-                section
-                    .permission()
-                    .unwrap_or("Start page")
-                    .to_owned(),
+                section.permission().unwrap_or("Start page").to_owned(),
             )
         })
         .collect();
@@ -3147,7 +3642,19 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             }
                         }
                     }
-                    if !expired {
+                    if conflict {
+                        if let Some(message) = conflict_message.clone() {
+                            div { class: "fx-load-error",
+                                p { class: "fx-error", role: "alert", "{message}" }
+                                button {
+                                    class: "fx-btn fx-btn-ghost",
+                                    onclick: move |_| refresh_task(state, selected, error, notice, gone),
+                                    "Try again"
+                                }
+                            }
+                        }
+                    }
+                    if !expired && !conflict {
                         if let Some(message) = load_error.clone() {
                             div { class: "fx-load-error",
                                 p { class: "fx-error", role: "alert", "{message}" }
@@ -3514,7 +4021,10 @@ mod tests {
     fn work_context(valid: bool, permissions: &[&str]) -> erpx_client::WorkContext {
         erpx_client::WorkContext::new(
             valid,
-            permissions.iter().map(|permission| permission.to_string()).collect(),
+            permissions
+                .iter()
+                .map(|permission| permission.to_string())
+                .collect(),
             Vec::new(),
             Some("payroll_approver".to_owned()),
             Some("bangkok".to_owned()),
@@ -3547,15 +4057,15 @@ mod tests {
     }
 
     fn section_ids(sections: &[erpx_client::Section]) -> Vec<String> {
-        sections.iter().map(|section| section.id().to_owned()).collect()
+        sections
+            .iter()
+            .map(|section| section.id().to_owned())
+            .collect()
     }
 
     #[test]
     fn area_tiles_group_effective_permissions_and_hide_denied_areas() {
-        let work = work_context(
-            true,
-            &["finance.read", "finance.write", "inventory.read"],
-        );
+        let work = work_context(true, &["finance.read", "finance.write", "inventory.read"]);
 
         let tiles = area_tiles(Some(&work));
 
@@ -3630,7 +4140,10 @@ mod tests {
             erpx_client::WorkContext::new(true, Vec::new(), Vec::new(), None, None, None, None)
                 .with_company(None, None, Some("Acme Corporation".to_owned()));
 
-        assert_eq!(workspace_label(Some(&only)).as_deref(), Some("Acme Corporation"));
+        assert_eq!(
+            workspace_label(Some(&only)).as_deref(),
+            Some("Acme Corporation")
+        );
     }
 
     #[test]
@@ -3640,7 +4153,8 @@ mod tests {
             Some("acme".to_owned()),
             Some("Acme Corporation".to_owned()),
         );
-        let bare = erpx_client::WorkContext::new(true, Vec::new(), Vec::new(), None, None, None, None);
+        let bare =
+            erpx_client::WorkContext::new(true, Vec::new(), Vec::new(), None, None, None, None);
 
         assert_eq!(workspace_label(None), None);
         assert_eq!(workspace_label(Some(&invalid)), None);
@@ -3695,7 +4209,10 @@ mod tests {
         let work = sections_work();
         let context_order = vec!["payroll", "records", "finance", "home"];
 
-        assert_eq!(section_ids(&ordered_sections(Some(&work), None)), context_order);
+        assert_eq!(
+            section_ids(&ordered_sections(Some(&work), None)),
+            context_order
+        );
         let absent = erpx_client::Preference::new(None, 2);
         assert_eq!(
             section_ids(&ordered_sections(Some(&work), Some(&absent))),
@@ -3735,7 +4252,10 @@ mod tests {
         let denied = erpx_client::Preference::new(Some("admin".to_owned()), 3);
         let absent = erpx_client::Preference::new(None, 3);
 
-        assert_eq!(landing(Some(&work), Some(&saved)), Some("finance".to_owned()));
+        assert_eq!(
+            landing(Some(&work), Some(&saved)),
+            Some("finance".to_owned())
+        );
         assert_eq!(landing(Some(&work), Some(&denied)), None);
         assert_eq!(landing(Some(&work), Some(&absent)), None);
         assert_eq!(landing(Some(&work), None), None);
@@ -3830,13 +4350,12 @@ mod tests {
 
     #[test]
     fn sales_active_requires_the_sales_area_and_an_entitlement() {
-        let work = work_context(true, &["sales.orders"]).with_sections(vec![
-            erpx_client::Section::new(
+        let work =
+            work_context(true, &["sales.orders"]).with_sections(vec![erpx_client::Section::new(
                 "sales",
                 "Sales",
                 Some("sales.orders".to_owned()),
-            ),
-        ]);
+            )]);
         let sections = ordered_sections(Some(&work), None);
         let tiles = area_tiles(Some(&work));
 
@@ -3857,11 +4376,7 @@ mod tests {
     #[test]
     fn assets_active_requires_the_assets_area_and_an_entitlement() {
         let work = work_context(true, &["assets.register"]).with_sections(vec![
-            erpx_client::Section::new(
-                "assets",
-                "Assets",
-                Some("assets.register".to_owned()),
-            ),
+            erpx_client::Section::new("assets", "Assets", Some("assets.register".to_owned())),
         ]);
         let sections = ordered_sections(Some(&work), None);
         let tiles = area_tiles(Some(&work));
@@ -3882,13 +4397,12 @@ mod tests {
 
     #[test]
     fn pos_active_requires_the_pos_area_and_an_entitlement() {
-        let work = work_context(true, &["pos.read"]).with_sections(vec![
-            erpx_client::Section::new(
+        let work =
+            work_context(true, &["pos.read"]).with_sections(vec![erpx_client::Section::new(
                 "pos",
                 "Point of Sale",
                 Some("pos.read".to_owned()),
-            ),
-        ]);
+            )]);
         let sections = ordered_sections(Some(&work), None);
         let tiles = area_tiles(Some(&work));
 
@@ -3908,13 +4422,12 @@ mod tests {
 
     #[test]
     fn projects_active_requires_the_projects_area_and_an_entitlement() {
-        let work = work_context(true, &["projects.wbs"]).with_sections(vec![
-            erpx_client::Section::new(
+        let work =
+            work_context(true, &["projects.wbs"]).with_sections(vec![erpx_client::Section::new(
                 "projects",
                 "Projects",
                 Some("projects.wbs".to_owned()),
-            ),
-        ]);
+            )]);
         let sections = ordered_sections(Some(&work), None);
         let tiles = area_tiles(Some(&work));
 
@@ -3934,13 +4447,12 @@ mod tests {
 
     #[test]
     fn support_active_requires_the_support_area_and_an_entitlement() {
-        let work = work_context(true, &["support.read"]).with_sections(vec![
-            erpx_client::Section::new(
+        let work =
+            work_context(true, &["support.read"]).with_sections(vec![erpx_client::Section::new(
                 "support",
                 "Support",
                 Some("support.read".to_owned()),
-            ),
-        ]);
+            )]);
         let sections = ordered_sections(Some(&work), None);
         let tiles = area_tiles(Some(&work));
 
@@ -3970,7 +4482,11 @@ mod tests {
         let sections = ordered_sections(Some(&work), None);
         let tiles = area_tiles(Some(&work));
 
-        assert!(manufacturing_active(Some("manufacturing"), &sections, &tiles));
+        assert!(manufacturing_active(
+            Some("manufacturing"),
+            &sections,
+            &tiles
+        ));
         assert!(!manufacturing_active(Some("finance"), &sections, &tiles));
         assert!(!manufacturing_active(None, &sections, &tiles));
     }
@@ -3986,13 +4502,12 @@ mod tests {
 
     #[test]
     fn pms_active_requires_the_pms_area_and_an_entitlement() {
-        let work = work_context(true, &["pms.read"]).with_sections(vec![
-            erpx_client::Section::new(
+        let work =
+            work_context(true, &["pms.read"]).with_sections(vec![erpx_client::Section::new(
                 "pms",
                 "Hotel PMS",
                 Some("pms.read".to_owned()),
-            ),
-        ]);
+            )]);
         let sections = ordered_sections(Some(&work), None);
         let tiles = area_tiles(Some(&work));
 
@@ -4013,11 +4528,7 @@ mod tests {
     #[test]
     fn crm_active_requires_the_crm_area_and_an_entitlement() {
         let work = work_context(true, &["module.crm.read"]).with_sections(vec![
-            erpx_client::Section::new(
-                "crm",
-                "CRM",
-                Some("module.crm.read".to_owned()),
-            ),
+            erpx_client::Section::new("crm", "CRM", Some("module.crm.read".to_owned())),
         ]);
         let sections = ordered_sections(Some(&work), None);
         let tiles = area_tiles(Some(&work));
@@ -4066,11 +4577,7 @@ mod tests {
     #[test]
     fn legal_active_requires_the_legal_area_and_an_entitlement() {
         let work = work_context(true, &["module.legal.read"]).with_sections(vec![
-            erpx_client::Section::new(
-                "legal",
-                "Legal",
-                Some("module.legal.read".to_owned()),
-            ),
+            erpx_client::Section::new("legal", "Legal", Some("module.legal.read".to_owned())),
         ]);
         let sections = ordered_sections(Some(&work), None);
         let tiles = area_tiles(Some(&work));
@@ -4094,13 +4601,12 @@ mod tests {
 
     #[test]
     fn it_active_requires_the_identity_access_area_and_an_entitlement() {
-        let work = work_context(true, &["iam.read"]).with_sections(vec![
-            erpx_client::Section::new(
+        let work =
+            work_context(true, &["iam.read"]).with_sections(vec![erpx_client::Section::new(
                 "identity_access",
                 "Identity & Access",
                 Some("iam.read".to_owned()),
-            ),
-        ]);
+            )]);
         let sections = ordered_sections(Some(&work), None);
         let tiles = area_tiles(Some(&work));
 
@@ -4122,13 +4628,12 @@ mod tests {
 
     #[test]
     fn people_active_requires_the_people_payroll_area_and_an_entitlement() {
-        let work =
-            work_context(true, &["module.people_payroll.read", "people.read"])
-                .with_sections(vec![erpx_client::Section::new(
-                    "people_payroll",
-                    "People & Payroll",
-                    Some("module.people_payroll.read".to_owned()),
-                )]);
+        let work = work_context(true, &["module.people_payroll.read", "people.read"])
+            .with_sections(vec![erpx_client::Section::new(
+                "people_payroll",
+                "People & Payroll",
+                Some("module.people_payroll.read".to_owned()),
+            )]);
         let sections = ordered_sections(Some(&work), None);
         let tiles = area_tiles(Some(&work));
 
@@ -4143,37 +4648,24 @@ mod tests {
     fn people_active_ignores_the_people_tiles_without_a_server_section() {
         let people_work = work_context(true, &["people.read"]);
         let people_tiles = area_tiles(Some(&people_work));
-        assert!(!people_active(
-            Some("people_payroll"),
-            &[],
-            &people_tiles
-        ));
+        assert!(!people_active(Some("people_payroll"), &[], &people_tiles));
         let payroll_work = work_context(true, &["payroll.read"]);
         let payroll_tiles = area_tiles(Some(&payroll_work));
-        assert!(!people_active(
-            Some("people_payroll"),
-            &[],
-            &payroll_tiles
-        ));
+        assert!(!people_active(Some("people_payroll"), &[], &payroll_tiles));
         let module_work = work_context(true, &["module.people_payroll.read"]);
         let module_tiles = area_tiles(Some(&module_work));
-        assert!(!people_active(
-            Some("people_payroll"),
-            &[],
-            &module_tiles
-        ));
+        assert!(!people_active(Some("people_payroll"), &[], &module_tiles));
         assert!(!people_active(Some("people_payroll"), &[], &[]));
     }
 
     #[test]
     fn supply_active_requires_the_procurement_area_and_an_entitlement() {
-        let work =
-            work_context(true, &["module.procurement.read", "commerce.purchase"])
-                .with_sections(vec![erpx_client::Section::new(
-                    "procurement",
-                    "Procurement",
-                    Some("module.procurement.read".to_owned()),
-                )]);
+        let work = work_context(true, &["module.procurement.read", "commerce.purchase"])
+            .with_sections(vec![erpx_client::Section::new(
+                "procurement",
+                "Procurement",
+                Some("module.procurement.read".to_owned()),
+            )]);
         let sections = ordered_sections(Some(&work), None);
         let tiles = area_tiles(Some(&work));
 
@@ -4188,18 +4680,10 @@ mod tests {
     fn supply_active_ignores_the_procurement_tiles_without_a_server_section() {
         let module_work = work_context(true, &["module.procurement.read"]);
         let module_tiles = area_tiles(Some(&module_work));
-        assert!(!supply_active(
-            Some("procurement"),
-            &[],
-            &module_tiles
-        ));
+        assert!(!supply_active(Some("procurement"), &[], &module_tiles));
         let commerce_work = work_context(true, &["commerce.purchase"]);
         let commerce_tiles = area_tiles(Some(&commerce_work));
-        assert!(!supply_active(
-            Some("procurement"),
-            &[],
-            &commerce_tiles
-        ));
+        assert!(!supply_active(Some("procurement"), &[], &commerce_tiles));
         assert!(!supply_active(Some("procurement"), &[], &[]));
     }
 
@@ -4233,11 +4717,7 @@ mod tests {
     fn learn_active_ignores_learn_capability_tiles_without_a_server_section() {
         let work = work_context(true, &["learn.assignments"]);
         let tiles = area_tiles(Some(&work));
-        assert!(!learn_active(
-            Some("learning"),
-            &[],
-            &tiles
-        ));
+        assert!(!learn_active(Some("learning"), &[], &tiles));
         assert!(!learn_active(Some("learning"), &[], &[]));
     }
 
@@ -4271,11 +4751,7 @@ mod tests {
     fn recruit_active_ignores_recruit_capability_tiles_without_a_server_section() {
         let work = work_context(true, &["recruit.applications"]);
         let tiles = area_tiles(Some(&work));
-        assert!(!recruit_active(
-            Some("talent"),
-            &[],
-            &tiles
-        ));
+        assert!(!recruit_active(Some("talent"), &[], &tiles));
         assert!(!recruit_active(Some("talent"), &[], &[]));
     }
 
@@ -4300,18 +4776,10 @@ mod tests {
     fn service_active_ignores_the_module_and_records_tiles_without_a_server_section() {
         let module_work = work_context(true, &["module.field_service.read"]);
         let module_tiles = area_tiles(Some(&module_work));
-        assert!(!service_active(
-            Some("field_service"),
-            &[],
-            &module_tiles
-        ));
+        assert!(!service_active(Some("field_service"), &[], &module_tiles));
         let records_work = work_context(true, &["records.read"]);
         let records_tiles = area_tiles(Some(&records_work));
-        assert!(!service_active(
-            Some("field_service"),
-            &[],
-            &records_tiles
-        ));
+        assert!(!service_active(Some("field_service"), &[], &records_tiles));
         assert!(!service_active(Some("field_service"), &[], &[]));
     }
 
@@ -4336,18 +4804,10 @@ mod tests {
     fn apps_active_ignores_the_module_and_records_tiles_without_a_server_section() {
         let module_work = work_context(true, &["module.collaboration.read"]);
         let module_tiles = area_tiles(Some(&module_work));
-        assert!(!apps_active(
-            Some("collaboration"),
-            &[],
-            &module_tiles
-        ));
+        assert!(!apps_active(Some("collaboration"), &[], &module_tiles));
         let records_work = work_context(true, &["records.read"]);
         let records_tiles = area_tiles(Some(&records_work));
-        assert!(!apps_active(
-            Some("collaboration"),
-            &[],
-            &records_tiles
-        ));
+        assert!(!apps_active(Some("collaboration"), &[], &records_tiles));
         assert!(!apps_active(Some("collaboration"), &[], &[]));
     }
 
@@ -4424,7 +4884,10 @@ mod tests {
         let mut inbox = erpx_client::Inbox::sample();
         assert_eq!(inbox.complete(3), Ok(()));
 
-        assert_eq!(ids(&visible(&snapshot(inbox.items()), Filter::Done, "")), vec![3]);
+        assert_eq!(
+            ids(&visible(&snapshot(inbox.items()), Filter::Done, "")),
+            vec![3]
+        );
     }
 
     #[test]
@@ -4523,10 +4986,7 @@ mod tests {
     fn visible_search_results_keep_sample_order() {
         let rows = sample_rows();
 
-        assert_eq!(
-            ids(&visible(&rows, Filter::All, "the")),
-            vec![1, 2, 4, 5]
-        );
+        assert_eq!(ids(&visible(&rows, Filter::All, "the")), vec![1, 2, 4, 5]);
     }
 
     #[test]
@@ -4811,10 +5271,13 @@ mod tests {
         }
     }
 
+    type HeaderLog = std::rc::Rc<std::cell::RefCell<Vec<Vec<(String, String)>>>>;
+
     struct Mock {
         get: std::cell::RefCell<Vec<Result<erpx_client::TransportResponse, String>>>,
         post: std::cell::RefCell<Vec<Result<erpx_client::TransportResponse, String>>>,
         calls: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        headers: HeaderLog,
     }
 
     impl Mock {
@@ -4826,6 +5289,7 @@ mod tests {
                 get: std::cell::RefCell::new(get),
                 post: std::cell::RefCell::new(post),
                 calls: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+                headers: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             }
         }
     }
@@ -4834,12 +5298,13 @@ mod tests {
         fn get(
             &self,
             url: &str,
-            _headers: &[(String, String)],
+            headers: &[(String, String)],
         ) -> Result<erpx_client::TransportResponse, String> {
             if url.ends_with("/api/health") {
                 return ok(HEALTH_OK);
             }
             self.calls.borrow_mut().push(format!("GET {url}"));
+            self.headers.borrow_mut().push(headers.to_vec());
             let mut queue = self.get.borrow_mut();
             if queue.is_empty() {
                 return Err("no canned GET response".into());
@@ -4893,12 +5358,8 @@ mod tests {
         let invalid_body = context_body.replace("\"valid\":true", "\"valid\":false");
         let mock = Mock::new(vec![ok(PAGE), ok(&invalid_body)], vec![]);
         let calls = mock.calls.clone();
-        let mut http = erpx_client::HttpInbox::new(
-            "https://acme.example.test",
-            "acme",
-            Vec::new(),
-            mock,
-        );
+        let mut http =
+            erpx_client::HttpInbox::new("https://acme.example.test", "acme", Vec::new(), mock);
         let _ = http.refresh();
         let _ = http.fetch_work_context();
         let mut inbox = erpx_client::Inbox::new(http);
@@ -4922,12 +5383,8 @@ mod tests {
             vec![],
         );
         let calls = mock.calls.clone();
-        let mut http = erpx_client::HttpInbox::new(
-            "https://acme.example.test",
-            "acme",
-            Vec::new(),
-            mock,
-        );
+        let mut http =
+            erpx_client::HttpInbox::new("https://acme.example.test", "acme", Vec::new(), mock);
         let _ = http.refresh();
         let _ = http.fetch_work_context();
         let mut inbox = erpx_client::Inbox::new(http);
@@ -4940,7 +5397,11 @@ mod tests {
             Some(&erpx_client::Preference::new(Some("finance".to_owned()), 3))
         );
         assert_eq!(
-            calls.borrow().iter().filter(|call| call.contains("workspace-preference")).count(),
+            calls
+                .borrow()
+                .iter()
+                .filter(|call| call.contains("workspace-preference"))
+                .count(),
             1
         );
         let work = inbox.work_context().cloned().unwrap();
@@ -4948,11 +5409,57 @@ mod tests {
         assert_eq!(work.company_slug(), Some("acme"));
         assert_eq!(work.company_name(), None);
         assert_eq!(inbox.company_slug(), Some("acme"));
-        assert_eq!(landing(Some(&work), inbox.preference()), Some("finance".to_owned()));
+        assert_eq!(
+            landing(Some(&work), inbox.preference()),
+            Some("finance".to_owned())
+        );
         assert_eq!(
             section_ids(&ordered_sections(Some(&work), inbox.preference()))[0],
             "finance"
         );
+    }
+
+    #[test]
+    fn bootstrap_fetches_the_work_context_before_the_stamped_inbox_load() {
+        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"}]}}}"#;
+        let mock = Mock::new(vec![ok(context_body), ok(PAGE)], vec![]);
+        let calls = mock.calls.clone();
+        let headers = mock.headers.clone();
+        let mut http =
+            erpx_client::HttpInbox::new("https://acme.example.test", "acme", Vec::new(), mock);
+
+        let work = http.bootstrap().unwrap().unwrap();
+        assert!(work.valid());
+        assert_eq!(work.company_id(), Some("co-acme"));
+        http.refresh().unwrap();
+
+        assert_eq!(calls.borrow().len(), 2);
+        assert!(calls.borrow()[0].contains("work-roles/context"));
+        assert!(calls.borrow()[1].contains("inbox/notifications"));
+        let sent = headers.borrow();
+        assert!(
+            !sent[0]
+                .iter()
+                .any(|(name, _)| name == "x-erpx-context-company")
+        );
+        assert_eq!(
+            sent[1]
+                .iter()
+                .find(|(name, _)| name == "x-erpx-context-company")
+                .map(|(_, value)| value.as_str()),
+            Some("co-acme")
+        );
+        assert_eq!(
+            sent[1]
+                .iter()
+                .find(|(name, _)| name == "x-erpx-context-assignment")
+                .map(|(_, value)| value.as_str()),
+            Some("as-7")
+        );
+        drop(sent);
+
+        assert!(http.bootstrap().unwrap().unwrap().valid());
+        assert_eq!(calls.borrow().len(), 2);
     }
 
     #[test]
@@ -5092,7 +5599,10 @@ mod tests {
 
         assert_eq!(rows[0].href, None);
         assert!(!rows[0].done);
-        assert_eq!(rows[1].href.as_deref(), Some("https://example.test/tasks/2"));
+        assert_eq!(
+            rows[1].href.as_deref(),
+            Some("https://example.test/tasks/2")
+        );
         assert!(!rows[1].done);
     }
 
@@ -5104,10 +5614,7 @@ mod tests {
     #[test]
     fn slug_for_host_maps_each_registered_holding_host_to_its_slug() {
         assert_eq!(slug_for_host("acme.jesadakorn.com"), Some("acme"));
-        assert_eq!(
-            slug_for_host("northstar.jesadakorn.com"),
-            Some("northstar")
-        );
+        assert_eq!(slug_for_host("northstar.jesadakorn.com"), Some("northstar"));
         assert_eq!(slug_for_host("admin.jesadakorn.com"), Some("erpx"));
         assert_eq!(slug_for_host("ezze-dev.jesadakorn.com"), Some("ezze"));
     }
@@ -5154,10 +5661,7 @@ mod tests {
     #[test]
     fn slug_from_is_empty_without_an_env_slug_or_a_holding_host() {
         assert_eq!(slug_from(None, None), "");
-        assert_eq!(
-            slug_from(None, Some("account-dev-erpx.jesadakorn.com")),
-            ""
-        );
+        assert_eq!(slug_from(None, Some("account-dev-erpx.jesadakorn.com")), "");
         assert_eq!(slug_from(Some(""), None), "");
     }
 
@@ -5305,7 +5809,10 @@ mod tests {
             needs_replace("?q=x%20y", Filter::Open, "x y", None, false),
             None
         );
-        assert_eq!(needs_replace("?tiles=1", Filter::Open, "", None, true), None);
+        assert_eq!(
+            needs_replace("?tiles=1", Filter::Open, "", None, true),
+            None
+        );
         assert_eq!(
             needs_replace("", Filter::All, "", None, false),
             Some("?filter=all".to_owned())
@@ -5331,7 +5838,10 @@ mod tests {
         assert_eq!(parse_query("?task").task, None);
         assert_eq!(parse_query("?task=%20%20").task, None);
         assert_eq!(parse_query("").task, None);
-        assert_eq!(parse_query("?task=n-1&task=n-2").task, Some("n-1".to_owned()));
+        assert_eq!(
+            parse_query("?task=n-1&task=n-2").task,
+            Some("n-1".to_owned())
+        );
         assert_eq!(parse_query("?task=%20n-1%20").task, Some("n-1".to_owned()));
         assert_eq!(parse_query("?task=a%26b").task, Some("a&b".to_owned()));
     }
@@ -5439,10 +5949,7 @@ mod tests {
 
         assert_eq!(task_param(&rows, Some(2), None), Some("n-2".to_owned()));
         assert_eq!(task_param(&rows, Some(1), None), Some("n-1".to_owned()));
-        assert_eq!(
-            task_param(&rows, None, Some("n-2")),
-            Some("n-2".to_owned())
-        );
+        assert_eq!(task_param(&rows, None, Some("n-2")), Some("n-2".to_owned()));
         assert_eq!(task_param(&rows, None, None), None);
         assert_eq!(
             task_param(&rows, Some(99), Some("n-1")),
@@ -5466,8 +5973,7 @@ mod tests {
                 ok(PAGE),
                 Ok(erpx_client::TransportResponse {
                     status: 401,
-                    body: r#"{"error":{"code":"SESSION_EXPIRED","message":"sign in"}}"#
-                        .to_owned(),
+                    body: r#"{"error":{"code":"SESSION_EXPIRED","message":"sign in"}}"#.to_owned(),
                 }),
                 ok(PAGE),
             ],
@@ -5491,7 +5997,10 @@ mod tests {
         assert!(!inbox.session_expired());
 
         let restored = wire_rows(&inbox, &[]);
-        assert_eq!(link(&restored, Some("n-2"), false, false, false), Link::Pick(2));
+        assert_eq!(
+            link(&restored, Some("n-2"), false, false, false),
+            Link::Pick(2)
+        );
         assert_eq!(task_param(&restored, Some(2), None), Some("n-2".to_owned()));
     }
 
@@ -5509,10 +6018,7 @@ mod tests {
         assert_eq!(partial_caption(25, true), "25% of loaded");
         assert_eq!(partial_caption(25, false), "25% read");
         assert_eq!(progress_line(1, 4, 25, true), "1 of 4 loaded read (25%).");
-        assert_eq!(
-            progress_line(1, 4, 25, false),
-            "1 of 4 tasks read (25%)."
-        );
+        assert_eq!(progress_line(1, 4, 25, false), "1 of 4 tasks read (25%).");
     }
 
     #[test]
@@ -5583,9 +6089,7 @@ mod tests {
     #[test]
     fn expiry_message_detection_covers_session_expired_and_401_only() {
         assert!(is_expiry_message("http 401 SESSION_EXPIRED: sign in"));
-        assert!(is_expiry_message(
-            "http 401 UNAUTHORIZED: no session"
-        ));
+        assert!(is_expiry_message("http 401 UNAUTHORIZED: no session"));
         assert!(!is_expiry_message("transport: connection refused"));
         assert!(!is_expiry_message(
             "http 403 ORIGIN_FORBIDDEN: Use the application origin."
@@ -5594,11 +6098,27 @@ mod tests {
     }
 
     #[test]
+    fn context_conflict_detection_covers_stale_stamp_codes_only() {
+        assert!(is_context_conflict_message(
+            "http 409 WORK_CONTEXT_CHANGED: changed"
+        ));
+        assert!(is_context_conflict_message(
+            "http 409 COMPANY_REQUIRED: choose"
+        ));
+        assert!(is_context_conflict_message(
+            "writes blocked: work context changed (WORK_CONTEXT_CHANGED): reload"
+        ));
+        assert!(!is_context_conflict_message(
+            "http 409 REVISION_CONFLICT: stale revision"
+        ));
+        assert!(!is_context_conflict_message(
+            "http 401 SESSION_EXPIRED: sign in"
+        ));
+    }
+
+    #[test]
     fn snapshot_with_pending_marks_only_the_pending_row() {
-        let mut inbox = http_inbox(
-            vec![ok(PAGE)],
-            vec![Err("connection refused".into())],
-        );
+        let mut inbox = http_inbox(vec![ok(PAGE)], vec![Err("connection refused".into())]);
         assert_eq!(
             inbox.complete(1),
             Err("transport: connection refused".to_string())
@@ -5634,8 +6154,7 @@ mod tests {
             Mock::new(
                 vec![Ok(erpx_client::TransportResponse {
                     status: 401,
-                    body: r#"{"error":{"code":"SESSION_EXPIRED","message":"sign in"}}"#
-                        .to_owned(),
+                    body: r#"{"error":{"code":"SESSION_EXPIRED","message":"sign in"}}"#.to_owned(),
                 })],
                 vec![],
             ),
@@ -5677,10 +6196,7 @@ mod tests {
 
     #[test]
     fn wrapper_last_checked_survives_a_failed_refresh() {
-        let mut inbox = http_inbox(
-            vec![ok(PAGE), Err("connection refused".into())],
-            vec![],
-        );
+        let mut inbox = http_inbox(vec![ok(PAGE), Err("connection refused".into())], vec![]);
         let checked = inbox.last_checked();
         assert!(checked.is_some());
 
@@ -5886,26 +6402,88 @@ mod tests {
 
     #[test]
     fn build_config_rejects_empty_slug_anchor_mismatch_and_fingerprint() {
-        assert!(build_config("https://acme.example.test", "", "https://acme.example.test", None, 1, 1).is_err());
-        assert!(build_config("https://acme.example.test", "a cme", "https://acme.example.test", None, 1, 1).is_err());
-        assert!(build_config("https://acme.example.test", "acme", "https://other.example.test", None, 1, 1).is_err());
-        assert!(build_config("https://acme.example.test", "acme", "https://acme.example.test/path", None, 1, 1).is_err());
-        assert!(build_config("http://127.0.0.1:3100", "acme", "https://acme.example.test", None, 1, 1).is_err());
-        assert!(build_config("https://acme.example.test", "acme", "https://acme.example.test", Some("ab12"), 1, 1).is_err());
-        assert!(build_config("https://acme.example.test", "acme", "https://acme.example.test", None, 2, 1).is_err());
+        assert!(
+            build_config(
+                "https://acme.example.test",
+                "",
+                "https://acme.example.test",
+                None,
+                1,
+                1
+            )
+            .is_err()
+        );
+        assert!(
+            build_config(
+                "https://acme.example.test",
+                "a cme",
+                "https://acme.example.test",
+                None,
+                1,
+                1
+            )
+            .is_err()
+        );
+        assert!(
+            build_config(
+                "https://acme.example.test",
+                "acme",
+                "https://other.example.test",
+                None,
+                1,
+                1
+            )
+            .is_err()
+        );
+        assert!(
+            build_config(
+                "https://acme.example.test",
+                "acme",
+                "https://acme.example.test/path",
+                None,
+                1,
+                1
+            )
+            .is_err()
+        );
+        assert!(
+            build_config(
+                "http://127.0.0.1:3100",
+                "acme",
+                "https://acme.example.test",
+                None,
+                1,
+                1
+            )
+            .is_err()
+        );
+        assert!(
+            build_config(
+                "https://acme.example.test",
+                "acme",
+                "https://acme.example.test",
+                Some("ab12"),
+                1,
+                1
+            )
+            .is_err()
+        );
+        assert!(
+            build_config(
+                "https://acme.example.test",
+                "acme",
+                "https://acme.example.test",
+                None,
+                2,
+                1
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn build_config_accepts_same_origin_empty_base_with_location_anchor() {
-        let config = build_config(
-            "",
-            "acme",
-            "https://acme.jesadakorn.com",
-            None,
-            1,
-            1,
-        )
-        .unwrap();
+        let config = build_config("", "acme", "https://acme.jesadakorn.com", None, 1, 1).unwrap();
 
         assert_eq!(config.base, "");
         assert_eq!(config.anchor, "https://acme.jesadakorn.com");
@@ -5945,18 +6523,16 @@ mod tests {
         assert_eq!(config.slug, "fileslug");
         assert_eq!(config.anchor, "https://file.example.test");
 
-        assert!(resolve_config(
-            Some("https://env.example.test".to_owned()),
-            None,
-            Some(file_with(
+        assert!(
+            resolve_config(
+                Some("https://env.example.test".to_owned()),
+                None,
+                Some(file_with(None, None, Some("https://file.example.test"),)),
                 None,
                 None,
-                Some("https://file.example.test"),
-            )),
-            None,
-            None,
-        )
-        .is_err());
+            )
+            .is_err()
+        );
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -5979,14 +6555,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn resolve_config_defaults_to_the_dev_gateway_on_native() {
-        let config = resolve_config(
-            None,
-            Some("acme".to_owned()),
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+        let config = resolve_config(None, Some("acme".to_owned()), None, None, None).unwrap();
 
         assert_eq!(config.base, "http://127.0.0.1:3100");
         assert_eq!(config.anchor, "http://127.0.0.1:3100");
@@ -6038,14 +6607,364 @@ mod tests {
         assert!(resolve_config(None, None, None, None, None).is_err());
         let mut file = file_with(None, Some("acme"), None);
         file.fingerprint = Some("ab12".to_owned());
-        assert!(resolve_config(
-            Some("https://acme.example.test".to_owned()),
-            None,
-            Some(file),
-            None,
-            None,
+        assert!(
+            resolve_config(
+                Some("https://acme.example.test".to_owned()),
+                None,
+                Some(file),
+                None,
+                None,
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn build_config_accepts_native_https_fingerprint_and_normalizes_it() {
+        let pin = "ab".repeat(32);
+        let config = build_config(
+            "https://192.168.1.20:8443",
+            "acme",
+            "https://192.168.1.20:8443",
+            Some(&pin),
+            1,
+            1,
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(config.fingerprint, Some("AB".repeat(32)));
+        let colon: String = pin
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| std::str::from_utf8(pair).unwrap())
+            .collect::<Vec<_>>()
+            .join(":");
+        let config = build_config(
+            "https://192.168.1.20:8443",
+            "acme",
+            "https://192.168.1.20:8443",
+            Some(&colon),
+            1,
+            1,
+        )
+        .unwrap();
+        assert_eq!(config.fingerprint, Some("AB".repeat(32)));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn build_config_rejects_fingerprint_on_http_empty_base_and_bad_formats() {
+        let pin = "ab".repeat(32);
+        assert!(
+            build_config(
+                "http://192.168.1.20:8443",
+                "acme",
+                "http://192.168.1.20:8443",
+                Some(&pin),
+                1,
+                1,
+            )
+            .is_err()
+        );
+        assert!(build_config("", "acme", "https://192.168.1.20:8443", Some(&pin), 1, 1).is_err());
+        assert!(
+            build_config(
+                "http://127.0.0.1:3100",
+                "acme",
+                "http://127.0.0.1:3100",
+                Some(&pin),
+                1,
+                1
+            )
+            .is_err()
+        );
+        for bad in ["ab12", &"a".repeat(63), &"g".repeat(64)] {
+            assert!(
+                build_config(
+                    "https://192.168.1.20:8443",
+                    "acme",
+                    "https://192.168.1.20:8443",
+                    Some(bad),
+                    1,
+                    1,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn resolve_config_keeps_valid_file_fingerprint_for_loopback_https_with_file_slug() {
+        let mut file = file_with(
+            Some("https://127.0.0.1:8443"),
+            Some("acme"),
+            Some("https://127.0.0.1:8443"),
+        );
+        file.fingerprint = Some("cd".repeat(32));
+        let config = resolve_config(None, None, Some(file), None, None).unwrap();
+        assert_eq!(config.slug, "acme");
+        assert_eq!(config.fingerprint, Some("CD".repeat(32)));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn url_host_port_and_pem_and_b64_helpers() {
+        assert_eq!(
+            url_host_port("https://192.168.1.20:8443/api/v1"),
+            Some(("https".to_owned(), "192.168.1.20".to_owned(), 8443))
+        );
+        assert_eq!(
+            url_host_port("https://acme.example.test/api"),
+            Some(("https".to_owned(), "acme.example.test".to_owned(), 443))
+        );
+        assert_eq!(
+            url_host_port("http://127.0.0.1:3100/api"),
+            Some(("http".to_owned(), "127.0.0.1".to_owned(), 3100))
+        );
+        assert_eq!(url_host_port("ftp://acme.example.test/"), None);
+        assert_eq!(
+            url_host_port("https://[::1]:8443/api"),
+            Some(("https".to_owned(), "::1".to_owned(), 8443))
+        );
+        assert_eq!(connect_target("::1", 8443), "[::1]:8443");
+        assert_eq!(connect_target("192.168.1.20", 8443), "192.168.1.20:8443");
+        assert_eq!(
+            connect_target("acme.example.test", 443),
+            "acme.example.test:443"
+        );
+        let shown = "junk\n-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\ntail\n-----BEGIN CERTIFICATE-----\nREVG\n-----END CERTIFICATE-----\nend";
+        assert_eq!(
+            pem_blocks(shown),
+            vec![
+                "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----".to_owned(),
+                "-----BEGIN CERTIFICATE-----\nREVG\n-----END CERTIFICATE-----".to_owned(),
+            ]
+        );
+        assert_eq!(pem_blocks("no cert"), Vec::<String>::new());
+        assert_eq!(b64_encode(b""), "");
+        assert_eq!(b64_encode(b"f"), "Zg==");
+        assert_eq!(b64_encode(b"fo"), "Zm8=");
+        assert_eq!(b64_encode(b"foo"), "Zm9v");
+        assert_eq!(b64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pinned_live_transport_accepts_matching_and_refuses_mismatched_fingerprint() {
+        use erpx_client::Transport as _;
+        if std::process::Command::new("openssl")
+            .arg("version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("erpx-pin-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cert = dir.join("cert.pem");
+        let key = dir.join("key.pem");
+        let generated = std::process::Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=127.0.0.1",
+                "-addext",
+                "subjectAltName=IP:127.0.0.1",
+                "-keyout",
+            ])
+            .arg(&key)
+            .arg("-out")
+            .arg(&cert)
+            .output()
+            .unwrap();
+        assert!(generated.status.success());
+        let fp_out = std::process::Command::new("openssl")
+            .args(["x509", "-noout", "-fingerprint", "-sha256", "-in"])
+            .arg(&cert)
+            .output()
+            .unwrap();
+        let fp_text = String::from_utf8_lossy(&fp_out.stdout).into_owned();
+        let pin = fp_text.rsplit('=').next().unwrap().trim().to_owned();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut server = std::process::Command::new("openssl")
+            .args([
+                "s_server",
+                "-accept",
+                &format!("127.0.0.1:{port}"),
+                "-www",
+                "-naccept",
+                "10",
+            ])
+            .arg("-cert")
+            .arg(&cert)
+            .arg("-key")
+            .arg(&key)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let url = format!("https://127.0.0.1:{port}/");
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let matching = Live {
+            fingerprint: Some(pin.clone()),
+            blocked: None,
+        };
+        let accepted = matching.get(&url, &[]);
+        let refused = Live {
+            fingerprint: Some("00".repeat(32)),
+            blocked: None,
+        }
+        .get(&url, &[]);
+        let _ = server.kill();
+        let _ = server.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        let response = accepted.expect("matching fingerprint must be accepted");
+        assert_eq!(response.status, 200);
+        let error = match refused {
+            Ok(_) => panic!("mismatched fingerprint must be refused"),
+            Err(error) => error,
+        };
+        assert!(error.contains("fingerprint"), "{error}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn drain_limited_keeps_small_output_and_flags_overflow() {
+        use std::io::Cursor;
+        let (buf, overflow) = drain_limited(Cursor::new(vec![7u8; 16]), 64);
+        assert!(!overflow);
+        assert_eq!(buf, vec![7u8; 16]);
+        let (buf, overflow) = drain_limited(Cursor::new(vec![9u8; 65]), 64);
+        assert!(overflow);
+        assert!(buf.is_empty());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pinned_temp_paths_differ_between_calls() {
+        assert_ne!(pinned_temp_path(7), pinned_temp_path(7));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn blocked_transport_refuses_without_network_and_client_transport_keeps_the_pin() {
+        use erpx_client::Transport as _;
+        let blocked = blocked_transport("client configuration invalid: bad pin".to_owned());
+        assert!(blocked.fingerprint.is_none());
+        let error = match blocked.get("https://127.0.0.1:9/", &[]) {
+            Ok(_) => panic!("blocked transport must refuse"),
+            Err(error) => error,
+        };
+        assert!(error.contains("bad pin"), "{error}");
+        let pinned = client_transport(Some("AB".repeat(32)));
+        assert_eq!(pinned.fingerprint, Some("AB".repeat(32)));
+        assert!(pinned.blocked.is_none());
+        let error = match pinned.get("http://127.0.0.1:9/", &[]) {
+            Ok(_) => panic!("pinned transport must refuse plain http"),
+            Err(error) => error,
+        };
+        assert!(error.contains("https"), "{error}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pinned_chain_accepts_the_leaf_despite_verify_failure_text_and_keeps_the_chain() {
+        if std::process::Command::new("openssl")
+            .arg("version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("erpx-chain-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cert = dir.join("cert.pem");
+        let key = dir.join("key.pem");
+        let generated = std::process::Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=127.0.0.1",
+                "-addext",
+                "subjectAltName=IP:127.0.0.1",
+                "-keyout",
+            ])
+            .arg(&key)
+            .arg("-out")
+            .arg(&cert)
+            .output()
+            .unwrap();
+        assert!(generated.status.success());
+        let pem = std::fs::read_to_string(&cert).unwrap();
+        let leaf = pem_blocks(&pem).into_iter().next().unwrap();
+        let pin = presented_fingerprint(&leaf).unwrap();
+        let shown = format!(
+            "CONNECTED(00000003)\ndepth=0\n{leaf}\nVerify return code: 21 (unable to verify the first certificate)\nread:errno=0\n"
+        );
+        assert_eq!(pinned_chain(&shown, &pin).unwrap(), leaf);
+        let chained = format!("{shown}\n{leaf}\n");
+        assert_eq!(
+            pinned_chain(&chained, &pin).unwrap(),
+            format!("{leaf}\n{leaf}")
+        );
+        let refused = pinned_chain(&shown, &"00".repeat(32)).expect_err("wrong pin must refuse");
+        assert!(refused.contains("fingerprint"), "{refused}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pinned_prefetch_times_out_against_a_stalling_peer() {
+        if std::process::Command::new("openssl")
+            .arg("version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                drop(stream);
+            }
+        });
+        let url = format!("https://127.0.0.1:{port}/");
+        let start = std::time::Instant::now();
+        let error = match pinned_curl_args(&url, &"AB".repeat(32)) {
+            Ok(_) => panic!("stall must refuse"),
+            Err(error) => error,
+        };
+        assert!(error.contains("timed out"), "{error}");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

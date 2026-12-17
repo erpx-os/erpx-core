@@ -152,6 +152,9 @@ body {
   max-width: 1120px;
   margin: -54px auto 0;
 }
+.fx-tiles ~ .fx-tiles {
+  margin-top: 14px;
+}
 .fx-tile {
   position: relative;
   display: flex;
@@ -579,8 +582,8 @@ body {
   background: var(--fx-paper);
 }
 @keyframes fx-rise {
-  from { opacity: 0; transform: translateY(12px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes fx-fade {
   from { opacity: 0; }

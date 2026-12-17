@@ -81,6 +81,28 @@ fn header_safe(value: &str) -> bool {
         && value.chars().all(|ch| (' '..='~').contains(&ch))
 }
 
+pub fn normalize_fingerprint(value: &str) -> Option<String> {
+    let compact: String = value.chars().filter(|ch| *ch != ':').collect();
+    if compact.len() != 64 || !compact.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(compact.to_ascii_uppercase())
+}
+
+pub fn fingerprint_matches(pinned: &str, presented: &str) -> bool {
+    let (Some(want), Some(got)) = (
+        normalize_fingerprint(pinned),
+        normalize_fingerprint(presented),
+    ) else {
+        return false;
+    };
+    let diff = want
+        .bytes()
+        .zip(got.bytes())
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b));
+    diff == 0
+}
+
 fn slug(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
@@ -660,8 +682,45 @@ impl<P: InboxPort> Inbox<P> {
 mod tests {
     use super::{
         Context, DESTINATION_HEADER, Inbox, InboxPort, MODULE_HEADER, MemoryInbox, PROOF_HEADER,
-        Preference, Section, WorkContext,
+        Preference, Section, WorkContext, fingerprint_matches, normalize_fingerprint,
     };
+
+    #[test]
+    fn normalize_fingerprint_accepts_plain_and_colon_hex() {
+        let plain = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let colon = "01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF";
+        assert_eq!(
+            normalize_fingerprint(plain),
+            Some("0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF".to_owned())
+        );
+        assert_eq!(normalize_fingerprint(colon), normalize_fingerprint(plain));
+    }
+
+    #[test]
+    fn normalize_fingerprint_rejects_short_long_and_non_hex() {
+        for value in [
+            "",
+            "ab12",
+            &"a".repeat(63),
+            &"a".repeat(65),
+            &"g".repeat(64),
+        ] {
+            assert_eq!(normalize_fingerprint(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn fingerprint_matches_requires_exact_normalized_equality() {
+        let pin = "a".repeat(64);
+        assert!(fingerprint_matches(&pin, &"A".repeat(64)));
+        assert!(fingerprint_matches(
+            &pin,
+            &format!("{}:{}", "aa".repeat(16), "aa".repeat(16))
+        ));
+        assert!(!fingerprint_matches(&pin, &"b".repeat(64)));
+        assert!(!fingerprint_matches(&pin, "ab12"));
+        assert!(!fingerprint_matches("ab12", &pin));
+    }
 
     #[test]
     fn sample_has_five_pending_items() {

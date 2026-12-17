@@ -2,6 +2,8 @@
 
 Scope: the gate review for `P04-READY` ("Certify the shared base for per-app teams", [queue.json](../queue.json)). This plan inventories every P04 criterion from the [GOAL.md](../../../../GOAL.md) P04 row against evidence at HEAD, orders the remaining work into a certification sequence, and states the P05 fan-out that certification unlocks. It changes no runtime behavior and certifies nothing by itself; the gate review closes each queue row only on the evidence named here.
 
+> Supersession note (2026-12-17): the counted states in §1 and in the gate assessment below are dated snapshots. The final section, "Integration re-score — 2026-12-17", supersedes both counts and the S0(b)/(c)/(d) sentences of the gate assessment.
+
 ## Counted state at HEAD
 
 Verified with `git rev-parse HEAD` = `737d7599cc2c69b385f5c0bad26d6e608aa2df9d` in this checkout. Queue counts below are read directly from [queue.json](../queue.json) at that SHA (141 tasks: 41 `done`, 7 `review`, 4 `in_progress`, 86 `planned`, 2 `blocked`, 1 `waived`).
@@ -179,3 +181,21 @@ Top risks for the lead, in order: (1) the Shell start page can be certified as d
 git rev-parse HEAD
 docker-compose -f .devcontainer/foundation/compose.yaml exec -T workspace cargo test --locked -p erpx-ui -p erpx-client
 ```
+
+## Integration re-score — 2026-12-17 (base `260ffe73f9` plus this integration)
+
+This section supersedes the counted summary in §1 (0 proven / 7 partial / 4 open at `737d7599cc`), the gate-assessment counted summary (2 proven / 9 partial at `0142acceb4`), and the S0(b)/(c)/(d) sentences in that assessment: completion is labelled `Mark read` (L2 landed), the LAN decision is per-install fingerprint pinning recorded in [operations.md](../contracts/operations.md) with native client pinning now implemented, the TypeScript gated-entry link landed in `8899616f0e`, and the missing web-build receipt (risk 4 above) is closed by the L11b record in [p03.md](p03.md). Queue at `260ffe73f9`: 141 tasks, 43 `done`, 82 `review`, 10 `planned`, 4 `in_progress`, 1 `blocked`, 1 `waived`; `P04-LOGIN done`, `P04-SHELL`, `P04-LOCAL` and `P04-READY` in `review`.
+
+Counted result: **3 proven (C1, C2, C3), 8 partial (C4, C5, C6, C7, C8, C9, C10, C11), 0 open.** C1 and C3 are carried proven on their prior receipts (the C1 development-shape CLI run remains confirmatory, per [p04-login.md](p04-login.md)). `P04-READY` stays `review`; no unverified cell below is upgraded.
+
+- C2 proven: the branch case through `PgWorkContextReader` passed an isolated leased-harness rerun (1 passed, 0 ignored; HEAD-built binary, identity-access source unchanged to `260ffe73f9`), receipted in [p04-login.md](p04-login.md). Retained caveat there: this proves the HEAD-built binary on a leased database, not a from-source destination build.
+- C4 partial: synth-browser rows pass (expiry retains last rows with zero acknowledged writes and recovers; Chromium offline-after-load retains rows, a pending write needs explicit Retry and does not autoflush). Still open: a true stop-server row (static and API both dead, reload while down) on a real build.
+- C5 partial: synth zero-permission denied-role and responsive 360/768/1440 rows pass, and the 360px stacked-tile overlap is fixed in CSS. Still open: a partial-permission denied-area role and an opened product destination on a real build, plus Blitz/native rows.
+- C6 partial: synth save → relaunch persistence per window and denied-choice fallback pass. Still open: the same receipt on a real (gateway/Blitz/native) build.
+- C7 partial: the client bootstraps the work context before the first stamped inbox load and fails closed on `409 WORK_CONTEXT_CHANGED` (header and rows poisoned, stamp continuity enforced); synth cookie-swap, wrong-context and mid-session flip rows pass. Real-server stamp validation is code-traced end to end (every stamp field re-derived from session-bound database facts; mismatch yields 409/404, never another context's rows) but has no recorded gateway-level mismatched-stamp receipt. Still open: the gateway/registered-origin two-window proof with differing deliveries, and an in-app company switch re-stamping only its own window.
+- C8 partial: synth denied, unknown, valid and same-page-recovery deep-link rows pass with zero foreign rows. Still open: the Thai IME search cell and real-bundle deep-link rows.
+- C9 partial: installer dry-run, verify and foreign/unrelated-cluster refusals are proven in isolation with zero writes, and a native macOS run of the built server on an owned ephemeral PostgreSQL port (`databasePort` slice) showed loopback-only binds and clean stops — with readiness degraded (`503`, scanner/preview unconfigured) and no sign-in round trip. Still open: a live clean-Mac `--load` install under launchd with the first-admin → sign-in → save → quit → relaunch → reopen round trip.
+- C10 partial: native fingerprint pinning is implemented (presented leaf must match the pin; curl enforces the fetched chain and SPKI pin; http-with-pin and invalid configuration refuse before any request, on native and wasm). Still open: the web bundle served from the Local server (loopback slug and bundle mount), a native→web write/read round trip, and an unsupported-schema refusal with zero acknowledged writes.
+- C11 partial: the opt-in TLS LAN listener, expiry gate and pinning decision are in place, and client pinning is implemented as in C10. Still open: a physical second-device join by pinned fingerprint with independent sign-in, after which expiry, revocation and LAN closure must each deny its very next request; no live IPv6 TLS run is recorded.
+
+Integration hardening landed with this re-score (from the final TLS review): bounded openssl subprocess output, request bodies passed with `--data-raw`, a curl `--max-filesize` cap, unpredictable pinned-cacert temp names, full-chain prefetch (`s_client -showcerts`), and a wasm blocked transport that refuses instead of fetching. CI stays deferred to the final candidate gate; only focused container checks ran.

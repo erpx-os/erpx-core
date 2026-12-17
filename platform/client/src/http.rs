@@ -99,6 +99,17 @@ impl HttpError {
     pub fn is_session_expired(&self) -> bool {
         matches!(self, HttpError::SessionExpired { .. })
     }
+
+    pub fn is_context_conflict(&self) -> bool {
+        matches!(
+            self,
+            HttpError::Status { status: 409, code, .. }
+                if matches!(
+                    code.as_str(),
+                    "WORK_CONTEXT_CHANGED" | "COMPANY_REQUIRED" | "COMPANY_CONTEXT_REQUIRED"
+                )
+        )
+    }
 }
 
 impl fmt::Display for HttpError {
@@ -175,6 +186,8 @@ pub struct HttpInbox<T: Transport> {
     pending: Vec<Pending>,
     last_checked: Option<i64>,
     expired: bool,
+    conflict: bool,
+    items_stamp: Option<(String, String)>,
     probe: Option<ClientProbe>,
 }
 
@@ -202,6 +215,8 @@ impl<T: Transport> HttpInbox<T> {
             pending: Vec::new(),
             last_checked: None,
             expired: false,
+            conflict: false,
+            items_stamp: None,
             probe: None,
         }
     }
@@ -229,6 +244,9 @@ impl<T: Transport> HttpInbox<T> {
 
     fn fail(&mut self, error: HttpError) -> HttpError {
         self.note(&error);
+        if error.is_context_conflict() {
+            self.poison();
+        }
         self.work_error = Some(error.to_string());
         error
     }
@@ -247,6 +265,14 @@ impl<T: Transport> HttpInbox<T> {
             Ok(parsed) => parsed,
             Err(error) => return Err(self.fail(error)),
         };
+        let stamp = context.as_ref().map(|held| {
+            (
+                held.company().to_owned(),
+                held.assignment().to_owned(),
+            )
+        });
+        let moved = self.loaded_once
+            && ((work.valid() && stamp != self.items_stamp) || !work.valid());
         self.work_error = None;
         self.work_context = Some(work.clone());
         if work.valid() {
@@ -256,6 +282,10 @@ impl<T: Transport> HttpInbox<T> {
         } else {
             self.context = None;
         }
+        if moved {
+            self.clear_loaded();
+        }
+        self.conflict = false;
         Ok(work)
     }
 
@@ -289,6 +319,16 @@ impl<T: Transport> HttpInbox<T> {
         }
     }
 
+    pub fn bootstrap(&mut self) -> Result<Option<WorkContext>, HttpError> {
+        if self.work_context.as_ref().is_some_and(WorkContext::valid) {
+            return Ok(self.work_context.clone());
+        }
+        if !self.run_probe().allows_writes() {
+            return Ok(None);
+        }
+        Ok(Some(self.fetch_work_context()?))
+    }
+
     fn preference_url(&self) -> String {
         format!(
             "{}/api/v1/holdings/{}/workspace-preference",
@@ -302,6 +342,9 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     pub fn fetch_preference(&mut self) -> Result<Option<Preference>, HttpError> {
+        if self.conflict {
+            return Err(Self::blocked());
+        }
         if self.slug.is_empty() {
             return Err(HttpError::Invalid("holding slug is required".into()));
         }
@@ -321,6 +364,9 @@ impl<T: Transport> HttpInbox<T> {
             }
             Err(error) => {
                 self.note(&error);
+                if error.is_context_conflict() {
+                    self.poison();
+                }
                 Err(error)
             }
         }
@@ -331,6 +377,9 @@ impl<T: Transport> HttpInbox<T> {
         section_id: Option<&str>,
         expected_revision: u64,
     ) -> Result<Preference, HttpError> {
+        if self.conflict {
+            return Err(Self::blocked());
+        }
         if self.slug.is_empty() {
             return Err(HttpError::Invalid("holding slug is required".into()));
         }
@@ -349,11 +398,18 @@ impl<T: Transport> HttpInbox<T> {
                 Ok(parsed)
             }
             Err(error @ HttpError::Status { status: 409, .. }) => {
-                let _ = self.fetch_preference();
+                if error.is_context_conflict() {
+                    self.poison();
+                } else {
+                    let _ = self.fetch_preference();
+                }
                 Err(error)
             }
             Err(error) => {
                 self.note(&error);
+                if error.is_context_conflict() {
+                    self.poison();
+                }
                 Err(error)
             }
         }
@@ -386,6 +442,10 @@ impl<T: Transport> HttpInbox<T> {
         self.expired
     }
 
+    pub fn context_conflict(&self) -> bool {
+        self.conflict
+    }
+
     pub fn probe(&self) -> Option<&ClientProbe> {
         self.probe.as_ref()
     }
@@ -395,6 +455,9 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     fn gate(&self) -> Result<(), HttpError> {
+        if self.conflict {
+            return Err(Self::blocked());
+        }
         match &self.probe {
             Some(probe) if probe.allows_writes() => Ok(()),
             Some(probe) => Err(HttpError::Blocked(probe.reason.clone())),
@@ -446,6 +509,31 @@ impl<T: Transport> HttpInbox<T> {
         if error.is_session_expired() {
             self.expired = true;
         }
+    }
+
+    fn clear_loaded(&mut self) {
+        self.items = Vec::new();
+        self.wire_ids = Vec::new();
+        self.pending = Vec::new();
+        self.next_cursor = None;
+        self.has_more = false;
+        self.loaded_once = false;
+        self.items_stamp = None;
+    }
+
+    fn poison(&mut self) {
+        self.context = None;
+        self.work_context = None;
+        self.preference = None;
+        self.clear_loaded();
+        self.conflict = true;
+    }
+
+    fn blocked() -> HttpError {
+        HttpError::Blocked(
+            "work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing"
+                .into(),
+        )
     }
 
     fn post_state(&mut self, wire_id: &str, key: &str) -> Result<(), HttpError> {
@@ -595,19 +683,34 @@ impl<T: Transport> HttpInbox<T> {
         self.next_cursor = page.next_cursor;
         self.has_more = page.has_more;
         self.loaded_once = true;
+        self.items_stamp = self
+            .context
+            .as_ref()
+            .map(|held| (held.company().to_owned(), held.assignment().to_owned()));
         added
     }
 
     pub fn refresh(&mut self) -> Result<(), HttpError> {
+        if self.conflict {
+            return Err(Self::blocked());
+        }
         let probe = self.run_probe();
         if !probe.allows_writes() {
             return Err(HttpError::Blocked(probe.reason));
         }
-        self.flush_pending()?;
+        if let Err(error) = self.flush_pending() {
+            if error.is_context_conflict() {
+                self.poison();
+            }
+            return Err(error);
+        }
         let page = match self.fetch(None) {
             Ok(page) => page,
             Err(error) => {
                 self.note(&error);
+                if error.is_context_conflict() {
+                    self.poison();
+                }
                 return Err(error);
             }
         };
@@ -620,7 +723,12 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     pub fn load_more(&mut self) -> Result<usize, HttpError> {
-        self.flush_pending()?;
+        if let Err(error) = self.flush_pending() {
+            if error.is_context_conflict() {
+                self.poison();
+            }
+            return Err(error);
+        }
         if !self.loaded_once || !self.has_more {
             return Ok(0);
         }
@@ -632,6 +740,9 @@ impl<T: Transport> HttpInbox<T> {
             Ok(page) => page,
             Err(error) => {
                 self.note(&error);
+                if error.is_context_conflict() {
+                    self.poison();
+                }
                 return Err(error);
             }
         };
@@ -963,6 +1074,18 @@ fn parse_work_context(body: &str) -> Result<(WorkContext, Option<Context>), Http
                     .find(|option| option.get("id").and_then(Json::as_str) == Some(id))
             })
         });
+    if valid
+        && assignment_id.is_some()
+        && selected.is_none()
+        && data
+            .get("options")
+            .and_then(Json::as_arr)
+            .is_some_and(|options| !options.is_empty())
+    {
+        return Err(HttpError::Malformed(
+            "selection assignment is not among options".into(),
+        ));
+    }
     let presentation = data.get("context");
     let permissions = presentation
         .and_then(|value| value.get("iam"))
@@ -1420,6 +1543,9 @@ mod tests {
         parse_work_context, HttpInbox, Transport, TransportResponse, WorkContext,
     };
     use crate::InboxPort;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
 
     struct Stub;
 
@@ -1515,5 +1641,138 @@ mod tests {
         assert_eq!(inbox.company_id(), Some("co-acme"));
         assert_eq!(inbox.company_slug(), Some("acme"));
         assert_eq!(inbox.company_name(), Some("Acme Corporation"));
+    }
+
+    struct Seq {
+        queue: RefCell<VecDeque<TransportResponse>>,
+        calls: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Seq {
+        fn new(bodies: Vec<TransportResponse>) -> (Self, Rc<RefCell<Vec<String>>>) {
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            (
+                Self {
+                    queue: RefCell::new(bodies.into()),
+                    calls: calls.clone(),
+                },
+                calls,
+            )
+        }
+    }
+
+    impl Transport for Seq {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls.borrow_mut().push(url.to_owned());
+            Ok(self.queue.borrow_mut().pop_front().expect("scripted response"))
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.calls.borrow_mut().push(url.to_owned());
+            Ok(self.queue.borrow_mut().pop_front().expect("scripted response"))
+        }
+    }
+
+    fn ok(body: &str) -> TransportResponse {
+        TransportResponse {
+            status: 200,
+            body: body.to_owned(),
+        }
+    }
+
+    const HEALTH: &str = r#"{"client":{"apiMin":1,"apiMax":1,"schemaVersion":1,"schemaMin":1,"schemaMax":1,"writesAllowed":true}}"#;
+    const CTX_A: &str = r#"{"data":{"valid":true,"companyId":"co-a","companySlug":"a","companyName":"A Co","options":[{"id":"as-a","role":"employee","branchSlug":"hq","departmentSlug":"ops","modules":[]}],"selection":{"assignmentId":"as-a","revision":7,"assignmentVersion":3},"context":{"iam":{"permissions":["alpha.read"]},"modules":[],"sections":[],"expiresAt":1893456000000}}}"#;
+    const CTX_B: &str = r#"{"data":{"valid":true,"companyId":"co-b","companySlug":"b","companyName":"B Co","options":[{"id":"as-b","role":"reviewer","branchSlug":"north","departmentSlug":"ops","modules":[]}],"selection":{"assignmentId":"as-b","revision":11,"assignmentVersion":2},"context":{"iam":{"permissions":["bravo.read"]},"modules":[],"sections":[],"expiresAt":1893456000000}}}"#;
+    const PAGE_A: &str = r#"{"data":{"items":[{"id":"n-a","category":"work","message":"A row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-a"}],"nextCursor":null,"hasMore":false}}"#;
+    const PAGE_B: &str = r#"{"data":{"items":[{"id":"n-b","category":"work","message":"B row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-b"}],"nextCursor":null,"hasMore":false}}"#;
+
+    #[test]
+    fn context_conflict_poisons_header_and_rows_and_blocks_writes() {
+        let conflict = TransportResponse {
+            status: 409,
+            body: r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#.to_owned(),
+        };
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            conflict,
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.items().len(), 1);
+        assert_eq!(inbox.company_id(), Some("co-a"));
+
+        let error = inbox.refresh().unwrap_err();
+        assert!(error.to_string().contains("WORK_CONTEXT_CHANGED"), "{error}");
+        assert!(inbox.context_conflict());
+        assert!(inbox.items().is_empty());
+        assert!(inbox.work_context().is_none());
+        assert!(inbox.context().is_none());
+        assert_eq!(calls.borrow().len(), 6);
+
+        assert!(inbox.complete(1).is_err());
+        assert!(inbox.save_preference(Some("x"), 1).is_err());
+        assert!(inbox.fetch_preference().is_err());
+        assert_eq!(calls.borrow().len(), 6);
+
+        inbox
+            .transport
+            .queue
+            .borrow_mut()
+            .extend([ok(CTX_A), ok(HEALTH), ok(PAGE_A)]);
+        inbox.fetch_work_context().unwrap();
+        inbox.refresh().unwrap();
+        assert!(!inbox.context_conflict());
+        assert_eq!(inbox.items().len(), 1);
+        assert_eq!(inbox.company_id(), Some("co-a"));
+    }
+
+    #[test]
+    fn stamp_change_clears_loaded_rows_before_the_new_header_pairs() {
+        let (seq, _calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(CTX_B),
+            ok(HEALTH),
+            ok(PAGE_B),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.items()[0].title, "A row");
+
+        inbox.fetch_work_context().unwrap();
+        assert_eq!(inbox.company_id(), Some("co-b"));
+        assert!(inbox.items().is_empty());
+
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.items()[0].title, "B row");
+    }
+
+    #[test]
+    fn selection_assignment_absent_from_options_is_malformed() {
+        let error = parse_work_context(
+            r#"{"data":{"valid":true,"companyId":"co-a","options":[{"id":"as-a","modules":[]}],"selection":{"assignmentId":"as-x","revision":1,"assignmentVersion":1}}}"#,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("not among options"),
+            "{error}"
+        );
     }
 }

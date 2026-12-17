@@ -3027,6 +3027,8 @@ struct LocalConfigurationDocument {
     database: LocalDatabaseDocument,
     holding_database: LocalDatabaseDocument,
     #[serde(default)]
+    database_port: Option<u16>,
+    #[serde(default)]
     lan_sharing: bool,
     #[serde(default)]
     lan_listen: Option<String>,
@@ -3064,6 +3066,7 @@ fn local_unix_now() -> u64 {
 pub struct LocalApiConfiguration {
     listen: SocketAddr,
     data_home: std::path::PathBuf,
+    database_port: u16,
     database: RuntimeDatabase,
     holding_database: RuntimeDatabase,
     lan: Option<LocalLanConfiguration>,
@@ -3098,7 +3101,7 @@ fn local_data_home(raw: &str) -> Result<std::path::PathBuf, &'static str> {
     }
     Ok(path.to_path_buf())
 }
-fn local_database(url: &str) -> Result<RuntimeDatabase, &'static str> {
+fn local_database(url: &str, database_port: u16) -> Result<RuntimeDatabase, &'static str> {
     let endpoint = url::Url::parse(url).map_err(|_| "EXACT_LOCAL_DATABASE_REQUIRED")?;
     let database = endpoint.path().trim_matches('/');
     let exact = database.strip_prefix("erpx_local_").is_some_and(|rest| {
@@ -3109,7 +3112,7 @@ fn local_database(url: &str) -> Result<RuntimeDatabase, &'static str> {
     });
     if !matches!(endpoint.scheme(), "postgres" | "postgresql")
         || endpoint.host_str() != Some("127.0.0.1")
-        || endpoint.port() != Some(5432)
+        || endpoint.port() != Some(database_port)
         || endpoint.username() != format!("{database}_app")
         || endpoint.password().is_none_or(str::is_empty)
         || !exact
@@ -3138,8 +3141,16 @@ impl LocalApiConfiguration {
         let listen = validate_foundation_address(&doc.listen)
             .map_err(|_| "LOCAL_LOOPBACK_PORT_REQUIRED")?;
         let data_home = local_data_home(&doc.data_home)?;
-        let database = local_database(&doc.database.url)?;
-        let holding_database = local_database(&doc.holding_database.url)?;
+        let database_port = doc.database_port.unwrap_or(5432);
+        if database_port == listen.port()
+            || (doc.database_port.is_some()
+                && database_port != 5432
+                && !(49152..=65535).contains(&database_port))
+        {
+            return Err("EXACT_LOCAL_DATABASE_REQUIRED");
+        }
+        let database = local_database(&doc.database.url, database_port)?;
+        let holding_database = local_database(&doc.holding_database.url, database_port)?;
         let control_name = url::Url::parse(&doc.database.url)
             .map(|url| url.path().trim_matches('/').to_owned())
             .unwrap_or_default();
@@ -3180,9 +3191,13 @@ impl LocalApiConfiguration {
         } else {
             None
         };
+        if lan.as_ref().is_some_and(|lan| lan.listen.port() == database_port) {
+            return Err("EXACT_LOCAL_DATABASE_REQUIRED");
+        }
         Ok(Self {
             listen,
             data_home,
+            database_port,
             database,
             holding_database,
             lan,
@@ -3191,6 +3206,9 @@ impl LocalApiConfiguration {
     }
     pub fn listen_address(&self) -> SocketAddr {
         self.listen
+    }
+    pub fn database_port(&self) -> u16 {
+        self.database_port
     }
     pub fn from_file(path: &Path) -> Result<Self, &'static str> {
         if !path.is_absolute() {
@@ -28639,6 +28657,93 @@ mod local_configuration_tests {
                 "{url}"
             );
         }
+    }
+
+    #[test]
+    fn database_port_defaults_and_requires_strict_ephemeral_match() {
+        let parsed =
+            LocalApiConfiguration::parse(&document().to_string()).expect("default port");
+        assert_eq!(parsed.database_port(), 5432);
+        let mut explicit_default = document();
+        explicit_default["databasePort"] = 5432.into();
+        assert_eq!(
+            LocalApiConfiguration::parse(&explicit_default.to_string())
+                .expect("explicit default")
+                .database_port(),
+            5432
+        );
+        let ephemeral = |port: u16| {
+            let mut doc = document();
+            doc["databasePort"] = port.into();
+            doc["database"]["url"] =
+                format!("postgres://erpx_local_main_app:synthetic@127.0.0.1:{port}/erpx_local_main")
+                    .into();
+            doc["holdingDatabase"]["url"] =
+                format!("postgres://erpx_local_holding_app:synthetic@127.0.0.1:{port}/erpx_local_holding")
+                    .into();
+            doc
+        };
+        for port in [49152u16, 59390, 65535] {
+            assert_eq!(
+                LocalApiConfiguration::parse(&ephemeral(port).to_string())
+                    .expect("ephemeral port")
+                    .database_port(),
+                port,
+                "{port}"
+            );
+        }
+        for port in [0u16, 3100, 5433, 8080, 49151] {
+            assert_eq!(
+                LocalApiConfiguration::parse(&ephemeral(port).to_string()).err(),
+                Some("EXACT_LOCAL_DATABASE_REQUIRED"),
+                "{port}"
+            );
+        }
+        let mut mismatched = ephemeral(59390);
+        mismatched["database"]["url"] =
+            "postgres://erpx_local_main_app:synthetic@127.0.0.1:5432/erpx_local_main".into();
+        assert_eq!(
+            LocalApiConfiguration::parse(&mismatched.to_string()).err(),
+            Some("EXACT_LOCAL_DATABASE_REQUIRED")
+        );
+        let mut mismatched = ephemeral(59390);
+        mismatched["holdingDatabase"]["url"] =
+            "postgres://erpx_local_holding_app:synthetic@127.0.0.1:59391/erpx_local_holding".into();
+        assert_eq!(
+            LocalApiConfiguration::parse(&mismatched.to_string()).err(),
+            Some("EXACT_LOCAL_DATABASE_REQUIRED")
+        );
+        let mut absent = document();
+        absent["database"]["url"] =
+            "postgres://erpx_local_main_app:synthetic@127.0.0.1:59390/erpx_local_main".into();
+        absent["holdingDatabase"]["url"] =
+            "postgres://erpx_local_holding_app:synthetic@127.0.0.1:59390/erpx_local_holding"
+                .into();
+        assert_eq!(
+            LocalApiConfiguration::parse(&absent.to_string()).err(),
+            Some("EXACT_LOCAL_DATABASE_REQUIRED")
+        );
+        let mut same_as_listen = ephemeral(59390);
+        same_as_listen["listen"] = "127.0.0.1:59390".into();
+        assert_eq!(
+            LocalApiConfiguration::parse(&same_as_listen.to_string()).err(),
+            Some("EXACT_LOCAL_DATABASE_REQUIRED")
+        );
+        let mut same_as_lan = ephemeral(59390);
+        same_as_lan["lanSharing"] = true.into();
+        same_as_lan["lanListen"] = "192.168.1.50:59390".into();
+        same_as_lan["lanTlsCert"] = "/tmp/erpx-local-data/lan.crt".into();
+        same_as_lan["lanTlsKey"] = "/tmp/erpx-local-data/lan.key".into();
+        assert_eq!(
+            LocalApiConfiguration::parse(&same_as_lan.to_string()).err(),
+            Some("EXACT_LOCAL_DATABASE_REQUIRED")
+        );
+        let mut typed = ephemeral(59390);
+        typed["databasePort"] = "59390".into();
+        assert_eq!(
+            LocalApiConfiguration::parse(&typed.to_string()).err(),
+            Some("PRIVATE_LOCAL_API_CONFIGURATION_INVALID")
+        );
     }
 
     #[test]

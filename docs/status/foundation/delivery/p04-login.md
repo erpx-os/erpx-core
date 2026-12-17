@@ -1,12 +1,12 @@
 # P04-LOGIN evidence
 
-Scope: first machine administrator bootstrap, branch and organization sign-in, offline expiry. Queue state: `review` — the pure paths and the bootstrap port are proven; PostgreSQL-level branch/holding/expiry cases and a leased-database CLI run remain open.
+Scope: first machine administrator bootstrap, branch and organization sign-in, offline expiry. Queue state: `done` (P04-LOGIN in `queue.json` at HEAD `260ffe73f9`). Reconciled 2026-12-17: the earlier `review` header and the "Open" bullet under §First administrator are superseded by the dated leased CLI run below and by the C2 rerun receipt added 2026-12-17; their original wording is preserved in those dated sections, not rewritten as if it had never stood. PostgreSQL-level holding and expiry cases were already recorded below; the branch case was `partial` in the re-score at `6ba9c8284f` until the isolated rerun receipt below.
 
 ## First administrator
 
 - Native port plus Control migration `0045` (credential-event CHECK extension); leased-PostgreSQL suite 3/3 (create + sign-in, second-create refusal, pre-existing-admin refusal). Recorded in [verification.md](verification.md) Batch B.
 - CLI wiring in `platform/composition/src/main.rs`: `erpx-server first-admin --development-config <private.json> --email <addr> --name <name>` with the password from `ERPX_FIRST_ADMIN_PASSWORD`. Fail-closed database selection: test, browser-simulation, direct development and leased modes each require their exact control database shape; production mode is refused. The binary compiles under `existing-business`.
-- Open: run the CLI once against a leased development database and record the refusal paths end to end.
+- Open (superseded 2026-12-16, see dated section below): run the CLI once against a leased database and record the refusal paths end to end. That run used the test-mode database shape, not the development-config shape; a development-shape CLI run remains the confirmatory next proof and does not change the C1 verdict.
 
 ## Branch and organization login (pure paths)
 
@@ -16,7 +16,22 @@ New or confirmed coverage in `erpx-identity-access-server` (test-only insertions
 - Organization (holding) scope: domain `holding_assignment_applies_across_the_organization`; application `holding_scoped_login_applies_across_the_organization` (branched workspace passes, company-only workspace passes, foreign company denies). The codebase names the company-wide scope `Holding`.
 - Expiry: `expired_selection_or_assignment_never_passes_at_login_time_checks` (selection `expires_at`, assignment `valid_from`/`valid_until` boundaries) and `expired_login_session_is_refused_without_a_snapshot` (`SESSION_EXPIRED`, unauthenticated, zero port calls at and past expiry).
 
-PostgreSQL-level cases pass on a leased database through the real `PgWorkContextReader` (`work_context_postgres_login` suite, 2/2, plus the existing `work_context_postgres` suite 2/2): holding assignment in branched and company-only workspaces passes, foreign-company assignment denies, and selection/assignment expiry boundaries (`expires_at == now`, `valid_until == now`, `valid_from > now`, `valid_from == now`) deny or pass exactly as the pure rules state. The foreign-company denial arrives via the reader's company join (row absent), not an in-memory scope check; the pure tests cover that branch.
+PostgreSQL-level cases pass on a leased database through the real `PgWorkContextReader` (`work_context_postgres_login` suite, 2/2, plus the existing `work_context_postgres` suite 2/2): holding assignment in branched and company-only workspaces passes, foreign-company assignment denies, and selection/assignment expiry boundaries (`expires_at == now`, `valid_until == now`, `valid_from > now`, `valid_from == now`) deny or pass exactly as the pure rules state. The foreign-company denial arrives via the reader's company join (row absent), not an in-memory scope check; the pure tests cover that branch. The 2/2 count above is the count recorded at that time and is preserved as written; the branch case below was added later and is receipted separately, not folded into that count retroactively.
+
+## Branch case isolated rerun — 2026-12-17 (C2)
+
+The re-score at `6ba9c8284f` left C2 `partial` on evidence class alone: the PostgreSQL branch case existed (`branch_scoped_assignment_passes_its_branch_and_denies_foreign_branch_company_only_and_foreign_company` in `work_context_postgres_login.rs`, own branch passes; foreign branch, company-only workspace, missing scope node and foreign company each deny `WORK_ROLE_UNAVAILABLE`) but no leased-database pass was recorded in any delivery doc. The next proof named there was a leased-harness run recording the branch case passing.
+
+That proof was then executed exactly once, isolated, by the W1 lane with no Cargo build: the existing HEAD-built test binary (`work_context_postgres_login-fbc1a73e6a448993`, sha256 `f87587342086114dc517c9dac22c62ab8d33627b5c1c7775920df646ed3d76ea`, built 2026-12-17 from `6ba9c8284f`; `git log`/`git diff` for `modules/identity-access` between `6ba9c8284f` and HEAD `260ffe73f9` are empty, so the binary matches HEAD source for that crate) was copied into the destination workspace and run once against the destination PostgreSQL leased harness, which creates and drops its own `erpx_dev_rust_<token>` database. Receipt recorded by the isolated rerun lane at HEAD `260ffe73f9`:
+
+```text
+running 1 test
+test branch_scoped_assignment_passes_its_branch_and_denies_foreign_branch_company_only_and_foreign_company ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 1.64s
+EXIT=0
+```
+
+Leased `erpx_dev_rust_*` count in destination PostgreSQL was 39 before and 39 after; no database was left behind and no pre-existing database was touched. Caveats carried with the receipt: the destination checkout (`4c4de3dce7`) predates the branch case, so this proves the HEAD-built test binary and compiled reader on a leased database, not a from-source destination build; the earlier foundation-container failure (connection refused, no local PostgreSQL, in `branch/c2-branch-login.log`) was not rerun. On those stated terms C2 is proven on the same terms as C3. No other criterion is upgraded by this receipt.
 
 ## Reproduce
 
@@ -24,6 +39,7 @@ PostgreSQL-level cases pass on a leased database through the real `PgWorkContext
 export RUSTC_WRAPPER=""
 cargo test --locked -p erpx-identity-access-server --lib scoped_login
 cargo test --locked -p erpx-identity-access-server --lib expired
+cargo test --locked -p erpx-identity-access-server --test work_context_postgres_login branch_scoped_assignment_passes_its_branch_and_denies_foreign_branch_company_only_and_foreign_company
 ```
 
 ## First-admin CLI leased run — 2026-12-16 (P04-LOGIN C1)
