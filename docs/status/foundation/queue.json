@@ -1161,7 +1161,7 @@
       "worker": "muse-lead",
       "evidence": "delivery/p05-exit-next.md",
       "resources": [
-        "tests/integration/pos",
+        "tests/integration/finance",
         "tests/catalogue",
         "docs/status/foundation/delivery/p05-exit-next.md"
       ]
