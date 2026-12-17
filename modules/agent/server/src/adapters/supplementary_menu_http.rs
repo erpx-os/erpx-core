@@ -1,8 +1,10 @@
 use crate::application::supplementary_menu::{
     MenuPublishGate, MenuPublishGateReason, MenuPublishInput, MenuPublishOutcome,
-    MenuPublishedSummary, MenuSubmissionInput, SupplementaryMenuPorts,
-    decode_menu_cursor, gate_menu_publish, parse_menu_definition,
-    publish_initial_menu_definition, publish_menu_definition, submit_menu_submission,
+    MenuPublishedSummary, MenuSubmissionInput, MenuSubmissionReadInput,
+    StoredMenuSubmission, SupplementaryMenuPorts, VisibleMenuSubmission, decode_menu_cursor,
+    export_menu_submissions,
+    gate_menu_publish, parse_menu_definition, publish_initial_menu_definition,
+    publish_menu_definition, read_menu_submissions, submit_menu_submission,
     validate_menu_definition, validate_menu_submission,
 };
 use crate::domain::menu_impact::{MenuHumanDecision, classify_menu_impact};
@@ -63,6 +65,26 @@ pub struct MenuSubmissionContext {
 pub struct MenuSubmissionHttpInput {
     pub expected_version: i64,
     pub values: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct MenuReadContext {
+    pub actor_id: Option<String>,
+    pub company_id: String,
+    pub approved_extension_fields: BTreeSet<String>,
+    pub actor_roles: BTreeSet<String>,
+    pub read_authorized_fields: BTreeSet<String>,
+    pub export_authorized_fields: BTreeSet<String>,
+    pub money_read: bool,
+    pub money_export: bool,
+}
+
+pub struct SupplementaryMenuSubmissionReadHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub menu_id: &'a str,
+    pub expected_version: i64,
 }
 
 pub struct SupplementaryMenuPublishHttpRequest<'a> {
@@ -165,6 +187,22 @@ pub trait SupplementaryMenuHttpBackend: Send + Sync {
         let _ = request;
         Box::pin(async move { Err(submission_unavailable()) })
     }
+
+    fn list_submissions<'a>(
+        &'a self,
+        request: SupplementaryMenuSubmissionReadHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, Vec<VisibleMenuSubmission>> {
+        let _ = request;
+        Box::pin(async move { Err(submission_read_unavailable()) })
+    }
+
+    fn export_submissions<'a>(
+        &'a self,
+        request: SupplementaryMenuSubmissionReadHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, Vec<VisibleMenuSubmission>> {
+        let _ = request;
+        Box::pin(async move { Err(submission_read_unavailable()) })
+    }
 }
 
 pub struct SupplementaryMenuHttpTarget {
@@ -266,6 +304,14 @@ fn submission_unavailable() -> BusinessError {
         FailureKind::Unavailable,
         "MENU_SUBMISSION_PERSISTENCE_UNAVAILABLE",
         "Supplementary menu form submission persistence is unavailable.",
+    )
+}
+
+fn submission_read_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "MENU_SUBMISSION_READ_UNAVAILABLE",
+        "Supplementary menu form submission reads are unavailable.",
     )
 }
 
@@ -659,6 +705,73 @@ pub async fn submit_menu_http<P: SupplementaryMenuPorts>(
     .await
 }
 
+fn require_read_actor<P: SupplementaryMenuPorts>(
+    context: &MenuReadContext,
+) -> Result<(), P::Error> {
+    let actor = context
+        .actor_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if actor.is_none() || context.company_id.trim().is_empty() {
+        return Err(submission_unauthenticated().into());
+    }
+    Ok(())
+}
+
+fn submission_read_input(
+    context: &MenuReadContext,
+    menu_id: &str,
+    expected_version: i64,
+    export: bool,
+) -> MenuSubmissionReadInput {
+    MenuSubmissionReadInput {
+        menu_id: menu_id.to_owned(),
+        company_id: context.company_id.clone(),
+        expected_version,
+        approved_extension_fields: context.approved_extension_fields.clone(),
+        actor_roles: context.actor_roles.clone(),
+        authorized_fields: if export {
+            context.export_authorized_fields.clone()
+        } else {
+            context.read_authorized_fields.clone()
+        },
+        money_allowed: if export {
+            context.money_export
+        } else {
+            context.money_read
+        },
+    }
+}
+
+pub async fn read_menu_submissions_http<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuReadContext,
+    menu_id: &str,
+    expected_version: i64,
+) -> Result<Vec<VisibleMenuSubmission>, P::Error> {
+    require_read_actor::<P>(context)?;
+    read_menu_submissions(
+        ports,
+        &submission_read_input(context, menu_id, expected_version, false),
+    )
+    .await
+}
+
+pub async fn export_menu_submissions_http<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuReadContext,
+    menu_id: &str,
+    expected_version: i64,
+) -> Result<Vec<VisibleMenuSubmission>, P::Error> {
+    require_read_actor::<P>(context)?;
+    export_menu_submissions(
+        ports,
+        &submission_read_input(context, menu_id, expected_version, true),
+    )
+    .await
+}
+
 fn parse_submission_input(body: &Value) -> Result<MenuSubmissionHttpInput, BusinessError> {
     let object = body.as_object().ok_or_else(invalid)?;
     let keys: BTreeSet<&str> = object.keys().map(String::as_str).collect();
@@ -725,7 +838,11 @@ pub fn supplementary_menu_http_router(
         )
         .route(
             "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/submissions",
-            post(submission),
+            get(submission_reads).post(submission),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/submissions/export",
+            get(submission_export),
         )
         .with_state(Arc::new(SupplementaryMenuHttpState {
             targets: configured,
@@ -1045,6 +1162,118 @@ async fn submission(
     }
 }
 
+fn parse_read_version(query: Option<&str>) -> Result<i64, BusinessError> {
+    let raw = query.ok_or_else(invalid)?;
+    if raw.is_empty() || raw.chars().count() > 64 {
+        return Err(invalid());
+    }
+    let mut version = None;
+    for pair in raw.split('&') {
+        if pair.is_empty() {
+            return Err(invalid());
+        }
+        let (name, value) = pair.split_once('=').ok_or_else(invalid)?;
+        if name != "version" || value.is_empty() || version.is_some() {
+            return Err(invalid());
+        }
+        if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        version = Some(value.parse::<i64>().map_err(|_| invalid())?);
+    }
+    let version = version.ok_or_else(invalid)?;
+    if version < 1 {
+        return Err(invalid());
+    }
+    Ok(version)
+}
+
+fn visible_submissions_json(rows: &[VisibleMenuSubmission]) -> Value {
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let values: BTreeMap<String, Value> = row
+                .values
+                .iter()
+                .map(|(name, value)| (name.clone(), value.as_json()))
+                .collect();
+            serde_json::json!({
+                "id": row.id,
+                "menuId": row.menu_id,
+                "companyId": row.company_id,
+                "version": row.version,
+                "actorId": row.actor_id,
+                "values": values,
+            })
+        })
+        .collect();
+    serde_json::json!({"data": {"items": items}})
+}
+
+async fn submission_reads(
+    State(state): State<Arc<SupplementaryMenuHttpState>>,
+    Path((slug, menu_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let query = request.uri().query().map(str::to_owned);
+    let result = async {
+        let target = target(&state, &headers, &slug)?;
+        if !valid_menu_id(&menu_id) {
+            return Err(invalid());
+        }
+        let expected_version = parse_read_version(query.as_deref())?;
+        let rows = target
+            .backend
+            .list_submissions(SupplementaryMenuSubmissionReadHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                menu_id: &menu_id,
+                expected_version,
+            })
+            .await?;
+        Ok(visible_submissions_json(&rows))
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(data),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn submission_export(
+    State(state): State<Arc<SupplementaryMenuHttpState>>,
+    Path((slug, menu_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let query = request.uri().query().map(str::to_owned);
+    let result = async {
+        let target = target(&state, &headers, &slug)?;
+        if !valid_menu_id(&menu_id) {
+            return Err(invalid());
+        }
+        let expected_version = parse_read_version(query.as_deref())?;
+        let rows = target
+            .backend
+            .export_submissions(SupplementaryMenuSubmissionReadHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                menu_id: &menu_id,
+                expected_version,
+            })
+            .await?;
+        Ok(visible_submissions_json(&rows))
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(data),
+        Err(error) => error_response(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1060,6 +1289,7 @@ mod tests {
         pending: Option<(MenuDefinition, MenuPublishGate)>,
         draft: Option<MenuDraftRecord>,
         submissions: Vec<MenuSubmissionRecord>,
+        stored: Vec<StoredMenuSubmission>,
         deny_submission: bool,
         published_list: Vec<MenuDefinition>,
     }
@@ -1154,6 +1384,23 @@ mod tests {
             }
             self.submissions.push(record.clone());
             Ok(())
+        }
+
+        async fn stored_submissions(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+            version: i64,
+            limit: usize,
+        ) -> Result<Vec<StoredMenuSubmission>, BusinessError> {
+            let mut rows: Vec<StoredMenuSubmission> = self
+                .stored
+                .iter()
+                .filter(|row| row.version == version)
+                .cloned()
+                .collect();
+            rows.truncate(limit);
+            Ok(rows)
         }
     }
 
@@ -1271,6 +1518,60 @@ mod tests {
                     request.menu_id,
                     &request.input,
                     request.key,
+                )
+                .await
+            })
+        }
+
+        fn list_submissions<'a>(
+            &'a self,
+            request: SupplementaryMenuSubmissionReadHttpRequest<'a>,
+        ) -> SupplementaryMenuHttpFuture<'a, Vec<VisibleMenuSubmission>> {
+            Box::pin(async move {
+                let publish = self.context.lock().await.clone();
+                let context = MenuReadContext {
+                    actor_id: publish.actor_id.clone(),
+                    company_id: publish.company_id.clone(),
+                    approved_extension_fields: publish.approved_extension_fields.clone(),
+                    actor_roles: ["managers".to_owned()].into_iter().collect(),
+                    read_authorized_fields: ["note".to_owned()].into_iter().collect(),
+                    export_authorized_fields: ["note".to_owned()].into_iter().collect(),
+                    money_read: false,
+                    money_export: false,
+                };
+                let mut store = self.store.lock().await;
+                read_menu_submissions_http(
+                    &mut *store,
+                    &context,
+                    request.menu_id,
+                    request.expected_version,
+                )
+                .await
+            })
+        }
+
+        fn export_submissions<'a>(
+            &'a self,
+            request: SupplementaryMenuSubmissionReadHttpRequest<'a>,
+        ) -> SupplementaryMenuHttpFuture<'a, Vec<VisibleMenuSubmission>> {
+            Box::pin(async move {
+                let publish = self.context.lock().await.clone();
+                let context = MenuReadContext {
+                    actor_id: publish.actor_id.clone(),
+                    company_id: publish.company_id.clone(),
+                    approved_extension_fields: publish.approved_extension_fields.clone(),
+                    actor_roles: ["managers".to_owned()].into_iter().collect(),
+                    read_authorized_fields: ["note".to_owned()].into_iter().collect(),
+                    export_authorized_fields: ["note".to_owned()].into_iter().collect(),
+                    money_read: false,
+                    money_export: false,
+                };
+                let mut store = self.store.lock().await;
+                export_menu_submissions_http(
+                    &mut *store,
+                    &context,
+                    request.menu_id,
+                    request.expected_version,
                 )
                 .await
             })
@@ -2176,6 +2477,149 @@ mod tests {
                 "submission-key-4"
             ]
         );
+        server.abort();
+    }
+
+    #[test]
+    fn parse_read_version_accepts_only_version() {
+        assert_eq!(parse_read_version(Some("version=1")).unwrap(), 1);
+        assert_eq!(parse_read_version(Some("version=42")).unwrap(), 42);
+        for raw in [
+            None,
+            Some(""),
+            Some("version="),
+            Some("version=0"),
+            Some("version=-1"),
+            Some("version=x"),
+            Some("version=1&version=2"),
+            Some("version=1&actorId=forged"),
+            Some("actorRoles=managers&version=1"),
+            Some("expectedVersion=1"),
+        ] {
+            assert!(parse_read_version(raw).is_err(), "{raw:?}");
+        }
+    }
+
+    fn read_context(roles: &[&str], money_read: bool, money_export: bool) -> MenuReadContext {
+        MenuReadContext {
+            actor_id: Some("editor-1".to_owned()),
+            company_id: "company".to_owned(),
+            approved_extension_fields: [
+                "shift.note".to_owned(),
+                "shift.extra".to_owned(),
+                "shift.amount".to_owned(),
+            ]
+            .into_iter()
+            .collect(),
+            actor_roles: roles.iter().map(|role| role.to_string()).collect(),
+            read_authorized_fields: ["note".to_owned(), "amount".to_owned()]
+                .into_iter()
+                .collect(),
+            export_authorized_fields: ["note".to_owned(), "amount".to_owned()]
+                .into_iter()
+                .collect(),
+            money_read,
+            money_export,
+        }
+    }
+
+    fn read_store() -> Fake {
+        use crate::domain::supplementary_menu::{MenuField, MenuFieldKind};
+        let mut definition = seeded_definition(1, "Shift record", true);
+        definition.fields.push(MenuField {
+            name: "amount".to_owned(),
+            label: "Amount".to_owned(),
+            kind: MenuFieldKind::Money,
+            required: false,
+            validation: None,
+            default: None,
+            audience: Vec::new(),
+            read_audience: vec!["auditors".to_owned()],
+            export_audience: vec!["directors".to_owned()],
+            extension_field: "shift.amount".to_owned(),
+        });
+        let mut fake = seeded_store();
+        fake.published = Some(definition);
+        fake.stored = vec![StoredMenuSubmission {
+            id: 7,
+            version: 1,
+            actor_id: "editor-1".to_owned(),
+            values: [
+                ("note".to_owned(), serde_json::json!("Morning shift")),
+                ("amount".to_owned(), serde_json::json!(1250)),
+            ]
+            .into_iter()
+            .collect(),
+        }];
+        fake
+    }
+
+    #[tokio::test]
+    async fn read_and_export_http_filter_money_and_audiences() {
+        let mut fake = read_store();
+        let auditor = read_context(&["auditors"], true, true);
+        let rows = read_menu_submissions_http(&mut fake, &auditor, "menu-shift-record", 1)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, 7);
+        assert_eq!(rows[0].values.len(), 2);
+        let exported = export_menu_submissions_http(&mut fake, &auditor, "menu-shift-record", 1)
+            .await
+            .unwrap();
+        assert_eq!(exported[0].values.len(), 1);
+        assert!(!exported[0].values.contains_key("amount"));
+        let director = read_context(&["directors"], true, true);
+        let exported = export_menu_submissions_http(&mut fake, &director, "menu-shift-record", 1)
+            .await
+            .unwrap();
+        assert_eq!(exported[0].values.len(), 2);
+        let mut anonymous = read_context(&["auditors"], true, true);
+        anonymous.actor_id = None;
+        let err = read_menu_submissions_http(&mut fake, &anonymous, "menu-shift-record", 1)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_UNAUTHENTICATED");
+        assert_eq!(err.kind, FailureKind::Unauthenticated);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_submission_reads_require_version_and_return_visible_values() {
+        let mut seeded = seeded_store();
+        seeded.stored = vec![StoredMenuSubmission {
+            id: 7,
+            version: 1,
+            actor_id: "editor-1".to_owned(),
+            values: [("note".to_owned(), serde_json::json!("Morning shift"))]
+                .into_iter()
+                .collect(),
+        }];
+        let store = Arc::new(tokio::sync::Mutex::new(seeded));
+        let ctx = Arc::new(tokio::sync::Mutex::new(context()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let (addr, server) = serve_review_backend(store.clone(), ctx.clone(), keys.clone()).await;
+        let path = submission_path("menu-shift-record");
+        let get = |suffix: &str| {
+            format!(
+                "GET {path}{suffix} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nConnection: close\r\n\r\n"
+            )
+        };
+        let (status, body) = http(addr, get("?version=1")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["items"][0]["values"]["note"], "Morning shift");
+        assert_eq!(body["data"]["items"][0]["actorId"], "editor-1");
+        let (status, body) = http(addr, get("/export?version=1")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["items"][0]["values"]["note"], "Morning shift");
+        for suffix in ["", "?version=0", "?version=1&actorId=forged", "?actorRoles=managers"] {
+            let (status, body) = http(addr, get(suffix)).await;
+            assert_eq!(status, 422, "{suffix}");
+            assert_eq!(body["error"]["code"], "SUPPLEMENTARY_MENU_REQUEST_INVALID");
+        }
+        ctx.lock().await.actor_id = None;
+        let (status, body) = http(addr, get("?version=1")).await;
+        assert_eq!(status, 401);
+        assert_eq!(body["error"]["code"], "MENU_SUBMISSION_UNAUTHENTICATED");
         server.abort();
     }
 }

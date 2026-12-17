@@ -231,6 +231,8 @@ mod tests {
             validation: None,
             default: None,
             audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
             extension_field: extension_field.to_owned(),
         }
     }

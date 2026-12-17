@@ -329,21 +329,28 @@ pub fn classify_menu_impact(
         {
             push(&mut reasons, MenuImpactReason::FieldBindingChanged);
         }
-        let before_audience: BTreeSet<&str> = before.audience.iter().map(String::as_str).collect();
-        let after_audience: BTreeSet<&str> = after.audience.iter().map(String::as_str).collect();
-        if before_audience.is_empty() && !after_audience.is_empty() {
-            push(&mut reasons, MenuImpactReason::AudienceNarrowed);
-        } else if !before_audience.is_empty() && after_audience.is_empty() {
-            push(&mut reasons, MenuImpactReason::AudienceWidened);
-            push(&mut reasons, MenuImpactReason::AudienceWidenedToUniversal);
-        } else {
-            let added = after_audience.difference(&before_audience).next().is_some();
-            let removed = before_audience.difference(&after_audience).next().is_some();
-            if added {
-                push(&mut reasons, MenuImpactReason::AudienceWidened);
-            }
-            if removed {
+        for (before_tags, after_tags) in [
+            (&before.audience, &after.audience),
+            (&before.read_audience, &after.read_audience),
+            (&before.export_audience, &after.export_audience),
+        ] {
+            let before_audience: BTreeSet<&str> =
+                before_tags.iter().map(String::as_str).collect();
+            let after_audience: BTreeSet<&str> = after_tags.iter().map(String::as_str).collect();
+            if before_audience.is_empty() && !after_audience.is_empty() {
                 push(&mut reasons, MenuImpactReason::AudienceNarrowed);
+            } else if !before_audience.is_empty() && after_audience.is_empty() {
+                push(&mut reasons, MenuImpactReason::AudienceWidened);
+                push(&mut reasons, MenuImpactReason::AudienceWidenedToUniversal);
+            } else {
+                let added = after_audience.difference(&before_audience).next().is_some();
+                let removed = before_audience.difference(&after_audience).next().is_some();
+                if added {
+                    push(&mut reasons, MenuImpactReason::AudienceWidened);
+                }
+                if removed {
+                    push(&mut reasons, MenuImpactReason::AudienceNarrowed);
+                }
             }
         }
     }
@@ -401,6 +408,8 @@ mod tests {
                     }),
                     default: None,
                     audience: vec!["managers".to_owned()],
+                    read_audience: Vec::new(),
+                    export_audience: Vec::new(),
                     extension_field: "shift.note".to_owned(),
                 },
                 MenuField {
@@ -411,6 +420,8 @@ mod tests {
                     validation: None,
                     default: None,
                     audience: Vec::new(),
+                    read_audience: Vec::new(),
+                    export_audience: Vec::new(),
                     extension_field: "shift.hours".to_owned(),
                 },
                 MenuField {
@@ -421,6 +432,8 @@ mod tests {
                     validation: None,
                     default: None,
                     audience: Vec::new(),
+                    read_audience: Vec::new(),
+                    export_audience: Vec::new(),
                     extension_field: "shift.amount".to_owned(),
                 },
                 MenuField {
@@ -431,6 +444,8 @@ mod tests {
                     validation: None,
                     default: Some(json!(false)),
                     audience: Vec::new(),
+                    read_audience: Vec::new(),
+                    export_audience: Vec::new(),
                     extension_field: "shift.reviewed".to_owned(),
                 },
             ],
@@ -503,6 +518,8 @@ mod tests {
             validation: None,
             default: None,
             audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
             extension_field: "shift.extra".to_owned(),
         });
         let assessment = classify(&changed);
@@ -722,6 +739,26 @@ mod tests {
     }
 
     #[test]
+    fn menu_impact_read_and_export_narrowing_is_unknown() {
+        let mut changed = draft();
+        changed.fields[1].read_audience = vec!["auditors".to_owned()];
+        changed.fields[1].export_audience = vec!["directors".to_owned()];
+        let assessment = classify(&changed);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::AudienceNarrowed));
+        let mut widened = published();
+        widened.fields[0].read_audience = vec!["auditors".to_owned()];
+        let mut draft_wide = draft();
+        draft_wide.fields[0].read_audience = vec!["auditors".to_owned(), "directors".to_owned()];
+        let assessment = classify_menu_impact(&widened, &draft_wide);
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidened));
+    }
+
+    #[test]
     fn menu_impact_named_to_universal_is_unknown_widened() {
         let mut changed = draft();
         changed.fields[0].audience = Vec::new();
@@ -843,6 +880,8 @@ mod tests {
             validation: None,
             default: None,
             audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
             extension_field: "shift.extra".to_owned(),
         });
         let assessment = classify(&changed);
@@ -865,6 +904,8 @@ mod tests {
             validation: None,
             default: None,
             audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
             extension_field: "shift.extra".to_owned(),
         });
         let assessment = classify(&changed);

@@ -179,10 +179,12 @@ impl<'de> Deserialize<'de> for ProjectedSchema {
         }
         let raw = Raw::deserialize(deserializer)?;
         let schema_only = raw.fields.len() <= MAX_MENU_FIELDS
-            && raw
-                .fields
-                .iter()
-                .all(|field| field.default.is_none() && field.audience.is_empty());
+            && raw.fields.iter().all(|field| {
+                field.default.is_none()
+                    && field.audience.is_empty()
+                    && field.read_audience.is_empty()
+                    && field.export_audience.is_empty()
+            });
         let consistent = raw
             .field_types
             .as_ref()
@@ -240,6 +242,8 @@ pub fn project_schema(
                 validation: projected_validation(field),
                 default: None,
                 audience: Vec::new(),
+                read_audience: Vec::new(),
+                export_audience: Vec::new(),
                 extension_field: field.extension_field.clone(),
             })
         })
@@ -269,6 +273,8 @@ mod tests {
             validation: None,
             default: None,
             audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
             extension_field: extension_field.to_owned(),
         }
     }
@@ -658,6 +664,14 @@ mod tests {
 
         let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
         value["fields"][0]["audience"] = json!(["managers"]);
+        assert!(serde_json::from_value::<ProjectedSchema>(value).is_err());
+
+        let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        value["fields"][0]["readAudience"] = json!(["auditors"]);
+        assert!(serde_json::from_value::<ProjectedSchema>(value).is_err());
+
+        let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        value["fields"][0]["exportAudience"] = json!(["directors"]);
         assert!(serde_json::from_value::<ProjectedSchema>(value).is_err());
 
         let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();

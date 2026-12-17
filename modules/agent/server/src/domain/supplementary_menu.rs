@@ -156,7 +156,33 @@ pub struct MenuField {
     pub default: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audience: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_audience: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub export_audience: Vec<String>,
     pub extension_field: String,
+}
+
+impl MenuField {
+    pub fn write_permitted(&self, roles: &BTreeSet<String>) -> bool {
+        self.audience.is_empty() || self.audience.iter().any(|tag| roles.contains(tag))
+    }
+
+    pub fn read_permitted(&self, roles: &BTreeSet<String>) -> bool {
+        if self.read_audience.is_empty() {
+            return self.write_permitted(roles);
+        }
+        self.read_audience.iter().any(|tag| roles.contains(tag))
+    }
+
+    pub fn export_permitted(&self, roles: &BTreeSet<String>) -> bool {
+        if self.export_audience.is_empty() {
+            return self.read_permitted(roles);
+        }
+        self.export_audience
+            .iter()
+            .any(|tag| roles.contains(tag))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -242,18 +268,24 @@ impl MenuDefinition {
                     "Supplementary menu fields must bind distinct extension fields.",
                 ));
             }
-            if field.audience.len() > MAX_AUDIENCE {
-                return Err(invalid(
-                    "Provide at most eight audience tags per supplementary menu field.",
-                ));
-            }
-            let mut audience: BTreeSet<&str> = BTreeSet::new();
-            for tag in &field.audience {
-                if !bounded(tag, MAX_AUDIENCE_LEN) {
-                    return Err(invalid("Provide bounded supplementary menu audience tags."));
+            for tags in [
+                &field.audience,
+                &field.read_audience,
+                &field.export_audience,
+            ] {
+                if tags.len() > MAX_AUDIENCE {
+                    return Err(invalid(
+                        "Provide at most eight audience tags per supplementary menu field.",
+                    ));
                 }
-                if !audience.insert(tag.as_str()) {
-                    return Err(invalid("Supplementary menu audience tags must be unique."));
+                let mut audience: BTreeSet<&str> = BTreeSet::new();
+                for tag in tags {
+                    if !bounded(tag, MAX_AUDIENCE_LEN) {
+                        return Err(invalid("Provide bounded supplementary menu audience tags."));
+                    }
+                    if !audience.insert(tag.as_str()) {
+                        return Err(invalid("Supplementary menu audience tags must be unique."));
+                    }
                 }
             }
             if let Some(rule) = &field.validation {
@@ -470,7 +502,7 @@ pub struct ValidatedMenuSubmission {
 }
 
 fn field_permitted(field: &MenuField, roles: &BTreeSet<String>) -> bool {
-    field.audience.is_empty() || field.audience.iter().any(|tag| roles.contains(tag))
+    field.write_permitted(roles)
 }
 
 fn length_ok(field: &MenuField, value: &str) -> bool {
@@ -642,6 +674,79 @@ impl MenuDefinition {
             &submission,
         )
     }
+
+    pub fn visible_values(
+        &self,
+        approved_extension_fields: &BTreeSet<String>,
+        actor_roles: &BTreeSet<String>,
+        authorized_fields: &BTreeSet<String>,
+        money_allowed: bool,
+        export: bool,
+        stored: &BTreeMap<String, Value>,
+    ) -> Result<BTreeMap<String, MenuSubmissionValue>, BusinessError> {
+        self.validate(approved_extension_fields)?;
+        let mut visible = BTreeMap::new();
+        for field in &self.fields {
+            if !authorized_fields.contains(&field.name) {
+                continue;
+            }
+            let permitted = if export {
+                field.export_permitted(actor_roles)
+            } else {
+                field.read_permitted(actor_roles)
+            };
+            if !permitted {
+                continue;
+            }
+            if field.kind == MenuFieldKind::Money && !money_allowed {
+                continue;
+            }
+            let Some(raw) = stored.get(&field.name) else {
+                continue;
+            };
+            if let Ok(typed) = typed_value(field, raw) {
+                visible.insert(field.name.clone(), typed);
+            }
+        }
+        Ok(visible)
+    }
+
+    pub fn form_fields(
+        &self,
+        approved_extension_fields: &BTreeSet<String>,
+        actor_roles: &BTreeSet<String>,
+        authorized_fields: &BTreeSet<String>,
+        money_allowed: bool,
+    ) -> Result<Vec<MenuField>, BusinessError> {
+        self.validate(approved_extension_fields)?;
+        Ok(self
+            .fields
+            .iter()
+            .filter(|field| {
+                authorized_fields.contains(&field.name) && field.write_permitted(actor_roles)
+            })
+            .map(|field| {
+                let show_default = field.read_permitted(actor_roles)
+                    && (field.kind != MenuFieldKind::Money || money_allowed);
+                MenuField {
+                    name: field.name.clone(),
+                    label: field.label.clone(),
+                    kind: field.kind,
+                    required: field.required,
+                    validation: field.validation.clone(),
+                    default: if show_default {
+                        field.default.clone()
+                    } else {
+                        None
+                    },
+                    audience: field.audience.clone(),
+                    read_audience: field.read_audience.clone(),
+                    export_audience: field.export_audience.clone(),
+                    extension_field: field.extension_field.clone(),
+                }
+            })
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -671,6 +776,8 @@ mod tests {
             validation: None,
             default: None,
             audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
             extension_field: extension_field.to_owned(),
         }
     }
@@ -1216,5 +1323,121 @@ mod tests {
             )
             .unwrap();
         assert_eq!(validated.version, 1);
+    }
+
+    #[test]
+    fn read_and_export_audiences_follow_write_fallbacks() {
+        let mut definition = published();
+        definition.fields[2].read_audience = vec!["auditors".to_owned()];
+        definition.fields[2].export_audience = vec!["directors".to_owned()];
+        assert!(definition.fields[2].write_permitted(&roles(&[])));
+        assert!(!definition.fields[2].read_permitted(&roles(&["managers"])));
+        assert!(definition.fields[2].read_permitted(&roles(&["auditors"])));
+        assert!(!definition.fields[2].export_permitted(&roles(&["auditors"])));
+        assert!(definition.fields[2].export_permitted(&roles(&["directors"])));
+        assert!(definition.fields[0].read_permitted(&roles(&["managers"])));
+        assert!(!definition.fields[0].read_permitted(&roles(&["staff"])));
+        assert!(definition.fields[0].export_permitted(&roles(&["managers"])));
+        assert!(!definition.fields[0].export_permitted(&roles(&["directors"])));
+    }
+
+    #[test]
+    fn rejects_duplicate_and_overlong_read_and_export_audiences() {
+        let mut definition = valid();
+        definition.fields[0].read_audience = vec!["auditors".to_owned(), "auditors".to_owned()];
+        assert_eq!(
+            definition.validate(&approved()).unwrap_err().code,
+            "MENU_DEFINITION_INVALID"
+        );
+        let mut definition = valid();
+        definition.fields[0].export_audience = vec!["x".repeat(65)];
+        assert_eq!(
+            definition.validate(&approved()).unwrap_err().code,
+            "MENU_DEFINITION_INVALID"
+        );
+        let mut definition = valid();
+        definition.fields[0].read_audience = (0..9).map(|index| format!("role{index}")).collect();
+        assert_eq!(
+            definition.validate(&approved()).unwrap_err().code,
+            "MENU_DEFINITION_INVALID"
+        );
+    }
+
+    #[test]
+    fn visible_values_split_read_export_and_money() {
+        let mut definition = published();
+        definition.fields[2].read_audience = vec!["auditors".to_owned()];
+        definition.fields[2].export_audience = vec!["directors".to_owned()];
+        let stored: BTreeMap<String, Value> = [
+            ("note".to_owned(), json!("Morning shift")),
+            ("hours".to_owned(), json!(8)),
+            ("amount".to_owned(), json!(1250)),
+            ("bogus".to_owned(), json!(1)),
+        ]
+        .into_iter()
+        .collect();
+        let all: BTreeSet<String> = ["note", "hours", "amount"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let manager = definition
+            .visible_values(&approved(), &roles(&["managers"]), &all, true, false, &stored)
+            .unwrap();
+        assert_eq!(manager.len(), 2);
+        assert!(manager.contains_key("note"));
+        assert!(!manager.contains_key("amount"));
+        let auditor = definition
+            .visible_values(&approved(), &roles(&["auditors"]), &all, true, false, &stored)
+            .unwrap();
+        assert_eq!(auditor.len(), 2);
+        assert_eq!(
+            auditor.get("amount"),
+            Some(&MenuSubmissionValue::Money(1250))
+        );
+        let no_money = definition
+            .visible_values(&approved(), &roles(&["auditors"]), &all, false, false, &stored)
+            .unwrap();
+        assert!(!no_money.contains_key("amount"));
+        assert_eq!(no_money.len(), 1);
+        let director_export = definition
+            .visible_values(&approved(), &roles(&["directors"]), &all, true, true, &stored)
+            .unwrap();
+        assert_eq!(director_export.len(), 2);
+        assert!(director_export.contains_key("amount"));
+        let staff_export = definition
+            .visible_values(&approved(), &roles(&["staff"]), &all, true, true, &stored)
+            .unwrap();
+        assert_eq!(staff_export.len(), 1);
+        assert!(staff_export.contains_key("hours"));
+        let narrow: BTreeSet<String> = ["hours".to_owned()].into_iter().collect();
+        let narrowed = definition
+            .visible_values(&approved(), &roles(&["auditors"]), &narrow, true, false, &stored)
+            .unwrap();
+        assert_eq!(narrowed.len(), 1);
+    }
+
+    #[test]
+    fn form_fields_show_only_writable_fields_and_gate_defaults() {
+        let mut definition = published();
+        definition.fields[2].default = Some(json!(0));
+        definition.fields[2].read_audience = vec!["auditors".to_owned()];
+        let all: BTreeSet<String> = ["note", "hours", "amount"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let staff = definition
+            .form_fields(&approved(), &roles(&["staff"]), &all, true)
+            .unwrap();
+        let names: Vec<&str> = staff.iter().map(|field| field.name.as_str()).collect();
+        assert_eq!(names, ["hours", "amount"]);
+        assert!(staff[1].default.is_none());
+        let auditor = definition
+            .form_fields(&approved(), &roles(&["auditors"]), &all, true)
+            .unwrap();
+        assert_eq!(auditor[1].default, Some(json!(0)));
+        let no_money = definition
+            .form_fields(&approved(), &roles(&["auditors"]), &all, false)
+            .unwrap();
+        assert!(no_money[1].default.is_none());
     }
 }
