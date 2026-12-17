@@ -143,7 +143,7 @@ fn parse_selectors(raw: Option<&str>) -> Result<ReadSelectors, BusinessError> {
         };
         if slot.is_some()
             || value.is_empty()
-            || value.len() > 180
+            || value.chars().count() > 180
             || value
                 .bytes()
                 .any(|byte| byte.is_ascii_control() || matches!(byte, b'%' | b'+' | b' '))
@@ -477,5 +477,14 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.code, "SUPPORT_READ_HTTP_CONFIGURATION_INVALID");
+    }
+
+    #[test]
+    fn selector_bounds_count_unicode_scalars() {
+        assert!(parse_selectors(Some(&format!("id={}", "ก".repeat(180))))
+            .unwrap()
+            .id
+            .is_some());
+        assert!(parse_selectors(Some(&format!("id={}", "😀".repeat(181)))).is_err());
     }
 }

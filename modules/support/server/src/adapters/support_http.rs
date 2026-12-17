@@ -245,7 +245,7 @@ pub fn ticket_selection_query(raw: Option<&str>) -> Result<Option<String>, Busin
             return Err(missing());
         }
         if value.is_empty()
-            || value.len() > 200
+            || value.chars().count() > 200
             || value
                 .bytes()
                 .any(|byte| byte.is_ascii_control() || matches!(byte, b'%' | b'+' | b' '))
@@ -697,5 +697,13 @@ mod tests {
             response.headers().get(header::CACHE_CONTROL).unwrap(),
             "private, no-store"
         );
+    }
+
+    #[test]
+    fn ticket_selection_bounds_count_unicode_scalars() {
+        let at_limit = format!("ticketId={}", "ก".repeat(200));
+        assert!(ticket_selection_query(Some(&at_limit)).is_ok());
+        let over = format!("ticketId={}", "😀".repeat(201));
+        assert!(ticket_selection_query(Some(&over)).is_err());
     }
 }

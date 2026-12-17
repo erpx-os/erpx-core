@@ -179,7 +179,7 @@ fn response_value<T: serde::Serialize>(value: T) -> Result<Value, BusinessError>
 }
 
 fn valid_path_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 async fn staff_workspace(
@@ -813,5 +813,12 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.code, "SUPPORT_PORTAL_HTTP_CONFIGURATION_INVALID");
+    }
+
+    #[test]
+    fn valid_path_id_bounds_count_unicode_scalars() {
+        assert!(valid_path_id(&"ก".repeat(200)));
+        assert!(valid_path_id(&"😀".repeat(200)));
+        assert!(!valid_path_id(&"😀".repeat(201)));
     }
 }

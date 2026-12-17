@@ -41,7 +41,7 @@ pub async fn read_policy_point<P: SlaPolicyReadPorts>(
     id: &str,
 ) -> Result<SlaPolicyPointView, BusinessError> {
     authorize(scope)?;
-    if id.is_empty() || id.len() > 200 || id.chars().any(char::is_control) {
+    if id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control) {
         return Err(BusinessError::invalid(
             "SUPPORT_POLICY_ID_INVALID",
             "Use the current Support policy selector.",

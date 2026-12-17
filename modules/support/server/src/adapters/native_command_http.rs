@@ -91,19 +91,19 @@ fn invalid() -> BusinessError {
 /// authority byte bounds match the caller's workflow receipt contract.
 pub fn admit(command: &NativeSupportCommand) -> Result<(), BusinessError> {
     if command.operation.is_empty()
-        || command.operation.len() > 180
+        || command.operation.chars().count() > 180
         || !command
             .operation
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
         || command.record_id.is_empty()
-        || command.record_id.len() > 200
+        || command.record_id.chars().count() > 200
         || command.record_id.bytes().any(|byte| byte.is_ascii_control())
-        || command.request_hash.len() != 64
+        || command.request_hash.chars().count() != 64
         || !command.request_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
         || !command.authority.is_object()
-        || command.result.to_string().len() > 64 * 1024
-        || command.authority.to_string().len() > 16 * 1024
+        || command.result.to_string().chars().count() > 64 * 1024
+        || command.authority.to_string().chars().count() > 16 * 1024
         || command.now < 0
     {
         return Err(invalid());
@@ -310,5 +310,19 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.code, "SUPPORT_NATIVE_COMMAND_CONFIG_INVALID");
+    }
+
+    #[test]
+    fn admit_bounds_count_unicode_scalars() {
+        let mut wide = command();
+        wide.record_id = "😀".repeat(200);
+        assert!(admit(&wide).is_ok());
+        wide.record_id = "😀".repeat(201);
+        assert!(admit(&wide).is_err());
+        let mut wide = command();
+        wide.result = serde_json::json!("é".repeat(64 * 1024 - 2));
+        assert!(admit(&wide).is_ok());
+        wide.result = serde_json::json!("é".repeat(64 * 1024 - 1));
+        assert!(admit(&wide).is_err());
     }
 }

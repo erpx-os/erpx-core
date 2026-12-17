@@ -40,7 +40,7 @@ fn authorize(scope: &SupportEventHistoryScope) -> Result<(), BusinessError> {
 }
 
 fn selector(id: &str, code: &'static str) -> Result<(), BusinessError> {
-    if id.is_empty() || id.len() > 200 || id.chars().any(char::is_control) {
+    if id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control) {
         return Err(BusinessError::invalid(
             code,
             "Use the current Support event selector.",
