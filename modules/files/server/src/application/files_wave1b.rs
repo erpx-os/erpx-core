@@ -74,7 +74,7 @@ pub fn envelope(input: &FilesCommandInput) -> Result<CommandEnvelope, BusinessEr
     let record_id = input
         .record_id
         .as_deref()
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .filter(|value| !value.bytes().any(|byte| byte.is_ascii_control()))
         .ok_or_else(invalid)?
         .to_owned();

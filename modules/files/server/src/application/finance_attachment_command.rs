@@ -170,7 +170,7 @@ pub fn validate(command: &FinanceAttachmentCommand<'_>) -> Result<(), BusinessEr
         || !identifier(&actor.company_id, 200)
         || actor.company_id != command.company_id
         || actor.role.is_empty()
-        || actor.role.len() > 128
+        || actor.role.chars().count() > 128
         || !matches!(
             actor.scope_kind.as_str(),
             "company" | "holding" | "branch" | "department"

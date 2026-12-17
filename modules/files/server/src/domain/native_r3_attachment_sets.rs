@@ -8,7 +8,7 @@
 //! target goes to the generic Files read (`nativeAttachmentSets`) or the
 //! retained TS `createAttachmentSet` writer. This module owns only the
 //! transport-independent facts of the generic arm: the zod `createSchema`
-//! bounds (UTF-16 lengths, component-kind enum, positive safe-integer
+//! bounds (Unicode-scalar lengths, component-kind enum, positive safe-integer
 //! version), the bounded list query, the exact registered-target shape and
 //! the multi-owner classification the route applies before the generic arm.
 //! No IO, no authority: the composition backend behind the adapter port
@@ -68,14 +68,13 @@ fn target_required() -> BusinessError {
 // pure validators
 // ---------------------------------------------------------------------------
 
-/// JavaScript string length in UTF-16 code units, as zod measures it.
 pub fn js_len(value: &str) -> usize {
-    value.encode_utf16().count()
+    value.chars().count()
 }
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -98,7 +97,7 @@ pub fn valid_key(key: &str) -> bool {
 /// Mirror of the retained route's zod `createSchema` plus the mounted
 /// transport validator: `targetType` 1..=80, `targetId` 1..=180,
 /// `componentKind` enum, optional `componentRef` at most 180, `purposeKey`
-/// 1..=80 (all UTF-16 code units), `expectedTargetVersion` a positive
+/// 1..=80 (all Unicode scalars), `expectedTargetVersion` a positive
 /// safe integer. Every failure is the retained `422 VALIDATION_FAILED`.
 pub fn validate_create(
     target_type: &str,
@@ -296,12 +295,13 @@ mod tests {
         assert!(validate_create(tt, ti, ck, cr, pk, -1).is_err());
         assert!(validate_create(tt, ti, ck, cr, pk, MAX_EXPECTED_VERSION).is_ok());
         assert!(validate_create(tt, ti, ck, cr, pk, MAX_EXPECTED_VERSION + 1).is_err());
-        // UTF-16 units: one astral character counts as two.
-        let astral40 = "\u{1F600}".repeat(40);
-        let astral41 = "\u{1F600}".repeat(41);
-        assert_eq!(js_len(&astral40), 80);
-        assert!(validate_create(&astral40, ti, ck, cr, pk, ev).is_ok());
-        assert!(validate_create(&astral41, ti, ck, cr, pk, ev).is_err());
+        let astral80 = "\u{1F600}".repeat(80);
+        let astral81 = "\u{1F600}".repeat(81);
+        assert_eq!(js_len(&astral80), 80);
+        assert!(validate_create(&astral80, ti, ck, cr, pk, ev).is_ok());
+        assert!(validate_create(&astral81, ti, ck, cr, pk, ev).is_err());
+        assert!(validate_create(&"ก".repeat(80), ti, ck, cr, pk, ev).is_ok());
+        assert!(validate_create(&"ก".repeat(81), ti, ck, cr, pk, ev).is_err());
         // ASCII ceilings: 80/180 exactly pass, one more fails.
         assert!(validate_create(&"t".repeat(80), ti, ck, cr, pk, ev).is_ok());
         assert!(validate_create(&"t".repeat(81), ti, ck, cr, pk, ev).is_err());

@@ -98,7 +98,7 @@ pub fn component_ref(value: Option<&str>) -> Option<&str> {
 }
 
 pub fn validate_component_ref(value: Option<&str>) -> Result<(), BusinessError> {
-    if value.is_some_and(|s| s.encode_utf16().count() > 180) {
+    if value.is_some_and(|s| s.chars().count() > 180) {
         return Err(BusinessError::new(
             FailureKind::InvalidInput,
             "ATTACHMENT_COMPONENT_REF",
@@ -122,4 +122,17 @@ pub fn field_set_command_id(company: &str, user: &str, wire_key: &str) -> String
         "attachment.set.create:{}",
         field_set_id(company, user, wire_key)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn component_ref_bound_counts_unicode_scalars() {
+        assert!(validate_component_ref(Some(&"ก".repeat(180))).is_ok());
+        assert!(validate_component_ref(Some(&"ก".repeat(181))).is_err());
+        assert!(validate_component_ref(Some(&"\u{1F600}".repeat(180))).is_ok());
+        assert!(validate_component_ref(Some(&"\u{1F600}".repeat(181))).is_err());
+    }
 }

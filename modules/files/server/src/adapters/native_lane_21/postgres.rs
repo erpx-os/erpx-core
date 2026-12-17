@@ -65,7 +65,7 @@ impl CommercialUsageRead for PgCommercialUsageRead {
         Box::pin(async move {
             if company
                 .as_deref()
-                .is_some_and(|value| value.is_empty() || value.len() > 200)
+                .is_some_and(|value| value.is_empty() || value.chars().count() > 200)
             {
                 return Err(unavailable());
             }
@@ -197,7 +197,7 @@ impl TaxSignatureRead for PgTaxSignatureRead {
         let id = request.id.clone();
         let link_id = request.link_id.clone();
         Box::pin(async move {
-            if company.is_empty() || company.len() > 200 {
+            if company.is_empty() || company.chars().count() > 200 {
                 return Err(tax_unavailable());
             }
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {

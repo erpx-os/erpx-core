@@ -222,7 +222,11 @@ pub async fn inspect_quality_inspection_evidence(
     ids: &[String],
 ) -> Result<Option<CurrentQualityInspectionEvidence>, Error> {
     let captured = unit(c).await?;
-    if creator.is_empty() || creator.len() > 1024 || owner.is_empty() || owner.len() > 1024 {
+    if creator.is_empty()
+        || creator.chars().count() > 1024
+        || owner.is_empty()
+        || owner.chars().count() > 1024
+    {
         return Err(invalid());
     }
     let Some(evidence) = capture(c, company, branch, owner, creator, ids).await? else {
@@ -516,7 +520,7 @@ pub async fn inspect_quality_inspection_evidence_sets(
     set_ids: &[String],
 ) -> Result<Option<CurrentQualityInspectionEvidenceSets>, Error> {
     let captured = unit(c).await?;
-    if owner.is_empty() || owner.len() > 1024 {
+    if owner.is_empty() || owner.chars().count() > 1024 {
         return Err(invalid());
     }
     let Some(sets) = capture_sets(c, company, branch, owner, expected_version, set_ids).await?

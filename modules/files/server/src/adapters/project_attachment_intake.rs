@@ -503,7 +503,7 @@ pub async fn create_project_attachment_set(
         .as_deref()
         .map(trim_js)
         .filter(|value| !value.is_empty());
-    if component_ref.is_some_and(|value| value.encode_utf16().count() > 180) {
+    if component_ref.is_some_and(|value| value.chars().count() > 180) {
         return Err(invalid("ATTACHMENT_COMPONENT_REF", "The file context is too long.").into());
     }
     let requested = stable_id("attachment-set", company, user, key);
@@ -838,8 +838,8 @@ pub async fn reserve_project_attachment_file(
         .map(trim_js)
         .filter(|value| !value.is_empty());
     if filename.is_empty()
-        || filename.encode_utf16().count() > 255
-        || caption.is_some_and(|value| value.encode_utf16().count() > 1000)
+        || filename.chars().count() > 255
+        || caption.is_some_and(|value| value.chars().count() > 1000)
     {
         return Err(invalid("ATTACHMENT_METADATA", "Check the filename and caption.").into());
     }

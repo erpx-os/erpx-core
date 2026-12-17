@@ -401,7 +401,7 @@ fn reader(work: &PortalAttachmentWorkActor, now: i64) -> Result<AttachmentReader
 
 fn valid_holding_id(holding_id: &str) -> bool {
     !holding_id.is_empty()
-        && holding_id.len() <= 200
+        && holding_id.chars().count() <= 200
         && !holding_id.contains('\0')
         && !holding_id
             .split(['/', '\\'])
@@ -796,8 +796,8 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
         }
         assert_attachment_media(policy, &body.media_type, body.bytes)?;
         if filename.is_empty()
-            || filename.encode_utf16().count() > 255
-            || caption.is_some_and(|value| value.encode_utf16().count() > 1000)
+            || filename.chars().count() > 255
+            || caption.is_some_and(|value| value.chars().count() > 1000)
         {
             return Err(invalid(
                 "ATTACHMENT_METADATA",

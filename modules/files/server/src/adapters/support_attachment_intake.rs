@@ -892,8 +892,8 @@ pub async fn reserve_support_attachment_file<A: SupportAttachmentAuthority>(
         .map(trim_js)
         .filter(|value| !value.is_empty());
     if filename.is_empty()
-        || filename.encode_utf16().count() > 255
-        || caption.is_some_and(|value| value.encode_utf16().count() > 1000)
+        || filename.chars().count() > 255
+        || caption.is_some_and(|value| value.chars().count() > 1000)
     {
         return Err(invalid("ATTACHMENT_METADATA", "Check the filename and caption.").into());
     }

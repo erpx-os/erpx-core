@@ -60,12 +60,12 @@ pub struct PortalAttachmentWorkActor {
     pub role: String,
 }
 
-fn units(value: &str) -> usize {
-    value.encode_utf16().count()
+fn scalars(value: &str) -> usize {
+    value.chars().count()
 }
 
-fn bounded_id(value: &str, max_units: usize) -> bool {
-    (1..=max_units).contains(&units(value)) && !value.chars().any(char::is_control)
+fn bounded_id(value: &str, maximum: usize) -> bool {
+    (1..=maximum).contains(&scalars(value)) && !value.chars().any(char::is_control)
 }
 
 /// Fail-closed shape check for a synthetic work actor. Composition must
@@ -78,7 +78,7 @@ pub fn valid_work_actor(work: &PortalAttachmentWorkActor) -> Result<(), Business
         && bounded_id(&work.company_id, 200)
         && bounded_id(&work.binding_id, 180)
         && !work.email.is_empty()
-        && work.email.len() <= 320
+        && work.email.chars().count() <= 320
         && !work.email.chars().any(char::is_control)
         && work.email == work.email.to_lowercase()
         && work.assignment_id == format!("customer-portal:{}", work.binding_id)
@@ -116,7 +116,7 @@ pub fn valid_create_set_body(body: &PortalCreateSetBody) -> bool {
         && body
             .component_ref
             .as_ref()
-            .is_none_or(|value| units(value) <= 180)
+            .is_none_or(|value| scalars(value) <= 180)
         && (1..=9_007_199_254_740_991).contains(&body.expected_target_version)
 }
 
@@ -133,13 +133,13 @@ pub struct PortalReserveFileBody {
 
 /// The retired reserve-file bounds, rechecked at the Files boundary.
 pub fn valid_reserve_file_body(body: &PortalReserveFileBody) -> bool {
-    (1..=255).contains(&units(&body.filename))
-        && (1..=100).contains(&units(&body.media_type))
+    (1..=255).contains(&scalars(&body.filename))
+        && (1..=100).contains(&scalars(&body.media_type))
         && (1..=UPLOAD_MAX_BYTES).contains(&body.bytes)
         && body
             .caption
             .as_ref()
-            .is_none_or(|value| units(value) <= 1000)
+            .is_none_or(|value| scalars(value) <= 1000)
 }
 
 /// Files-owned command port for the set/link/upload portal routes. Each

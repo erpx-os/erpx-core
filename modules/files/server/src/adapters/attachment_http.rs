@@ -485,7 +485,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -768,7 +768,7 @@ fn content_query(query: Option<&str>) -> Result<(&'static str, Option<u32>), Bus
             "frontLocation" => {
                 if front
                     || value.is_empty()
-                    || value.len() > 200
+                    || value.chars().count() > 200
                     || value.bytes().any(|byte| byte.is_ascii_control())
                 {
                     return Err(malformed());
@@ -1594,8 +1594,8 @@ async fn content_owner(
     }
 }
 
-/// Mirror of the retained route's zod `createSchema`: lengths are UTF-16
-/// code-unit counts, exactly as zod measures JavaScript strings.
+/// Mirror of the retained route's zod `createSchema`: lengths are Unicode-scalar
+/// counts.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateSetBody {
@@ -1608,19 +1608,19 @@ struct CreateSetBody {
     expected_target_version: i64,
 }
 
-fn js_len(value: &str) -> usize {
-    value.encode_utf16().count()
+fn scalars(value: &str) -> usize {
+    value.chars().count()
 }
 
 fn validate_create_set(body: &CreateSetBody) -> Result<(), BusinessError> {
-    let valid = (1..=80).contains(&js_len(&body.target_type))
-        && (1..=180).contains(&js_len(&body.target_id))
+    let valid = (1..=80).contains(&scalars(&body.target_type))
+        && (1..=180).contains(&scalars(&body.target_id))
         && COMPONENT_KINDS.contains(&body.component_kind.as_str())
         && body
             .component_ref
             .as_deref()
-            .is_none_or(|value| js_len(value) <= 180)
-        && (1..=80).contains(&js_len(&body.purpose_key))
+            .is_none_or(|value| scalars(value) <= 180)
+        && (1..=80).contains(&scalars(&body.purpose_key))
         && (1..=9_007_199_254_740_991).contains(&body.expected_target_version);
     if valid {
         Ok(())
@@ -1693,7 +1693,7 @@ async fn create_attachment_set(
 }
 
 /// Mirror of the retained bare route's zod schema: exact 13-owner and
-/// 7-media enums, UTF-16 length bounds, declared bytes 1..=10 MiB, and
+/// 7-media enums, Unicode-scalar length bounds, declared bytes 1..=10 MiB, and
 /// an optional positive `expectedVersion`. No unknown fields.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1713,9 +1713,9 @@ fn validate_bare_upload(body: &BareUploadBody) -> Result<(), BusinessError> {
         && body
             .expected_version
             .is_none_or(|value| (1..=9_007_199_254_740_991).contains(&value))
-        && (1..=128).contains(&js_len(&body.owner_id))
-        && (1..=64).contains(&js_len(&body.purpose))
-        && (1..=255).contains(&js_len(&body.filename))
+        && (1..=128).contains(&scalars(&body.owner_id))
+        && (1..=64).contains(&scalars(&body.purpose))
+        && (1..=255).contains(&scalars(&body.filename))
         && BARE_UPLOAD_MEDIA_TYPES.contains(&body.media_type.as_str())
         && (1..=10 * 1024 * 1024).contains(&body.bytes);
     if valid {
@@ -1932,8 +1932,8 @@ async fn set_upload_content(
     }
 }
 
-/// Mirror of the retained route's zod schema: `sourceLinkId` 1..=180 UTF-16
-/// units, `caption` at most 1000, no unknown fields.
+/// Mirror of the retained route's zod schema: `sourceLinkId` 1..=180 Unicode
+/// scalars, `caption` at most 1000, no unknown fields.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LinkBody {
@@ -1943,11 +1943,11 @@ struct LinkBody {
 }
 
 fn validate_link(body: &LinkBody) -> Result<(), BusinessError> {
-    let valid = (1..=180).contains(&js_len(&body.source_link_id))
+    let valid = (1..=180).contains(&scalars(&body.source_link_id))
         && body
             .caption
             .as_deref()
-            .is_none_or(|value| js_len(value) <= 1000);
+            .is_none_or(|value| scalars(value) <= 1000);
     if valid {
         Ok(())
     } else {
@@ -2012,7 +2012,7 @@ async fn link_existing_attachment(
 /// Mirror of the retained reserve route's zod schema: `filename`
 /// 1..=255, `mediaType` 1..=100, `bytes` a positive int at most 10 MiB,
 /// optional `caption` at most 1000 and `supersedesLinkId` 1..=180, all
-/// UTF-16 code-unit counts. No unknown fields.
+/// Unicode-scalar counts. No unknown fields.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReserveFileBody {
@@ -2029,14 +2029,14 @@ fn validate_reserve_file(body: &ReserveFileBody) -> Result<(), BusinessError> {
     let supersedes_valid = body
         .supersedes_link_id
         .as_deref()
-        .is_none_or(|value| (1..=180).contains(&js_len(value)));
-    let valid = (1..=255).contains(&js_len(&body.filename))
-        && (1..=100).contains(&js_len(&body.media_type))
+        .is_none_or(|value| (1..=180).contains(&scalars(value)));
+    let valid = (1..=255).contains(&scalars(&body.filename))
+        && (1..=100).contains(&scalars(&body.media_type))
         && (1..=10 * 1024 * 1024).contains(&body.bytes)
         && body
             .caption
             .as_deref()
-            .is_none_or(|value| js_len(value) <= 1000)
+            .is_none_or(|value| scalars(value) <= 1000)
         && supersedes_valid;
     if valid {
         Ok(())
@@ -2285,7 +2285,7 @@ async fn attachment_bind_response(
             .into());
         }
         if if shared {
-            set_id.is_empty() || set_id.len() > 2 * 1024 * 1024 || set_id.contains('\0')
+            set_id.is_empty() || set_id.chars().count() > 2 * 1024 * 1024 || set_id.contains('\0')
         } else {
             !valid_link_id(&set_id)
         } {
@@ -2367,7 +2367,9 @@ async fn withdraw_response(
             return Err(malformed());
         }
         if if public || legacy_field {
-            link_id.is_empty() || link_id.len() > 2 * 1024 * 1024 || link_id.contains('\0')
+            link_id.is_empty()
+                || link_id.chars().count() > 2 * 1024 * 1024
+                || link_id.contains('\0')
         } else {
             !valid_link_id(&link_id)
         } {
@@ -2418,7 +2420,7 @@ async fn withdraw_response(
             body.get("reason")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|value| (3..=1000).contains(&value.encode_utf16().count()))
+                .filter(|value| (3..=1000).contains(&value.chars().count()))
                 .ok_or_else(|| {
                     BusinessError::invalid("VALIDATION_FAILED", "A withdrawal reason is required.")
                 })?
@@ -3267,6 +3269,26 @@ mod tests {
         format!(
             "GET {path} HTTP/1.1\r\nHost: {host}\r\nCookie: erpx=session\r\nConnection: close\r\n\r\n"
         )
+    }
+
+    #[test]
+    fn create_set_bounds_count_unicode_scalars() {
+        let mut body = CreateSetBody {
+            target_type: "asset".into(),
+            target_id: "ก".repeat(180),
+            component_kind: "record".into(),
+            component_ref: None,
+            purpose_key: "manual".into(),
+            expected_target_version: 1,
+        };
+        assert!(validate_create_set(&body).is_ok());
+        body.target_id = "\u{1F600}".repeat(181);
+        assert!(validate_create_set(&body).is_err());
+        body.target_id = "record-1".into();
+        body.purpose_key = "ก".repeat(80);
+        assert!(validate_create_set(&body).is_ok());
+        body.purpose_key = "ก".repeat(81);
+        assert!(validate_create_set(&body).is_err());
     }
 
     #[tokio::test]

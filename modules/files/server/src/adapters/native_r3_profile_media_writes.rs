@@ -730,7 +730,7 @@ async fn preamble(
         .filter(|value| RecordId::new(value.as_str()).is_ok())
         .ok_or_else(|| invalid("PROFILE_MEDIA_INVALID", "Use one bounded request."))?;
     let assignment_id = unique_header(headers, CONTEXT_ASSIGNMENT)?
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .ok_or_else(|| invalid("PROFILE_MEDIA_INVALID", "Use one bounded request."))?;
     let authority = authority_json(&context, &user_id, &assignment_id, headers)?;
     Ok((

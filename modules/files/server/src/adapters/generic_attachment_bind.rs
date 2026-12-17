@@ -589,16 +589,16 @@ mod tests {
             _: &'a mut PgConnection,
             _: &'a FinanceAttachmentActor,
             command: &'a CommandKey,
-            _call: BumpVersion<'a>,
+            call: BumpVersion<'a>,
         ) -> PgWorkFuture<'a, FinanceVersionStep, BusinessError> {
             let _ = command;
             Box::pin(async move {
                 self.calls.lock().unwrap().push("bump");
                 Ok(FinanceVersionStep {
-                    target_type: target_type.to_owned(),
-                    target_id: target_id.to_owned(),
+                    target_type: call.target_type.to_owned(),
+                    target_id: call.target_id.to_owned(),
                     changed: true,
-                    version: expected_version + 1,
+                    version: call.expected_version + 1,
                 })
             })
         }

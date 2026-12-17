@@ -60,7 +60,11 @@ pub async fn inspect_legal_import_evidence(
     item_id: &str,
     link_id: &str,
 ) -> Result<LegalImportEvidence, Error> {
-    if item_id.is_empty() || item_id.len() > 200 || link_id.is_empty() || link_id.len() > 200 {
+    if item_id.is_empty()
+        || item_id.chars().count() > 200
+        || link_id.is_empty()
+        || link_id.chars().count() > 200
+    {
         return Err(invalid());
     }
     unit(c).await?;
@@ -122,12 +126,12 @@ impl LegalImportEvidence {
             now,
         } = call;
         if actor.is_empty()
-            || actor.len() > 1024
+            || actor.chars().count() > 1024
             || command_key.is_empty()
-            || command_key.len() > 200
+            || command_key.chars().count() > 200
             || !matches!(binding_type, "legal_document" | "legal_executed_copy")
             || binding_id.is_empty()
-            || binding_id.len() > 200
+            || binding_id.chars().count() > 200
             || now < 0
         {
             return Err(invalid());

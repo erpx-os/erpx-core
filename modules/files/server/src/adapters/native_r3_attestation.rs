@@ -58,10 +58,10 @@ fn is_js_whitespace(value: char) -> bool {
     )
 }
 
-/// Zod `.trim()` + the service `note.trim()` and UTF-16 length policy.
+/// Zod `.trim()` + the service `note.trim()` and Unicode-scalar length policy.
 pub fn normalize_note(raw: &str) -> Result<String, BusinessError> {
     let note = raw.trim_matches(is_js_whitespace);
-    let units = note.encode_utf16().count();
+    let units = note.chars().count();
     if !(MIN_NOTE_UNITS..=MAX_NOTE_UNITS).contains(&units) {
         return Err(BusinessError::invalid(
             "VALIDATION_FAILED",
@@ -89,7 +89,7 @@ pub fn valid_set_id(value: &str) -> bool {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -1107,14 +1107,15 @@ mod tests {
     }
 
     #[test]
-    fn note_trims_and_counts_utf16_units() {
+    fn note_trims_and_counts_unicode_scalars() {
         assert_eq!(
             normalize_note("  review complete  ").expect("note"),
             "review complete"
         );
         assert!(normalize_note("          ").is_err());
-        let too_long = format!("{}😀", "a".repeat(999));
-        assert!(normalize_note(&too_long).is_err());
+        let at_limit = format!("{}😀", "a".repeat(999));
+        assert!(normalize_note(&at_limit).is_ok());
+        assert!(normalize_note(&"a".repeat(1001)).is_err());
     }
 
     #[test]

@@ -107,7 +107,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -153,7 +153,7 @@ fn identity(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessErr
 /// Bounded non-empty identity without the `RecordId` alphabet (assignment ids).
 fn bounded_identity(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
     let value = unique_header(headers, name)?
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .ok_or_else(|| invalid("MEDIA_PUBLICATIONS_INVALID", "Use one bounded request."))?;
     Ok(value.to_owned())
 }
@@ -161,7 +161,9 @@ fn bounded_identity(headers: &HeaderMap, name: HeaderName) -> Result<String, Bus
 fn optional_slug(headers: &HeaderMap, name: HeaderName) -> Result<Option<String>, BusinessError> {
     match unique_header(headers, name)? {
         None => Ok(None),
-        Some(value) if !value.is_empty() && value.len() <= 128 => Ok(Some(value.to_owned())),
+        Some(value) if !value.is_empty() && value.chars().count() <= 128 => {
+            Ok(Some(value.to_owned()))
+        }
         Some(_) => Err(invalid(
             "MEDIA_PUBLICATIONS_INVALID",
             "Use one bounded request.",
@@ -185,7 +187,7 @@ fn modules(headers: &HeaderMap) -> Result<Vec<String>, BusinessError> {
         .filter(|item| !item.is_empty())
         .map(ToOwned::to_owned)
         .collect();
-    if parsed.len() > 128 || parsed.iter().any(|item| item.len() > 128) {
+    if parsed.len() > 128 || parsed.iter().any(|item| item.chars().count() > 128) {
         return Err(invalid(
             "MEDIA_PUBLICATIONS_INVALID",
             "Use one bounded request.",

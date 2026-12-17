@@ -118,7 +118,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -138,7 +138,7 @@ fn validate(body: &FinanceAttachmentBindingBody) -> Result<(), BusinessError> {
         || !valid_identifier(&body.user_id, 200)
         || !valid_identifier(&body.assignment_id, 200)
         || body.role.is_empty()
-        || body.role.len() > 128
+        || body.role.chars().count() > 128
         || !matches!(
             body.scope_kind.as_str(),
             "company" | "holding" | "branch" | "department"

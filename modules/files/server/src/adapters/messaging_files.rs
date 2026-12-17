@@ -516,7 +516,7 @@ pub fn valid_messaging_attachment_source(source: MessagingSource<'_>) -> bool {
 }
 
 fn valid_command(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 fn command_key(
@@ -1890,7 +1890,7 @@ async fn read_content<A: MessagingFilesAudience, S: OriginalByteStore>(
     now: i64,
 ) -> Result<MessagingFileContent, PgTransactionError<BusinessError>> {
     if file_id.is_empty()
-        || file_id.len() > 200
+        || file_id.chars().count() > 200
         || file_id.chars().any(char::is_control)
         || !(0..=9_007_199_254_740_991).contains(&now)
     {

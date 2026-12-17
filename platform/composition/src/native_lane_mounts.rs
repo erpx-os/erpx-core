@@ -320,6 +320,16 @@ impl erpx_collaboration_server::public::calendar_http::ClearanceInvoiceAccess
     }
 }
 
+fn operations_read_exec_router(
+    targets: Vec<(
+        erpx_operations_server::public::native_operations_read_exec::OperationsReadExecTarget,
+        DatabasePool,
+    )>,
+) -> Result<Router, &'static str> {
+    erpx_operations_server::public::native_operations_read_exec::router_for_holdings(targets)
+        .map_err(|_| "PRIVATE_API_OPERATIONS_READ_EXECUTE_INVALID")
+}
+
 /// Merge every ready native lane router into the private API router.
 ///
 /// `pools[0]` is the control plane; `pools[i + 1]` is the pool for
@@ -1333,6 +1343,23 @@ pub fn mount(
         )
         .map_err(|_| "PRIVATE_API_INVENTORY_LANE18_INVALID")?,
     );
+
+    router = router.merge(operations_read_exec_router(
+        config
+            .holdings
+            .iter()
+            .enumerate()
+            .map(|(i, holding)| {
+                (
+                    erpx_operations_server::public::native_operations_read_exec::OperationsReadExecTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                    },
+                    pools[i + 1].clone(),
+                )
+            })
+            .collect(),
+    )?);
 
     // Operations lane 28: staff-level acceptance facts.
     router = router.merge(
@@ -4373,4 +4400,115 @@ pub fn mount_people_org_readiness(
         )
         .map_err(|_| "PRIVATE_API_PEOPLE_ORGANIZATION_READINESS_INVALID")?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::operations_read_exec_router;
+    use axum::Router;
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use erpx_operations_server::public::native_operations_read::{
+        RD_FIELD_POLICY, RD_STAFF_TASK_READ_ROW_FRAG,
+    };
+    use erpx_operations_server::public::native_operations_read_exec::OperationsReadExecTarget;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, DatabasePool, PoolLimits, connect_pool_lazy,
+    };
+    use tower::ServiceExt;
+
+    fn pool() -> DatabasePool {
+        connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:5432/postgres")
+                .unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap()
+    }
+
+    fn target() -> OperationsReadExecTarget {
+        OperationsReadExecTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+        }
+    }
+
+    fn router() -> Router {
+        operations_read_exec_router(vec![(target(), pool())]).expect("router")
+    }
+
+    async fn post(router: Router, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/holdings/acme/operations/read-execute")
+                    .header("host", "acme.example.test")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[test]
+    fn operations_read_exec_router_rejects_empty_and_duplicate_targets() {
+        assert_eq!(
+            operations_read_exec_router(vec![]).map(|_| ()).unwrap_err(),
+            "PRIVATE_API_OPERATIONS_READ_EXECUTE_INVALID"
+        );
+        assert_eq!(
+            operations_read_exec_router(vec![(target(), pool()), (target(), pool())])
+                .map(|_| ())
+                .unwrap_err(),
+            "PRIVATE_API_OPERATIONS_READ_EXECUTE_INVALID"
+        );
+    }
+
+    #[tokio::test]
+    async fn operations_read_execute_rejects_unknown_kind_in_rust() {
+        let (status, body) = post(
+            router(),
+            serde_json::json!({"kind": "operations_rd_unknown", "values": []}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "OPERATIONS_REQUEST_INVALID");
+    }
+
+    #[tokio::test]
+    async fn operations_read_execute_rejects_bind_mismatch_before_pool() {
+        let (status, body) = post(
+            router(),
+            serde_json::json!({"kind": RD_FIELD_POLICY, "values": []}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "OPERATIONS_REQUEST_INVALID");
+    }
+
+    #[tokio::test]
+    async fn operations_read_execute_refuses_fragment_kinds_to_plan_route() {
+        let values: Vec<serde_json::Value> = (0..11)
+            .map(|index| serde_json::json!(format!("value-{index}")))
+            .collect();
+        let (status, body) = post(
+            router(),
+            serde_json::json!({
+                "kind": RD_STAFF_TASK_READ_ROW_FRAG,
+                "values": values,
+                "runtimePredicate": "TRUE",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "OPERATIONS_REQUEST_INVALID");
+    }
 }

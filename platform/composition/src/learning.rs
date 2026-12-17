@@ -22,7 +22,7 @@ use erpx_learning_server::public::eligibility_facts::{
 use erpx_learning_server::public::learning::{
     AssignmentChange, AssignmentRequest, CertificateRevocation, CourseChange, CourseRequest,
     LearningActor, PgLearning, change_assignment, change_course, create_assignment, create_course,
-    learning_detail, learning_workspace, revoke_certificate,
+    learning_course, learning_detail, learning_workspace, revoke_certificate,
 };
 use erpx_learning_server::public::learning_http::{
     LearningHttpBackend, LearningHttpCommand, LearningHttpFuture, LearningHttpMetricSource,
@@ -399,6 +399,53 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
                         let mut repository = PgLearning::new(connection);
                         let data =
                             learning_detail(&mut repository, &actor, &assignment_id, now.get())
+                                .await?;
+                        Ok(LearningHttpResponse {
+                            data,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn course_detail<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        course_id: String,
+    ) -> Result<LearningHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::access(),
+                LearningSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let course_id = course_id.clone();
+                    let now = clock.now();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let actor = learning_actor(current)?;
+                        let mut repository = PgLearning::new(connection);
+                        let data =
+                            learning_course(&mut repository, &actor, &course_id, now.get())
                                 .await?;
                         Ok(LearningHttpResponse {
                             data,
@@ -796,6 +843,11 @@ impl<C: Clock + Send + Sync + 'static> LearningHttpBackend for LearningBackend<C
                 LearningHttpCommand::Detail { assignment_id } => self
                     .service
                     .detail(request.host, proof, move || Ok(selection), assignment_id)
+                    .await
+                    .map_err(business),
+                LearningHttpCommand::CourseDetail { course_id } => self
+                    .service
+                    .course_detail(request.host, proof, move || Ok(selection), course_id)
                     .await
                     .map_err(business),
                 LearningHttpCommand::EligibilityFacts { query } => self

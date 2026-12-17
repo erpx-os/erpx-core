@@ -70,7 +70,7 @@ impl LegalOriginalQuery {
             || self.max_bytes > ORIGINAL_LIMIT
             || !is_checksum(&self.expected_checksum_sha256)
             || actor.selection_revision.is_empty()
-            || actor.selection_revision.len() > 200
+            || actor.selection_revision.chars().count() > 200
         {
             return Err(BusinessError::invalid(
                 "FILE_ORIGINAL_INPUT",
