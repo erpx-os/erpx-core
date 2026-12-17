@@ -229,10 +229,10 @@ async fn decode(request: Request) -> Result<OwnerWriteCommandInput, BusinessErro
     let command: OwnerWriteCommandInput =
         serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     if command.kind.is_empty()
-        || command.kind.len() > 120
+        || command.kind.chars().count() > 120
         || command.values.is_empty()
         || command.values.len() > 64
-        || command.company_id.len() > 200
+        || command.company_id.chars().count() > 200
     {
         return Err(invalid());
     }
@@ -280,10 +280,8 @@ async fn write(
     }
 }
 
-/// Resolve a closed owner read or lock kind to its exact fixed statement. No
-/// SQL is accepted from the wire; the caller prepares and executes the
-/// returned statement on its own already-open unit. Neither route writes a
-/// receipt/audit/outbox ledger or opens a transaction.
+const PLAN_KEY: &str = "manage-plan";
+
 async fn plan(
     resolve: fn(&str) -> Option<&'static crate::adapters::native_owner_read_sql::NativeManageReadStatement>,
     state: &AppState,
@@ -292,7 +290,7 @@ async fn plan(
     request: Request,
 ) -> Response {
     let result = async {
-        let _target = target(state, headers, slug)?;
+        let target = target(state, headers, slug)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -301,14 +299,37 @@ async fn plan(
             .map_err(|_| invalid())?;
         let plan: OwnerReadPlanInput =
             serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if plan.kind.is_empty() || plan.kind.len() > 120 || plan.values.len() > 64 {
+        if plan.kind.is_empty() || plan.kind.chars().count() > 120 || plan.values.len() > 64 {
             return Err(invalid());
         }
         let statement = resolve(&plan.kind).ok_or_else(invalid)?;
         if plan.values.len() != statement.bind_count {
             return Err(invalid());
         }
-        Ok(serde_json::json!({"data":{"statements":[{"sql":statement.sql,"values":plan.values}]}}))
+        let company_id = plan
+            .values
+            .first()
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let command = OwnerWriteCommandInput {
+            kind: plan.kind.clone(),
+            values: plan.values.clone(),
+            company_id,
+            now: 0,
+        };
+        let result = target
+            .backend
+            .execute(OwnerWriteHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers,
+                command: &command,
+                key: PLAN_KEY,
+                control: target.control,
+            })
+            .await?;
+        Ok(serde_json::json!({"data": result}))
     }
     .await;
     match result {
@@ -381,7 +402,32 @@ mod tests {
         assert!(serde_json::from_value::<OwnerWriteCommandInput>(raw).is_err());
     }
 
-    fn plan_state() -> Arc<AppState> {
+    type Seen = Arc<std::sync::Mutex<Vec<(String, usize, String, String)>>>;
+
+    struct Probe {
+        seen: Seen,
+    }
+
+    impl OwnerWriteHttpBackend for Probe {
+        fn execute<'a>(&'a self, request: OwnerWriteHttpRequest<'a>) -> OwnerWriteFuture<'a> {
+            self.seen.lock().expect("seen").push((
+                request.command.kind.to_owned(),
+                request.command.values.len(),
+                request.key.to_owned(),
+                request.command.company_id.to_owned(),
+            ));
+            Box::pin(async move {
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "kind": request.command.kind,
+                    "result": {"rows": [{"company_id": "company-1"}], "locked": true, "holds": true},
+                }))
+            })
+        }
+    }
+
+    fn plan_state() -> (Arc<AppState>, Seen) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut targets = BTreeMap::new();
         targets.insert(
             ("acme.example.test".to_owned(), "acme".to_owned()),
@@ -390,10 +436,12 @@ mod tests {
                 holding_slug: "acme".into(),
                 origin: "https://acme.example.test".into(),
                 control: false,
-                backend: Arc::new(Noop),
+                backend: Arc::new(Probe {
+                    seen: seen.clone(),
+                }),
             },
         );
-        Arc::new(AppState { targets })
+        (Arc::new(AppState { targets }), seen)
     }
 
     fn plan_request(origin: &str, body: &'static str) -> Request {
@@ -407,9 +455,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_plan_returns_the_registered_beta_policy_statement() {
+    async fn command_plan_executes_the_registered_read_through_the_backend() {
+        let (state, seen) = plan_state();
         let response = command_plan(
-            State(plan_state()),
+            State(state),
             Path("acme".into()),
             plan_request(
                 "https://acme.example.test",
@@ -420,14 +469,21 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("body");
         let payload: Value = serde_json::from_slice(&bytes).expect("json");
-        let planned = &payload["data"]["statements"][0];
-        let expected = read_statement("manage_rd_beta_policy_point_all").expect("registered read");
-        assert_eq!(planned["sql"], expected.sql);
-        assert_eq!(planned["values"][0], "company-1");
+        assert_eq!(payload["data"]["result"]["rows"][0]["company_id"], "company-1");
+        assert_eq!(
+            seen.lock().expect("seen").as_slice(),
+            &[(
+                "manage_rd_beta_policy_point_all".to_owned(),
+                1,
+                "manage-plan".to_owned(),
+                "company-1".to_owned(),
+            )]
+        );
     }
 
     #[tokio::test]
     async fn command_plan_rejects_unadmitted_projection_arity_and_foreign_origin() {
+        let (state, seen) = plan_state();
         for body in [
             r#"{"kind":"manage_rd_beta_policy_point_ai_monthly_limit","values":["company-1"]}"#,
             r#"{"kind":"manage_rd_beta_policy_point_all","values":[]}"#,
@@ -435,7 +491,7 @@ mod tests {
             r#"{"kind":"me_beta_feedback_insert","values":["company-1"]}"#,
         ] {
             let response = command_plan(
-                State(plan_state()),
+                State(state.clone()),
                 Path("acme".into()),
                 plan_request("https://acme.example.test", body),
             )
@@ -443,7 +499,7 @@ mod tests {
             assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         }
         let response = command_plan(
-            State(plan_state()),
+            State(state.clone()),
             Path("acme".into()),
             plan_request(
                 "https://evil.test",
@@ -452,12 +508,24 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let response = command_plan(
+            State(state.clone()),
+            Path("unknown".into()),
+            plan_request(
+                "https://acme.example.test",
+                r#"{"kind":"manage_rd_beta_policy_point_all","values":["company-1"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(seen.lock().expect("seen").is_empty());
     }
 
     #[tokio::test]
-    async fn command_plan_returns_a_zero_bind_singleton_read() {
+    async fn command_plan_executes_a_zero_bind_singleton_read() {
+        let (state, seen) = plan_state();
         let response = command_plan(
-            State(plan_state()),
+            State(state),
             Path("acme".into()),
             plan_request(
                 "https://acme.example.test",
@@ -466,23 +534,20 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("body");
-        let payload: Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(
-            payload["data"]["statements"][0]["sql"],
-            "SELECT holding_id FROM beta_bootstrap WHERE singleton=1"
-        );
-        assert_eq!(
-            payload["data"]["statements"][0]["values"]
-                .as_array()
-                .expect("values")
-                .len(),
-            0
+            seen.lock().expect("seen").as_slice(),
+            &[(
+                "manage_rd_beta_bootstrap_binding".to_owned(),
+                0,
+                "manage-plan".to_owned(),
+                String::new(),
+            )]
         );
     }
 
     #[tokio::test]
-    async fn lock_plan_returns_the_registered_lock_and_rejects_reads() {
+    async fn lock_plan_executes_the_registered_lock_and_rejects_reads() {
+        let (state, seen) = plan_state();
         let request = Request::builder()
             .header(header::HOST, "acme.example.test")
             .header(ORIGIN_HEADER, "https://acme.example.test")
@@ -492,16 +557,22 @@ mod tests {
                 r#"{"kind":"manage_lock_beta_policy_share","values":[]}"#,
             ))
             .expect("request");
-        let response = lock_plan(State(plan_state()), Path("acme".into()), request).await;
+        let response = lock_plan(State(state.clone()), Path("acme".into()), request).await;
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("body");
         let payload: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(payload["data"]["result"]["locked"], true);
         assert_eq!(
-            payload["data"]["statements"][0]["sql"],
-            "LOCK TABLE beta_policy IN SHARE MODE"
+            seen.lock().expect("seen").as_slice(),
+            &[(
+                "manage_lock_beta_policy_share".to_owned(),
+                0,
+                "manage-plan".to_owned(),
+                String::new(),
+            )]
         );
         let response = lock_plan(
-            State(plan_state()),
+            State(state.clone()),
             Path("acme".into()),
             {
                 Request::builder()
@@ -517,5 +588,50 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(seen.lock().expect("seen").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn guard_plan_executes_the_registered_guard_and_rejects_reads() {
+        let (state, seen) = plan_state();
+        let request = Request::builder()
+            .header(header::HOST, "acme.example.test")
+            .header(ORIGIN_HEADER, "https://acme.example.test")
+            .method("POST")
+            .uri("/api/v1/holdings/acme/manage/guard-plan")
+            .body(Body::from(
+                r#"{"kind":"manage_guard_invitation_open","values":["inv-1","a@example.test",100]}"#,
+            ))
+            .expect("request");
+        let response = guard_plan(State(state.clone()), Path("acme".into()), request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("body");
+        let payload: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(payload["data"]["result"]["holds"], true);
+        assert_eq!(
+            seen.lock().expect("seen").as_slice(),
+            &[(
+                "manage_guard_invitation_open".to_owned(),
+                3,
+                "manage-plan".to_owned(),
+                "inv-1".to_owned(),
+            )]
+        );
+        let response = guard_plan(
+            State(state.clone()),
+            Path("acme".into()),
+            Request::builder()
+                .header(header::HOST, "acme.example.test")
+                .header(ORIGIN_HEADER, "https://evil.test")
+                .method("POST")
+                .uri("/api/v1/holdings/acme/manage/guard-plan")
+                .body(Body::from(
+                    r#"{"kind":"manage_guard_invitation_open","values":["inv-1","a@example.test",100]}"#,
+                ))
+                .expect("request"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(seen.lock().expect("seen").len(), 1);
     }
 }

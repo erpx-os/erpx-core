@@ -23,4 +23,5 @@ pub mod native_public_presentation;
 pub mod native_public_submission;
 pub mod native_read;
 pub mod native_read_http;
+pub mod native_read_postgres;
 pub mod native_r3_marketing;

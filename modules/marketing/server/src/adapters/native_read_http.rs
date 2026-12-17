@@ -52,7 +52,7 @@ pub struct NativeReadPlanScope {
 }
 
 impl NativeReadPlanScope {
-    fn as_scope(&self) -> ReadScope<'_> {
+    pub(crate) fn as_scope(&self) -> ReadScope<'_> {
         ReadScope {
             asset_id: self.asset_id.as_deref(),
             company_id: self.company_id.as_deref(),
@@ -87,6 +87,10 @@ pub struct NativeReadPlanRequest<'a> {
 /// statement and never opens a connection, commits or locks.
 pub trait NativeReadPlanBackend: Send + Sync {
     fn plan<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a>;
+
+    fn execute<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a> {
+        self.plan(request)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -156,7 +160,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -181,14 +185,14 @@ fn bounded_scope(scope: &NativeReadPlanScope) -> Result<(), BusinessError> {
     .into_iter()
     .flatten()
     {
-        if value.is_empty() || value.len() > 200 {
+        if value.is_empty() || value.chars().count() > 200 {
             return Err(invalid());
         }
     }
     // The work-filter ids channel carries a whole JSON text array inside the
     // 8 KiB body limit, so it is bounded separately from the 200-char fields.
     if let Some(work_ids) = scope.work_ids.as_deref()
-        && (work_ids.is_empty() || work_ids.len() > 6000)
+        && (work_ids.is_empty() || work_ids.chars().count() > 6000)
     {
         return Err(invalid());
     }
@@ -326,7 +330,7 @@ async fn read_plan(
             .await
             .map_err(|_| invalid())?;
         let envelope: PlanEnvelope = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if envelope.kind.is_empty() || envelope.kind.len() > 120 {
+        if envelope.kind.is_empty() || envelope.kind.chars().count() > 120 {
             return Err(invalid());
         }
         if native_guard::is_statement(&envelope.kind) {
@@ -347,16 +351,20 @@ async fn read_plan(
                 "binds": guard.bind_count,
             }));
         }
-        target
-            .backend
-            .plan(NativeReadPlanRequest {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                headers: &headers,
-                kind: &envelope.kind,
-                scope: &envelope.scope,
-            })
-            .await
+        let backend_request = NativeReadPlanRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers: &headers,
+            kind: &envelope.kind,
+            scope: &envelope.scope,
+        };
+        if is_owner_lock(&envelope.kind) {
+            return target.backend.plan(backend_request).await;
+        }
+        if !is_owner_read(&envelope.kind) {
+            return Err(invalid());
+        }
+        target.backend.execute(backend_request).await
     }
     .await;
     match result {
@@ -369,6 +377,7 @@ async fn read_plan(
 mod tests {
     use super::*;
     use crate::public::native_read as kinds;
+    use erpx_platform_runtime_server::public::http_support::serve;
 
     fn scope() -> NativeReadPlanScope {
         NativeReadPlanScope {
@@ -514,5 +523,163 @@ mod tests {
         assert!(!valid_origin("http://acme.example.test"));
         assert!(valid_slug("acme-dev_1"));
         assert!(!valid_slug("Acme"));
+    }
+
+    #[test]
+    fn scope_bounds_count_unicode_scalars() {
+        let wide = NativeReadPlanScope {
+            asset_id: Some("é".repeat(200)),
+            ..scope()
+        };
+        let value = plan(kinds::RD_ASSET_POINT, &wide).unwrap();
+        assert_eq!(
+            value["statement"]["values"][0],
+            serde_json::json!("é".repeat(200))
+        );
+        let over = NativeReadPlanScope {
+            asset_id: Some("é".repeat(201)),
+            ..scope()
+        };
+        assert_eq!(
+            plan(kinds::RD_ASSET_POINT, &over).unwrap_err().code,
+            "MARKETING_READ_PLAN_INVALID"
+        );
+        let wide_ids = NativeReadPlanScope {
+            work_ids: Some("😀".repeat(6000)),
+            ..scope()
+        };
+        assert!(plan(kinds::RD_ASSET_POINT, &wide_ids).is_ok());
+        let over_ids = NativeReadPlanScope {
+            work_ids: Some("😀".repeat(6001)),
+            ..scope()
+        };
+        assert_eq!(
+            plan(kinds::RD_ASSET_POINT, &over_ids).unwrap_err().code,
+            "MARKETING_READ_PLAN_INVALID"
+        );
+    }
+
+    struct Probe {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl NativeReadPlanBackend for Probe {
+        fn plan<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a> {
+            let value = plan(request.kind, request.scope);
+            Box::pin(async move { value })
+        }
+
+        fn execute<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a> {
+            self.seen.lock().unwrap().push(format!(
+                "{}|{}|{}|{}",
+                request.kind,
+                request.scope.asset_id.as_deref().unwrap_or("-"),
+                request.scope.company_id.as_deref().unwrap_or("-"),
+                request
+                    .scope
+                    .version
+                    .map_or_else(|| "-".to_owned(), |version| version.to_string()),
+            ));
+            let kind = request.kind.to_owned();
+            Box::pin(async move {
+                Ok(serde_json::json!({
+                    "kind": kind,
+                    "caller": "marketing.owner-read",
+                    "rows": [{"id": "asset-1"}],
+                }))
+            })
+        }
+    }
+
+    async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    fn read_request(path: &str, origin: &str, body: &str) -> String {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn read_route_executes_through_registered_backend() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = native_marketing_read_router(vec![NativeReadPlanTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(Probe { seen: seen.clone() }),
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let body = r#"{"kind":"marketing-asset-point","scope":{"assetId":"asset-1","companyId":"company-1","version":3}}"#;
+        let executed = http(
+            addr,
+            read_request(
+                "/api/v1/holdings/acme/marketing/read-plan",
+                "https://acme.example.test",
+                body,
+            ),
+        )
+        .await;
+        assert_eq!(executed.0, 200, "{}", executed.1);
+        assert_eq!(executed.1["data"]["rows"][0]["id"], "asset-1");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &["marketing-asset-point|asset-1|company-1|3".to_owned()]
+        );
+        let forbidden = http(
+            addr,
+            read_request(
+                "/api/v1/holdings/acme/marketing/read-plan",
+                "https://other.example.test",
+                body,
+            ),
+        )
+        .await;
+        assert_eq!(forbidden.0, 403, "{}", forbidden.1);
+        let missing = http(
+            addr,
+            read_request(
+                "/api/v1/holdings/unknown/marketing/read-plan",
+                "https://acme.example.test",
+                body,
+            ),
+        )
+        .await;
+        assert_eq!(missing.0, 404, "{}", missing.1);
+        let unknown = http(
+            addr,
+            read_request(
+                "/api/v1/holdings/acme/marketing/read-plan",
+                "https://acme.example.test",
+                r#"{"kind":"bogus.read","scope":{}}"#,
+            ),
+        )
+        .await;
+        assert_eq!(unknown.0, 422, "{}", unknown.1);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let _ = server.abort();
     }
 }

@@ -250,7 +250,7 @@ pub struct InvitationInput {
 
 fn valid_email(value: &str) -> bool {
     if value.is_empty()
-        || value.len() > 254
+        || value.chars().count() > 254
         || value.bytes().any(|byte| byte <= b' ' || byte == 0x7f)
     {
         return false;
@@ -258,7 +258,8 @@ fn valid_email(value: &str) -> bool {
     let Some((local, domain)) = value.split_once('@') else {
         return false;
     };
-    if local.is_empty() || local.len() > 64 || domain.is_empty() || domain.contains('@') {
+    if local.is_empty() || local.chars().count() > 64 || domain.is_empty() || domain.contains('@')
+    {
         return false;
     }
     if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
@@ -297,7 +298,7 @@ fn valid_email(value: &str) -> bool {
     }
     for label in &labels {
         if label.is_empty()
-            || label.len() > 63
+            || label.chars().count() > 63
             || label.starts_with('-')
             || label.ends_with('-')
             || !label
@@ -308,7 +309,7 @@ fn valid_email(value: &str) -> bool {
         }
     }
     let tld = labels[labels.len() - 1];
-    tld.len() >= 2 && tld.bytes().all(|byte| byte.is_ascii_alphabetic())
+    tld.chars().count() >= 2 && tld.bytes().all(|byte| byte.is_ascii_alphabetic())
 }
 
 /// TS invitation branch (`domain/team.ts` `invitationSchema`):

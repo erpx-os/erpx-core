@@ -28,7 +28,7 @@ impl BetaSettingsPolicy {
     /// timestamp are non-negative counts and millisecond epochs.
     pub fn validated(self) -> Result<Self, BusinessError> {
         if self.company_id.is_empty()
-            || self.company_id.len() > 200
+            || self.company_id.chars().count() > 200
             || self.member_limit < 0
             || self.branch_limit < 0
             || self.ai_monthly_limit < 0
@@ -193,6 +193,28 @@ mod tests {
             serde_json::to_string(&empty).expect("json"),
             r#"{"policy":null,"usage":null}"#
         );
+    }
+
+    #[test]
+    fn company_id_bound_counts_unicode_scalars() {
+        assert!(BetaSettingsPolicy {
+            company_id: "ก".repeat(200),
+            ..policy()
+        }
+        .validated()
+        .is_ok());
+        assert!(BetaSettingsPolicy {
+            company_id: "😀".repeat(200),
+            ..policy()
+        }
+        .validated()
+        .is_ok());
+        assert!(BetaSettingsPolicy {
+            company_id: "ก".repeat(201),
+            ..policy()
+        }
+        .validated()
+        .is_err());
     }
 
     #[test]

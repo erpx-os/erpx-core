@@ -992,7 +992,7 @@ pub async fn handoff_candidate<
     let request = crm_request(&row, input.due_date.as_deref(), now.get())?;
     let crm_key = format!("{key}-crm");
     let crm_lead = crm.create_lead(c, &request, &crm_key, now.get()).await?;
-    if crm_lead.lead_id.is_empty() || crm_lead.lead_id.len() > 200 {
+    if crm_lead.lead_id.is_empty() || crm_lead.lead_id.chars().count() > 200 {
         return Err(source_invalid().into());
     }
     let version = input.expected_version + 1;

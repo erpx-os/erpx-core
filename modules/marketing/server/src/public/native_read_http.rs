@@ -6,3 +6,4 @@ pub use crate::adapters::native_read_http::{
     NativeReadPlanBackend, NativeReadPlanFuture, NativeReadPlanRequest, NativeReadPlanScope,
     NativeReadPlanTarget, native_marketing_read_router, plan,
 };
+pub use crate::adapters::native_read_postgres::PgMarketingReadBackend;

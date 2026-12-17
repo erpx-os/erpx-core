@@ -138,10 +138,10 @@ pub fn admit(command: &NativeCommitCommand) -> Result<(), BusinessError> {
         return Err(invalid());
     }
     if command.operation.is_empty()
-        || command.operation.len() > 180
+        || command.operation.chars().count() > 180
         || !command.operation.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         || command.record_id.is_empty()
-        || command.record_id.len() > 200
+        || command.record_id.chars().count() > 200
         || command.record_id.bytes().any(|b| b.is_ascii_control())
         || command.request_hash.len() != 64
         || !command.request_hash.bytes().all(|b| b.is_ascii_hexdigit())

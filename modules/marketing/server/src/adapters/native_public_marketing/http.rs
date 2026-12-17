@@ -95,7 +95,7 @@ fn invalid_encoding() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -204,14 +204,10 @@ async fn get_form(
     }
 }
 
-/// Retained route raw-field gate: the zod schema trims the four text
-/// fields and bounds them by UTF-16 code units (JS `String.length`:
-/// min 2/3/3/2, max 160/2000/3000/120), then the route bounds their
-/// UTF-8 byte length and rejects control characters. The UTF-16
-/// minima are pinned here because the sibling wire parser counts
-/// bytes, which would admit multibyte text the zod schema rejects
-/// (e.g. a two-character `éé` contact detail). `campaignId` is not
-/// trimmed by the schema, so its gate reads the raw value.
+/// Retained route raw-field gate: the four text fields are trimmed and
+/// bounded by Unicode scalar count (min 2/3/3/2, max 160/2000/3000/120)
+/// and reject control characters. `campaignId` is not trimmed by the
+/// schema, so its gate reads the raw value.
 fn raw_field_gate(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), BusinessError> {
@@ -225,15 +221,15 @@ fn raw_field_gate(
             .get(field)
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
-            && (value.encode_utf16().count() < min
-                || value.len() > max
-                || value.chars().any(|ch| ch.is_control()))
         {
-            return Err(invalid_submission());
+            let count = value.chars().count();
+            if count < min || count > max || value.chars().any(|ch| ch.is_control()) {
+                return Err(invalid_submission());
+            }
         }
     }
     if let Some(value) = object.get("campaignId").and_then(serde_json::Value::as_str)
-        && (value.len() > 200 || value.chars().any(|ch| ch.is_control()))
+        && (value.chars().count() > 200 || value.chars().any(|ch| ch.is_control()))
     {
         return Err(invalid_submission());
     }
@@ -272,7 +268,7 @@ async fn post_inner(
     }
     let key = header_value(&headers, HeaderName::from_static("idempotency-key"))
         .filter(|value| {
-            (8..=180).contains(&value.len())
+            (8..=180).contains(&value.chars().count())
                 && value
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
@@ -293,7 +289,7 @@ async fn post_inner(
     } else if ip_values.len() == 1 {
         let ip = ip_values[0].trim().to_owned();
         if ip.is_empty()
-            || ip.len() > 200
+            || ip.chars().count() > 200
             || ip
                 .chars()
                 .any(|ch| ch.is_whitespace() || ch == ',' || ch.is_control())
@@ -709,11 +705,10 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "{value}");
         assert_eq!(submission.calls.lock().unwrap().len(), 1);
 
-        // Multibyte text within the 160-char limit but over 160 UTF-8
-        // bytes (100 × é = 200 bytes) fails the retained byte gate.
+        let multibyte_name = "é".repeat(160);
         let multibyte = format!(
             r#"{{"contactName":"{}","contactDetail":"guest@example.invalid","brief":"Room inquiry","consentAccepted":true,"source":"hotel site","formVersion":2}}"#,
-            "é".repeat(100)
+            multibyte_name
         );
         let response = post_form(
             State(state.clone()),
@@ -722,12 +717,30 @@ mod tests {
         )
         .await;
         let (status, _, value) = response_full(response).await;
+        assert_eq!(status, StatusCode::CREATED, "{value}");
+        assert_eq!(submission.calls.lock().unwrap().len(), 2);
+        assert!(
+            submission.calls.lock().unwrap()[1].contains(&format!("name={multibyte_name}")),
+            "{:?}",
+            submission.calls.lock().unwrap()[1]
+        );
+        let over = format!(
+            r#"{{"contactName":"{}","contactDetail":"guest@example.invalid","brief":"Room inquiry","consentAccepted":true,"source":"hotel site","formVersion":2}}"#,
+            "😀".repeat(161)
+        );
+        let response = post_form(
+            State(state.clone()),
+            Path(("acme".into(), "form-1".into())),
+            post_request("/api/public/marketing/acme/form-1", &over, &[]),
+        )
+        .await;
+        let (status, _, value) = response_full(response).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(
             value["error"]["code"],
             "MARKETING_PUBLIC_SUBMISSION_INVALID"
         );
-        assert_eq!(submission.calls.lock().unwrap().len(), 1);
+        assert_eq!(submission.calls.lock().unwrap().len(), 2);
 
         // Explicit null campaignId/formVersion mean absent.
         let nulls = r#"{"contactName":"Test guest","contactDetail":"guest@example.invalid","brief":"Room inquiry","consentAccepted":true,"source":"hotel site","campaignId":null,"formVersion":null}"#;
@@ -740,10 +753,10 @@ mod tests {
         let (status, _, value) = response_full(response).await;
         assert_eq!(status, StatusCode::CREATED, "{value}");
         let calls = submission.calls.lock().unwrap().clone();
-        assert_eq!(calls.len(), 2);
-        assert!(calls[1].contains("campaign=None"), "{calls:?}");
-        assert!(calls[1].contains("formVersion=None"), "{calls:?}");
-        assert!(calls[1].contains("ip=local"), "{calls:?}");
+        assert_eq!(calls.len(), 3);
+        assert!(calls[2].contains("campaign=None"), "{calls:?}");
+        assert!(calls[2].contains("formVersion=None"), "{calls:?}");
+        assert!(calls[2].contains("ip=local"), "{calls:?}");
     }
 
     #[tokio::test]

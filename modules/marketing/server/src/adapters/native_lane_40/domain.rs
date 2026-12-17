@@ -130,7 +130,7 @@ pub fn configuration_invalid() -> BusinessError {
 /// byte set so no bind can carry query syntax or a separator.
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID
+        && value.chars().count() <= MAX_ID
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
@@ -195,9 +195,9 @@ pub fn request(input: &Lane40ReadInput, company_id: &str) -> Result<Lane40Reques
 pub fn check_attribution(row: &AttributionRow) -> Result<(), BusinessError> {
     if row.company_id.is_empty()
         || row.campaign.is_empty()
-        || row.campaign.len() > 300
+        || row.campaign.chars().count() > 300
         || row.source.is_empty()
-        || row.source.len() > 300
+        || row.source.chars().count() > 300
         || row.captured < 1
         || row.pending < 0
         || row.handed_off < 0
@@ -364,5 +364,27 @@ mod tests {
             check_attribution(&wrong).unwrap_err().code,
             "MARKETING_LANE40_READ_UNAVAILABLE"
         );
+    }
+
+    #[test]
+    fn attribution_text_bounds_count_unicode_scalars() {
+        let mut wide = AttributionRow {
+            company_id: "company-1".into(),
+            campaign: "ก".repeat(300),
+            source: "😀".repeat(300),
+            captured: 1,
+            pending: 1,
+            handed_off: 0,
+            rejected: 0,
+        };
+        assert!(check_attribution(&wide).is_ok());
+        wide.campaign = "ก".repeat(301);
+        assert_eq!(
+            check_attribution(&wide).unwrap_err().code,
+            "MARKETING_LANE40_READ_UNAVAILABLE"
+        );
+        wide.campaign = "Unspecified".into();
+        wide.source = "😀".repeat(301);
+        assert!(check_attribution(&wide).is_err());
     }
 }

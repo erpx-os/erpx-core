@@ -79,7 +79,7 @@ fn valid_name(value: &str) -> Option<String> {
     if !(NAME_MINIMUM..=NAME_MAXIMUM).contains(&length) || trimmed.chars().any(char::is_control) {
         return None;
     }
-    if value.len() > 4096 {
+    if cp_len(value) > 4096 {
         return None;
     }
     Some(trimmed.to_owned())
@@ -493,6 +493,16 @@ pub enum OnboardingClaimOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_name_bound_counts_unicode_scalars() {
+        let at_limit = format!("{}{}", " ".repeat(4000), "ก".repeat(96));
+        assert!(valid_name(&at_limit).is_some());
+        let emoji = format!("{}{}", " ".repeat(4000), "😀".repeat(96));
+        assert!(valid_name(&emoji).is_some());
+        let over = format!("{}{}", " ".repeat(4001), "ก".repeat(96));
+        assert!(valid_name(&over).is_none());
+    }
 
     #[test]
     fn command_schema_matches_the_retained_trim_and_codepoint_boundaries() {

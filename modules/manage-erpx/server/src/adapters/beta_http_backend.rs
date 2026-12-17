@@ -415,7 +415,7 @@ impl PgBetaHttpBackend {
     /// backend. Values not starting with `/` or over 200 chars are
     /// ignored (the derived holding/branch/department base applies).
     pub fn with_workspace_base(mut self, base: String) -> Self {
-        if base.starts_with('/') && base.len() <= 200 {
+        if base.starts_with('/') && base.chars().count() <= 200 {
             self.base = Some(base);
         }
         self
