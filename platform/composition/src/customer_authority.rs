@@ -22,6 +22,7 @@ use erpx_customer_authority_server::public::sales_review_counts::{
 use erpx_customer_authority_server::public::access_http::{
     CustomerAccessHttpBackend, CustomerAccessHttpCommand, CustomerAccessHttpFuture,
     CustomerAccessHttpRequest, CustomerAccessHttpResponse, CustomerAccessHttpTarget,
+    CustomerAccessReadRequest,
 };
 use erpx_customer_authority_server::public::duplicates::{
     DuplicateChange, DuplicateReviewRequest, PgCustomerDuplicateReview, change_duplicate_review,
@@ -1716,10 +1717,9 @@ impl<C: Clock + Send + Sync + 'static> CustomerAccessHttpBackend for CustomerAut
 
     fn execute_read<'a>(
         &'a self,
-        kind: &'a str,
-        values: &'a [Value],
+        request: CustomerAccessReadRequest<'a>,
     ) -> CustomerAccessHttpFuture<'a, Option<Value>> {
-        Box::pin(async move { self.read_executor.execute(kind, values).await })
+        Box::pin(async move { self.read_executor.execute(request.kind, request.values).await })
     }
 }
 
