@@ -1835,7 +1835,6 @@ fn TicketDetailBlock(port: TicketPort, detail: TicketDetail, on_refresh: Callbac
         {ticket_detail(&detail.ticket)}
         {ticket_history(&detail)}
         EvidencePanel {
-            key: "evidence-{detail.ticket.id}-v{detail.ticket.version}",
             port: port.clone(),
             detail: detail.clone(),
             on_refresh: on_refresh.clone(),

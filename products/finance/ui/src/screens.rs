@@ -629,12 +629,17 @@ pub fn reverse_basis(detail: &JournalDetail) -> Option<ReverseBasis> {
 }
 
 pub fn can_reverse(detail: &JournalDetail) -> bool {
-    reverse_basis(detail).is_some()
+    reverse_basis(detail).is_some() && detail.access.can_write()
 }
 
 pub fn reverse_note(detail: &JournalDetail) -> Option<String> {
     if can_reverse(detail) {
         None
+    } else if reverse_basis(detail).is_some() && !detail.access.can_write() {
+        Some(
+            "Your role can view this journal but cannot reverse it. Reversing needs the finance.write permission."
+                .to_owned(),
+        )
     } else if detail.journal.state == "reversed" {
         Some("This journal was already reversed.".to_owned())
     } else if detail.journal.state == "posted" {
@@ -880,12 +885,17 @@ pub fn post_basis(detail: &JournalDetail) -> Option<PostBasis> {
 }
 
 pub fn can_post(detail: &JournalDetail) -> bool {
-    post_basis(detail).is_some()
+    post_basis(detail).is_some() && detail.access.can_approve()
 }
 
 pub fn post_note(detail: &JournalDetail) -> Option<String> {
     if can_post(detail) {
         None
+    } else if post_basis(detail).is_some() && !detail.access.can_approve() {
+        Some(
+            "Your role can view this journal but cannot post it. Posting needs the finance.write and finance.approve permissions."
+                .to_owned(),
+        )
     } else if detail.journal.state == "posted" {
         Some("This journal is already posted.".to_owned())
     } else if detail.journal.state == "reversed" {
@@ -2323,7 +2333,7 @@ fn JournalCorrectionView(
     detail: JournalDetail,
     done: Callback<()>,
 ) -> Element {
-    match edit_basis(&detail) {
+    match edit_basis(&detail).filter(|_| can_correct(&detail)) {
         Some(basis) => JournalCorrectionForm(port.0, detail, basis, done),
         None => match correct_note(&detail) {
             Some(note) => rsx! {
@@ -2983,7 +2993,7 @@ impl PartialEq for ReversalPort {
 
 #[component]
 fn JournalReversalView(port: ReversalPort, detail: JournalDetail, done: Callback<()>) -> Element {
-    match reverse_basis(&detail) {
+    match reverse_basis(&detail).filter(|_| can_reverse(&detail)) {
         Some(basis) => JournalReversalForm(port.0, detail, basis, done),
         None => match reverse_note(&detail) {
             Some(note) => rsx! {
@@ -3385,7 +3395,7 @@ impl PartialEq for PostPort {
 
 #[component]
 fn JournalPostView(port: PostPort, detail: JournalDetail, done: Callback<()>) -> Element {
-    match post_basis(&detail) {
+    match post_basis(&detail).filter(|_| can_post(&detail)) {
         Some(basis) => JournalPostForm(port.0, detail, basis, done),
         None => match post_note(&detail) {
             Some(note) => rsx! {

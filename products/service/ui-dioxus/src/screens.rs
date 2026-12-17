@@ -2821,6 +2821,9 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         open_issue.set(String::new());
         open_draft.set(None);
         open_key_error.set(None);
+        billing_reason.set(String::new());
+        billing_draft.set(None);
+        billing_key_error.set(None);
         let mut oc = open_ctx;
         oc.restart();
     });
@@ -3010,6 +3013,48 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             visit_exception_key_error.set(None);
         }),
     };
+    let retry_billing = Callback::new(move |_: ()| {
+        let mut r = billing;
+        r.restart();
+    });
+    let billing_handlers = BillingReleaseHandlers {
+        reason: Callback::new(move |value: String| billing_reason.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            Callback::new(move |_: ()| {
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                if !billing_release_open(&job) || !job.can_release_billing {
+                    return;
+                }
+                let text = billing_reason.read().clone();
+                if !billing_release_draft_ok(&text) {
+                    return;
+                }
+                let Some(key) = intent_key() else {
+                    billing_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                billing_key_error.set(None);
+                billing_draft.set(Some(BillingReleaseDraft {
+                    id: job.id.clone(),
+                    expected_version: job.version,
+                    reason: text.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_billing,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| {
+            billing_draft.set(None);
+            billing_key_error.set(None);
+        }),
+    };
     let retry_open_ctx = Callback::new(move |_: ()| {
         let mut r = open_ctx;
         r.restart();
@@ -3108,6 +3153,11 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                             if show_resume {
                                 if let Some(shown) = &shown_job {
                                     {resume_view(shown, view((*got_roster).as_ref()), &resume_reason_now, saving_resume, saved_resume.as_ref(), resume_error.as_ref(), resume_key_error_now.as_deref(), resume_handlers)}
+                                }
+                            }
+                            if show_billing_release {
+                                if let Some(shown) = &shown_job {
+                                    {billing_release_view(shown, view((*got_roster).as_ref()), &billing_reason_now, saving_billing, saved_billing.as_ref(), billing_error.as_ref(), billing_key_error_now.as_deref(), billing_handlers)}
                                 }
                             }
                             {open_view(view((*got_open_ctx).as_ref()), &open_policy_now, &open_owner_now, &open_priority_now, &open_title_now, &open_issue_now, saving_open, open_replay_held_now, saved_open.as_ref(), open_error.as_ref(), open_key_error_now.as_deref(), open_handlers)}
@@ -3641,6 +3691,7 @@ mod tests {
             version: 3,
             exception_reason: String::new(),
             can_work: true,
+            can_release_billing: false,
         }
     }
 
@@ -4077,6 +4128,28 @@ mod tests {
         assert!(!visit_exception_draft_ok("  no  "));
         assert!(visit_exception_draft_ok(&"x".repeat(3000)));
         assert!(!visit_exception_draft_ok(&"x".repeat(3001)));
+    }
+
+    #[test]
+    fn billing_release_open_only_completed() {
+        assert!(billing_release_open(&job("j1", "completed")));
+        assert!(!billing_release_open(&job("j1", "billed")));
+        assert!(!billing_release_open(&job("j1", "in_visit")));
+        assert!(!billing_release_open(&job("j1", "dispatched")));
+        assert!(!billing_release_open(&job("j1", "exception")));
+        assert!(!billing_release_open(&job("j1", "open")));
+        assert!(!billing_release_open(&job("j1", "cancelled")));
+    }
+
+    #[test]
+    fn billing_release_draft_ok_mirrors_wire_rules() {
+        assert!(billing_release_draft_ok("Evidence reviewed and priced"));
+        assert!(billing_release_draft_ok("  Evidence reviewed and priced  "));
+        assert!(!billing_release_draft_ok(""));
+        assert!(!billing_release_draft_ok("no"));
+        assert!(!billing_release_draft_ok("  no  "));
+        assert!(billing_release_draft_ok(&"x".repeat(3000)));
+        assert!(!billing_release_draft_ok(&"x".repeat(3001)));
     }
 
     #[test]

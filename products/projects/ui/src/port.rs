@@ -128,6 +128,87 @@ pub struct ReviseReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkLog {
+    pub id: String,
+    pub project_id: String,
+    pub user_id: String,
+    pub work_date: String,
+    pub minutes: i64,
+    pub state: String,
+    pub version: i64,
+    pub reviewed_by: String,
+    pub rejection_reason: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub is_actor: bool,
+    pub can_review: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkLogPage {
+    pub items: Vec<WorkLog>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CostAllocation {
+    pub id: String,
+    pub project_id: String,
+    pub journal_line_id: String,
+    pub amount: String,
+    pub currency: String,
+    pub state: String,
+    pub version: i64,
+    pub created_by: String,
+    pub approved_by: String,
+    pub rejection_reason: String,
+    pub entry_date: String,
+    pub journal_number: String,
+    pub account_code: String,
+    pub account_name: String,
+    pub can_review: bool,
+    pub is_creator: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CostAllocationPage {
+    pub items: Vec<CostAllocation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveWorkLog {
+    pub project_id: String,
+    pub work_date: String,
+    pub minutes: i64,
+    pub expected_version: Option<i64>,
+    pub expected_id: Option<String>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkLogReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecideWorkLog {
+    pub project_id: String,
+    pub log_id: String,
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecideReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectsError {
     Unauthorized,
     Forbidden(String),
@@ -200,6 +281,40 @@ pub trait ProjectsPort: Send + Sync {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "milestone revise is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn list_work_logs<'a>(&'a self, _project_id: &'a str) -> Fut<'a, WorkLogPage> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "work log list is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn list_cost_allocations<'a>(
+        &'a self,
+        _project_id: &'a str,
+    ) -> Fut<'a, CostAllocationPage> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "cost allocation list is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn save_work_log<'a>(&'a self, _input: &'a SaveWorkLog) -> Fut<'a, WorkLogReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "work log save is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn decide_work_log<'a>(
+        &'a self,
+        _input: despair_unused(),
+    ) -> Fut<'a, DecideReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "work log decision is unavailable".to_owned(),
             ))
         })
     }
