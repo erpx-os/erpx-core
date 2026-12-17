@@ -29,6 +29,16 @@ Composition mounting of the new obligations router is out of scope here
 registered plan on its own locked transaction until composition rewires it.
 Next routes were not deleted (none exist under Planning).
 
+Owner-local Pg backends behind the same HTTP traits now also exist in
+`adapters/workspace_backend.rs` (`PgPlanningHttpBackend`), `adapters/evidence_backend.rs`
+(`PgEvidenceHttpBackend`) and `adapters/command_backend.rs`
+(`PgPlanningCommandHttpBackend`, with optional `PlanningReleaseFactory` for review):
+each pins the target Company, resolves the current actor through its session port
+(deny-by-default) and runs the existing use cases on one serializable Holding
+transaction. Composition mounting of these backends (authorizer-backed session
+resolvers) remains a lead integration step; the composition backends above stay
+the production wiring until then.
+
 Executed-plan coverage: `tests/plan_execute_postgres.test.rs` runs the
 lane-36 executor against leased Postgres (allocated-minutes NUMERIC sum,
 Company-scoped descriptor isolation, guard true/false, version-step

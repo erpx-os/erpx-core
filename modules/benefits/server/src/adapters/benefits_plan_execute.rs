@@ -242,6 +242,13 @@ pub fn resolve_plan(kind: &str, values: &[Value]) -> Result<ResolvedPlan, Busine
     Err(invalid())
 }
 
+pub fn command_plan_executes(kind: &str, values: &[Value]) -> bool {
+    match resolve_plan(kind, values) {
+        Ok(plan) => !plan.lock && !plan.write,
+        Err(_) => false,
+    }
+}
+
 pub fn resolve(kind: &str, values: &[Value]) -> Result<(String, Vec<Value>), BusinessError> {
     let plan = resolve_plan(kind, values)?;
     if plan.lock || plan.write {
@@ -635,6 +642,53 @@ mod tests {
         bad[26] = json!("FALSE; DROP");
         assert!(resolve(RD_WORKSPACE_RECORD_ENG_PERM_REV_NOAUTH_NOHR, &bad).is_err());
         assert!(resolve(RD_WORKSPACE_RECORD_ENG_PERM_REV_NOAUTH_NOHR, &values[..26]).is_err());
+    }
+
+    #[test]
+    fn command_plan_executes_only_registered_reads_and_guards() {
+        assert!(command_plan_executes(
+            RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN,
+            &[json!("company-1")],
+        ));
+        assert!(!command_plan_executes(
+            RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN,
+            &[]
+        ));
+        assert!(command_plan_executes(
+            GUARD_ATTACHMENT_PLAN_VERSION,
+            &[json!("target-1"), json!("company-1"), json!(7)],
+        ));
+        assert!(command_plan_executes(
+            GUARD_PAYROLL_INPUT_COUNT,
+            &[
+                json!("eng-1"),
+                json!("THB"),
+                json!("2026-12-31"),
+                json!("2026-01-01"),
+                json!(1),
+            ],
+        ));
+        let mut eng_values: Vec<Value> = (0..26).map(|_| json!("x")).collect();
+        eng_values.push(json!("FALSE"));
+        assert!(command_plan_executes(
+            RD_WORKSPACE_RECORD_ENG_PERM_REV_NOAUTH_NOHR,
+            &eng_values,
+        ));
+        assert!(!command_plan_executes(
+            RD_WORKSPACE_RECORD_ENG_PERM_REV_NOAUTH_NOHR,
+            &eng_values[..26],
+        ));
+        assert!(!command_plan_executes(LK_PACKAGE_OBLIGATIONS_SHARE, &[]));
+        assert!(!command_plan_executes(
+            WRITE_ATTACHMENT_VERSION_STEP_PLAN,
+            &[json!(1), json!("target-1"), json!(7)],
+        ));
+        let fragment: Vec<Value> = (0..24).map(|_| json!("x")).collect();
+        assert!(!command_plan_executes(
+            RD_SCOPE_FRAGMENT_RECORDS_PERM_REV_NOAUTH_NOHR,
+            &fragment,
+        ));
+        assert!(!command_plan_executes("benefits_rd_missing_kind", &[]));
     }
 
     struct Probe {

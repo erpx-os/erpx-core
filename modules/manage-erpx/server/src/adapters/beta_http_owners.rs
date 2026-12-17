@@ -1021,4 +1021,18 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn tags_sql_pins_company_and_assignment_binds() {
+        assert!(TAGS_SQL.contains("lower(t.tag) LIKE $1"));
+        assert!(TAGS_SQL.contains("p.company_id=$2"));
+        assert!(TAGS_SQL.contains("a.user_id=$3 AND a.company_id=p.company_id"));
+        assert!(TAGS_SQL.contains("a.valid_from<=$4 AND a.valid_until>$5"));
+        assert!(TAGS_SQL.ends_with("ORDER BY t.tag LIMIT 12"));
+        assert!(!TAGS_SQL.contains('?'));
+        assert_eq!(
+            MENTION_ACCOUNTS_SQL,
+            "SELECT DISTINCT user_id FROM assignments WHERE company_id=$1 AND revoked_at IS NULL AND valid_from<=$2 AND valid_until>$3"
+        );
+    }
 }

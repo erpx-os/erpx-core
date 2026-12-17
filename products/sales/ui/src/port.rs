@@ -194,6 +194,44 @@ impl PriceAct {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SvcProduct {
+    pub id: String,
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub price_minor: i64,
+    pub tax_bps: i64,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SvcView {
+    pub company_id: String,
+    pub available: bool,
+    pub context_key: Option<String>,
+    pub currency: Option<String>,
+    pub can_create: bool,
+    pub products: Vec<SvcProduct>,
+    pub unavailable_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SvcInput {
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub price_minor: i64,
+    pub tax_bps: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SvcReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SalesError {
     Unauthorized,
     Forbidden,
@@ -365,6 +403,24 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "price-list decision is not available from this source".into(),
+            ))
+        })
+    }
+    fn service_view<'a>(&'a self) -> Fut<'a, SvcView> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "service catalogue is not available from this source".into(),
+            ))
+        })
+    }
+    fn create_service_product<'a>(
+        &'a self,
+        _input: &'a SvcInput,
+        _key: &'a str,
+    ) -> Fut<'a, SvcReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "service item creation is not available from this source".into(),
             ))
         })
     }
@@ -1160,6 +1216,190 @@ fn price_receipt_of(
     })
 }
 
+fn svc_text(row: &Value, key: &str, limit: usize) -> Option<String> {
+    let text = text_req(row, &[key])?;
+    if text.chars().count() > limit || text.chars().any(char::is_control) {
+        return None;
+    }
+    Some(text)
+}
+
+fn svc_product_of(row: &Value) -> Option<SvcProduct> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "sku",
+            "name",
+            "unit",
+            "priceMinor",
+            "taxBps",
+            "status",
+            "version",
+        ],
+    ) {
+        return None;
+    }
+    let id = svc_text(row, "id", 200)?;
+    let sku = svc_text(row, "sku", 200)?;
+    let name = svc_text(row, "name", 1024)?;
+    let unit = svc_text(row, "unit", 200)?;
+    let price_minor = num_req(row, "priceMinor")?;
+    let tax_bps = num_req(row, "taxBps")?;
+    let status = text_req(row, &["status"])?;
+    let version = num_req(row, "version")?;
+    if price_minor < 0
+        || !(0..=10_000).contains(&tax_bps)
+        || !matches!(status.as_str(), "active" | "archived")
+        || version < 1
+    {
+        return None;
+    }
+    Some(SvcProduct {
+        id,
+        sku,
+        name,
+        unit,
+        price_minor,
+        tax_bps,
+        status,
+        version,
+    })
+}
+
+fn svc_view_of(data: &Value, company: Option<&str>) -> Result<SvcView, SalesError> {
+    let bad = || SalesError::Unavailable("malformed service catalogue".into());
+    if !exact_keys(
+        data,
+        &[
+            "companyId",
+            "available",
+            "contextKey",
+            "currency",
+            "canCreate",
+            "products",
+            "unavailableReason",
+        ],
+    ) {
+        return Err(bad());
+    }
+    let company_id = svc_text(data, "companyId", 200).ok_or_else(bad)?;
+    if company.is_some_and(|held| held != company_id) {
+        return Err(bad());
+    }
+    let available = data
+        .get("available")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    let can_create = data
+        .get("canCreate")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    let context_key = null_text(data, "contextKey").ok_or_else(bad)?;
+    if context_key
+        .as_deref()
+        .is_some_and(|value| value.is_empty() || value.chars().count() > 2000)
+    {
+        return Err(bad());
+    }
+    let currency = null_text(data, "currency").ok_or_else(bad)?;
+    if currency.as_deref().is_some_and(|value| {
+        value.is_empty() || value.chars().count() > 32 || value.chars().any(char::is_control)
+    }) {
+        return Err(bad());
+    }
+    let unavailable_reason = null_text(data, "unavailableReason").ok_or_else(bad)?;
+    if unavailable_reason.as_deref().is_some_and(|value| {
+        !matches!(
+            value,
+            "authority-required" | "purchase-required" | "sales-posting-required"
+        )
+    }) {
+        return Err(bad());
+    }
+    if !available && (can_create || context_key.is_some()) {
+        return Err(bad());
+    }
+    let rows = data
+        .get("products")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or_else(bad)?;
+    let mut products = Vec::with_capacity(rows.len());
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    for row in rows {
+        let product = svc_product_of(row).ok_or_else(bad)?;
+        if !ids.insert(product.id.clone()) {
+            return Err(bad());
+        }
+        products.push(product);
+    }
+    Ok(SvcView {
+        company_id,
+        available,
+        context_key,
+        currency,
+        can_create,
+        products,
+        unavailable_reason,
+    })
+}
+
+fn svc_receipt_of(data: &Value, key: &str) -> Result<SvcReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed service item receipt".into());
+    if !exact_keys(data, &["id", "version"]) {
+        return Err(bad());
+    }
+    let id = text_req(data, &["id"]).ok_or_else(bad)?;
+    if id != format!("products-{key}") {
+        return Err(SalesError::Unavailable(
+            "service item receipt id mismatch".into(),
+        ));
+    }
+    let version = num_req(data, "version").ok_or_else(bad)?;
+    if version != 1 {
+        return Err(SalesError::Unavailable(
+            "service item receipt version mismatch".into(),
+        ));
+    }
+    Ok(SvcReceipt { id, version })
+}
+
+fn svc_body(input: &SvcInput) -> Result<Value, SalesError> {
+    let sku = input.sku.trim();
+    if !(2..=40).contains(&sku.chars().count()) || sku.chars().any(char::is_control) {
+        return Err(SalesError::Invalid(
+            "Use a service code of 2 to 40 characters.".into(),
+        ));
+    }
+    let name = input.name.trim();
+    if !(2..=160).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err(SalesError::Invalid(
+            "Use a service name of 2 to 160 characters.".into(),
+        ));
+    }
+    let unit = input.unit.trim();
+    let unit = if unit.is_empty() { "each" } else { unit };
+    if !(1..=30).contains(&unit.chars().count()) || unit.chars().any(char::is_control) {
+        return Err(SalesError::Invalid(
+            "Use a unit of 1 to 30 characters.".into(),
+        ));
+    }
+    if input.price_minor < 0 || !(0..=10_000).contains(&input.tax_bps) {
+        return Err(SalesError::Invalid("Use one bounded service item.".into()));
+    }
+    Ok(serde_json::json!({
+        "itemType": "service",
+        "trackingMode": "none",
+        "sku": sku,
+        "name": name,
+        "unit": unit,
+        "price": price_wire(input.price_minor),
+        "taxBps": input.tax_bps,
+        "status": "active",
+    }))
+}
+
 fn price_wire(minor: i64) -> String {
     format!("{}.{:02}", minor / 100, minor % 100)
 }
@@ -1787,6 +2027,38 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                 PriceAct::Cancel => "cancelled",
             };
             price_receipt_of(&data_of(&reply.body)?, id, status, want)
+        })
+    }
+
+    fn service_view<'a>(&'a self) -> Fut<'a, SvcView> {
+        Box::pin(async move {
+            let reply = self.get("/commerce/sales-service-products")?;
+            svc_view_of(
+                &data_of(&reply.body)?,
+                self.context.as_ref().map(|held| held.company()),
+            )
+        })
+    }
+
+    fn create_service_product<'a>(
+        &'a self,
+        input: &'a SvcInput,
+        key: &'a str,
+    ) -> Fut<'a, SvcReceipt> {
+        Box::pin(async move {
+            if !price_key_ok(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = svc_body(input)?;
+            let reply = self.post(
+                "/commerce/sales-service-products",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            svc_receipt_of(&data_of(&reply.body)?, key)
         })
     }
 }

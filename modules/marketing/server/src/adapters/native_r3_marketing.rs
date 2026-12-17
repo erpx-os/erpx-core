@@ -39,9 +39,10 @@ use crate::adapters::lead_candidate_use_cases::{
 };
 use crate::adapters::link_cost::{
     CampaignCostLink, MarketingCostLinkCommitPort, MarketingFinanceLinkGuard,
-    UnboundMarketingCostLinkCommitPort, UnboundMarketingFinanceLinkGuard,
-    link_campaign_cost_on_connection,
+    PgMarketingFinanceLinkGuard, UnboundMarketingCostLinkCommitPort,
+    UnboundMarketingFinanceLinkGuard, link_campaign_cost_on_connection,
 };
+use crate::adapters::native_commit_postgres::PgMarketingCostLinkCommitPort;
 use crate::adapters::marketing_route_http::{
     MarketingWorkspaceHttpBackend, MarketingWorkspaceHttpRequest, marketing_route_query,
 };
@@ -905,6 +906,29 @@ impl PgNativeR3MarketingBackend {
             finance_guard,
             cost_link_commit,
         }
+    }
+
+    pub fn with_owner_ports(
+        pool: DatabasePool,
+        clock: Arc<dyn Clock + Send + Sync>,
+        resolver: Arc<dyn MarketingWorkspaceActorResolver>,
+        holding_id: HoldingId,
+        catalogue: Arc<CommercialCatalogue>,
+        mode: PackageEnforcementMode,
+    ) -> Self {
+        Self::new(
+            pool,
+            clock,
+            resolver,
+            Arc::new(ScopedPurchasePort::new(PgNativeR3PurchaseInspector::new(
+                holding_id,
+                catalogue,
+                mode,
+            ))),
+            Arc::new(DirectNativeR3CrmActorFactory),
+            Arc::new(PgMarketingFinanceLinkGuard),
+            Arc::new(PgMarketingCostLinkCommitPort::new()),
+        )
     }
 
     /// Fail-closed backend: no actor resolver or port is bound, so
@@ -2241,5 +2265,159 @@ mod tests {
                 .code,
             "MARKETING_SOURCE_INVALID"
         );
+    }
+
+    use crate::adapters::marketing_workspace::MarketingWorkspaceActorFuture;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, PoolLimits, connect_pool_lazy,
+    };
+
+    struct FixedClock;
+
+    impl Clock for FixedClock {
+        fn now(&self) -> TimestampMillis {
+            TimestampMillis::new(1_000)
+        }
+    }
+
+    struct FixtureResolver(MarketingLeadActor);
+
+    impl MarketingWorkspaceActorResolver for FixtureResolver {
+        fn resolve<'a>(
+            &'a self,
+            _host: &'a str,
+            _holding_slug: &'a str,
+            _headers: &'a HeaderMap,
+            _now: TimestampMillis,
+        ) -> MarketingWorkspaceActorFuture<'a> {
+            let actor = self.0.clone();
+            Box::pin(async move { Ok(actor) })
+        }
+    }
+
+    fn lazy_pool() -> DatabasePool {
+        let config = DatabaseConfig::from_url("postgres://127.0.0.1:1/erpx").unwrap();
+        connect_pool_lazy(&config, PoolLimits::default()).unwrap()
+    }
+
+    fn owner_bound_backend() -> PgNativeR3MarketingBackend {
+        PgNativeR3MarketingBackend::with_owner_ports(
+            lazy_pool(),
+            Arc::new(FixedClock),
+            Arc::new(FixtureResolver(marketing_actor(&[
+                "records.write",
+                "finance.read",
+            ]))),
+            HoldingId::new("holding-1").expect("holding id"),
+            Arc::new(current_package_catalogue().expect("catalogue")),
+            PackageEnforcementMode::Enforced,
+        )
+    }
+
+    #[test]
+    fn owner_ports_backend_binds_direct_crm_factory() {
+        let actor = marketing_actor(&["records.write"]);
+        let backend = owner_bound_backend();
+        let (crm, department) = backend
+            .crm_factory
+            .crm_actor(&actor)
+            .expect("direct CRM actor factory is bound");
+        assert_eq!(crm.company_id, "company-1");
+        assert_eq!(department.as_deref(), Some("department-1"));
+        let closed = PgNativeR3MarketingBackend::fail_closed(lazy_pool(), Arc::new(FixedClock));
+        assert_eq!(
+            closed.crm_factory.crm_actor(&actor).unwrap_err().code,
+            "MARKETING_CRM_ACTOR_UNBOUND"
+        );
+    }
+
+    #[tokio::test]
+    async fn fail_closed_backend_rejects_link_cost_and_handoff_before_pool() {
+        let backend =
+            PgNativeR3MarketingBackend::fail_closed(lazy_pool(), Arc::new(FixedClock));
+        let headers = HeaderMap::new();
+        let key = CommandKey::new("owner-ports-key-1").expect("command key");
+        let body = json!({
+            "campaignId": "campaign-1",
+            "journalLineId": "journal-1",
+            "evidence": "Spring spend evidence"
+        });
+        let error = backend
+            .link_campaign_cost(MarketingCommandHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                key: &key,
+                body: &body,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_WORKSPACE_ACTOR_UNBOUND");
+        let body = json!({
+            "action": "handoff",
+            "expectedVersion": 1,
+            "reason": "Consent reviewed",
+            "dueDate": "2026-03-08"
+        });
+        let error = backend
+            .handoff_candidate(MarketingLeadCommandHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                candidate_id: "candidate-1",
+                key: &key,
+                body: &body,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_WORKSPACE_ACTOR_UNBOUND");
+    }
+
+    #[tokio::test]
+    async fn owner_ports_backend_rejects_non_handoff_action_before_pool() {
+        let backend = owner_bound_backend();
+        let headers = HeaderMap::new();
+        let key = CommandKey::new("owner-ports-key-1").expect("command key");
+        let body = json!({
+            "action": "record-engagement",
+            "expectedVersion": 1,
+            "reason": "Opened the follow-up"
+        });
+        let error = backend
+            .handoff_candidate(MarketingLeadCommandHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                candidate_id: "candidate-1",
+                key: &key,
+                body: &body,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_COMMAND_NOT_NATIVE");
+    }
+
+    #[tokio::test]
+    async fn owner_ports_backend_link_cost_reaches_persistence_boundary() {
+        let backend = owner_bound_backend();
+        let headers = HeaderMap::new();
+        let key = CommandKey::new("owner-ports-key-1").expect("command key");
+        let body = json!({
+            "campaignId": "campaign-1",
+            "journalLineId": "journal-1",
+            "evidence": "Spring spend evidence"
+        });
+        let error = backend
+            .link_campaign_cost(MarketingCommandHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                key: &key,
+                body: &body,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_COMMAND_UNAVAILABLE");
+        assert!(matches!(error.kind, FailureKind::Unavailable));
     }
 }

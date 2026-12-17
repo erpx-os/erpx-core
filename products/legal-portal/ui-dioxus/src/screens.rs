@@ -164,6 +164,17 @@ pub fn can_recover(purchase: &Option<PortalPurchase>) -> bool {
     purchase.as_ref().map(|buy| buy.history) != Some(false)
 }
 
+pub fn can_sign(detail: &ShareDetail, envelope: &EnvelopeRow) -> bool {
+    detail.signing_enabled
+        && envelope.state == "sent"
+        && envelope.signer_state == "pending"
+        && !envelope.consent.is_empty()
+}
+
+pub fn can_decline(detail: &ShareDetail, envelope: &EnvelopeRow) -> bool {
+    detail.signing_enabled && envelope.state == "sent" && envelope.signer_state == "pending"
+}
+
 pub fn continue_ready(share_id: &str) -> bool {
     !share_id.is_empty()
         && share_id.encode_utf16().count() <= 200
@@ -311,37 +322,74 @@ fn detail_block(
 #[allow(non_snake_case)]
 fn envelope_block(
     envelope: EnvelopeRow,
+    signing: bool,
     source: CommandSource,
     submit: Callback<Intent>,
     saving: bool,
     busy: bool,
     submit_ok: bool,
 ) -> Element {
-    if envelope.state == "sent" && envelope.signer_state == "pending" {
-        rsx! {
-            div { class: "lp-card",
-                h3 { "Signature · {envelope.state}" }
-                p { class: "lp-pre", "{envelope.consent}" }
+    let pending = envelope.state == "sent" && envelope.signer_state == "pending";
+    let sign_ok = pending && signing && !envelope.consent.is_empty();
+    let decline_ok = pending && signing;
+    let view_id = envelope.id.clone();
+    let sign_id = envelope.id.clone();
+    let decline_id = envelope.id.clone();
+    let consent = envelope.consent.clone();
+    let view_source = source.clone();
+    let sign_source = source.clone();
+    let decline_source = source;
+    rsx! {
+        div { class: "lp-card",
+            h3 { "Signature · {envelope.state}" }
+            p { class: "lp-pre", "{envelope.consent}" }
+            p {
+                a { href: "/security", "Verify MFA" }
+                " before signing."
+            }
+            if pending {
                 div { class: "lp-actions",
                     button {
                         class: "lp-btn lp-btn-ghost",
                         disabled: saving || busy || !submit_ok,
                         onclick: move |_| {
                             submit.call(Intent::Command {
-                                source: source.clone(),
-                                input: PortalCommandInput::view(envelope.id.clone()),
+                                source: view_source.clone(),
+                                input: PortalCommandInput::view(view_id.clone()),
                             });
                         },
                         "I reviewed this document"
                     }
+                    if sign_ok {
+                        button {
+                            class: "lp-btn lp-btn-ghost",
+                            disabled: saving || !submit_ok,
+                            onclick: move |_| {
+                                submit.call(Intent::Command {
+                                    source: sign_source.clone(),
+                                    input: PortalCommandInput::sign(
+                                        sign_id.clone(),
+                                        consent.clone(),
+                                    ),
+                                });
+                            },
+                            "Accept and sign"
+                        }
+                    }
+                    if decline_ok {
+                        button {
+                            class: "lp-btn lp-btn-ghost",
+                            disabled: saving || !submit_ok,
+                            onclick: move |_| {
+                                submit.call(Intent::Command {
+                                    source: decline_source.clone(),
+                                    input: PortalCommandInput::decline(decline_id.clone()),
+                                });
+                            },
+                            "Decline"
+                        }
+                    }
                 }
-            }
-        }
-    } else {
-        rsx! {
-            div { class: "lp-card",
-                h3 { "Signature · {envelope.state}" }
-                p { class: "lp-pre", "{envelope.consent}" }
             }
         }
     }
@@ -779,6 +827,7 @@ fn DetailActions(
                 {
                     envelope_block(
                         envelope,
+                        detail.signing_enabled,
                         view_source.clone(),
                         submit,
                         saving,

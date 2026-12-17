@@ -12,9 +12,9 @@ use erpx_legal_portal_product_ui::port::{
     valid_uuid,
 };
 use erpx_legal_portal_product_ui::screens::{
-    can_recover, can_submit, central_enroll_href, continue_ready, detail_matches, enroll_ready,
-    enroll_token_from_hash, error_line, expiry_text, pin_id, pinned_first, quick_items,
-    retryable, share_rows, toggle_pin,
+    can_decline, can_recover, can_sign, can_submit, central_enroll_href, continue_ready,
+    detail_matches, enroll_ready, enroll_token_from_hash, error_line, expiry_text, pin_id,
+    pinned_first, quick_items, retryable, share_rows, toggle_pin,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -755,6 +755,17 @@ fn http_detail_rejects_mismatched_and_malformed_replies() {
         r#""shareId":"s1","signingEnabled":true"#,
     );
     let map = Map::new(&[(&url, 200, &signing)]);
+    let enabled = run(http_map(map).get_share("s1")).expect("signing detail");
+    assert!(
+        enabled
+            .as_ref()
+            .is_some_and(|detail| detail.signing_enabled)
+    );
+    let bad_signing = detail_body("s1", "request").replace(
+        r#""shareId":"s1""#,
+        r#""shareId":"s1","signingEnabled":"yes""#,
+    );
+    let map = Map::new(&[(&url, 200, &bad_signing)]);
     assert!(matches!(
         run(http_map(map).get_share("s1")),
         Err(LegalPortalError::Unavailable(_))
@@ -1115,7 +1126,7 @@ fn http_accept_posts_exact_body_uuid_key_and_clears() {
 }
 
 #[test]
-fn http_comment_sign_and_view_validation_never_reach_transport() {
+fn http_comment_sign_decline_and_view_validation_never_reach_transport() {
     let map = Map::posting(&[(BASE, 200, r#"{"data":{"id":"s1"}}"#)], false);
     let port = http_map(map.clone());
     assert_eq!(
@@ -1138,18 +1149,18 @@ fn http_comment_sign_and_view_validation_never_reach_transport() {
         ),
         Err(LegalPortalError::Invalid("Invalid portal command.".into()))
     );
-    let sign = PortalCommandInput {
-        action: "sign".to_owned(),
-        envelope_id: Some("e1".to_owned()),
-        body: None,
-        billing: None,
-    };
-    assert_eq!(
-        run(port.command(&cmd_source(), &cmd_scope(), &sign)),
-        Err(LegalPortalError::Invalid(
-            "Use the original shared-document action.".into()
-        ))
-    );
+    for bad in [
+        PortalCommandInput::sign(String::new(), "I agree".to_owned()),
+        PortalCommandInput::sign("e1".to_owned(), String::new()),
+        PortalCommandInput::sign("e1".to_owned(), "x".repeat(20_001)),
+        PortalCommandInput::decline(String::new()),
+        PortalCommandInput::decline("a/b".to_owned()),
+    ] {
+        assert_eq!(
+            run(port.command(&cmd_source(), &cmd_scope(), &bad)),
+            Err(LegalPortalError::Invalid("Invalid portal command.".into()))
+        );
+    }
     assert_eq!(
         run(
             port.command(
@@ -1161,6 +1172,75 @@ fn http_comment_sign_and_view_validation_never_reach_transport() {
         Err(LegalPortalError::Invalid("Invalid portal command.".into()))
     );
     assert!(map.post_calls().is_empty());
+}
+
+#[test]
+fn http_sign_posts_exact_body_and_surfaces_server_refusal() {
+    let refused =
+        r#"{"error":{"code":"LEGAL_SIGNING_DISABLED","message":"Signing through ERPX is unavailable in this release. Import the signed original for independent review."}}"#;
+    let map = Map::posting(&[(BASE, 409, refused)], false);
+    let port = http_map(map.clone());
+    let sign = PortalCommandInput::sign("e1".to_owned(), "I agree".to_owned());
+    assert_eq!(
+        run(port.command(&cmd_source(), &cmd_scope(), &sign)),
+        Err(LegalPortalError::Invalid(
+            "Signing through ERPX is unavailable in this release. Import the signed original for independent review."
+                .into()
+        ))
+    );
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0, BASE);
+    assert_eq!(
+        String::from_utf8_lossy(&posts[0].2),
+        r#"{"action":"sign","consent":"I agree","envelopeId":"e1","shareId":"s1"}"#
+    );
+    assert_eq!(port.pending(&cmd_scope()), None);
+}
+
+#[test]
+fn http_decline_posts_exact_body_and_clears() {
+    let map = Map::posting(&[(BASE, 200, r#"{"data":{"id":"s1"}}"#)], false);
+    let port = http_map(map.clone());
+    let ack = run(
+        port.command(
+            &cmd_source(),
+            &cmd_scope(),
+            &PortalCommandInput::decline("e1".to_owned()),
+        ),
+    )
+    .expect("decline command");
+    assert_eq!(ack.id, "s1");
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(
+        String::from_utf8_lossy(&posts[0].2),
+        r#"{"action":"decline","envelopeId":"e1","shareId":"s1"}"#
+    );
+    assert_eq!(port.pending(&cmd_scope()), None);
+}
+
+#[test]
+fn sign_and_decline_gates_follow_signing_state() {
+    let mut detail = sample_detail("s1", "request");
+    let sent = detail.envelopes[0].clone();
+    assert!(!can_sign(&detail, &sent));
+    assert!(!can_decline(&detail, &sent));
+    detail.signing_enabled = true;
+    assert!(can_sign(&detail, &sent));
+    assert!(can_decline(&detail, &sent));
+    let mut no_consent = sent.clone();
+    no_consent.consent = String::new();
+    assert!(!can_sign(&detail, &no_consent));
+    assert!(can_decline(&detail, &no_consent));
+    let mut viewed = sent.clone();
+    viewed.signer_state = "viewed".to_owned();
+    assert!(!can_sign(&detail, &viewed));
+    assert!(!can_decline(&detail, &viewed));
+    let mut completed = sent;
+    completed.state = "completed".to_owned();
+    assert!(!can_sign(&detail, &completed));
+    assert!(!can_decline(&detail, &completed));
 }
 
 fn billing_input(

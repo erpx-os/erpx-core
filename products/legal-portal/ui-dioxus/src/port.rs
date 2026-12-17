@@ -121,6 +121,7 @@ pub struct PortalCommandInput {
     pub action: String,
     pub envelope_id: Option<String>,
     pub body: Option<String>,
+    pub consent: Option<String>,
     pub billing: Option<BillingInput>,
 }
 
@@ -130,6 +131,7 @@ impl PortalCommandInput {
             action: "accept".to_owned(),
             envelope_id: None,
             body: None,
+            consent: None,
             billing: None,
         }
     }
@@ -139,6 +141,7 @@ impl PortalCommandInput {
             action: "comment".to_owned(),
             envelope_id: None,
             body: Some(body),
+            consent: None,
             billing: None,
         }
     }
@@ -148,6 +151,27 @@ impl PortalCommandInput {
             action: "view".to_owned(),
             envelope_id: Some(envelope_id),
             body: None,
+            consent: None,
+            billing: None,
+        }
+    }
+
+    pub fn sign(envelope_id: String, consent: String) -> Self {
+        Self {
+            action: "sign".to_owned(),
+            envelope_id: Some(envelope_id),
+            body: None,
+            consent: Some(consent),
+            billing: None,
+        }
+    }
+
+    pub fn decline(envelope_id: String) -> Self {
+        Self {
+            action: "decline".to_owned(),
+            envelope_id: Some(envelope_id),
+            body: None,
+            consent: None,
             billing: None,
         }
     }
@@ -157,6 +181,7 @@ impl PortalCommandInput {
             action: "billing.submit".to_owned(),
             envelope_id: None,
             body: None,
+            consent: None,
             billing: Some(input),
         }
     }
@@ -284,7 +309,14 @@ const CTX_HEADERS: [&str; 6] = [
     "x-erpx-workspace-department",
 ];
 
-const COMMAND_ACTIONS: [&str; 4] = ["accept", "comment", "view", "billing.submit"];
+const COMMAND_ACTIONS: [&str; 6] = [
+    "accept",
+    "comment",
+    "view",
+    "sign",
+    "decline",
+    "billing.submit",
+];
 const MAX_COMMAND_BODY_UNITS: usize = 20_000;
 const MAX_BILLING_TEXT_UNITS: usize = 12_000;
 const MAX_BILLING_MINUTES: i64 = 100_000;
@@ -1430,7 +1462,7 @@ fn detail_of(
         ));
     }
     let signing_enabled = match data.get("signingEnabled") {
-        Some(Value::Bool(false)) => false,
+        Some(Value::Bool(flag)) => *flag,
         Some(_) => return Err(malformed()),
         None => false,
     };
@@ -1671,10 +1703,19 @@ fn validate_input(input: &PortalCommandInput) -> Result<(), LegalPortalError> {
                 ));
             }
         }
-        "view" => {
+        "view" | "decline" => {
             let envelope = input.envelope_id.as_deref().unwrap_or("");
             detail_id(envelope)
                 .map_err(|_| LegalPortalError::Invalid("Invalid portal command.".into()))?;
+        }
+        "sign" => {
+            let envelope = input.envelope_id.as_deref().unwrap_or("");
+            detail_id(envelope)
+                .map_err(|_| LegalPortalError::Invalid("Invalid portal command.".into()))?;
+            let consent = input.consent.as_deref().unwrap_or("");
+            if consent.is_empty() || units(consent) > MAX_COMMAND_BODY_UNITS {
+                return Err(LegalPortalError::Invalid("Invalid portal command.".into()));
+            }
         }
         "billing.submit" => {
             let billing = input.billing.as_ref().ok_or_else(invalid_billing)?;
@@ -1731,6 +1772,9 @@ fn command_body(source: &CommandSource, input: &PortalCommandInput) -> String {
     }
     if let Some(body) = &input.body {
         object.insert("body".to_owned(), Value::String(body.clone()));
+    }
+    if let Some(consent) = &input.consent {
+        object.insert("consent".to_owned(), Value::String(consent.clone()));
     }
     if let Some(billing) = &input.billing {
         object.insert(

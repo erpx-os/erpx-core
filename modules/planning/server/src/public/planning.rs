@@ -1,6 +1,10 @@
 pub use crate::adapters::planning_read::{
     PgPlanningWorkspaceRead, parse_context, parse_shortages, parse_work_weekdays,
 };
+pub use crate::adapters::workspace_backend::{
+    DenyPlanningSession, PgPlanningHttpBackend, PgPlanningWorkspaceTx, PlanningSession,
+    PlanningWorkspaceTx,
+};
 pub use crate::application::planning::{
     PlanningReadFuture, PlanningWorkspaceRepository, planning_workspace,
 };

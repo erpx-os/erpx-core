@@ -409,6 +409,9 @@ impl PgBetaHttpBackend {
             agent_reply: Some(Arc::new(
                 super::beta_http_owners::PgBetaAgentRetry::new(pool.clone()),
             )),
+            suggestions: Some(Arc::new(
+                super::beta_http_owners::PgBetaSuggestions::new(pool.clone()),
+            )),
             ..Self::new(pool)
         }
     }
@@ -973,6 +976,31 @@ mod tests {
             seen.lock().unwrap().last().unwrap(),
             "suggest:acme:co:@:ad:session=1, theme=dark"
         );
+    }
+
+    fn lazy_pool() -> DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        let config = DatabaseConfig::from_url("postgres://unused.invalid/erpx").unwrap();
+        connect_pool_lazy(
+            &config,
+            PoolLimits {
+                max_connections: 1,
+                acquire_timeout: std::time::Duration::from_secs(1),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn with_owner_ports_binds_the_suggestions_owner() {
+        let backend = PgBetaHttpBackend::with_owner_ports(lazy_pool());
+        assert!(backend.suggestions.is_some());
+        assert!(backend.audience.is_some());
+        assert!(backend.agent_reply.is_some());
+        let plain = PgBetaHttpBackend::new(lazy_pool());
+        assert!(plain.suggestions.is_none());
     }
 
     async fn start_router(backend: PgBetaHttpBackend) -> std::net::SocketAddr {

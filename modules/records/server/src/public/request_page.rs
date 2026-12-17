@@ -1,5 +1,5 @@
 //! Native Records request-page options shaping.
-pub use crate::adapters::request_page::PgRequestPageRepository;
+pub use crate::adapters::request_page::{PgRequestPageRepository, PgStaffScope};
 pub use crate::application::request_page::{
     ActorPort, RequestPageApplication, RequestPageFuture, RequestPageRepository, StaffScopePort,
 };

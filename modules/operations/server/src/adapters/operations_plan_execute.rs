@@ -467,6 +467,7 @@ mod tests {
             &dummies(3),
             None,
             None,
+            None,
         )
         .unwrap();
         assert!(write.write && !write.lock);

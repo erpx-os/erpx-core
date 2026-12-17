@@ -5,13 +5,14 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_sales_product_ui::port::{
     Doc, DocPage, Fut, HttpSalesPort, PriceAct, PriceInput, PriceItem, PriceItemIn, PriceList,
-    PriceWorkspace, ReserveAction, SalesError, SalesPort,
+    PriceWorkspace, ReserveAction, SalesError, SalesPort, SvcInput, SvcProduct, SvcView,
 };
 use erpx_sales_product_ui::screens::{
     DraftItem, approve_reason_ok, bps_text, doc_rows, draft_items_of, error_line, held_retry,
-    money, parse_bps, parse_price_minor, price_actions, price_create_key, price_filter,
-    price_form_input, price_item_row, price_items_of, price_key, price_reason_ok, price_rows,
-    price_status_ok, price_status_text, price_text, retryable,
+    money, parse_bps, parse_price_minor, parse_tax_percent, price_actions, price_create_key,
+    price_filter, price_form_input, price_item_row, price_items_of, price_key, price_reason_ok,
+    price_rows, price_status_ok, price_status_text, price_text, retryable, svc_can_create,
+    svc_form_input, svc_notice, svc_row, svc_rows, svc_status_text,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1422,4 +1423,315 @@ fn http_pricing_command_errors() {
             .expect_err("404"),
         SalesError::NotFound
     );
+}
+
+fn svc_product() -> SvcProduct {
+    SvcProduct {
+        id: "p1".to_owned(),
+        sku: "SVC-1".to_owned(),
+        name: "Support".to_owned(),
+        unit: "each".to_owned(),
+        price_minor: 1250,
+        tax_bps: 700,
+        status: "active".to_owned(),
+        version: 1,
+    }
+}
+
+fn svc_view() -> SvcView {
+    SvcView {
+        company_id: "co1".to_owned(),
+        available: true,
+        context_key: Some("ctx-1".to_owned()),
+        currency: Some("THB".to_owned()),
+        can_create: true,
+        products: vec![svc_product()],
+        unavailable_reason: None,
+    }
+}
+
+fn svc_input() -> SvcInput {
+    SvcInput {
+        sku: "SVC-9".to_owned(),
+        name: "New service".to_owned(),
+        unit: "each".to_owned(),
+        price_minor: 1250,
+        tax_bps: 700,
+    }
+}
+
+const SVC_BODY: &str = r##"{"data":{"companyId":"co1","available":true,"contextKey":"ctx-1","currency":"THB","canCreate":true,"products":[{"id":"p1","sku":"SVC-1","name":"Support","unit":"each","priceMinor":1250,"taxBps":700,"status":"active","version":1},{"id":"p2","sku":"SVC-2","name":"Old service","unit":"hour","priceMinor":0,"taxBps":0,"status":"archived","version":3}],"unavailableReason":null},"context":{}}"##;
+
+#[test]
+fn http_service_view_request_and_parse() {
+    let rec = Rec::new(200, SVC_BODY);
+    let port = http(rec.clone());
+    let view = run(port.service_view()).expect("service view");
+    assert_eq!(view.company_id, "co1");
+    assert!(view.available);
+    assert_eq!(view.context_key.as_deref(), Some("ctx-1"));
+    assert_eq!(view.currency.as_deref(), Some("THB"));
+    assert!(view.can_create);
+    assert_eq!(view.unavailable_reason, None);
+    assert_eq!(view.products.len(), 2);
+    assert_eq!(view.products[0].sku, "SVC-1");
+    assert_eq!(view.products[0].price_minor, 1250);
+    assert_eq!(view.products[0].tax_bps, 700);
+    assert_eq!(view.products[1].status, "archived");
+    assert_eq!(view.products[1].version, 3);
+    let rows = svc_rows(&view);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Support");
+    assert_eq!(rows[0].sub, "SVC-1 · each · Active");
+    assert_eq!(rows[0].amount, "12.50 THB");
+    assert_eq!(rows[1].sub, "SVC-2 · hour · Archived");
+    assert_eq!(rows[1].amount, "0.00 THB");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/sales-service-products"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_service_view_unavailable_reasons_gate_create() {
+    let cases: [(&str, &str, bool); 3] = [
+        (
+            r##"{"data":{"companyId":"co1","available":false,"contextKey":null,"currency":null,"canCreate":false,"products":[],"unavailableReason":"authority-required"}}"##,
+            "Use a current authorized Sales work role.",
+            false,
+        ),
+        (
+            r##"{"data":{"companyId":"co1","available":false,"contextKey":null,"currency":null,"canCreate":false,"products":[],"unavailableReason":"purchase-required"}}"##,
+            "Current Sales purchase history access is required.",
+            false,
+        ),
+        (
+            r##"{"data":{"companyId":"co1","available":true,"contextKey":"ctx-1","currency":"THB","canCreate":false,"products":[],"unavailableReason":"sales-posting-required"}}"##,
+            "Prepare and independently review Sales posting before adding services.",
+            true,
+        ),
+    ];
+    for (body, notice, available) in cases {
+        let port = http(Rec::new(200, body));
+        let view = run(port.service_view()).expect("view");
+        assert_eq!(view.available, available);
+        assert_eq!(svc_notice(&view).as_deref(), Some(notice));
+        assert!(!svc_can_create(&view));
+    }
+    let port = http(Rec::new(200, SVC_BODY));
+    let view = run(port.service_view()).expect("view");
+    assert!(svc_can_create(&view));
+    assert_eq!(svc_notice(&view), None);
+}
+
+#[test]
+fn http_service_view_malformed_bodies_are_unavailable() {
+    let bodies: [&str; 8] = [
+        r##"{"data":{"companyId":"co1","available":true,"contextKey":"ctx-1","currency":"THB","canCreate":true,"products":[],"unavailableReason":null,"extra":1}}"##,
+        r##"{"data":{"companyId":"other","available":true,"contextKey":"ctx-1","currency":"THB","canCreate":true,"products":[],"unavailableReason":null}}"##,
+        r##"{"data":{"companyId":"co1","available":false,"contextKey":null,"currency":null,"canCreate":true,"products":[],"unavailableReason":null}}"##,
+        r##"{"data":{"companyId":"co1","available":true,"contextKey":"ctx-1","currency":"THB","canCreate":false,"products":[],"unavailableReason":"unknown-reason"}}"##,
+        r##"{"data":{"companyId":"co1","available":true,"contextKey":"ctx-1","currency":"THB","canCreate":true,"products":[{"id":"p1","sku":"SVC-1","name":"Support","unit":"each","priceMinor":-1,"taxBps":700,"status":"active","version":1}],"unavailableReason":null}}"##,
+        r##"{"data":{"companyId":"co1","available":true,"contextKey":"ctx-1","currency":"THB","canCreate":true,"products":[{"id":"p1","sku":"SVC-1","name":"Support","unit":"each","priceMinor":100,"taxBps":10001,"status":"active","version":1}],"unavailableReason":null}}"##,
+        r##"{"data":{"companyId":"co1","available":true,"contextKey":"ctx-1","currency":"THB","canCreate":true,"products":[{"id":"p1","sku":"SVC-1","name":"Support","unit":"each","priceMinor":100,"taxBps":0,"status":"draft","version":1}],"unavailableReason":null}}"##,
+        r##"{"data":{"companyId":"co1","available":true,"contextKey":"ctx-1","currency":"THB","canCreate":true,"products":[{"id":"p1","sku":"SVC-1","name":"Support","unit":"each","priceMinor":100,"taxBps":0,"status":"active","version":1},{"id":"p1","sku":"SVC-2","name":"Again","unit":"each","priceMinor":100,"taxBps":0,"status":"active","version":1}],"unavailableReason":null}}"##,
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, body));
+        assert!(matches!(
+            run(port.service_view()).expect_err("malformed view"),
+            SalesError::Unavailable(_)
+        ));
+    }
+}
+
+#[test]
+fn http_create_service_product_shape() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"products-test-key-1","version":1},"context":{}}"#,
+    );
+    let port = post_http(rec.clone());
+    let receipt = run(
+        port.create_service_product(&svc_input(), "test-key-1"),
+    )
+    .expect("create");
+    assert_eq!(receipt.id, "products-test-key-1");
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/sales-service-products"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("test-key-1")
+    );
+    assert!(calls[0].0.contains("\"itemType\":\"service\""));
+    assert!(calls[0].0.contains("\"trackingMode\":\"none\""));
+    assert!(calls[0].0.contains("\"sku\":\"SVC-9\""));
+    assert!(calls[0].0.contains("\"name\":\"New service\""));
+    assert!(calls[0].0.contains("\"unit\":\"each\""));
+    assert!(calls[0].0.contains("\"price\":\"12.50\""));
+    assert!(calls[0].0.contains("\"taxBps\":700"));
+    assert!(calls[0].0.contains("\"status\":\"active\""));
+}
+
+#[test]
+fn http_create_service_product_defaults_unit() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"products-test-key-2","version":1}}"#,
+    );
+    let port = post_http(rec.clone());
+    let mut input = svc_input();
+    input.unit = "  ".to_owned();
+    let receipt = run(port.create_service_product(&input, "test-key-2")).expect("create");
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert!(calls[0].0.contains("\"unit\":\"each\""));
+}
+
+#[test]
+fn http_create_service_product_receipt_and_errors() {
+    let port = post_http(PostRec::new(
+        200,
+        r#"{"data":{"id":"products-other","version":1}}"#,
+    ));
+    assert!(matches!(
+        run(port.create_service_product(&svc_input(), "test-key-1")).expect_err("wrong id"),
+        SalesError::Unavailable(_)
+    ));
+    let port = post_http(PostRec::new(
+        200,
+        r#"{"data":{"id":"products-test-key-1","version":2}}"#,
+    ));
+    assert!(matches!(
+        run(port.create_service_product(&svc_input(), "test-key-1")).expect_err("wrong version"),
+        SalesError::Unavailable(_)
+    ));
+    let port = post_http(PostRec::new(
+        422,
+        r#"{"error":{"code":"COMMERCE_SALES_SERVICE_PRODUCT_INVALID","message":"Use a valid service product."}}"#,
+    ));
+    assert_eq!(
+        run(port.create_service_product(&svc_input(), "test-key-1")).expect_err("422"),
+        SalesError::Invalid("Use a valid service product.".to_owned())
+    );
+    let port = post_http(PostRec::new(
+        403,
+        r#"{"error":{"code":"SALES_SERVICE_PRODUCT_PERMISSION_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.create_service_product(&svc_input(), "test-key-1")).expect_err("403"),
+        SalesError::Forbidden
+    );
+    let port = post_http(PostRec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.create_service_product(&svc_input(), "test-key-1")).expect_err("401"),
+        SalesError::Unauthorized
+    );
+}
+
+#[test]
+fn http_create_service_product_validation_stays_local() {
+    let rec = PostRec::new(200, "{}");
+    let port = post_http(rec.clone());
+    let mut short_sku = svc_input();
+    short_sku.sku = "S".to_owned();
+    assert!(matches!(
+        run(port.create_service_product(&short_sku, "test-key-1")).expect_err("short sku"),
+        SalesError::Invalid(_)
+    ));
+    let mut short_name = svc_input();
+    short_name.name = "N".to_owned();
+    assert!(matches!(
+        run(port.create_service_product(&short_name, "test-key-1")).expect_err("short name"),
+        SalesError::Invalid(_)
+    ));
+    let mut negative = svc_input();
+    negative.price_minor = -1;
+    assert!(matches!(
+        run(port.create_service_product(&negative, "test-key-1")).expect_err("negative price"),
+        SalesError::Invalid(_)
+    ));
+    let mut bad_tax = svc_input();
+    bad_tax.tax_bps = 10_001;
+    assert!(matches!(
+        run(port.create_service_product(&bad_tax, "test-key-1")).expect_err("tax range"),
+        SalesError::Invalid(_)
+    ));
+    assert!(matches!(
+        run(port.create_service_product(&svc_input(), "short")).expect_err("short key"),
+        SalesError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn svc_helpers_format_parse_and_gate() {
+    assert_eq!(svc_status_text("active"), "Active");
+    assert_eq!(svc_status_text("archived"), "Archived");
+    assert_eq!(svc_status_text("other"), "other");
+    let row = svc_row(&svc_product(), "THB");
+    assert_eq!(row.id, "p1");
+    assert_eq!(row.title, "Support");
+    assert_eq!(row.sub, "SVC-1 · each · Active");
+    assert_eq!(row.amount, "12.50 THB");
+    assert_eq!(svc_row(&svc_product(), "").amount, "12.50");
+    assert_eq!(parse_tax_percent("7"), Some(700));
+    assert_eq!(parse_tax_percent("7.5"), Some(750));
+    assert_eq!(parse_tax_percent("0.05"), Some(5));
+    assert_eq!(parse_tax_percent("100"), Some(10_000));
+    assert_eq!(parse_tax_percent("100.01"), None);
+    assert_eq!(parse_tax_percent("7.555"), None);
+    assert_eq!(parse_tax_percent("-1"), None);
+    assert_eq!(parse_tax_percent(""), None);
+    let mut view = svc_view();
+    assert!(svc_can_create(&view));
+    view.can_create = false;
+    assert!(!svc_can_create(&view));
+    view.can_create = true;
+    view.available = false;
+    assert!(!svc_can_create(&view));
+}
+
+#[test]
+fn svc_form_input_validates_fields() {
+    let input = svc_form_input(" SVC-9 ", " New service ", " ", "12.5", "7.5").expect("input");
+    assert_eq!(input.sku, "SVC-9");
+    assert_eq!(input.name, "New service");
+    assert_eq!(input.unit, "each");
+    assert_eq!(input.price_minor, 1250);
+    assert_eq!(input.tax_bps, 750);
+    assert!(svc_form_input("S", "New service", "each", "1", "0").is_err());
+    assert!(svc_form_input("SVC-9", "N", "each", "1", "0").is_err());
+    assert!(
+        svc_form_input("SVC-9", "New service", &"u".repeat(31), "1", "0").is_err()
+    );
+    assert!(svc_form_input("SVC-9", "New service", "each", "1.234", "0").is_err());
+    assert!(svc_form_input("SVC-9", "New service", "each", "1", "100.01").is_err());
+    assert!(svc_form_input("SVC-9", "New service", "each", "", "0").is_err());
+}
+
+#[test]
+fn mock_has_no_service_catalogue() {
+    let mock = Mock::sample();
+    assert!(matches!(
+        run(mock.service_view()).expect_err("mock has no view"),
+        SalesError::Unavailable(_)
+    ));
+    assert!(matches!(
+        run(mock.create_service_product(&svc_input(), "test-key-1"))
+            .expect_err("mock has no create"),
+        SalesError::Unavailable(_)
+    ));
 }

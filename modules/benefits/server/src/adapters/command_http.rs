@@ -10,7 +10,7 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode, body::to_bytes, header, routing::post, serde_json,
 };
 use crate::adapters::native_benefit_lock_sql::lock_statement;
-use crate::adapters::benefits_plan_execute::{PlanDispatch, is_guard_sql, returns_rows};
+use crate::adapters::benefits_plan_execute::{PlanDispatch, command_plan_executes};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use crate::adapters::benefit_source_read_scope::{
     BenefitSourceReadScopeActor, BenefitSourceReadScopeAuthority, benefit_source_read_scope_inbox,
@@ -384,19 +384,14 @@ async fn planned_with_rows(
     let Some(kind) = parsed.get("kind").and_then(serde_json::Value::as_str) else {
         return Ok(data);
     };
-    let sql = data["statements"][0]["sql"].as_str().unwrap_or_default();
-    let executable = lock_statement(kind).is_some()
-        || write_statement(kind).is_some()
-        || returns_rows(sql)
-        || is_guard_sql(sql);
-    if !executable {
-        return Ok(data);
-    }
     let values = parsed
         .get("values")
         .and_then(serde_json::Value::as_array)
         .cloned()
         .unwrap_or_default();
+    if !command_plan_executes(kind, &values) {
+        return Ok(data);
+    }
     let result = executor
         .execute_plan(BenefitsPlanExecuteRequest {
             host: &target.host,
@@ -502,8 +497,9 @@ mod tests {
         LK_SOURCE_READ_SHARE_ROW_EXCLUSIVE,
     };
     use crate::adapters::native_owner_read_sql::{
-        RD_ATTACHMENT_BENEFIT_DEPENDENTS, RD_ATTACHMENT_BENEFIT_ELECTIONS,
-        RD_EXEC_METRIC_ACTIVE_ELECTIONS_SOURCE_ENG_PERM_AUTH_HR_REV,
+        GUARD_ATTACHMENT_PLAN_VERSION, RD_ATTACHMENT_BENEFIT_DEPENDENTS,
+        RD_ATTACHMENT_BENEFIT_ELECTIONS, RD_EXEC_METRIC_ACTIVE_ELECTIONS_SOURCE_ENG_PERM_AUTH_HR_REV,
+        RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN, RD_SCOPE_FRAGMENT_RECORDS_PERM_REV_NOAUTH_NOHR,
         RD_WORKSPACE_RECORD_ENG_PERM_REV_NOAUTH_NOHR,
         RD_WORKSPACE_RECORD_READ_PERM_REV_NOAUTH_NOHR,
         WRITE_ATTACHMENT_VERSION_STEP_DEPENDENT, WRITE_ATTACHMENT_VERSION_STEP_ELECTION,
@@ -822,6 +818,181 @@ mod tests {
         ])
         .unwrap_err();
         assert_eq!(duplicate.code, "BENEFITS_COMMAND_CONFIGURATION_INVALID");
+    }
+
+    struct RecordingExecutor {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        fail: bool,
+    }
+
+    impl BenefitsPlanExecutePort for RecordingExecutor {
+        fn execute_plan<'a>(
+            &'a self,
+            request: BenefitsPlanExecuteRequest<'a>,
+        ) -> BenefitsPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(request.kind.to_owned());
+                if self.fail {
+                    return Err(crate::adapters::benefits_plan_execute::unavailable());
+                }
+                Ok(serde_json::json!([{"allowed": true}]))
+            })
+        }
+    }
+
+    fn plan_state(
+        executor: RecordingExecutor,
+    ) -> BenefitsCommandHttpState {
+        BenefitsCommandHttpState {
+            targets: BTreeMap::new(),
+            plan_executor: Some(Arc::new(executor)),
+        }
+    }
+
+    fn plan_target() -> BenefitsCommandHttpTarget {
+        BenefitsCommandHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(Probe),
+        }
+    }
+
+    async fn planned(
+        state: &BenefitsCommandHttpState,
+        raw: &[u8],
+    ) -> Result<serde_json::Value, BusinessError> {
+        let data = plan_read_body(raw)?;
+        planned_with_rows(
+            state,
+            &plan_target(),
+            &HeaderMap::new(),
+            raw,
+            data,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn plan_route_executes_only_reads_and_guards() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let state = plan_state(RecordingExecutor {
+            seen: seen.clone(),
+            fail: false,
+        });
+        let read = planned(
+            &state,
+            &body(
+                RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN,
+                &[serde_json::json!("company-1")],
+            ),
+        )
+        .await
+        .expect("read executes");
+        assert_eq!(read["rows"], serde_json::json!([{"allowed": true}]));
+        let guard = planned(
+            &state,
+            &body(
+                GUARD_ATTACHMENT_PLAN_VERSION,
+                &[
+                    serde_json::json!("target-1"),
+                    serde_json::json!("company-1"),
+                    serde_json::json!(7),
+                ],
+            ),
+        )
+        .await
+        .expect("guard executes");
+        assert_eq!(guard["rows"], serde_json::json!([{"allowed": true}]));
+        let mut eng_values: Vec<serde_json::Value> =
+            (0..26).map(|_| serde_json::json!("x")).collect();
+        eng_values.push(serde_json::json!("FALSE"));
+        let eng = planned(
+            &state,
+            &body(RD_WORKSPACE_RECORD_ENG_PERM_REV_NOAUTH_NOHR, &eng_values),
+        )
+        .await
+        .expect("eng read executes");
+        assert_eq!(eng["rows"], serde_json::json!([{"allowed": true}]));
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [
+                RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN,
+                GUARD_ATTACHMENT_PLAN_VERSION,
+                RD_WORKSPACE_RECORD_ENG_PERM_REV_NOAUTH_NOHR,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_route_keeps_locks_writes_and_fragments_plan_only() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let state = plan_state(RecordingExecutor {
+            seen: seen.clone(),
+            fail: false,
+        });
+        let lock = planned(&state, &body(LK_PACKAGE_OBLIGATIONS_SHARE, &[]))
+            .await
+            .expect("lock plan");
+        assert!(lock.get("rows").is_none());
+        let write = planned(
+            &state,
+            &body(
+                WRITE_ATTACHMENT_VERSION_STEP_PLAN,
+                &[
+                    serde_json::json!(1_700_000_000_000_i64),
+                    serde_json::json!("target-1"),
+                    serde_json::json!(1),
+                ],
+            ),
+        )
+        .await
+        .expect("write plan");
+        assert!(write.get("rows").is_none());
+        assert!(write.get("affected").is_none());
+        let fragment_values: Vec<serde_json::Value> =
+            (0..24).map(|_| serde_json::json!("x")).collect();
+        let fragment = planned(
+            &state,
+            &body(
+                RD_SCOPE_FRAGMENT_RECORDS_PERM_REV_NOAUTH_NOHR,
+                &fragment_values,
+            ),
+        )
+        .await
+        .expect("fragment plan");
+        assert!(fragment.get("rows").is_none());
+        let scope = planned(&state, &scope_body("records", "TRUE"))
+            .await
+            .expect("source scope plan");
+        assert!(scope.get("rows").is_none());
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn plan_route_read_failure_fails_closed_without_fallback_rows() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let state = plan_state(RecordingExecutor {
+            seen: seen.clone(),
+            fail: true,
+        });
+        let error = planned(
+            &state,
+            &body(
+                RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN,
+                &[serde_json::json!("company-1")],
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "BENEFITS_PLAN_EXECUTE_UNAVAILABLE");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN]
+        );
     }
 
     #[test]

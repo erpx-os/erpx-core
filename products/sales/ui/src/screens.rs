@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use crate::port::{
     Action, Detail, Doc, DocPage, FulfillReceipt, InvoiceReceipt, Line, PriceAct, PriceInput,
     PriceItem, PriceItemIn, PriceList, PriceReceipt, PriceWorkspace, Receipt, ReserveAction,
-    ReserveReceipt, SalesError, SalesPort, valid_date,
+    ReserveReceipt, SalesError, SalesPort, SvcInput, SvcProduct, SvcReceipt, SvcView, valid_date,
 };
 
 const CSS: &str = include_str!("sales.css");
@@ -4214,6 +4214,414 @@ pub fn PricingRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String)
                         } else {
                             not_found(&missing)
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn svc_status_text(status: &str) -> String {
+    match status {
+        "active" => "Active".to_owned(),
+        "archived" => "Archived".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn svc_row(product: &SvcProduct, currency: &str) -> Row {
+    Row {
+        id: product.id.clone(),
+        title: product.name.clone(),
+        sub: join_bits(&[
+            &product.sku,
+            &product.unit,
+            &svc_status_text(&product.status),
+        ]),
+        amount: money(product.price_minor, currency),
+    }
+}
+
+pub fn svc_rows(view: &SvcView) -> Vec<Row> {
+    let currency = view.currency.as_deref().unwrap_or("");
+    view.products
+        .iter()
+        .map(|product| svc_row(product, currency))
+        .collect()
+}
+
+pub fn svc_can_create(view: &SvcView) -> bool {
+    view.available && view.can_create
+}
+
+pub fn svc_notice(view: &SvcView) -> Option<String> {
+    match view.unavailable_reason.as_deref() {
+        Some("authority-required") => {
+            Some("Use a current authorized Sales work role.".to_owned())
+        }
+        Some("purchase-required") => {
+            Some("Current Sales purchase history access is required.".to_owned())
+        }
+        Some("sales-posting-required") => Some(
+            "Prepare and independently review Sales posting before adding services.".to_owned(),
+        ),
+        _ => None,
+    }
+}
+
+pub fn parse_tax_percent(text: &str) -> Option<i64> {
+    let value = parse_price_minor(text)?;
+    if value <= 10_000 {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+pub fn svc_form_input(
+    sku: &str,
+    name: &str,
+    unit: &str,
+    price: &str,
+    tax_percent: &str,
+) -> Result<SvcInput, String> {
+    let sku = sku.trim();
+    if !(2..=40).contains(&sku.chars().count()) || sku.chars().any(char::is_control) {
+        return Err("Use a service code of 2 to 40 characters.".to_owned());
+    }
+    let name = name.trim();
+    if !(2..=160).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err("Use a service name of 2 to 160 characters.".to_owned());
+    }
+    let unit = unit.trim();
+    let unit = if unit.is_empty() { "each" } else { unit };
+    if !(1..=30).contains(&unit.chars().count()) || unit.chars().any(char::is_control) {
+        return Err("Use a unit of 1 to 30 characters.".to_owned());
+    }
+    let Some(price_minor) = parse_price_minor(price) else {
+        return Err("Enter a unit price with up to two decimals.".to_owned());
+    };
+    let Some(tax_bps) = parse_tax_percent(tax_percent) else {
+        return Err("Use a tax percentage with up to two decimals, at most 100%.".to_owned());
+    };
+    Ok(SvcInput {
+        sku: sku.to_owned(),
+        name: name.to_owned(),
+        unit: unit.to_owned(),
+        price_minor,
+        tax_bps,
+    })
+}
+
+pub fn svc_create_key(nonce: &str) -> String {
+    format!("sales-svc-new-{nonce}")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SvcAttempt {
+    input: SvcInput,
+    key: String,
+}
+
+fn svc_receipt_text(receipt: &SvcReceipt) -> String {
+    format!("Service item saved: {}.", receipt.id)
+}
+
+fn begin_svc_create(
+    sku_sig: Signal<String>,
+    name_sig: Signal<String>,
+    unit_sig: Signal<String>,
+    price_sig: Signal<String>,
+    tax_sig: Signal<String>,
+    attempt_sig: Signal<Option<SvcAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let fail = |message: String| {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Invalid(message)));
+    };
+    let input = match svc_form_input(
+        &sku_sig.read(),
+        &name_sig.read(),
+        &unit_sig.read(),
+        &price_sig.read(),
+        &tax_sig.read(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            fail(message);
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = attempt_sig;
+    a.set(Some(SvcAttempt {
+        input,
+        key: svc_create_key(&nonce),
+    }));
+    let mut f = failed_sig;
+    f.set(None);
+    let mut m = notice_sig;
+    m.set(None);
+}
+
+#[allow(non_snake_case)]
+pub fn ServiceCatalogue(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let notice = use_signal(|| None::<String>);
+    let first = port.clone();
+    let view = use_resource(move || {
+        let p = first.clone();
+        async move { p.service_view().await }
+    });
+    let s_sku = use_signal(String::new);
+    let s_name = use_signal(String::new);
+    let s_unit = use_signal(|| "each".to_owned());
+    let s_price = use_signal(String::new);
+    let s_tax = use_signal(|| "0".to_owned());
+    let s_attempt = use_signal(|| None::<SvcAttempt>);
+    let s_failed = use_signal(|| None::<SalesError>);
+    let second = port.clone();
+    let createrun = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let a = s_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.create_service_product(&a.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = s_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*createrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = s_attempt;
+                a.set(None);
+                let mut f = s_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(svc_receipt_text(&receipt)));
+                let mut sk = s_sku;
+                sk.set(String::new());
+                let mut nm = s_name;
+                nm.set(String::new());
+                let mut un = s_unit;
+                un.set("each".to_owned());
+                let mut pr = s_price;
+                pr.set(String::new());
+                let mut tx = s_tax;
+                tx.set("0".to_owned());
+                let mut v = view;
+                v.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = s_attempt;
+                    a.set(None);
+                }
+                let mut f = s_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let busy = s_attempt.read().is_some();
+    let retry_view = Callback::new(move |_: ()| {
+        let mut v = view;
+        v.restart();
+    });
+    let retry_create = Callback::new(move |_: ()| {
+        let mut f = s_failed;
+        f.set(None);
+        if s_attempt.read().is_some() {
+            let mut r = createrun;
+            r.restart();
+        } else {
+            let mut v = view;
+            v.restart();
+        }
+    });
+    let on_create = Callback::new(move |_: ()| {
+        begin_svc_create(
+            s_sku, s_name, s_unit, s_price, s_tax, s_attempt, s_failed, notice,
+        );
+    });
+    let got = view.read();
+    let ready_view = match &*got {
+        Some(Ok(held)) => Some(held.clone()),
+        _ => None,
+    };
+    let waiting = got.is_none();
+    let view_error = match &*got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let rows = ready_view.as_ref().map(svc_rows).unwrap_or_default();
+    let can_create = ready_view.as_ref().is_some_and(svc_can_create);
+    let gate_notice = ready_view.as_ref().and_then(svc_notice);
+    let currency_text = ready_view
+        .as_ref()
+        .and_then(|held| held.currency.clone())
+        .unwrap_or_else(|| "Not ready".to_owned());
+    let preparer_hint = ready_view.as_ref().is_some_and(|held| {
+        held.available && !held.can_create && held.unavailable_reason.is_none()
+    });
+    let top_notice = notice.read().clone();
+    let got_failed = s_failed.read().clone();
+    let held = busy && got_failed.as_ref().is_some_and(held_retry);
+    let sku_text = s_sku.read().clone();
+    let name_text = s_name.read().clone();
+    let unit_text = s_unit.read().clone();
+    let price_text_value = s_price.read().clone();
+    let tax_text = s_tax.read().clone();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Sales service catalogue", &holding_slug)}
+            section { class: "sal-card", aria_label: "Sales service catalogue",
+                h2 { class: "sal-h2", "Sales service catalogue" }
+                if let Some(text) = &top_notice {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if let Some(held_view) = &ready_view {
+                    if let Some(text) = &gate_notice {
+                        p { class: "sal-hint", "{text}" }
+                    }
+                    if held_view.available {
+                        p { class: "sal-muted", "Document currency: {currency_text}" }
+                        if rows.is_empty() {
+                            div { class: "sal-empty",
+                                p { class: "sal-empty-title", "No service items yet" }
+                                p { class: "sal-muted", "New records will appear here as soon as they arrive." }
+                            }
+                        }
+                        div { class: "sal-rows",
+                            for row in rows {
+                                div {
+                                    key: "{row.id}",
+                                    class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{row.title}" }
+                                        span { class: "sal-row-sub", "{row.sub}" }
+                                    }
+                                    span { class: "sal-row-amount", "{row.amount}" }
+                                }
+                            }
+                        }
+                    }
+                    if preparer_hint {
+                        p { class: "sal-hint", "An authorized product preparer can add services. Contact your Company administrator for a new service item." }
+                    }
+                }
+            }
+            if can_create {
+                section { class: "sal-card", aria_label: "New service item",
+                    h2 { class: "sal-h2", "Add service item" }
+                    p { class: "sal-hint", "Your permission is checked again when it is recorded." }
+                    label { class: "sal-label",
+                        "Service code"
+                        input {
+                            class: "sal-input",
+                            value: "{sku_text}",
+                            aria_label: "New service code",
+                            oninput: move |e| {
+                                let mut s = s_sku;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Service name"
+                        input {
+                            class: "sal-input",
+                            value: "{name_text}",
+                            aria_label: "New service name",
+                            oninput: move |e| {
+                                let mut s = s_name;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Unit"
+                        input {
+                            class: "sal-input sal-res-qty",
+                            value: "{unit_text}",
+                            aria_label: "New service unit",
+                            oninput: move |e| {
+                                let mut s = s_unit;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Unit price"
+                        input {
+                            class: "sal-input sal-res-qty",
+                            value: "{price_text_value}",
+                            inputmode: "decimal",
+                            aria_label: "New service unit price",
+                            oninput: move |e| {
+                                let mut s = s_price;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Tax (%)"
+                        input {
+                            class: "sal-input sal-res-qty",
+                            value: "{tax_text}",
+                            inputmode: "decimal",
+                            aria_label: "New service tax percent",
+                            oninput: move |e| {
+                                let mut s = s_tax;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    div { class: "sal-action-row",
+                        button {
+                            class: "sal-btn",
+                            disabled: busy,
+                            aria_label: "Save service item",
+                            onclick: move |_| on_create.call(()),
+                            "Save service item"
+                        }
+                    }
+                    if busy && got_failed.is_none() {
+                        p { class: "sal-muted", role: "status", "Working…" }
+                    }
+                    if held {
+                        p { class: "sal-hint", "{HELD_TEXT}" }
+                    }
+                    if let Some(error) = &got_failed {
+                        { fail_block(error, retry_create) }
                     }
                 }
             }

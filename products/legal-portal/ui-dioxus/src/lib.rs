@@ -10,7 +10,8 @@ pub use port::{
 };
 pub use screens::{
     Continue, LegalEnroll, PortalHome, PortalHomePreselected, QuickItem, ShareRecord, ShareRow,
-    can_recover, can_submit, central_enroll_href, continue_ready, detail_matches, enroll_ready,
+    can_decline, can_recover, can_sign, can_submit, central_enroll_href, continue_ready,
+    detail_matches, enroll_ready,
     enroll_token_from_hash, error_line, expiry_text, pin_id, pinned_first, quick_items,
     retryable, share_row, share_rows, toggle_pin,
 };
