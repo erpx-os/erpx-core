@@ -107,6 +107,9 @@ pub trait BrandingPorts {
         &mut self,
     ) -> impl Future<Output = Result<Option<BrandingStorefront>, Self::Error>> + Send;
     fn published(&mut self) -> impl Future<Output = Result<Option<Value>, Self::Error>> + Send;
+    fn holding_name(
+        &mut self,
+    ) -> impl Future<Output = Result<Option<String>, Self::Error>> + Send;
     fn attachment(
         &mut self,
         id: &str,
@@ -558,9 +561,13 @@ pub async fn read_branding_workspace<P: BrandingPorts>(
         branch_rows.push((branch, profile));
     }
     let published = ports.published().await?;
+    let holding_name = ports
+        .holding_name()
+        .await?
+        .unwrap_or_else(|| actor.holding_id.clone());
     Ok(BrandingWorkspace {
         holding_id: actor.holding_id.clone(),
-        holding_name: actor.holding_id.clone(),
+        holding_name,
         company_id: storefront.company_id.clone(),
         company_slug: storefront.company_slug.clone(),
         company_name: storefront.company_name.clone(),
@@ -1246,6 +1253,7 @@ mod tests {
         branches: Vec<BrandingBranch>,
         storefront: Option<BrandingStorefront>,
         published: Option<Value>,
+        holding_name: Option<String>,
     }
 
     impl BrandingPorts for FakeBranding {
@@ -1298,6 +1306,9 @@ mod tests {
         async fn published(&mut self) -> Result<Option<Value>, BusinessError> {
             Ok(self.published.clone())
         }
+        async fn holding_name(&mut self) -> Result<Option<String>, BusinessError> {
+            Ok(self.holding_name.clone())
+        }
         async fn attachment(
             &mut self,
             _id: &str,
@@ -1334,13 +1345,18 @@ mod tests {
             }],
             storefront: Some(storefront()),
             published: Some(json!({"revision": 5})),
+            holding_name: Some("Acme Holding".into()),
         };
         let workspace = read_branding_workspace(&mut ports).await.unwrap();
         assert_eq!(workspace.company_id, "company");
+        assert_eq!(workspace.holding_name, "Acme Holding");
         assert!(workspace.holding_profile.is_some());
         assert_eq!(workspace.branches.len(), 1);
         assert!(workspace.branches[0].1.is_some());
         assert_eq!(workspace.published_identity, Some(json!({"revision": 5})));
+        ports.holding_name = None;
+        let workspace = read_branding_workspace(&mut ports).await.unwrap();
+        assert_eq!(workspace.holding_name, "h001");
         ports.storefront = None;
         let error = read_branding_workspace(&mut ports).await.unwrap_err();
         assert_eq!(error.code, "COMPANY_REQUIRED");

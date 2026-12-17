@@ -94,7 +94,7 @@ fn configuration_invalid() -> BusinessError {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -117,7 +117,7 @@ fn valid_origin(origin: &str) -> bool {
     })
 }
 fn valid_key(key: &str) -> bool {
-    (8..=KEY_LIMIT).contains(&key.len())
+    (8..=KEY_LIMIT).contains(&key.chars().count())
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))

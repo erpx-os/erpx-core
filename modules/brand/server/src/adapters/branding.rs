@@ -389,6 +389,17 @@ impl<'c> PgBranding<'c> {
         }))
     }
 
+    async fn holding_name_inner(&mut self) -> Result<Option<String>, BrandingError> {
+        let row = sqlx::query(
+            "SELECT display_name FROM organization_nodes WHERE id=$1 AND kind='holding' \
+             AND status='active'",
+        )
+        .bind(&self.actor.holding_id)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        Ok(row.map(|row| row.get("display_name")))
+    }
+
     async fn published_inner(&mut self) -> Result<Option<Value>, BrandingError> {
         let active = read_active_brand_identity(&mut *self.connection, self.actor.company_id()).await?;
         match active {
@@ -1102,6 +1113,12 @@ impl BrandingPorts for PgBranding<'_> {
         &mut self,
     ) -> impl std::future::Future<Output = Result<Option<Value>, Self::Error>> + Send {
         self.published_inner()
+    }
+
+    fn holding_name(
+        &mut self,
+    ) -> impl std::future::Future<Output = Result<Option<String>, Self::Error>> + Send {
+        self.holding_name_inner()
     }
 
     fn attachment(
