@@ -1,4 +1,5 @@
 use erpx_client::Transport;
+use serde::de::DeserializeSeed;
 
 use crate::select::Product;
 
@@ -27,220 +28,103 @@ enum V {
     O(Vec<(String, V)>),
 }
 
-struct P<'a> {
-    b: &'a [u8],
-    i: usize,
+struct Seed(usize);
+
+impl<'de> serde::de::DeserializeSeed<'de> for Seed {
+    type Value = V;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<V, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        if self.0 > 32 {
+            return Err(<D::Error as serde::de::Error>::custom("nesting too deep"));
+        }
+        deserializer.deserialize_any(Visit { depth: self.0 })
+    }
 }
 
-impl P<'_> {
-    fn ws(&mut self) {
-        while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\t' | b'\n' | b'\r') {
-            self.i += 1;
+struct Visit {
+    depth: usize,
+}
+
+impl<'de> serde::de::Visitor<'de> for Visit {
+    type Value = V;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, _value: bool) -> Result<V, E> {
+        Ok(V::B)
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<V, E> {
+        Ok(V::N(value.to_string()))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<V, E> {
+        Ok(V::N(value.to_string()))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<V, E>
+    where
+        E: serde::de::Error,
+    {
+        match serde_json::Number::from_f64(value) {
+            Some(number) => Ok(V::N(number.to_string())),
+            None => Err(<E as serde::de::Error>::custom("invalid number")),
         }
     }
 
-    fn peek(&self) -> Option<u8> {
-        self.b.get(self.i).copied()
+    fn visit_str<E>(self, value: &str) -> Result<V, E> {
+        Ok(V::S(value.to_owned()))
     }
 
-    fn value(&mut self, depth: usize) -> Option<V> {
-        if depth > 32 {
-            return None;
-        }
-        self.ws();
-        match self.peek()? {
-            b'"' => Some(V::S(self.string()?)),
-            b'{' => self.object(depth),
-            b'[' => self.array(depth),
-            b't' => self.lit("true", V::B),
-            b'f' => self.lit("false", V::B),
-            b'n' => self.lit("null", V::Z),
-            b'-' | b'0'..=b'9' => self.number(),
-            _ => None,
-        }
+    fn visit_string<E>(self, value: String) -> Result<V, E> {
+        Ok(V::S(value))
     }
 
-    fn lit(&mut self, word: &str, value: V) -> Option<V> {
-        if self.b[self.i..].starts_with(word.as_bytes()) {
-            self.i += word.len();
-            Some(value)
-        } else {
-            None
-        }
+    fn visit_none<E>(self) -> Result<V, E> {
+        Ok(V::Z)
     }
 
-    fn number(&mut self) -> Option<V> {
-        let start = self.i;
-        if self.peek() == Some(b'-') {
-            self.i += 1;
-        }
-        let digits = |p: &mut Self| {
-            let from = p.i;
-            while matches!(p.peek(), Some(b'0'..=b'9')) {
-                p.i += 1;
-            }
-            p.i > from
-        };
-        if !digits(self) {
-            return None;
-        }
-        if self.peek() == Some(b'.') {
-            self.i += 1;
-            if !digits(self) {
-                return None;
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            self.i += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.i += 1;
-            }
-            if !digits(self) {
-                return None;
-            }
-        }
-        String::from_utf8(self.b[start..self.i].to_vec())
-            .ok()
-            .map(V::N)
+    fn visit_unit<E>(self) -> Result<V, E> {
+        Ok(V::Z)
     }
 
-    fn hex4(&mut self) -> Option<u32> {
-        let mut value = 0u32;
-        for _ in 0..4 {
-            let byte = self.peek()?;
-            self.i += 1;
-            let digit = match byte {
-                b'0'..=b'9' => u32::from(byte - b'0'),
-                b'a'..=b'f' => u32::from(byte - b'a' + 10),
-                b'A'..=b'F' => u32::from(byte - b'A' + 10),
-                _ => return None,
-            };
-            value = value * 16 + digit;
-        }
-        Some(value)
-    }
-
-    fn string(&mut self) -> Option<String> {
-        if self.peek() != Some(b'"') {
-            return None;
-        }
-        self.i += 1;
-        let mut out: Vec<u8> = Vec::new();
-        loop {
-            let byte = self.peek()?;
-            self.i += 1;
-            match byte {
-                b'"' => return String::from_utf8(out).ok(),
-                b'\\' => {
-                    let escape = self.peek()?;
-                    self.i += 1;
-                    let push = |out: &mut Vec<u8>, c: char| {
-                        let mut buf = [0u8; 4];
-                        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-                    };
-                    match escape {
-                        b'"' => out.push(b'"'),
-                        b'\\' => out.push(b'\\'),
-                        b'/' => out.push(b'/'),
-                        b'b' => out.push(0x08),
-                        b'f' => out.push(0x0c),
-                        b'n' => out.push(b'\n'),
-                        b'r' => out.push(b'\r'),
-                        b't' => out.push(b'\t'),
-                        b'u' => {
-                            let mut code = self.hex4()?;
-                            if (0xd800..0xdc00).contains(&code) {
-                                if self.peek() != Some(b'\\') {
-                                    return None;
-                                }
-                                self.i += 1;
-                                if self.peek() != Some(b'u') {
-                                    return None;
-                                }
-                                self.i += 1;
-                                let low = self.hex4()?;
-                                if !(0xdc00..0xe000).contains(&low) {
-                                    return None;
-                                }
-                                code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
-                            } else if (0xdc00..0xe000).contains(&code) {
-                                return None;
-                            }
-                            push(&mut out, char::from_u32(code)?);
-                        }
-                        _ => return None,
-                    }
-                }
-                0x00..=0x1f => return None,
-                _ => out.push(byte),
-            }
-        }
-    }
-
-    fn object(&mut self, depth: usize) -> Option<V> {
-        self.i += 1;
-        let mut fields: Vec<(String, V)> = Vec::new();
-        self.ws();
-        if self.peek() == Some(b'}') {
-            self.i += 1;
-            return Some(V::O(fields));
-        }
-        loop {
-            self.ws();
-            let key = self.string()?;
-            if fields.iter().any(|(seen, _)| seen == &key) {
-                return None;
-            }
-            self.ws();
-            if self.peek() != Some(b':') {
-                return None;
-            }
-            self.i += 1;
-            let value = self.value(depth + 1)?;
-            fields.push((key, value));
-            self.ws();
-            match self.peek()? {
-                b',' => self.i += 1,
-                b'}' => {
-                    self.i += 1;
-                    return Some(V::O(fields));
-                }
-                _ => return None,
-            }
-        }
-    }
-
-    fn array(&mut self, depth: usize) -> Option<V> {
-        self.i += 1;
+    fn visit_seq<A>(self, mut seq: A) -> Result<V, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
         let mut items = Vec::new();
-        self.ws();
-        if self.peek() == Some(b']') {
-            self.i += 1;
-            return Some(V::A(items));
+        while let Some(item) = seq.next_element_seed(Seed(self.depth + 1))? {
+            items.push(item);
         }
-        loop {
-            items.push(self.value(depth + 1)?);
-            self.ws();
-            match self.peek()? {
-                b',' => self.i += 1,
-                b']' => {
-                    self.i += 1;
-                    return Some(V::A(items));
-                }
-                _ => return None,
+        Ok(V::A(items))
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<V, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        let mut fields: Vec<(String, V)> = Vec::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if fields.iter().any(|(seen, _)| seen == &key) {
+                return Err(<A::Error as serde::de::Error>::custom("duplicate key"));
             }
+            let value = map.next_value_seed(Seed(self.depth + 1))?;
+            fields.push((key, value));
         }
+        Ok(V::O(fields))
     }
 }
 
 fn parse(text: &str) -> Option<V> {
-    let mut parser = P {
-        b: text.as_bytes(),
-        i: 0,
-    };
-    let value = parser.value(0)?;
-    parser.ws();
-    (parser.i == parser.b.len()).then_some(value)
+    let mut de = serde_json::Deserializer::from_str(text);
+    let value = Seed(0).deserialize(&mut de).ok()?;
+    de.end().ok()?;
+    Some(value)
 }
 
 fn obj(value: &V) -> Option<&Vec<(String, V)>> {
@@ -492,7 +376,11 @@ fn bound_pin(
         .ok_or_else(|| "catalog trust fingerprint is invalid".to_owned())
 }
 
-fn verify_headers(stand: &crate::select::Stand, product: Product) -> Vec<(String, String)> {
+fn verify_headers(
+    stand: &crate::select::Stand,
+    product: Product,
+    scoped: Option<Option<String>>,
+) -> Vec<(String, String)> {
     let mut headers = stand.headers.clone();
     let mut context = crate::select::context(product.prefix());
     if product == Product::Pos {
@@ -546,12 +434,18 @@ fn verify_headers(stand: &crate::select::Stand, product: Product) -> Vec<(String
         }
     }
     #[cfg(target_arch = "wasm32")]
-    with_requested_company(&mut headers, crate::select::stored_company_selector());
+    with_requested_company(
+        &mut headers,
+        match scoped {
+            Some(company) => company,
+            None => crate::select::stored_company_selector(),
+        },
+    );
     #[cfg(not(target_arch = "wasm32"))]
     with_requested_company(
         &mut headers,
         requested_selector(
-            requested,
+            requested.or(scoped.flatten()),
             crate::select::setting(&format!("ERPX_{}_COMPANY", product.prefix())),
         ),
     );
@@ -1350,6 +1244,20 @@ fn pinned_curl_args(url: &str, pin: &str) -> Result<(String, std::path::PathBuf)
 }
 
 pub fn open(selected: Option<Product>) -> Result<Option<Product>, String> {
+    open_with(selected, None)
+}
+
+pub fn open_scoped(
+    selected: Option<Product>,
+    scoped: Option<String>,
+) -> Result<Option<Product>, String> {
+    open_with(selected, Some(scoped))
+}
+
+fn open_with(
+    selected: Option<Product>,
+    scoped: Option<Option<String>>,
+) -> Result<Option<Product>, String> {
     let Some(product) = selected else {
         return Ok(None);
     };
@@ -1393,7 +1301,7 @@ pub fn open(selected: Option<Product>) -> Result<Option<Product>, String> {
     let bundle = bundle_from(&manifest, &package, product.slug())
         .ok_or_else(|| deny("external catalog bundle is invalid".to_owned()))?;
     let stand = crate::select::stand(prefix);
-    let headers = verify_headers(&stand, product);
+    let headers = verify_headers(&stand, product, scoped);
     #[cfg(target_arch = "wasm32")]
     verify(&erpx_client::Browser, &stand.base, &headers, &bundle).map_err(|reason| deny(reason))?;
     #[cfg(not(target_arch = "wasm32"))]
@@ -1702,7 +1610,7 @@ mod tests {
                 ("host".to_owned(), "acme.erpx.localhost:3443".to_owned()),
             ],
         };
-        let headers = verify_headers(&stand, crate::select::Product::Finance);
+        let headers = verify_headers(&stand, crate::select::Product::Finance, None);
         assert!(headers.contains(&("cookie".to_owned(), "session=abc".to_owned())));
         assert!(headers.contains(&("host".to_owned(), "acme.erpx.localhost:3443".to_owned())));
     }
@@ -1761,6 +1669,30 @@ mod tests {
             Some("northstar".to_owned())
         );
         assert_eq!(requested_selector(None, None), None);
+    }
+
+    #[test]
+    fn verify_headers_send_scoped_company_without_context_or_env() {
+        let stand = crate::select::Stand {
+            slug: "acme".to_owned(),
+            base: "http://127.0.0.1:3100".to_owned(),
+            headers: vec![("cookie".to_owned(), "session=abc".to_owned())],
+        };
+        let headers = verify_headers(
+            &stand,
+            crate::select::Product::Finance,
+            Some(Some("scoped-co".to_owned())),
+        );
+        assert!(headers.contains(&(
+            "x-erpx-requested-company".to_owned(),
+            "scoped-co".to_owned()
+        )));
+        let headers = verify_headers(&stand, crate::select::Product::Finance, Some(None));
+        assert!(
+            !headers
+                .iter()
+                .any(|(name, _)| name == "x-erpx-requested-company")
+        );
     }
 
     #[test]

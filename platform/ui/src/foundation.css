@@ -68,6 +68,7 @@ body {
   scroll-margin-top: 16px;
 }
 .fx-search label {
+  overflow-wrap: anywhere;
   display: block;
   font-size: var(--fx-type-meta);
   font-weight: 600;
@@ -100,6 +101,8 @@ body {
   gap: 16px;
 }
 .fx-brand {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: 9px;
@@ -153,6 +156,7 @@ body {
   letter-spacing: -0.02em;
   font-weight: 800;
   color: var(--fx-hero-fg);
+  overflow-wrap: anywhere;
 }
 .fx-tiles {
   position: relative;
@@ -219,6 +223,8 @@ body {
   font-weight: 800;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .fx-tile-active .fx-tile-value { color: var(--fx-accent-2); }
 .fx-tile-caption {
@@ -406,7 +412,10 @@ body {
   text-decoration: line-through;
 }
 .fx-chip {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: center;
   margin: 0;
   padding: 3px 10px;
   border-radius: 999px;
@@ -433,6 +442,8 @@ body {
   gap: 8px;
 }
 .fx-empty-title {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: var(--fx-type-card);
   font-weight: 700;
@@ -494,6 +505,9 @@ body {
   margin-top: 2px;
 }
 .fx-btn {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -592,6 +606,7 @@ body {
   gap: 7px;
 }
 .fx-label {
+  overflow-wrap: anywhere;
   font-size: var(--fx-type-meta);
   font-weight: 600;
   color: var(--fx-muted);
@@ -651,7 +666,7 @@ body {
   margin-top: 12px;
 }
 .fx-load-error .fx-error {
-  flex: 1 1 240px;
+  flex: 1 1 min(240px, 100%);
 }
 .fx-last-checked {
   margin-top: 2px;
@@ -671,6 +686,8 @@ body {
   gap: 6px;
 }
 .fx-choice legend {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 0 6px;
   font-size: var(--fx-type-card);
   font-weight: 700;
@@ -790,6 +807,12 @@ body {
     animation-iteration-count: 1 !important;
     transition-duration: .01ms !important;
     scroll-behavior: auto !important;
+  }
+  .fx-root .fx-hero-inner,
+  .fx-root .fx-tile,
+  .fx-root .fx-backdrop,
+  .fx-root .fx-drawer {
+    animation: none;
   }
   .fx-root .fx-tile:active:not(:disabled),
   .fx-root .fx-btn:active:not(:disabled) {

@@ -13,6 +13,8 @@ web = ["dioxus/web"]
 
 [dependencies]
 dioxus.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 erpx-client = { path = "../../platform/client" }
 erpx-finance-product-ui = { path = "../../products/finance/ui" }
 erpx-sales-product-ui = { path = "../../products/sales/ui" }

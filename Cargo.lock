@@ -2731,6 +2731,8 @@ dependencies = [
  "erpx-supply-product-ui",
  "erpx-support-product-ui",
  "erpx-ui",
+ "serde",
+ "serde_json",
  "web-sys",
 ]
 

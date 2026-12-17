@@ -22,6 +22,8 @@ mod support;
 use dioxus::prelude::*;
 
 static DENIED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static PRODUCT_APP: std::sync::OnceLock<fn() -> dioxus::prelude::Element> =
+    std::sync::OnceLock::new();
 
 #[cfg(target_arch = "wasm32")]
 fn reconnect(mut reason: Signal<String>) {
@@ -58,17 +60,28 @@ fn reconnect(mut reason: Signal<String>) {
 #[component]
 fn CatalogDenied() -> Element {
     let mut reason = use_signal(|| DENIED.get().cloned().unwrap_or_default());
+    let mut denied_scoped = use_signal(|| None::<String>);
     let current = reason.read().clone();
-    let retry = move |_| match catalog::open(select::selected()) {
-        Ok(Some(_product)) => reconnect(reason),
-        Ok(None) => reason.set("no product is selected; choose a product to launch".to_owned()),
-        Err(error) => {
-            #[cfg(not(target_arch = "wasm32"))]
-            eprintln!("erpx launcher: {error}");
-            if catalog::context_required(&error) {
-                select::clear_company_selector();
+    let retry = move |_| {
+        let scoped = erpx_ui::company_selector();
+        let effective = match &scoped {
+            Some(value) if denied_scoped.read().as_ref() == Some(value) => None,
+            _ => scoped.clone(),
+        };
+        match catalog::open_scoped(select::selected(), effective) {
+            Ok(Some(_product)) => reconnect(reason),
+            Ok(None) => reason.set("no product is selected; choose a product to launch".to_owned()),
+            Err(error) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                eprintln!("erpx launcher: {error}");
+                if catalog::context_required(&error) {
+                    select::clear_company_selector();
+                    if scoped.is_some() {
+                        denied_scoped.set(scoped);
+                    }
+                }
+                reason.set(error);
             }
-            reason.set(error);
         }
     };
     rsx! {
@@ -81,6 +94,35 @@ fn CatalogDenied() -> Element {
             }
             { erpx_ui::FoundationScreen() }
         }
+    }
+}
+
+#[component]
+fn ProductRoot() -> Element {
+    let _selector = erpx_ui::provide_company_selector();
+    match PRODUCT_APP.get().copied() {
+        Some(app) => rsx! {
+            { app() }
+        },
+        None => rsx! {
+            { erpx_ui::FoundationScreen() }
+        },
+    }
+}
+
+#[component]
+fn DeniedRoot() -> Element {
+    let _selector = erpx_ui::provide_company_selector();
+    rsx! {
+        { CatalogDenied() }
+    }
+}
+
+#[component]
+fn ShellRoot() -> Element {
+    let _selector = erpx_ui::provide_company_selector();
+    rsx! {
+        { erpx_ui::FoundationScreen() }
     }
 }
 
@@ -109,7 +151,11 @@ fn root(product: select::Product) -> fn() -> dioxus::prelude::Element {
 
 fn start() -> Option<fn() -> dioxus::prelude::Element> {
     match catalog::open(select::selected()) {
-        Ok(product) => product.map(root),
+        Ok(Some(product)) => {
+            let _ = PRODUCT_APP.set(root(product));
+            Some(ProductRoot)
+        }
+        Ok(None) => None,
         Err(reason) => {
             #[cfg(not(target_arch = "wasm32"))]
             eprintln!("erpx launcher: {reason}");
@@ -127,11 +173,9 @@ fn main() {
     match start() {
         Some(app) => dioxus::native::launch_cfg(app, vec![], vec![Box::new(config)]),
         None if DENIED.get().is_some() => {
-            dioxus::native::launch_cfg(CatalogDenied, vec![], vec![Box::new(config)])
+            dioxus::native::launch_cfg(DeniedRoot, vec![], vec![Box::new(config)])
         }
-        None => {
-            dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)])
-        }
+        None => dioxus::native::launch_cfg(ShellRoot, vec![], vec![Box::new(config)]),
     }
 }
 
@@ -144,11 +188,9 @@ fn main() {
     match start() {
         Some(app) => dioxus::native::launch_cfg(app, vec![], vec![Box::new(config)]),
         None if DENIED.get().is_some() => {
-            dioxus::native::launch_cfg(CatalogDenied, vec![], vec![Box::new(config)])
+            dioxus::native::launch_cfg(DeniedRoot, vec![], vec![Box::new(config)])
         }
-        None => {
-            dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)])
-        }
+        None => dioxus::native::launch_cfg(ShellRoot, vec![], vec![Box::new(config)]),
     }
 }
 
@@ -156,7 +198,7 @@ fn main() {
 fn main() {
     match start() {
         Some(app) => dioxus::launch(app),
-        None if DENIED.get().is_some() => dioxus::launch(CatalogDenied),
-        None => dioxus::launch(erpx_ui::FoundationScreen),
+        None if DENIED.get().is_some() => dioxus::launch(DeniedRoot),
+        None => dioxus::launch(ShellRoot),
     }
 }

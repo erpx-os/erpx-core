@@ -122,6 +122,10 @@ fn is_context_conflict_message(message: &str) -> bool {
         || message.contains("COMPANY_CONTEXT_REQUIRED")
 }
 
+fn is_denial_message(message: &str) -> bool {
+    is_context_conflict_message(message) || is_expiry_message(message) || is_origin_error(message)
+}
+
 fn auth_failure_message(message: &str) -> Option<String> {
     is_expiry_message(message).then(|| SIGN_IN_TEXT.to_owned())
 }
@@ -203,6 +207,65 @@ fn confirmed_selector(
         .map(str::to_owned)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Confirmed {
+    company: String,
+    expires_at: i64,
+}
+
+#[derive(Clone)]
+pub struct CompanySelector {
+    confirmed: Signal<Option<Confirmed>>,
+}
+
+impl CompanySelector {
+    pub fn get(&self) -> Option<String> {
+        self.confirmed
+            .read()
+            .as_ref()
+            .and_then(|confirmed| confirmed_live(confirmed, now_millis()))
+    }
+
+    fn set(&self, next: Option<Confirmed>) {
+        let mut confirmed = self.confirmed;
+        let current = { confirmed.read().clone() };
+        if current != next {
+            confirmed.set(next);
+        }
+    }
+}
+
+pub fn provide_company_selector() -> CompanySelector {
+    let confirmed = use_signal(|| None::<Confirmed>);
+    use_context_provider(|| CompanySelector { confirmed })
+}
+
+pub fn company_selector() -> Option<String> {
+    try_consume_context::<CompanySelector>().and_then(|selector| selector.get())
+}
+
+fn selector_next(
+    work: Option<&erpx_client::WorkContext>,
+    expired: bool,
+    denied: bool,
+    now_ms: i64,
+) -> Option<Confirmed> {
+    if expired || denied {
+        return None;
+    }
+    let company = confirmed_selector(work, false, now_ms)?;
+    let expires_at = work.and_then(|work| work.expires_at())?;
+    (expires_at > now_ms).then_some(Confirmed {
+        company,
+        expires_at,
+    })
+}
+
+fn confirmed_live(confirmed: &Confirmed, now_ms: i64) -> Option<String> {
+    (now_ms > 0 && confirmed.expires_at > now_ms && valid_company_selector(&confirmed.company))
+        .then(|| confirmed.company.clone())
+}
+
 #[cfg(target_arch = "wasm32")]
 fn now_millis() -> i64 {
     web_sys::window()
@@ -239,11 +302,16 @@ fn clear_company_selector() {
 #[cfg(not(target_arch = "wasm32"))]
 fn clear_company_selector() {}
 
-fn apply_company_selector(work: Option<&erpx_client::WorkContext>, expired: bool) {
-    match confirmed_selector(work, expired, now_millis()) {
-        Some(company) => store_company_selector(&company),
+fn apply_company_selector(work: Option<&erpx_client::WorkContext>, expired: bool, denied: bool) {
+    let Some(selector) = try_consume_context::<CompanySelector>() else {
+        return;
+    };
+    let next = selector_next(work, expired, denied, now_millis());
+    match &next {
+        Some(confirmed) => store_company_selector(&confirmed.company),
         None => clear_company_selector(),
     }
+    selector.set(next);
 }
 
 fn landing(
@@ -1005,9 +1073,12 @@ fn refresh_inbox_task<P: erpx_client::InboxPort + 'static>(
     mut notice: Signal<Option<String>>,
 ) {
     let result = state.write().0.refresh();
+    let denied = result
+        .as_ref()
+        .is_err_and(|message| is_denial_message(message));
     {
         let guard = state.read();
-        apply_company_selector(guard.0.work_context(), guard.0.session_expired());
+        apply_company_selector(guard.0.work_context(), guard.0.session_expired(), denied);
     }
     match result {
         Ok(()) => {
@@ -1050,7 +1121,15 @@ fn refresh_task_ctx<P: erpx_client::InboxPort + 'static>(
             let _ = inbox.0.fetch_work_context();
             load_preference(&mut inbox.0);
         }
-        apply_company_selector(inbox.0.work_context(), inbox.0.session_expired());
+        apply_company_selector(
+            inbox.0.work_context(),
+            inbox.0.session_expired(),
+            conflict
+                || result
+                    .as_ref()
+                    .is_err_and(|message| is_denial_message(message))
+                || inbox.0.work_error().is_some_and(is_denial_message),
+        );
         result
     };
     match result {
@@ -1114,6 +1193,11 @@ fn complete_task<P: erpx_client::InboxPort + 'static>(
             notice.set(Some(format!("Task read · {title}")));
         }
         Err(message) => {
+            let denied = is_denial_message(&message);
+            {
+                let guard = state.read();
+                apply_company_selector(guard.0.work_context(), guard.0.session_expired(), denied);
+            }
             error.set(Some(message));
             notice.set(None);
         }
@@ -1171,6 +1255,10 @@ fn save_choice<P: erpx_client::InboxPort + 'static>(
         }
         Err(text) => {
             if is_context_conflict_message(&text) {
+                {
+                    let guard = state.read();
+                    apply_company_selector(guard.0.work_context(), guard.0.session_expired(), true);
+                }
                 message.set(Some(text));
             } else if is_conflict_message(&text) {
                 let latest = state
@@ -1188,8 +1276,12 @@ fn save_choice<P: erpx_client::InboxPort + 'static>(
                 draft.set(latest);
                 draft_base.set(revision);
                 message.set(Some(STALE_CHOICE_TEXT.to_owned()));
-            } else if let Some(sign_in) = auth_failure_message(&text) {
-                message.set(Some(sign_in));
+            } else if is_denial_message(&text) {
+                {
+                    let guard = state.read();
+                    apply_company_selector(guard.0.work_context(), guard.0.session_expired(), true);
+                }
+                message.set(Some(auth_failure_message(&text).unwrap_or(text)));
             } else {
                 message.set(Some(text));
             }
@@ -2499,7 +2591,7 @@ fn live_inbox() -> (
                 blocked_transport(message.clone()),
             );
             let wrapped = erpx_client::Inbox::new(http);
-            apply_company_selector(wrapped.work_context(), wrapped.session_expired());
+            apply_company_selector(wrapped.work_context(), wrapped.session_expired(), false);
             return (wrapped, Some(message), String::new());
         }
     };
@@ -2514,7 +2606,9 @@ fn live_inbox() -> (
     let error = http.refresh().err().map(|error| error.to_string());
     let mut wrapped = erpx_client::Inbox::new(http);
     load_preference(&mut wrapped);
-    apply_company_selector(wrapped.work_context(), wrapped.session_expired());
+    let denied = error.as_deref().is_some_and(is_denial_message)
+        || wrapped.work_error().is_some_and(is_denial_message);
+    apply_company_selector(wrapped.work_context(), wrapped.session_expired(), denied);
     (wrapped, error, slug)
 }
 
@@ -3817,7 +3911,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         });
     let conflict = conflict_message.is_some();
     use_effect(move || {
-        let (work_now, expired_now) = {
+        let (work_now, expired_now, denied_now) = {
             let guard = state.read();
             (
                 guard.0.work_context().cloned(),
@@ -3828,10 +3922,27 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         .read()
                         .clone()
                         .as_deref()
+                        .is_some_and(is_expiry_message)
+                    || choice_message
+                        .read()
+                        .clone()
+                        .as_deref()
                         .is_some_and(is_expiry_message),
+                guard.1.as_deref().is_some_and(is_denial_message)
+                    || guard.0.work_error().is_some_and(is_denial_message)
+                    || error
+                        .read()
+                        .clone()
+                        .as_deref()
+                        .is_some_and(is_denial_message)
+                    || choice_message
+                        .read()
+                        .clone()
+                        .as_deref()
+                        .is_some_and(is_denial_message),
             )
         };
-        apply_company_selector(work_now.as_ref(), expired_now);
+        apply_company_selector(work_now.as_ref(), expired_now, denied_now);
     });
     let work = state.read().0.work_context().cloned();
     let tiles = area_tiles(work.as_ref());
@@ -7024,6 +7135,44 @@ mod tests {
     }
 
     #[test]
+    fn selector_next_clears_on_expiry_denial_and_switch() {
+        let work = work_context(true, &["finance.read"]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+        let next = selector_next(Some(&work), false, false, 1700000000000)
+            .expect("live confirmed company must select");
+        assert_eq!(next.company, "co-acme");
+        assert_eq!(next.expires_at, 1893456000000);
+        assert_eq!(
+            confirmed_live(&next, 1700000000000).as_deref(),
+            Some("co-acme")
+        );
+        assert_eq!(confirmed_live(&next, 1893456000000), None);
+        assert_eq!(confirmed_live(&next, 0), None);
+        assert_eq!(selector_next(Some(&work), true, false, 1700000000000), None);
+        assert_eq!(selector_next(Some(&work), false, true, 1700000000000), None);
+        assert_eq!(selector_next(None, false, false, 1700000000000), None);
+        let stale = Confirmed {
+            company: "co-acme ".to_owned(),
+            expires_at: 1893456000000,
+        };
+        assert_eq!(confirmed_live(&stale, 1700000000000), None);
+        let switched = work_context(true, &["finance.read"]).with_company(
+            Some("co-northstar".to_owned()),
+            Some("northstar".to_owned()),
+            None,
+        );
+        let next = selector_next(Some(&switched), false, false, 1700000000000)
+            .expect("switched confirmed company must select");
+        assert_eq!(
+            confirmed_live(&next, 1700000000000).as_deref(),
+            Some("co-northstar")
+        );
+    }
+
+    #[test]
     fn expired_work_context_never_reaches_visible_state() {
         let expired = erpx_client::WorkContext::new(
             true,
@@ -7119,6 +7268,27 @@ mod tests {
         assert!(!is_context_conflict_message(
             "http 401 SESSION_EXPIRED: sign in"
         ));
+    }
+
+    #[test]
+    fn denial_detection_covers_identity_and_context_denials_only() {
+        assert!(is_denial_message(
+            "http 401 UNAUTHENTICATED: Sign in to continue."
+        ));
+        assert!(is_denial_message("http 401 SESSION_EXPIRED: sign in"));
+        assert!(is_denial_message("http 403 SESSION_EXPIRED: sign in"));
+        assert!(is_denial_message("http 403 FORBIDDEN: no membership"));
+        assert!(is_denial_message(
+            "http 403 ORIGIN_FORBIDDEN: Use the application origin."
+        ));
+        assert!(is_denial_message("http 409 WORK_CONTEXT_CHANGED: changed"));
+        assert!(is_denial_message("http 409 COMPANY_REQUIRED: choose"));
+        assert!(!is_denial_message(
+            "http 409 WORKSPACE_PREFERENCE_CHANGED: stale"
+        ));
+        assert!(!is_denial_message("http 409 REVISION_CONFLICT: stale"));
+        assert!(!is_denial_message("http 500 INTERNAL: boom"));
+        assert!(!is_denial_message("transport: connection refused"));
     }
 
     #[test]

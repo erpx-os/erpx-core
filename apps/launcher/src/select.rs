@@ -233,6 +233,15 @@ pub fn valid_company_selector(value: &str) -> bool {
         && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+fn selector_slot(raw: Option<String>) -> (Option<String>, bool) {
+    match raw {
+        Some(value) if valid_company_selector(&value) => (Some(value), false),
+        Some(_) => (None, true),
+        None => (None, false),
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 const COMPANY_SELECTOR_KEY: &str = "erpx:standalone-company";
 
@@ -290,7 +299,11 @@ fn remove_value(key: &str) -> bool {
 
 #[cfg(target_arch = "wasm32")]
 pub fn stored_company_selector() -> Option<String> {
-    stored_value(COMPANY_SELECTOR_KEY).filter(|value| valid_company_selector(value))
+    let (selector, stale) = selector_slot(stored_value(COMPANY_SELECTOR_KEY));
+    if stale {
+        let _ = remove_value(COMPANY_SELECTOR_KEY);
+    }
+    selector
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -754,8 +767,8 @@ mod tests {
     use super::{
         ContextProblem, Product, arg_product, build_context, catalog_from_search, header_value,
         identity, label_slug, normalize_slug, product_from_saved, product_from_search,
-        product_from_setting, slug_for_host, valid_company_selector, valid_host, valid_slug,
-        visible_ascii,
+        product_from_setting, selector_slot, slug_for_host, valid_company_selector, valid_host,
+        valid_slug, visible_ascii,
     };
 
     #[test]
@@ -850,6 +863,23 @@ mod tests {
         assert!(!valid_company_selector("acme "));
         assert!(!valid_company_selector("acme\nco"));
         assert!(!valid_company_selector("café"));
+    }
+
+    #[test]
+    fn selector_slot_clears_only_present_invalid_values() {
+        assert_eq!(
+            selector_slot(Some("acme-co".to_owned())),
+            (Some("acme-co".to_owned()), false)
+        );
+        assert_eq!(selector_slot(None), (None, false));
+        for stale in ["", " acme", "acme ", "acme\nco", "café"] {
+            assert_eq!(
+                selector_slot(Some(stale.to_owned())),
+                (None, true),
+                "{stale:?}"
+            );
+        }
+        assert_eq!(selector_slot(Some("a".repeat(201))), (None, true));
     }
 
     #[test]

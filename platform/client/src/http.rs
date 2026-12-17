@@ -227,6 +227,15 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     pub fn set_context(&mut self, context: Option<Context>) {
+        let next = context
+            .as_ref()
+            .map(|held| (held.company().to_owned(), held.assignment().to_owned()));
+        if next != self.held_stamp() {
+            self.clear_loaded();
+            self.preference = None;
+            self.work_context = None;
+            self.work_error = None;
+        }
         self.context = context;
     }
 
@@ -275,6 +284,14 @@ impl<T: Transport> HttpInbox<T> {
         if work.valid() {
             if let Some(context) = context {
                 self.context = Some(context);
+            } else if let Some(company) = work.company_id() {
+                let held_other = self
+                    .context
+                    .as_ref()
+                    .is_some_and(|held| held.company() != company);
+                if held_other {
+                    self.context = None;
+                }
             }
         } else {
             self.context = None;
@@ -906,6 +923,12 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
         let wire_id = self.wire_ids[index].clone();
         if self.pending.iter().any(|entry| entry.wire_id == wire_id) {
             return Err(format!("inbox item {id} completion is already pending"));
+        }
+        if self.items_stamp != self.held_stamp() {
+            return Err(
+                HttpError::Blocked("inbox rows belong to a changed work context".into())
+                    .to_string(),
+            );
         }
         if let Err(error) = self.gate() {
             return Err(error.to_string());
@@ -1839,6 +1862,92 @@ mod tests {
 
         inbox.refresh().unwrap();
         assert_eq!(inbox.items()[0].title, "B row");
+    }
+
+    #[test]
+    fn set_context_switch_clears_rows_and_held_work_before_any_send() {
+        let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(CTX_A), ok(HEALTH), ok(PAGE_A)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.company_id(), Some("co-a"));
+        assert_eq!(inbox.items().len(), 1);
+
+        inbox.set_context(crate::Context::new("co-b", "as-b", 11, 2, None, None));
+        assert!(inbox.items().is_empty());
+        assert!(inbox.work_context().is_none());
+        assert_eq!(inbox.company_id(), None);
+        let sent = calls.borrow().len();
+        assert!(inbox.complete(1).is_err());
+        assert_eq!(calls.borrow().len(), sent);
+
+        inbox
+            .transport
+            .queue
+            .borrow_mut()
+            .extend([ok(HEALTH), ok(PAGE_B)]);
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.items()[0].title, "B row");
+    }
+
+    #[test]
+    fn set_context_same_stamp_retains_loaded_rows() {
+        let (seq, _calls) = Seq::new(vec![ok(HEALTH), ok(CTX_A), ok(HEALTH), ok(PAGE_A)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+
+        inbox.set_context(crate::Context::new("co-a", "as-a", 99, 3, None, None));
+        assert_eq!(inbox.items().len(), 1);
+        assert_eq!(inbox.company_id(), Some("co-a"));
+    }
+
+    #[test]
+    fn set_context_none_clears_rows_stamped_under_the_old_context() {
+        let (seq, _calls) = Seq::new(vec![ok(HEALTH), ok(CTX_A), ok(HEALTH), ok(PAGE_A)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.items().len(), 1);
+
+        inbox.set_context(None);
+        assert!(inbox.items().is_empty());
+        assert!(inbox.work_context().is_none());
+    }
+
+    #[test]
+    fn complete_never_posts_rows_stamped_for_another_context() {
+        let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(CTX_A), ok(HEALTH), ok(PAGE_A)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.items().len(), 1);
+
+        inbox.context = crate::Context::new("co-b", "as-b", 11, 2, None, None);
+        let sent = calls.borrow().len();
+        let error = inbox.complete(1).unwrap_err();
+        assert!(error.contains("changed work context"), "{error}");
+        assert_eq!(calls.borrow().len(), sent);
+        assert!(!inbox.items()[0].done);
+    }
+
+    #[test]
+    fn valid_work_for_another_company_without_a_stamp_drops_held_headers() {
+        let (seq, _calls) = Seq::new(vec![ok(HEALTH), ok(PAGE_A)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+            .with_context(crate::Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.items().len(), 1);
+        assert!(inbox.context().is_some());
+
+        inbox.transport.queue.borrow_mut().push_back(ok(
+            r#"{"data":{"valid":true,"companyId":"co-b","companySlug":"b","options":[{"id":"as-b","role":"reviewer","modules":[]}]}}"#,
+        ));
+        let work = inbox.fetch_work_context().unwrap();
+        assert!(work.valid());
+        assert_eq!(work.company_id(), Some("co-b"));
+        assert!(inbox.context().is_none());
+        assert!(inbox.items().is_empty());
     }
 
     #[test]
