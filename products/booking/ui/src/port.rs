@@ -1611,7 +1611,8 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
             let reply = self
                 .post("recover", &body.to_string(), None, None, None)?
                 .ok_or_else(bad)?;
-            let message = text_of(&data_of(&reply.body)?, "message").ok_or_else(bad)?;
+            let data = data_of(&reply.body)?;
+            let message = text_of(&data, "message").ok_or_else(bad)?;
             if message != RECOVERY_MESSAGE {
                 return Err(bad());
             }

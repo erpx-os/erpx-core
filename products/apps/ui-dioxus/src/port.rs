@@ -973,6 +973,21 @@ fn posted_post_of(row: &Value) -> Option<PostedPost> {
     })
 }
 
+fn posted_notice_of(row: &Value) -> Option<PostedNotice> {
+    let id = row.get("id")?.as_str()?;
+    if !bounded_text(id, 180) {
+        return None;
+    }
+    let recipient_count = row.get("recipientCount")?.as_i64()?;
+    if recipient_count < 0 {
+        return None;
+    }
+    Some(PostedNotice {
+        id: id.to_owned(),
+        recipient_count,
+    })
+}
+
 fn data_of(body: &str) -> Result<Value, AppsError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| AppsError::Unavailable(error.to_string()))?;
@@ -1218,6 +1233,73 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             posted_post_of(&data)
                 .ok_or_else(|| AppsError::Unavailable("malformed post receipt".into()))
         })
+    }
+
+    fn publish_notice<'a>(
+        &'a self,
+        title: &'a str,
+        body: &'a str,
+        audience: NoticeAudience,
+        audience_id: &'a str,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, PostedNotice> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AppsError::Invalid("holding slug is required".into()));
+            }
+            let title = title.trim();
+            if title.is_empty() {
+                return Err(AppsError::Invalid("notice title is required".into()));
+            }
+            if title.encode_utf16().count() > 160 {
+                return Err(AppsError::Invalid("notice title is too long".into()));
+            }
+            let body = body.trim();
+            if body.is_empty() {
+                return Err(AppsError::Invalid("notice body is required".into()));
+            }
+            if body.encode_utf16().count() > 5000 {
+                return Err(AppsError::Invalid("notice body is too long".into()));
+            }
+            if audience_id.is_empty() || audience_id.encode_utf16().count() > 160 {
+                return Err(AppsError::Invalid("notice audience is required".into()));
+            }
+            if !key_ok(idempotency_key) {
+                return Err(AppsError::Invalid("a valid posting key is required".into()));
+            }
+            let sent = serde_json::json!({
+                "title": title,
+                "body": body,
+                "audience": { "kind": audience.as_str(), "id": audience_id },
+            })
+            .to_string();
+            let reply = self.post_inner("/inbox/notices", &sent, idempotency_key, true)?;
+            let data = data_of(&reply.body)?;
+            posted_notice_of(&data)
+                .ok_or_else(|| AppsError::Unavailable("malformed notice receipt".into()))
+        })
+    }
+
+    fn company_audience(&self) -> Option<String> {
+        let context = self.context.as_ref()?;
+        if context.branch().is_some() || context.department().is_some() {
+            return None;
+        }
+        Some(context.company().to_owned())
+    }
+
+    fn branch_audience(&self) -> Option<String> {
+        let context = self.context.as_ref()?;
+        if context.department().is_some() {
+            return None;
+        }
+        context.branch().map(str::to_owned)
+    }
+
+    fn department_audience(&self) -> Option<String> {
+        self.context
+            .as_ref()
+            .and_then(|context| context.department().map(str::to_owned))
     }
 
     fn list_milestones<'a>(
@@ -2185,5 +2267,238 @@ mod menu_tests {
             run(port.get_published_menu("shift-record")),
             Err(AppsError::Unauthorized)
         );
+    }
+
+    #[test]
+    fn publish_notice_posts_title_body_audience_key_origin_and_checks_receipt() {
+        let stub = Stub::new(vec![reply(
+            201,
+            r#"{"data":{"id":"notice-1","recipientCount":42}}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let done = run(port.publish_notice(
+            "  Road closure  ",
+            "  Gate B closed  ",
+            NoticeAudience::Branch,
+            "branch-1",
+            "key-00000001",
+        ))
+        .expect("posted notice");
+        assert_eq!(done.id, "notice-1");
+        assert_eq!(done.recipient_count, 42);
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].0, "POST");
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/inbox/notices"
+        );
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| name == "idempotency-key" && value == "key-00000001")
+                .count(),
+            1
+        );
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| name == "origin" && value == "http://127.0.0.1:4100")
+                .count(),
+            1
+        );
+        let body: Value = serde_json::from_str(&logged[0].3).expect("json body");
+        assert_eq!(body["title"], "Road closure");
+        assert_eq!(body["body"], "Gate B closed");
+        assert_eq!(body["audience"]["kind"], "branch");
+        assert_eq!(body["audience"]["id"], "branch-1");
+        assert_eq!(body.get("recipients"), None);
+    }
+
+    #[test]
+    fn publish_notice_rejects_blank_overlong_and_bad_audience_without_a_call() {
+        let stub = Stub::new(vec![]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.publish_notice(
+                "   ",
+                "Body",
+                NoticeAudience::Company,
+                "company-1",
+                "key-00000001"
+            )),
+            Err(AppsError::Invalid("notice title is required".into()))
+        );
+        assert_eq!(
+            run(port.publish_notice(
+                "Title",
+                "   ",
+                NoticeAudience::Company,
+                "company-1",
+                "key-00000001"
+            )),
+            Err(AppsError::Invalid("notice body is required".into()))
+        );
+        let long_title = "x".repeat(161);
+        assert_eq!(
+            run(port.publish_notice(
+                &long_title,
+                "Body",
+                NoticeAudience::Company,
+                "company-1",
+                "key-00000001"
+            )),
+            Err(AppsError::Invalid("notice title is too long".into()))
+        );
+        let emoji_title = "\u{1f600}".repeat(81);
+        assert_eq!(
+            run(port.publish_notice(
+                &emoji_title,
+                "Body",
+                NoticeAudience::Company,
+                "company-1",
+                "key-00000001"
+            )),
+            Err(AppsError::Invalid("notice title is too long".into()))
+        );
+        let long_body = "x".repeat(5001);
+        assert_eq!(
+            run(port.publish_notice(
+                "Title",
+                &long_body,
+                NoticeAudience::Company,
+                "company-1",
+                "key-00000001"
+            )),
+            Err(AppsError::Invalid("notice body is too long".into()))
+        );
+        assert_eq!(
+            run(port.publish_notice(
+                "Title",
+                "Body",
+                NoticeAudience::Branch,
+                "",
+                "key-00000001"
+            )),
+            Err(AppsError::Invalid("notice audience is required".into()))
+        );
+        assert_eq!(
+            run(port.publish_notice(
+                "Title",
+                "Body",
+                NoticeAudience::Branch,
+                "branch-1",
+                "short"
+            )),
+            Err(AppsError::Invalid("a valid posting key is required".into()))
+        );
+        assert_eq!(calls.lock().expect("calls lock").len(), 0);
+    }
+
+    #[test]
+    fn publish_notice_maps_rate_limit_and_validation_without_success() {
+        let limited = Stub::new(vec![reply(
+            429,
+            r#"{"error":{"code":"NOTICE_RATE_LIMIT","message":"Too many notices. Wait a moment and try again."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], limited);
+        assert_eq!(
+            run(port.publish_notice(
+                "Title",
+                "Body",
+                NoticeAudience::Company,
+                "company-1",
+                "key-00000001"
+            )),
+            Err(AppsError::Conflict(
+                "Too many notices. Wait a moment and try again.".into()
+            ))
+        );
+
+        let invalid = Stub::new(vec![reply(
+            422,
+            r#"{"error":{"code":"VALIDATION_FAILED","message":"Provide a notice title."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], invalid);
+        assert_eq!(
+            run(port.publish_notice(
+                "Title",
+                "Body",
+                NoticeAudience::Company,
+                "company-1",
+                "key-00000001"
+            )),
+            Err(AppsError::Invalid("Provide a notice title.".into()))
+        );
+    }
+
+    #[test]
+    fn publish_notice_rejects_malformed_receipt() {
+        let stub = Stub::new(vec![reply(
+            200,
+            r#"{"data":{"id":"notice-1","recipientCount":-1}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.publish_notice(
+                "Title",
+                "Body",
+                NoticeAudience::Company,
+                "company-1",
+                "key-00000001"
+            )),
+            Err(AppsError::Unavailable("malformed notice receipt".into()))
+        );
+    }
+
+    #[test]
+    fn notice_audiences_follow_context_scope() {
+        let plain = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]));
+        assert_eq!(plain.company_audience(), None);
+        assert_eq!(plain.branch_audience(), None);
+        assert_eq!(plain.department_audience(), None);
+
+        let ctx = Context::new("company-1", "assign", 1, 1, None, None).expect("context");
+        let company =
+            HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
+                .with_context(ctx);
+        assert_eq!(company.company_audience(), Some("company-1".into()));
+        assert_eq!(company.branch_audience(), None);
+        assert_eq!(company.department_audience(), None);
+
+        let ctx = Context::new(
+            "company-1",
+            "assign",
+            1,
+            1,
+            Some("branch-1".into()),
+            None,
+        )
+        .expect("context");
+        let branch =
+            HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
+                .with_context(ctx);
+        assert_eq!(branch.company_audience(), None);
+        assert_eq!(branch.branch_audience(), Some("branch-1".into()));
+        assert_eq!(branch.department_audience(), None);
+
+        let ctx = Context::new(
+            "company-1",
+            "assign",
+            1,
+            1,
+            Some("branch-1".into()),
+            Some("dept-1".into()),
+        )
+        .expect("context");
+        let dept = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
+            .with_context(ctx);
+        assert_eq!(dept.company_audience(), None);
+        assert_eq!(dept.branch_audience(), None);
+        assert_eq!(dept.department_audience(), Some("dept-1".into()));
     }
 }

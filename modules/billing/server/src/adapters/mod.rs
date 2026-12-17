@@ -1,3 +1,4 @@
+pub mod access_event_backend;
 pub mod access_event_http;
 pub mod admin_command_http;
 pub mod admin_command_postgres;

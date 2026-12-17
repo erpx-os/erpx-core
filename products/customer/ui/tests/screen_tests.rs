@@ -7,6 +7,7 @@ use erpx_customer_product_ui::port::{
     Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fut, HttpCustomerPort,
     TimelineDetail, TimelineItem, TimelinePage,
 };
+use erpx_customer_product_ui::notes::{NoteChangeInput, NoteCreateInput};
 use erpx_customer_product_ui::screens::{
     Pick, customer_rows, doc_rows, error_line, find_customer, find_doc, pick_customer, pick_doc,
     retryable, support_note_error, timeline_rows,
@@ -861,4 +862,36 @@ fn stamp_differs_by_branch_and_department() {
         styled(Some("bkk"), Some("support")).scope_stamp()
     );
     assert_eq!(branched.scope_stamp(), styled(Some("bkk"), None).scope_stamp());
+}
+
+#[test]
+fn mock_notes_default_fails_closed() {
+    let mock = Mock::sample();
+    let unavailable = || {
+        CustomerError::Invalid("Contact notes are not available for this account.".to_owned())
+    };
+    assert_eq!(run(mock.list_notes("c1")), Err(unavailable()));
+    let create = NoteCreateInput {
+        customer_id: Some("c1".to_owned()),
+        order_id: None,
+        expected_version: 1,
+        channel: "phone".to_owned(),
+        occurred_at: 1,
+        body: "Bounded note".to_owned(),
+    };
+    assert_eq!(
+        run(mock.create_note(&create, "note-test-key-0001")),
+        Err(unavailable())
+    );
+    let change = NoteChangeInput {
+        id: "contact-1".to_owned(),
+        expected_version: 1,
+        action: "archive".to_owned(),
+        body: "Bounded note".to_owned(),
+        reason: "Retire note".to_owned(),
+    };
+    assert_eq!(
+        run(mock.change_note(&change, "note-test-key-0001")),
+        Err(unavailable())
+    );
 }

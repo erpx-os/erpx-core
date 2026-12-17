@@ -249,7 +249,6 @@ pub(crate) fn notes_view_of(data: &Value, customer_id: &str) -> Result<NotesView
     let order = match data.get("order") {
         Some(Value::Null) | None => None,
         Some(row) => Some(order_of(row).ok_or_else(bad_view)?),
-        Some(_) => return Err(bad_view()),
     };
     let note_rows = data
         .get("notes")
@@ -1182,5 +1181,558 @@ pub fn CustomerNotes(port: Arc<dyn CustomerPort>, customer_id: String) -> Elemen
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::port::HttpCustomerPort;
+    use erpx_client::{Context, Transport, TransportResponse};
+    use std::collections::VecDeque;
+    use std::future::Future;
+    use std::sync::Mutex;
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    const KEY: &str = "note-test-key-0001";
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Rec {
+        replies: Arc<Mutex<VecDeque<(u16, String)>>>,
+        calls: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+    }
+
+    impl Rec {
+        fn push(&self, status: u16, body: &str) {
+            self.replies
+                .lock()
+                .unwrap()
+                .push_back((status, body.to_owned()));
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        fn next(
+            &self,
+            method: &str,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().unwrap().push((
+                method.to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            let (status, reply) = self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .ok_or_else(|| "no reply queued".to_owned())?;
+            Ok(TransportResponse {
+                status,
+                body: reply,
+            })
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.next("GET", url, headers, "")
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.next("POST", url, headers, body)
+        }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.next("PATCH", url, headers, body)
+        }
+    }
+
+    fn view_json() -> Value {
+        serde_json::json!({
+            "customer": {"id": "c1", "name": "Acme", "code": "ACM-1", "version": 3},
+            "notes": [{
+                "id": "contact-1",
+                "company_id": "co1",
+                "customer_id": "c1",
+                "order_id": null,
+                "channel": "phone",
+                "occurred_at": 1709251140000_i64,
+                "body": "Bounded note",
+                "status": "active",
+                "version": 2,
+                "created_by": "user-1",
+                "created_at": 1709251200000_i64,
+                "updated_at": 1709251200000_i64,
+                "canChange": true
+            }],
+            "history": [{
+                "id": "contact-event-1",
+                "note_id": "contact-1",
+                "version": 1,
+                "action": "create",
+                "body": "Bounded note",
+                "reason": "Initial contact record",
+                "actor_id": "user-1",
+                "created_at": 1709251200000_i64
+            }],
+            "canCreate": true
+        })
+    }
+
+    fn view_body() -> String {
+        serde_json::json!({"data": view_json()}).to_string()
+    }
+
+    fn sample_view() -> NotesView {
+        notes_view_of(&view_json(), "c1").expect("fixture view")
+    }
+
+    fn create_input() -> NoteCreateInput {
+        NoteCreateInput {
+            customer_id: Some("c1".to_owned()),
+            order_id: None,
+            expected_version: 3,
+            channel: "phone".to_owned(),
+            occurred_at: 1709251140000,
+            body: "Bounded note".to_owned(),
+        }
+    }
+
+    fn change_input() -> NoteChangeInput {
+        NoteChangeInput {
+            id: "contact-1".to_owned(),
+            expected_version: 2,
+            action: "archive".to_owned(),
+            body: "Bounded note".to_owned(),
+            reason: "Retire note".to_owned(),
+        }
+    }
+
+    fn port(rec: Rec) -> HttpCustomerPort<Rec> {
+        HttpCustomerPort::new(
+            "https://api.example.test",
+            "acme",
+            vec![("host".to_owned(), "acme.example.test".to_owned())],
+            rec,
+        )
+    }
+
+    fn err_body(message: &str) -> String {
+        serde_json::json!({"error": {"code": "X", "message": message}}).to_string()
+    }
+
+    fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn view_parses_fixture_and_groups_history() {
+        let view = sample_view();
+        assert_eq!(view.customer.id, "c1");
+        assert_eq!(view.customer.version, 3);
+        assert!(view.can_create);
+        assert_eq!(view.notes.len(), 1);
+        assert!(view.notes[0].can_change);
+        assert_eq!(view.notes[0].occurred_at, 1709251140000);
+        let history = note_history(&view, "contact-1");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].action, "create");
+        assert!(note_history(&view, "missing").is_empty());
+        let (customer, order, version) = view.create_source();
+        assert_eq!(customer.as_deref(), Some("c1"));
+        assert_eq!(order, None);
+        assert_eq!(version, 3);
+    }
+
+    #[test]
+    fn view_rejects_bad_rows() {
+        let bad = CustomerError::Unavailable("invalid customer contact notes".to_owned());
+        let mut wrong_customer = view_json();
+        wrong_customer["notes"][0]["customer_id"] = Value::String("c2".to_owned());
+        assert_eq!(notes_view_of(&wrong_customer, "c1"), Err(bad.clone()));
+        assert_eq!(notes_view_of(&view_json(), "c2"), Err(bad.clone()));
+        let mut missing_flag = view_json();
+        missing_flag
+            .as_object_mut()
+            .expect("object")
+            .remove("canCreate");
+        assert_eq!(notes_view_of(&missing_flag, "c1"), Err(bad.clone()));
+        let mut duplicate = view_json();
+        let row = duplicate["notes"][0].clone();
+        duplicate["notes"].as_array_mut().expect("rows").push(row);
+        assert_eq!(notes_view_of(&duplicate, "c1"), Err(bad.clone()));
+        let mut bad_channel = view_json();
+        bad_channel["notes"][0]["channel"] = Value::String("fax".to_owned());
+        assert_eq!(notes_view_of(&bad_channel, "c1"), Err(bad.clone()));
+        let mut short_body = view_json();
+        short_body["notes"][0]["body"] = Value::String("x".to_owned());
+        assert_eq!(notes_view_of(&short_body, "c1"), Err(bad.clone()));
+        let mut no_change_flag = view_json();
+        no_change_flag["notes"][0]
+            .as_object_mut()
+            .expect("row")
+            .remove("canChange");
+        assert_eq!(notes_view_of(&no_change_flag, "c1"), Err(bad));
+    }
+
+    #[test]
+    fn create_body_exact_for_customer_and_order_sources() {
+        let body: Value =
+            serde_json::from_str(&create_note_body(&create_input()).expect("body")).expect("json");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "customerId": "c1",
+                "expectedVersion": 3,
+                "channel": "phone",
+                "occurredAt": 1709251140000_i64,
+                "body": "Bounded note"
+            })
+        );
+        let mut order_input = create_input();
+        order_input.customer_id = None;
+        order_input.order_id = Some("o1".to_owned());
+        order_input.expected_version = 7;
+        let body: Value =
+            serde_json::from_str(&create_note_body(&order_input).expect("body")).expect("json");
+        assert_eq!(body["orderId"], "o1");
+        assert_eq!(body.get("customerId"), None);
+        assert_eq!(body["expectedVersion"], 7);
+    }
+
+    #[test]
+    fn create_body_rejects_invalid_inputs() {
+        let mut both = create_input();
+        both.order_id = Some("o1".to_owned());
+        assert!(matches!(
+            create_note_body(&both),
+            Err(CustomerError::Invalid(_))
+        ));
+        let mut neither = create_input();
+        neither.customer_id = None;
+        assert!(create_note_body(&neither).is_err());
+        let mut stale = create_input();
+        stale.expected_version = 0;
+        assert!(create_note_body(&stale).is_err());
+        let mut fax = create_input();
+        fax.channel = "fax".to_owned();
+        assert!(create_note_body(&fax).is_err());
+        let mut short = create_input();
+        short.body = "x".to_owned();
+        assert!(create_note_body(&short).is_err());
+        let mut control = create_input();
+        control.body = "line\nbreak".to_owned();
+        assert!(create_note_body(&control).is_err());
+        let mut past = create_input();
+        past.occurred_at = -1;
+        assert!(create_note_body(&past).is_err());
+        let mut empty_source = create_input();
+        empty_source.customer_id = Some(String::new());
+        assert!(create_note_body(&empty_source).is_err());
+    }
+
+    #[test]
+    fn change_body_exact_and_rejects_invalid() {
+        let body: Value =
+            serde_json::from_str(&change_note_body(&change_input()).expect("body")).expect("json");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "id": "contact-1",
+                "expectedVersion": 2,
+                "action": "archive",
+                "body": "Bounded note",
+                "reason": "Retire note"
+            })
+        );
+        let mut deleted = change_input();
+        deleted.action = "delete".to_owned();
+        assert!(change_note_body(&deleted).is_err());
+        let mut short_reason = change_input();
+        short_reason.reason = "no".to_owned();
+        assert!(change_note_body(&short_reason).is_err());
+        let mut stale = change_input();
+        stale.expected_version = 0;
+        assert!(change_note_body(&stale).is_err());
+    }
+
+    #[test]
+    fn occurred_ms_vectors() {
+        assert_eq!(occurred_ms("2024-02-29T23:59"), Some(1709251140000));
+        assert_eq!(occurred_ms("2024-02-29T23:59:05"), Some(1709251145000));
+        assert_eq!(occurred_ms("1970-01-01T00:00"), Some(0));
+        assert_eq!(occurred_ms("2023-02-29T10:00"), None);
+        assert_eq!(occurred_ms("2024-13-01T10:00"), None);
+        assert_eq!(occurred_ms("2024-01-01T24:00"), None);
+        assert_eq!(occurred_ms("2024-01-01"), None);
+        assert_eq!(occurred_ms("2024-01-01 10:00"), None);
+        assert_eq!(occurred_ms("garbage"), None);
+        assert_eq!(occurred_ms(""), None);
+    }
+
+    #[test]
+    fn http_list_sends_scoped_get_and_parses() {
+        let rec = Rec::default();
+        rec.push(200, &view_body());
+        let context = Context::new("co1", "asg1", 7, 3, None, None).expect("context");
+        let port = port(rec.clone()).with_context(context);
+        let view = run(port.list_notes("c1")).expect("notes read");
+        assert_eq!(view.notes.len(), 1);
+        assert!(view.can_create);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "https://api.example.test/api/v1/holdings/acme/customer-notes?customerId=c1"
+        );
+        assert_eq!(
+            header_value(&calls[0].2, "x-erpx-context-company"),
+            Some("co1")
+        );
+    }
+
+    #[test]
+    fn http_list_denied_malformed_and_down() {
+        let denied = Rec::default();
+        denied.push(403, &err_body("The author or a sales manager must correct this contact record."));
+        assert_eq!(
+            run(port(denied).list_notes("c1")),
+            Err(CustomerError::Unauthorized)
+        );
+        let malformed = Rec::default();
+        malformed.push(
+            200,
+            "{\"data\":{\"customer\":{\"id\":\"c1\",\"name\":\"Acme\",\"code\":\"ACM-1\",\"version\":3},\"canCreate\":true}}",
+        );
+        assert_eq!(
+            run(port(malformed).list_notes("c1")),
+            Err(CustomerError::Unavailable(
+                "invalid customer contact notes".to_owned()
+            ))
+        );
+        assert_eq!(
+            run(port(Rec::default()).list_notes("c1")),
+            Err(CustomerError::Unavailable("no reply queued".to_owned()))
+        );
+        let missing = Rec::default();
+        missing.push(404, &err_body("Customer is not available in this workspace."));
+        assert_eq!(
+            run(port(missing).list_notes("c1")),
+            Err(CustomerError::NotFound)
+        );
+        let rec = Rec::default();
+        assert!(run(port(rec.clone()).list_notes("")).is_err());
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_create_posts_exact_body_with_key_and_parses() {
+        let rec = Rec::default();
+        rec.push(
+            200,
+            "{\"data\":{\"id\":\"contact-2\",\"version\":1,\"status\":\"active\"}}",
+        );
+        let result = run(port(rec.clone()).create_note(&create_input(), KEY)).expect("create");
+        assert_eq!(result.id, "contact-2");
+        assert_eq!(result.version, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "https://api.example.test/api/v1/holdings/acme/customer-notes"
+        );
+        assert_eq!(
+            header_value(&calls[0].2, "idempotency-key"),
+            Some(KEY)
+        );
+        assert_eq!(
+            header_value(&calls[0].2, "content-type"),
+            Some("application/json")
+        );
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["customerId"], "c1");
+        assert_eq!(sent["expectedVersion"], 3);
+    }
+
+    #[test]
+    fn http_create_conflict_bad_key_and_bad_input() {
+        let conflict = Rec::default();
+        conflict.push(
+            409,
+            &err_body("Refresh the Customer 360 record before recording a note."),
+        );
+        assert_eq!(
+            run(port(conflict).create_note(&create_input(), KEY)),
+            Err(CustomerError::Conflict(
+                "Refresh the Customer 360 record before recording a note.".to_owned()
+            ))
+        );
+        let rec = Rec::default();
+        assert!(matches!(
+            run(port(rec.clone()).create_note(&create_input(), "x")),
+            Err(CustomerError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+        let mut fax = create_input();
+        fax.channel = "fax".to_owned();
+        assert!(matches!(
+            run(port(rec.clone()).create_note(&fax, KEY)),
+            Err(CustomerError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_change_owner_gate_result_binding_and_ok() {
+        let denied = Rec::default();
+        denied.push(
+            403,
+            &err_body("The author or a sales manager must correct this contact record."),
+        );
+        assert_eq!(
+            run(port(denied).change_note(&change_input(), KEY)),
+            Err(CustomerError::Unauthorized)
+        );
+        let wrong = Rec::default();
+        wrong.push(
+            200,
+            "{\"data\":{\"id\":\"contact-9\",\"version\":3,\"status\":\"archived\"}}",
+        );
+        assert_eq!(
+            run(port(wrong).change_note(&change_input(), KEY)),
+            Err(CustomerError::Unavailable(
+                "invalid contact note result".to_owned()
+            ))
+        );
+        let rec = Rec::default();
+        rec.push(
+            200,
+            "{\"data\":{\"id\":\"contact-1\",\"version\":3,\"status\":\"archived\"}}",
+        );
+        let result = run(port(rec.clone()).change_note(&change_input(), KEY)).expect("change");
+        assert_eq!(result.version, 3);
+        let calls = rec.calls();
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(header_value(&calls[0].2, "idempotency-key"), Some(KEY));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "archive");
+        assert_eq!(sent["reason"], "Retire note");
+    }
+
+    #[test]
+    fn view_helpers_apply_role_gates() {
+        assert_eq!(note_create_view_for(false, None, None), NoteCreateView::Hidden);
+        assert_eq!(note_create_view_for(true, None, None), NoteCreateView::Ready);
+        let create_intent = NoteCreateIntent {
+            input: create_input(),
+            key: KEY.to_owned(),
+        };
+        assert_eq!(
+            note_create_view_for(true, Some(&create_intent), None),
+            NoteCreateView::Sending
+        );
+        let recorded = NoteResult {
+            id: "contact-2".to_owned(),
+            version: 1,
+            status: "active".to_owned(),
+        };
+        assert_eq!(
+            note_create_view_for(
+                true,
+                Some(&create_intent),
+                Some(&Ok(Some(recorded.clone())))
+            ),
+            NoteCreateView::Recorded(recorded)
+        );
+        let mut note = sample_view().notes[0].clone();
+        assert_eq!(
+            note_change_view_for(&note, true, None, None),
+            NoteChangeView::Ready
+        );
+        assert_eq!(
+            note_change_view_for(&note, false, None, None),
+            NoteChangeView::Hidden
+        );
+        note.can_change = false;
+        assert_eq!(
+            note_change_view_for(&note, true, None, None),
+            NoteChangeView::Hidden
+        );
+        note.can_change = true;
+        let change_intent = NoteChangeIntent {
+            input: change_input(),
+            key: KEY.to_owned(),
+        };
+        assert_eq!(
+            note_change_view_for(&note, true, Some(&change_intent), None),
+            NoteChangeView::Sending
+        );
+        let wrong = NoteResult {
+            id: "contact-9".to_owned(),
+            version: 3,
+            status: "archived".to_owned(),
+        };
+        assert_eq!(
+            note_change_view_for(&note, true, Some(&change_intent), Some(&Ok(Some(wrong)))),
+            NoteChangeView::Failed(CustomerError::Unavailable(
+                "invalid contact note result".to_owned()
+            ))
+        );
+        let mut stale = change_intent.clone();
+        stale.input.expected_version = 99;
+        assert_eq!(
+            note_change_view_for(&note, true, Some(&stale), None),
+            NoteChangeView::Hidden
+        );
+    }
+
+    #[test]
+    fn create_source_prefers_order_when_present() {
+        let mut view = sample_view();
+        view.order = Some(NoteOrder {
+            id: "o1".to_owned(),
+            party_id: "c1".to_owned(),
+            party_name: "Acme".to_owned(),
+            number: "1001".to_owned(),
+            version: 7,
+        });
+        let (customer, order, version) = view.create_source();
+        assert_eq!(customer, None);
+        assert_eq!(order.as_deref(), Some("o1"));
+        assert_eq!(version, 7);
     }
 }

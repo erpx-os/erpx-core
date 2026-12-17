@@ -1,13 +1,18 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_apps_product_ui::calendar::{CalendarPage, Milestone};
 use erpx_apps_product_ui::port::{
-    AppsError, AppsPort, CommentPage, Fut, HttpAppsPort, Notice, NoticePage, Post, PostPage,
-    PublishedMenu, PublishedMenuPage,
+    AppsError, AppsPort, CommentPage, Fut, HttpAppsPort, Notice, NoticeAudience, NoticePage, Post,
+    PostPage, PublishedMenu, PublishedMenuPage,
 };
-use erpx_apps_product_ui::screens::{error_line, notice_rows, post_rows, retryable};
+use erpx_apps_product_ui::screens::{
+    NoticeIntent, bump_notice_revision, default_notice_audience, error_line, notice_audience_label,
+    notice_draft, notice_locked, notice_revision_of, notice_rows, post_rows, retryable,
+    same_notice_intent,
+};
 use erpx_client::{Context, Transport, TransportResponse};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -736,4 +741,110 @@ fn mock_record_kinds_derive_from_fixture_stores() {
         run(failing.list_milestones(None)),
         Err(AppsError::Unavailable("down".to_owned()))
     );
+}
+
+#[test]
+fn notice_draft_trims_and_bounds_by_utf16() {
+    assert_eq!(
+        notice_draft("  Hi  ", " Body "),
+        Ok(("Hi".to_owned(), "Body".to_owned()))
+    );
+    assert!(notice_draft("  ", "Body").is_err());
+    assert!(notice_draft("Title", "  ").is_err());
+    assert!(notice_draft(&"x".repeat(161), "Body").is_err());
+    assert!(notice_draft("Title", &"x".repeat(5001)).is_err());
+    assert!(notice_draft(&"\u{1f600}".repeat(81), "Body").is_err());
+    assert!(notice_draft(&"\u{1f600}".repeat(80), "Body").is_ok());
+    assert!(notice_draft("Title", &"\u{1f600}".repeat(2501)).is_err());
+    assert!(notice_draft("Title", &"\u{1f600}".repeat(2500)).is_ok());
+}
+
+#[test]
+fn notice_audience_defaults_to_first_available_scope() {
+    assert_eq!(
+        default_notice_audience(Some("c"), Some("b"), Some("d")),
+        Some(NoticeAudience::Company)
+    );
+    assert_eq!(
+        default_notice_audience(None, Some("b"), Some("d")),
+        Some(NoticeAudience::Branch)
+    );
+    assert_eq!(
+        default_notice_audience(None, None, Some("d")),
+        Some(NoticeAudience::Department)
+    );
+    assert_eq!(default_notice_audience(None, None, None), None);
+    assert_eq!(NoticeAudience::Company.as_str(), "company");
+    assert_eq!(NoticeAudience::Branch.as_str(), "branch");
+    assert_eq!(NoticeAudience::Department.as_str(), "department");
+    assert_eq!(
+        notice_audience_label(NoticeAudience::Department),
+        "your department"
+    );
+}
+
+#[test]
+fn notice_locked_holds_only_uncertain_outcomes_with_the_same_key() {
+    let held = NoticeIntent {
+        title: "Hi".to_owned(),
+        body: "Body".to_owned(),
+        audience: NoticeAudience::Branch,
+        audience_id: "b-1".to_owned(),
+    };
+    let down = AppsError::Unavailable("down".to_owned());
+    assert!(notice_locked(Some(&held), "key-0001", Some(&down), false));
+    assert!(notice_locked(Some(&held), "key-0001", None, true));
+    assert!(!notice_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Conflict("wait".to_owned())),
+        false
+    ));
+    assert!(!notice_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Invalid("bad".to_owned())),
+        false
+    ));
+    assert!(!notice_locked(Some(&held), "", Some(&down), true));
+    assert!(!notice_locked(None, "key-0001", Some(&down), true));
+    assert!(same_notice_intent(
+        &held,
+        "Hi",
+        "Body",
+        NoticeAudience::Branch,
+        "b-1"
+    ));
+    assert!(!same_notice_intent(
+        &held,
+        "Hi",
+        "Body",
+        NoticeAudience::Company,
+        "b-1"
+    ));
+    assert!(!same_notice_intent(
+        &held,
+        "Hi",
+        "Changed",
+        NoticeAudience::Branch,
+        "b-1"
+    ));
+    assert!(!same_notice_intent(
+        &held,
+        "Hi",
+        "Body",
+        NoticeAudience::Branch,
+        "b-2"
+    ));
+}
+
+#[test]
+fn notice_revision_bumps_only_its_own_stamp() {
+    let mut map: BTreeMap<String, u64> = BTreeMap::new();
+    assert_eq!(notice_revision_of(&map, "acme\u{1f}one"), 0);
+    bump_notice_revision(&mut map, "acme\u{1f}one");
+    assert_eq!(notice_revision_of(&map, "acme\u{1f}one"), 1);
+    assert_eq!(notice_revision_of(&map, "acme\u{1f}two"), 0);
+    bump_notice_revision(&mut map, "acme\u{1f}one");
+    assert_eq!(notice_revision_of(&map, "acme\u{1f}one"), 2);
 }

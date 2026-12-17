@@ -1,3 +1,6 @@
+pub use crate::adapters::branch_offline_postgres::{
+    PgBranchOffline, PgBranchOfflinePolicies, PgBranchOfflineQueue, PgBranchOfflineQueueRead,
+};
 pub use crate::adapters::branch_offline_simulation::{
     SimulationBranchOffline, SimulationBranchQueue, SimulationBranchQueueRead,
     SimulationHeadOfficePolicies,

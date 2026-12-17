@@ -33,12 +33,36 @@ pub struct Journal {
 pub struct InvoicePage {
     pub items: Vec<Invoice>,
     pub next_cursor: Option<String>,
+    pub access: Access,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalPage {
     pub items: Vec<Journal>,
     pub next_cursor: Option<String>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Access {
+    pub read: bool,
+    pub write: bool,
+    pub approve: bool,
+    pub role: Option<String>,
+}
+
+impl Access {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn can_write(&self) -> bool {
+        self.write
+    }
+
+    pub fn can_approve(&self) -> bool {
+        self.write && self.approve
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +89,7 @@ pub struct JournalDetail {
     pub source_id: Option<String>,
     pub is_opening: Option<bool>,
     pub fx_rate_micros: Option<i64>,
+    pub access: Access,
 }
 
 impl JournalDetail {
@@ -83,6 +108,7 @@ pub struct InvoiceDetail {
     pub version: i64,
     pub kind: String,
     pub source_type: String,
+    pub access: Access,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,6 +214,7 @@ pub struct BankTransaction {
 pub struct BankPage {
     pub items: Vec<BankTransaction>,
     pub next_cursor: Option<String>,
+    pub access: Access,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -207,6 +234,7 @@ pub struct PaymentCandidate {
 pub struct BankMatch {
     pub selected: BankTransaction,
     pub payments: Vec<PaymentCandidate>,
+    pub access: Access,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -248,6 +276,9 @@ pub trait FinancePort: Send + Sync {
     fn get_invoice<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Invoice>>;
     fn list_journals<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, JournalPage>;
     fn get_journal<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Journal>>;
+    fn access<'a>(&'a self) -> Fut<'a, Access> {
+        Box::pin(async move { Ok(Access::none()) })
+    }
     fn get_journal_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<JournalDetail>> {
         let _ = id;
         Box::pin(async move {
@@ -403,6 +434,7 @@ pub struct HttpFinancePort<T: Transport> {
     headers: Vec<(String, String)>,
     context: Option<Context>,
     transport: T,
+    seen: std::sync::Mutex<Access>,
 }
 
 impl<T: Transport> HttpFinancePort<T> {
@@ -418,6 +450,7 @@ impl<T: Transport> HttpFinancePort<T> {
             headers,
             context: None,
             transport,
+            seen: std::sync::Mutex::new(Access::none()),
         }
     }
 
@@ -479,6 +512,11 @@ impl<T: Transport> HttpFinancePort<T> {
             .get(&self.url(suffix), &self.send_headers())
             .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
+            if let Some(found) = access_of_body(&reply.body) {
+                if let Ok(mut slot) = self.seen.lock() {
+                    *slot = found;
+                }
+            }
             return Ok(reply);
         }
         let status = reply.status;
@@ -539,17 +577,18 @@ impl<T: Transport> HttpFinancePort<T> {
     fn invoice_rows(
         &self,
         cursor: Option<&str>,
-    ) -> Result<(Vec<Value>, Option<String>), FinanceError> {
+    ) -> Result<(Vec<Value>, Option<String>, Access), FinanceError> {
         let suffix = format!("/invoices{}", cursor_suffix(cursor));
         let reply = self.get(&suffix)?;
         let data = data_of(&reply.body)?;
         let rows = rows_of(&data, "items", "invoice")?.clone();
         let next = cursor_of(&data, "invoice")?;
-        Ok((rows, next))
+        let access = access_of_body(&reply.body).unwrap_or_default();
+        Ok((rows, next, access))
     }
 
     fn invoice_page(&self, cursor: Option<&str>) -> Result<InvoicePage, FinanceError> {
-        let (rows, next) = self.invoice_rows(cursor)?;
+        let (rows, next, access) = self.invoice_rows(cursor)?;
         let items = rows
             .iter()
             .map(|row| {
@@ -560,6 +599,7 @@ impl<T: Transport> HttpFinancePort<T> {
         Ok(InvoicePage {
             items,
             next_cursor: next,
+            access,
         })
     }
 
@@ -579,6 +619,7 @@ impl<T: Transport> HttpFinancePort<T> {
         Ok(JournalPage {
             items,
             next_cursor: cursor_of(&data, "journal")?,
+            access: access_of_body(&reply.body).unwrap_or_default(),
         })
     }
 
@@ -603,6 +644,7 @@ impl<T: Transport> HttpFinancePort<T> {
         Ok(BankPage {
             items,
             next_cursor: cursor_of(page, "bank transaction")?,
+            access: access_of_body(&reply.body).unwrap_or_default(),
         })
     }
 
@@ -610,7 +652,9 @@ impl<T: Transport> HttpFinancePort<T> {
         let suffix = format!("/bank?match={}", escape(id));
         let reply = self.get(&suffix)?;
         let data = data_of(&reply.body)?;
-        bank_match_of(&data, id)
+        let mut found = bank_match_of(&data, id)?;
+        found.access = access_of_body(&reply.body).unwrap_or_default();
+        Ok(found)
     }
 
     fn invoice_by_id(&self, id: &str) -> Result<Option<InvoiceDetail>, FinanceError> {
@@ -626,7 +670,9 @@ impl<T: Transport> HttpFinancePort<T> {
             .get("invoice")
             .filter(|value| !value.is_null())
             .ok_or_else(|| FinanceError::Unavailable("malformed invoice row".into()))?;
-        Ok(Some(invoice_detail_of(raw, id)?))
+        let mut detail = invoice_detail_of(raw, id)?;
+        detail.access = access_of_body(&reply.body).unwrap_or_default();
+        Ok(Some(detail))
     }
 
     fn journal_by_id(&self, id: &str) -> Result<Option<JournalDetail>, FinanceError> {
@@ -638,7 +684,9 @@ impl<T: Transport> HttpFinancePort<T> {
             return Ok(None);
         };
         let data = data_of(&reply.body)?;
-        Ok(Some(journal_detail_of(&data, id)?))
+        let mut detail = journal_detail_of(&data, id)?;
+        detail.access = access_of_body(&reply.body).unwrap_or_default();
+        Ok(Some(detail))
     }
 }
 
@@ -824,6 +872,7 @@ fn journal_detail_of(data: &Value, id: &str) -> Result<JournalDetail, FinanceErr
         source_id: opt_present_text(raw, "source_id")?,
         is_opening,
         fx_rate_micros,
+        access: Access::none(),
     })
 }
 
@@ -844,6 +893,7 @@ fn invoice_detail_of(row: &Value, id: &str) -> Result<InvoiceDetail, FinanceErro
         version,
         kind,
         source_type: req_text(row, "source_type").unwrap_or_default(),
+        access: Access::none(),
     })
 }
 
@@ -1291,7 +1341,11 @@ fn bank_match_of(data: &Value, id: &str) -> Result<BankMatch, FinanceError> {
         .iter()
         .map(payment_candidate_of)
         .collect::<Result<Vec<PaymentCandidate>, FinanceError>>()?;
-    Ok(BankMatch { selected, payments })
+    Ok(BankMatch {
+        selected,
+        payments,
+        access: Access::none(),
+    })
 }
 
 fn reconciled_of(
@@ -1530,6 +1584,19 @@ pub fn command_key(id: &str, expected_version: i64) -> String {
     wire_command_key("finance-invoice-void", &[id, &version])
 }
 
+fn access_of_body(body: &str) -> Option<Access> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    let context = root.get("context")?;
+    let permissions = context.get("permissions")?.as_array()?;
+    let has = |name: &str| permissions.iter().any(|item| item.as_str() == Some(name));
+    Some(Access {
+        read: has("finance.read"),
+        write: has("finance.write"),
+        approve: has("finance.approve"),
+        role: req_text(context, "role").filter(|value| !value.is_empty()),
+    })
+}
+
 fn data_of(body: &str) -> Result<Value, FinanceError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| FinanceError::Unavailable(error.to_string()))?;
@@ -1539,6 +1606,16 @@ fn data_of(body: &str) -> Result<Value, FinanceError> {
 }
 
 impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
+    fn access<'a>(&'a self) -> Fut<'a, Access> {
+        Box::pin(async move {
+            Ok(self
+                .seen
+                .lock()
+                .map(|slot| slot.clone())
+                .unwrap_or_default())
+        })
+    }
+
     fn list_invoices<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, InvoicePage> {
         Box::pin(async move { self.invoice_page(cursor) })
     }
@@ -3033,6 +3110,7 @@ mod detail_tests {
                 Ok(InvoicePage {
                     items: Vec::new(),
                     next_cursor: None,
+                    access: Access::none(),
                 })
             })
         }

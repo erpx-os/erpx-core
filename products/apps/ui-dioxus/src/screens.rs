@@ -7,8 +7,9 @@ use serde_json::Value;
 use crate::calendar::Calendar;
 use crate::compose::{PostCompose, shared_feed_revision};
 use crate::port::{
-    AppsError, AppsPort, CommentPage, MenuFieldDef, MenuFieldKind, Notice, NoticePage, Post,
-    PostComment, PostPage, PublishedMenu, PublishedMenuPage, PublishedMenuSummary,
+    AppsError, AppsPort, CommentPage, MenuFieldDef, MenuFieldKind, Notice, NoticeAudience,
+    NoticePage, Post, PostComment, PostPage, PublishedMenu, PublishedMenuPage,
+    PublishedMenuSummary,
 };
 
 const CSS: &str = include_str!("apps.css");
@@ -685,6 +686,18 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let notices = use_resource(move || {
         let p = second.clone();
         async move { p.list_notices().await }
+    });
+    let notice_stamp_home = menu_stamp(&holding_slug, &port.scope_stamp());
+    let notice_stamp_home_key = notice_stamp_home.clone();
+    let mut seen_notice_home = use_signal(move || shared_notice_revision(&notice_stamp_home));
+    use_effect(move || {
+        let current = shared_notice_revision(&notice_stamp_home_key);
+        if *seen_notice_home.read() == current {
+            return;
+        }
+        seen_notice_home.set(current);
+        let mut next = notices;
+        next.restart();
     });
     let mut query = use_signal(|| String::new());
     let mut scope = use_signal(|| Scope::All);
@@ -1785,12 +1798,472 @@ pub fn PostComments(
     }
 }
 
+pub const NOTICE_UNCERTAIN_LINE: &str = "Result unknown \u{2014} this notice may already have been sent. Try again resends exactly this title, body and audience under the same reference, so it cannot send a duplicate. Sending is locked until this resolves; changing workspace scope discards the held reference.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoticeIntent {
+    pub title: String,
+    pub body: String,
+    pub audience: NoticeAudience,
+    pub audience_id: String,
+}
+
+pub fn same_notice_intent(
+    held: &NoticeIntent,
+    title: &str,
+    body: &str,
+    audience: NoticeAudience,
+    audience_id: &str,
+) -> bool {
+    held.title == title
+        && held.body == body
+        && held.audience == audience
+        && held.audience_id == audience_id
+}
+
+pub fn notice_locked(
+    held: Option<&NoticeIntent>,
+    key: &str,
+    error: Option<&AppsError>,
+    latched: bool,
+) -> bool {
+    held.is_some()
+        && !key.is_empty()
+        && (latched || matches!(error, Some(AppsError::Unavailable(_))))
+}
+
+pub fn notice_draft(title: &str, body: &str) -> Result<(String, String), String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("Write a notice title first.".to_owned());
+    }
+    if title.encode_utf16().count() > 160 {
+        return Err("Keep notice titles under 160 characters.".to_owned());
+    }
+    let body = body.trim();
+    if body.is_empty() {
+        return Err("Write a notice body first.".to_owned());
+    }
+    if body.encode_utf16().count() > 5000 {
+        return Err("Keep notice bodies under 5,000 characters.".to_owned());
+    }
+    Ok((title.to_owned(), body.to_owned()))
+}
+
+pub fn default_notice_audience(
+    company: Option<&str>,
+    branch: Option<&str>,
+    department: Option<&str>,
+) -> Option<NoticeAudience> {
+    if company.is_some() {
+        Some(NoticeAudience::Company)
+    } else if branch.is_some() {
+        Some(NoticeAudience::Branch)
+    } else if department.is_some() {
+        Some(NoticeAudience::Department)
+    } else {
+        None
+    }
+}
+
+pub fn notice_audience_label(audience: NoticeAudience) -> &'static str {
+    match audience {
+        NoticeAudience::Company => "the whole company",
+        NoticeAudience::Branch => "your branch",
+        NoticeAudience::Department => "your department",
+    }
+}
+
+static NOTICE_REVISIONS: GlobalSignal<BTreeMap<String, u64>> =
+    GlobalSignal::new(|| BTreeMap::<String, u64>::new());
+
+pub fn notice_revision_of(map: &BTreeMap<String, u64>, key: &str) -> u64 {
+    map.get(key).copied().unwrap_or(0)
+}
+
+pub fn bump_notice_revision(map: &mut BTreeMap<String, u64>, key: &str) {
+    let next = map.get(key).copied().unwrap_or(0) + 1;
+    map.insert(key.to_owned(), next);
+}
+
+fn shared_notice_revision(key: &str) -> u64 {
+    let store = NOTICE_REVISIONS.read();
+    notice_revision_of(&store, key)
+}
+
+fn bump_shared_notice_revision(key: &str) {
+    let mut store = NOTICE_REVISIONS.write();
+    bump_notice_revision(&mut store, key);
+}
+
+#[allow(non_snake_case)]
+pub fn NoticeCompose(
+    port: Arc<dyn AppsPort>,
+    holding_slug: String,
+    surface: &'static str,
+) -> Element {
+    let mut title = use_signal(String::new);
+    let mut body = use_signal(String::new);
+    let mut intent = use_signal(|| None::<NoticeIntent>);
+    let mut held_key = use_signal(String::new);
+    let mut validation = use_signal(String::new);
+    let mut sent_notice = use_signal(String::new);
+    let mut latched = use_signal(|| false);
+    let first_company = port.company_audience();
+    let first_branch = port.branch_audience();
+    let first_department = port.department_audience();
+    let mut audience = use_signal(move || {
+        default_notice_audience(
+            first_company.as_deref(),
+            first_branch.as_deref(),
+            first_department.as_deref(),
+        )
+    });
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut key_stamp = use_signal(|| stamp_now.clone());
+    let mut applied_stamp = use_signal(|| stamp_now.clone());
+    let port_changed = !Arc::ptr_eq(&live_port.read(), &port);
+    if port_changed {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    if *key_stamp.read() != current_stamp {
+        key_stamp.set(current_stamp.clone());
+    }
+    let publish = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match intent.read().clone() {
+            Some(want) => {
+                let held = held_key.read().clone();
+                p.publish_notice(
+                    &want.title,
+                    &want.body,
+                    want.audience,
+                    &want.audience_id,
+                    &held,
+                )
+                .await
+                .map(Some)
+            }
+            None => Ok(None),
+        }
+    });
+    let port_reset = port.clone();
+    use_effect(move || {
+        let current = key_stamp.read().clone();
+        if *applied_stamp.read() == current {
+            return;
+        }
+        applied_stamp.set(current.clone());
+        title.set(String::new());
+        body.set(String::new());
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        sent_notice.set(String::new());
+        latched.set(false);
+        audience.set(default_notice_audience(
+            port_reset.company_audience().as_deref(),
+            port_reset.branch_audience().as_deref(),
+            port_reset.department_audience().as_deref(),
+        ));
+        let mut again = publish;
+        again.restart();
+    });
+    use_effect(move || {
+        let got = publish.read();
+        let Some(want) = intent.read().clone() else {
+            return;
+        };
+        match (*got).as_ref() {
+            Some(Ok(Some(_))) => {
+                title.set(String::new());
+                body.set(String::new());
+                sent_notice.set(format!(
+                    "Notice sent to {}.",
+                    notice_audience_label(want.audience)
+                ));
+                intent.set(None);
+                held_key.set(String::new());
+                latched.set(false);
+                validation.set(String::new());
+                bump_shared_notice_revision(&key_stamp.read().clone());
+            }
+            Some(Err(error)) => {
+                let was = *latched.read();
+                let next = latch_after(was, Some(error), false);
+                if next != was {
+                    latched.set(next);
+                }
+            }
+            _ => {}
+        }
+    });
+    use_effect(move || {
+        let got = publish.read();
+        let error = match (*got).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if browse_cleared(error.as_ref()) {
+            if !title.read().is_empty() {
+                title.set(String::new());
+            }
+            if !body.read().is_empty() {
+                body.set(String::new());
+            }
+            if !held_key.read().is_empty() {
+                held_key.set(String::new());
+            }
+            if !validation.read().is_empty() {
+                validation.set(String::new());
+            }
+            if !sent_notice.read().is_empty() {
+                sent_notice.set(String::new());
+            }
+            if *latched.read() {
+                latched.set(false);
+            }
+        }
+    });
+    let got_publish = publish.read();
+    let intent_now = intent.read().clone();
+    let publish_error = match ((*got_publish).as_ref(), &intent_now) {
+        (Some(Err(error)), Some(_)) => Some(error.clone()),
+        _ => None,
+    };
+    let denied = browse_cleared(publish_error.as_ref());
+    let submitting = intent_now.is_some() && (*got_publish).is_none();
+    let locked = notice_locked(
+        intent_now.as_ref(),
+        &held_key.read(),
+        publish_error.as_ref(),
+        *latched.read(),
+    );
+    let company_now = port.company_audience();
+    let branch_now = port.branch_audience();
+    let department_now = port.department_audience();
+    let audience_now = *audience.read();
+    let title_now = title.read().clone();
+    let body_now = body.read().clone();
+    let validation_now = validation.read().clone();
+    let sent_now = sent_notice.read().clone();
+    let do_publish = {
+        let locked_now = locked;
+        let busy_now = submitting;
+        let company_scope = company_now.clone();
+        let branch_scope = branch_now.clone();
+        let department_scope = department_now.clone();
+        Callback::new(move |_: ()| {
+            if busy_now {
+                return;
+            }
+            if locked_now {
+                validation.set(String::new());
+                let mut next = publish;
+                next.restart();
+                return;
+            }
+            match notice_draft(&title.read(), &body.read()) {
+                Err(message) => validation.set(message),
+                Ok((title_text, body_text)) => {
+                    let picked = match *audience.read() {
+                        Some(NoticeAudience::Company) => company_scope
+                            .clone()
+                            .map(|id| (NoticeAudience::Company, id)),
+                        Some(NoticeAudience::Branch) => {
+                            branch_scope.clone().map(|id| (NoticeAudience::Branch, id))
+                        }
+                        Some(NoticeAudience::Department) => department_scope
+                            .clone()
+                            .map(|id| (NoticeAudience::Department, id)),
+                        None => None,
+                    };
+                    let Some((kind, audience_id)) = picked else {
+                        validation.set(
+                            "Broadcast needs a company, branch or department in your work context."
+                                .to_owned(),
+                        );
+                        return;
+                    };
+                    let same = matches!(intent.read().as_ref(), Some(want) if same_notice_intent(want, &title_text, &body_text, kind, &audience_id));
+                    if !same || held_key.read().is_empty() {
+                        match erpx_client::new_intent_nonce() {
+                            Some(key) => held_key.set(key),
+                            None => {
+                                validation.set(
+                                    "A secure sending key could not be created. Try again."
+                                        .to_owned(),
+                                );
+                                return;
+                            }
+                        }
+                    }
+                    validation.set(String::new());
+                    sent_notice.set(String::new());
+                    intent.set(Some(NoticeIntent {
+                        title: title_text,
+                        body: body_text,
+                        audience: kind,
+                        audience_id,
+                    }));
+                    let mut next = publish;
+                    next.restart();
+                }
+            }
+        })
+    };
+    let retry_publish = {
+        let do_publish = do_publish.clone();
+        let locked_now = locked;
+        let has_intent = intent_now.is_some();
+        Callback::new(move |_: ()| {
+            if locked_now {
+                validation.set(String::new());
+                let mut next = publish;
+                next.restart();
+                return;
+            }
+            if has_intent && title.read().trim().is_empty() && body.read().trim().is_empty() {
+                if held_key.read().is_empty() {
+                    match erpx_client::new_intent_nonce() {
+                        Some(key) => held_key.set(key),
+                        None => {
+                            validation.set(
+                                "A secure sending key could not be created. Try again.".to_owned(),
+                            );
+                            return;
+                        }
+                    }
+                }
+                validation.set(String::new());
+                sent_notice.set(String::new());
+                let mut next = publish;
+                next.restart();
+                return;
+            }
+            do_publish.call(());
+        })
+    };
+    let title_id = format!("app-notice-{surface}-title");
+    let body_id = format!("app-notice-{surface}-body");
+    let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
+    rsx! {
+        section { class: "app-card app-compose", aria_label: "Send a notice",
+            h2 { class: "app-h2", "Send a notice" }
+            p { class: "app-muted", "Send to" }
+            div { class: "app-scope-row", role: "group", aria_label: "Audience",
+                for (label, value, available) in [
+                    ("Whole company", NoticeAudience::Company, company_now.is_some()),
+                    ("My branch", NoticeAudience::Branch, branch_now.is_some()),
+                    ("My department", NoticeAudience::Department, department_now.is_some()),
+                ] {
+                    button {
+                        key: "{label}",
+                        class: if audience_now == Some(value) { "app-btn app-scope-active" } else { "app-btn app-btn-ghost" },
+                        aria_pressed: if audience_now == Some(value) { "true" } else { "false" },
+                        disabled: submitting || locked || !available,
+                        onclick: move |_| {
+                            if submitting || locked || audience_now == Some(value) {
+                                return;
+                            }
+                            audience.set(Some(value));
+                            held_key.set(String::new());
+                            sent_notice.set(String::new());
+                        },
+                        "{label}"
+                    }
+                }
+            }
+            if company_now.is_none() && branch_now.is_none() && department_now.is_none() {
+                p { class: "app-muted app-compose-hint", "Broadcast needs a company, branch or department in your work context." }
+            }
+            div { class: "app-form-field",
+                label { r#for: "{title_id}", "Notice title" }
+                input {
+                    id: "{title_id}",
+                    class: "app-input",
+                    r#type: "text",
+                    placeholder: "Road closure",
+                    value: "{title_now}",
+                    disabled: submitting || locked,
+                    oninput: move |evt| {
+                        if submitting || locked {
+                            return;
+                        }
+                        title.set(evt.value());
+                        held_key.set(String::new());
+                        sent_notice.set(String::new());
+                    },
+                }
+            }
+            div { class: "app-form-field",
+                label { r#for: "{body_id}", "Notice body" }
+                textarea {
+                    id: "{body_id}",
+                    class: "app-input app-area",
+                    rows: "3",
+                    placeholder: "Share the details with your team",
+                    value: "{body_now}",
+                    disabled: submitting || locked,
+                    oninput: move |evt| {
+                        if submitting || locked {
+                            return;
+                        }
+                        body.set(evt.value());
+                        held_key.set(String::new());
+                        sent_notice.set(String::new());
+                    },
+                }
+            }
+            if !validation_now.is_empty() {
+                p { class: "app-error", role: "alert", "{validation_now}" }
+            }
+            if !sent_now.is_empty() {
+                p { class: "app-muted", role: "status", "{sent_now}" }
+            }
+            if let Some(error) = &publish_error {
+                if locked {
+                    p { class: "app-muted", role: "alert", "{NOTICE_UNCERTAIN_LINE}" }
+                }
+                {fail_block(error, retry_publish.clone())}
+                if is_invalid {
+                    p { class: "app-muted", "The server rejected this notice, so it was not sent. Correct the text above and try again." }
+                }
+            }
+            if denied {
+                p { class: "app-muted", "Sign in again, then try again. A denied attempt was not sent." }
+            }
+            button {
+                class: "app-btn",
+                disabled: submitting,
+                onclick: move |_| do_publish.call(()),
+                if submitting { "Sending\u{2026}" }
+                if !submitting { "Send notice" }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
         async move { p.list_notices().await }
+    });
+    let notice_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    let notice_stamp_key = notice_stamp.clone();
+    let mut seen_notice_rev = use_signal(move || shared_notice_revision(&notice_stamp));
+    use_effect(move || {
+        let current = shared_notice_revision(&notice_stamp_key);
+        if *seen_notice_rev.read() == current {
+            return;
+        }
+        seen_notice_rev.set(current);
+        let mut next = list;
+        next.restart();
     });
     let mut picked = use_signal(|| None::<String>);
     let mut query = use_signal(|| String::new());
@@ -1875,6 +2348,7 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             },
             style { "{CSS}" }
             {head("Notices", &holding_slug)}
+            { NoticeCompose(port.clone(), holding_slug.clone(), "list") }
             section { class: "app-card", aria_label: "Notices",
                 h2 { class: "app-h2", "Notices" }
                 if ready {
