@@ -69,6 +69,7 @@ pub struct CommentReceipt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LegalError {
     Unauthorized,
+    Forbidden,
     NotFound,
     Unavailable(String),
     Invalid(String),
@@ -78,6 +79,7 @@ impl fmt::Display for LegalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LegalError::Unauthorized => write!(f, "unauthorized"),
+            LegalError::Forbidden => write!(f, "access denied"),
             LegalError::NotFound => write!(f, "not found"),
             LegalError::Unavailable(message) => write!(f, "unavailable: {message}"),
             LegalError::Invalid(message) => write!(f, "invalid request: {message}"),
@@ -1004,7 +1006,8 @@ impl FetchError {
             FetchError::Http {
                 status, message, ..
             } => match status {
-                401 | 403 => LegalError::Unauthorized,
+                401 => LegalError::Unauthorized,
+                403 => LegalError::Forbidden,
                 404 => LegalError::NotFound,
                 400 | 422 => LegalError::Invalid(message),
                 _ => LegalError::Unavailable(message),

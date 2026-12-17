@@ -4,7 +4,7 @@
 .leg-title{font-size:28px;margin:0 0 4px}
 .leg-muted{color:var(--ui-muted,#62748a);font-size:14px}
 .leg-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:16px 0 24px}
-.leg-tile{text-align:left;background:var(--ui-card,#fff);border:1px solid var(--ui-line,#d8e0ea);border-radius:var(--ui-radius-lg,12px);padding:16px}
+.leg-tile{text-align:left;background:var(--ui-card,#fff);border:1px solid var(--ui-line,#d8e0ea);border-radius:var(--ui-radius-lg,12px);padding:16px;font:inherit;cursor:pointer;color:inherit}
 .leg-tile-label{display:block;font-size:13px;color:var(--ui-muted,#62748a)}
 .leg-tile-value{display:block;font-size:28px;font-weight:650;margin:6px 0 2px}
 .leg-tile-caption{display:block;font-size:13px;color:var(--ui-muted,#62748a)}

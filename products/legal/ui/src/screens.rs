@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    CONTRACT_FILTERS, LegalDetail, LegalError, LegalPort, LegalRecord, RecordPage,
+    CONTRACT_FILTERS, KINDS, LegalDetail, LegalError, LegalPort, LegalRecord, RecordPage,
     assignable_state, checked_comment, checked_owner, checked_reason, filter_state, next_states,
 };
 
@@ -36,6 +36,10 @@ pub fn view<'a, T>(value: Option<&'a Result<T, LegalError>>) -> View<'a, T> {
 pub fn error_line(error: &LegalError) -> String {
     match error {
         LegalError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        LegalError::Forbidden => {
+            "Access denied — your role does not include Legal. Ask an administrator for Legal access, then try again."
+                .to_owned()
+        }
         LegalError::NotFound => "That record was not found.".to_owned(),
         LegalError::Unavailable(message) => message.clone(),
         LegalError::Invalid(message) => message.clone(),
@@ -100,6 +104,10 @@ pub fn kind_name(kind: &str) -> &'static str {
         .find(|(seen, _, _)| *seen == kind)
         .map(|(_, _, name)| *name)
         .unwrap_or("Record")
+}
+
+pub fn board_kind(view: &str) -> Option<&'static str> {
+    KINDS.iter().copied().find(|kind| *kind == view)
 }
 
 pub fn due_rows(page: &RecordPage, due_only: bool, soonest: bool) -> Vec<Row> {
@@ -1204,6 +1212,7 @@ fn detail_block(detail: &LegalDetail) -> Element {
 
 #[allow(non_snake_case)]
 pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let mut board = use_signal(String::new);
     let first = port.clone();
     let requests = use_resource(move || {
         let p = first.clone();
@@ -1231,29 +1240,59 @@ pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     let (mat_value, mat_caption) = tile(view((*got_matters).as_ref()), |page: &RecordPage| {
         (page.items.len(), page.has_more)
     });
+    let board_now = board.read().clone();
     rsx! {
         div { class: "leg-root",
             style { "{CSS}" }
             {head("Legal home", &holding_slug)}
             section { class: "leg-tiles", aria_label: "Legal summary",
-                div { class: "leg-tile",
+                button { class: "leg-tile", type: "button",
+                    onclick: move |_| board.set("request".to_owned()),
                     span { class: "leg-tile-label", "Requests" }
                     span { class: "leg-tile-value", "{req_value}" }
                     span { class: "leg-tile-caption", "{req_caption}" }
                 }
-                div { class: "leg-tile",
+                button { class: "leg-tile", type: "button",
+                    onclick: move |_| board.set("contract".to_owned()),
                     span { class: "leg-tile-label", "Contracts" }
                     span { class: "leg-tile-value", "{con_value}" }
                     span { class: "leg-tile-caption", "{con_caption}" }
                 }
-                div { class: "leg-tile",
+                button { class: "leg-tile", type: "button",
+                    onclick: move |_| board.set("matter".to_owned()),
                     span { class: "leg-tile-label", "Matters" }
                     span { class: "leg-tile-value", "{mat_value}" }
                     span { class: "leg-tile-caption", "{mat_caption}" }
                 }
             }
-            { DeadlineList(port.clone(), holding_slug.clone()) }
-            { MatterList(port.clone(), holding_slug.clone()) }
+            div { class: "leg-tools", role: "group", aria_label: "Legal records by kind",
+                for kind in KINDS {
+                    button {
+                        key: "{kind}",
+                        class: "leg-toggle",
+                        aria_pressed: if board_now == kind { "true" } else { "false" },
+                        onclick: move |_| board.set(kind.to_owned()),
+                        "{kind_title(kind)}"
+                    }
+                }
+            }
+            match board_kind(&board_now) {
+                Some(kind) => rsx! {
+                    div { class: "leg-tools",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| board.set(String::new()),
+                            "Back to Legal home"
+                        }
+                    }
+                    { record_list(port.clone(), holding_slug.clone(), kind) }
+                },
+                None => rsx! {
+                    { DeadlineList(port.clone(), holding_slug.clone()) }
+                    { MatterList(port.clone(), holding_slug.clone()) }
+                },
+            }
         }
     }
 }
@@ -1856,4 +1895,19 @@ pub fn MatterRecord(port: Arc<dyn LegalPort>, holding_slug: String, id: String) 
 #[allow(non_snake_case)]
 pub fn ContractRecord(port: Arc<dyn LegalPort>, holding_slug: String, id: String) -> Element {
     record_detail(port, holding_slug, "contract", id)
+}
+
+#[allow(non_snake_case)]
+pub fn KindList(port: Arc<dyn LegalPort>, holding_slug: String, kind: &'static str) -> Element {
+    record_list(port, holding_slug, kind)
+}
+
+#[allow(non_snake_case)]
+pub fn KindRecord(
+    port: Arc<dyn LegalPort>,
+    holding_slug: String,
+    kind: &'static str,
+    id: String,
+) -> Element {
+    record_detail(port, holding_slug, kind, id)
 }

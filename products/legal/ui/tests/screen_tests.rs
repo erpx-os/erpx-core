@@ -5,10 +5,10 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_legal_product_ui::port::{
-    Fut, HttpLegalPort, KINDS, LegalDetail, LegalError, LegalPort, LegalRecord, RecordPage,
-    RecordFacts,
+    Fut, HttpLegalPort, KINDS, LegalDetail, LegalError, LegalPort, LegalRecord, RecordFacts,
+    RecordPage, transition_key,
 };
-use erpx_legal_product_ui::screens::{error_line, record_rows, retryable};
+use erpx_legal_product_ui::screens::{board_kind, error_line, kind_title, record_rows, retryable};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -224,6 +224,9 @@ fn empty_pages_have_no_rows() {
 fn error_lines_and_retry_flags() {
     assert!(error_line(&LegalError::Unauthorized).contains("Sign-in required"));
     assert!(retryable(&LegalError::Unauthorized));
+    assert!(error_line(&LegalError::Forbidden).contains("does not include Legal"));
+    assert!(!error_line(&LegalError::Forbidden).contains("Sign-in required"));
+    assert!(!retryable(&LegalError::Forbidden));
     assert_eq!(
         error_line(&LegalError::NotFound),
         "That record was not found."
@@ -372,8 +375,8 @@ fn http_unauthorized_maps_to_error() {
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
-    let err = run(port.get_contract("c1")).expect_err("must be unauthorized");
-    assert_eq!(err, LegalError::Unauthorized);
+    let err = run(port.get_contract("c1")).expect_err("must be forbidden");
+    assert_eq!(err, LegalError::Forbidden);
 }
 
 #[test]
@@ -650,9 +653,9 @@ fn http_get_denied_and_transport_stay_errors() {
         r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
     ));
     let err = run(port.get_request("r1")).expect_err("denied detail must fail");
-    assert_eq!(err, LegalError::Unauthorized);
+    assert_eq!(err, LegalError::Forbidden);
     let err = run(port.get_contract("c1")).expect_err("denied detail must fail");
-    assert_eq!(err, LegalError::Unauthorized);
+    assert_eq!(err, LegalError::Forbidden);
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_request("r1")).expect_err("transport must fail");
     assert_eq!(
@@ -864,7 +867,7 @@ fn http_get_every_kind_by_id_and_errors() {
             r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
         ));
         let err = run(port.get_kind(kind, "x1")).expect_err("denied detail must fail");
-        assert_eq!(err, LegalError::Unauthorized);
+        assert_eq!(err, LegalError::Forbidden);
         let port = http(Rec::down("connection refused"));
         let err = run(port.get_kind(kind, "x1")).expect_err("transport must fail");
         assert_eq!(
@@ -906,7 +909,7 @@ fn http_facts_every_kind_by_id_and_errors() {
             r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
         ));
         let err = run(port.facts_kind(kind, "x1")).expect_err("denied facts must fail");
-        assert_eq!(err, LegalError::Unauthorized);
+        assert_eq!(err, LegalError::Forbidden);
         let port = http(Rec::down("connection refused"));
         let err = run(port.facts_kind(kind, "x1")).expect_err("transport must fail");
         assert_eq!(
@@ -1026,4 +1029,162 @@ fn http_kind_read_validation_stays_local() {
         .expect("max id read")
         .is_some());
     assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn home_board_covers_every_kind() {
+    for kind in KINDS {
+        assert_eq!(board_kind(kind), Some(kind));
+        assert_ne!(kind_title(kind), "Records");
+    }
+    assert_eq!(board_kind(""), None);
+    assert_eq!(board_kind("bogus"), None);
+    assert_eq!(board_kind("deadlines"), None);
+}
+
+#[test]
+fn http_context_department_present_and_absent_without_context() {
+    let full = Context::new(
+        "co1",
+        "asg1",
+        7,
+        3,
+        Some("bkk".to_owned()),
+        Some("legal".to_owned()),
+    )
+    .expect("context");
+    let empty = r#"{"data":{"records":[],"total":0,"page":1},"context":{}}"#;
+    let rec = Rec::new(200, empty);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![(
+            "x-erpx-workspace-department".to_owned(),
+            "stale".to_owned(),
+        )],
+        rec.clone(),
+    )
+    .with_context(full);
+    run(port.list_requests(1)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-workspace-department"),
+        Some("legal")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    let rec = Rec::new(200, empty);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            ("x-erpx-workspace-branch".to_owned(), "stale".to_owned()),
+        ],
+        rec.clone(),
+    );
+    run(port.list_requests(1)).expect("page");
+    let calls = rec.calls();
+    for name in [
+        "x-erpx-context-company",
+        "x-erpx-context-assignment",
+        "x-erpx-context-revision",
+        "x-erpx-context-assignment-version",
+        "x-erpx-workspace-branch",
+        "x-erpx-workspace-department",
+    ] {
+        assert_eq!(
+            header(&calls[0].2, name),
+            None,
+            "{name} must be absent without a context"
+        );
+    }
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+}
+
+#[derive(Clone)]
+struct CmdRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+    reply: Arc<(u16, String)>,
+}
+
+impl CmdRec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new((status, body.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for CmdRec {
+    fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        Err("exact transitions do not read".to_owned())
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "POST".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_owned(),
+        ));
+        Ok(TransportResponse {
+            status: self.reply.0,
+            body: self.reply.1.clone(),
+        })
+    }
+}
+
+#[test]
+fn http_command_carries_context_and_key() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"r1","version":3,"state":"review"}}"#);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let done = run(port.transition_exact(
+        "request",
+        "r1",
+        "review",
+        "ready for review",
+        2,
+        "draft",
+    ))
+    .expect("transition");
+    assert_eq!(done.id, "r1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.state, "review");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, api("/commands"));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(transition_key("r1", 2, "review", "ready for review").as_str())
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+    assert!(calls[0].3.contains("\"action\":\"transition\""));
+    assert!(calls[0].3.contains("\"expectedVersion\":2"));
 }

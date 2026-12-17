@@ -8,6 +8,7 @@ pub use port::{
     next_states, transition_key, valid_kind, KINDS,
 };
 pub use screens::{
-    ContractList, ContractRecord, DeadlineList, LegalHome, MatterList, MatterRecord,
-    RequestList, RequestRecord, deadline_page_ok, deadline_rows, due_rows, kind_name, kind_title,
+    ContractList, ContractRecord, DeadlineList, KindList, KindRecord, LegalHome, MatterList,
+    MatterRecord, RequestList, RequestRecord, board_kind, deadline_page_ok, deadline_rows,
+    due_rows, kind_name, kind_title,
 };
