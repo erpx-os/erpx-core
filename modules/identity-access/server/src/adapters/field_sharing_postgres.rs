@@ -191,6 +191,50 @@ impl<'c> PgFieldSharing<'c> {
             fields,
         })
     }
+
+    pub async fn save_field_sharing_policies(
+        &mut self,
+        policies: &[FieldSharingPolicy],
+    ) -> Result<(), FieldSharingError> {
+        self.ready().await?;
+        for policy in policies {
+            policy.validate()?;
+            let written = sqlx::query(
+                "INSERT INTO installation_pair_field_sharing(pair_id,app_id,module_id,\
+                 record_type,field_id,sharing,purpose,approver_person_id,effective_at,\
+                 grant_revision,version,field_class,fresh_until,created_at,updated_at) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,\
+                 floor(extract(epoch from clock_timestamp())*1000)::bigint,\
+                 floor(extract(epoch from clock_timestamp())*1000)::bigint) \
+                 ON CONFLICT(pair_id,app_id,module_id,record_type,field_id) DO UPDATE SET \
+                 sharing=EXCLUDED.sharing,purpose=EXCLUDED.purpose,\
+                 approver_person_id=EXCLUDED.approver_person_id,effective_at=EXCLUDED.effective_at,\
+                 grant_revision=EXCLUDED.grant_revision,version=EXCLUDED.version,\
+                 field_class=EXCLUDED.field_class,fresh_until=EXCLUDED.fresh_until,\
+                 updated_at=EXCLUDED.updated_at \
+                 WHERE installation_pair_field_sharing.version = EXCLUDED.version - 1",
+            )
+            .bind(policy.pair_id.as_str())
+            .bind(&policy.app_id)
+            .bind(&policy.module_id)
+            .bind(&policy.record_type)
+            .bind(&policy.field_id)
+            .bind(policy.sharing.as_str())
+            .bind(&policy.purpose)
+            .bind(&policy.approver_person_id)
+            .bind(policy.effective_at)
+            .bind(&policy.grant_revision)
+            .bind(policy.version)
+            .bind(policy.field_class.map(|kind| kind.as_str()))
+            .bind(policy.fresh_until)
+            .execute(&mut *self.connection)
+            .await?;
+            if written.rows_affected() != 1 {
+                return Err(pair_revision_stale().into());
+            }
+        }
+        Ok(())
+    }
 }
 
 impl InstallationPairRepository for PgFieldSharing<'_> {
@@ -214,7 +258,7 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
             self.ready().await?;
             let rows = sqlx::query(
                 "SELECT pair_id,app_id,module_id,record_type,field_id,sharing,purpose,\
-                 approver_person_id,effective_at,grant_revision,version \
+                 approver_person_id,effective_at,grant_revision,version,field_class,fresh_until \
                  FROM installation_pair_field_sharing WHERE pair_id=$1 \
                  ORDER BY app_id,module_id,record_type,field_id",
             )
@@ -223,6 +267,12 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
             .await?;
             let mut policies = Vec::with_capacity(rows.len());
             for row in &rows {
+                let field_class = match row.try_get::<Option<String>, _>("field_class")? {
+                    Some(value) => Some(
+                        FieldClass::parse(&value).ok_or_else(stored_invalid)?,
+                    ),
+                    None => None,
+                };
                 policies.push(FieldSharingPolicy {
                     pair_id: record_id(row, "pair_id")?,
                     app_id: row.try_get("app_id")?,
@@ -236,6 +286,8 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
                     effective_at: row.try_get("effective_at")?,
                     grant_revision: row.try_get("grant_revision")?,
                     version: row.try_get("version")?,
+                    field_class,
+                    fresh_until: row.try_get("fresh_until")?,
                 });
             }
             Ok(policies)

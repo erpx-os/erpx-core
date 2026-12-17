@@ -132,6 +132,8 @@ pub struct FieldSharingPolicy {
     pub effective_at: i64,
     pub grant_revision: String,
     pub version: i64,
+    pub field_class: Option<FieldClass>,
+    pub fresh_until: Option<i64>,
 }
 
 impl FieldSharingPolicy {
@@ -154,6 +156,7 @@ impl FieldSharingPolicy {
             || !hex64(&self.grant_revision)
             || self.effective_at <= 0
             || self.version <= 0
+            || self.fresh_until.is_some_and(|until| until <= 0)
             || (self.sharing != SharingDisposition::NotShareable && !valid_text(&self.purpose))
         {
             return Err(field_policy_invalid());
@@ -518,6 +521,68 @@ pub fn assess_freshness(
         return Err(snapshot_conflict());
     }
     Ok(FreshnessDecision::Accept)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldPublication {
+    pub key: FieldSharingKey,
+    pub kind: FieldClass,
+}
+
+impl FieldPublication {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if !valid_text(&self.key.app_id)
+            || self.key.module_id.len() > 200
+            || self.key.module_id.chars().any(char::is_control)
+            || !valid_text(&self.key.record_type)
+            || !valid_text(&self.key.field_id)
+        {
+            return Err(field_publication_invalid());
+        }
+        Ok(())
+    }
+
+    pub fn register(&self, registration: FieldRegistration) -> FieldSharingPolicy {
+        FieldSharingPolicy {
+            pair_id: registration.pair_id,
+            app_id: self.key.app_id.clone(),
+            module_id: self.key.module_id.clone(),
+            record_type: self.key.record_type.clone(),
+            field_id: self.key.field_id.clone(),
+            sharing: registration.sharing,
+            purpose: registration.purpose,
+            approver_person_id: registration.approver_person_id,
+            effective_at: registration.effective_at,
+            grant_revision: registration.grant_revision,
+            version: registration.version,
+            field_class: Some(self.kind),
+            fresh_until: registration.fresh_until,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FieldRegistration {
+    pub pair_id: RecordId,
+    pub sharing: SharingDisposition,
+    pub purpose: String,
+    pub approver_person_id: String,
+    pub effective_at: i64,
+    pub grant_revision: String,
+    pub version: i64,
+    pub fresh_until: Option<i64>,
+}
+
+pub fn validate_field_publications(publications: &[FieldPublication]) -> Result<(), BusinessError> {
+    let mut seen = Vec::with_capacity(publications.len());
+    for publication in publications {
+        publication.validate()?;
+        if seen.contains(&publication.key) {
+            return Err(field_publication_invalid());
+        }
+        seen.push(publication.key.clone());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1385,6 +1450,8 @@ mod tests {
             effective_at: 150,
             grant_revision: revision(),
             version: 1,
+            field_class: None,
+            fresh_until: None,
         }
     }
 
@@ -2060,6 +2127,88 @@ mod tests {
         pair.detach(2, 500).unwrap();
         let error = project_publication(&pair, &registry, "contact", 600, &record()).unwrap_err();
         assert_eq!(code(&error), "INSTALLATION_PAIR_DETACHED");
+    }
+
+    fn declaration(field_id: &str, kind: FieldClass) -> FieldPublication {
+        FieldPublication {
+            key: key(field_id),
+            kind,
+        }
+    }
+
+    #[test]
+    fn declarations_accept_every_class_and_register_carries_class_and_fresh_until() {
+        let declarations = vec![
+            declaration("customer.phone", FieldClass::Normal),
+            declaration("customer.email", FieldClass::Core),
+            declaration("customer.date_of_birth", FieldClass::Private),
+        ];
+        validate_field_publications(&declarations).unwrap();
+        for declaration in &declarations {
+            declaration.validate().unwrap();
+        }
+        let registered = declarations[1].register(FieldRegistration {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            sharing: SharingDisposition::Shareable,
+            purpose: "contact".to_owned(),
+            approver_person_id: "person-peer".to_owned(),
+            effective_at: 150,
+            grant_revision: revision(),
+            version: 1,
+            fresh_until: Some(2_000_000),
+        });
+        assert_eq!(registered.field_class, Some(FieldClass::Core));
+        assert_eq!(registered.fresh_until, Some(2_000_000));
+        assert_eq!(registered.key(), key("customer.email"));
+        registered.validate().unwrap();
+        validate_field_sharing_register(&[registered]).unwrap();
+    }
+
+    #[test]
+    fn declaration_validation_rejects_duplicates_and_malformed_keys() {
+        let duplicates = vec![
+            declaration("customer.phone", FieldClass::Normal),
+            declaration("customer.phone", FieldClass::Private),
+        ];
+        assert_eq!(
+            code(&validate_field_publications(&duplicates).unwrap_err()),
+            "FIELD_PUBLICATION_INVALID"
+        );
+        for malformed in [
+            FieldPublication {
+                key: FieldSharingKey {
+                    app_id: "".to_owned(),
+                    ..key("customer.phone")
+                },
+                kind: FieldClass::Normal,
+            },
+            FieldPublication {
+                key: FieldSharingKey {
+                    module_id: "crm\nmodule".to_owned(),
+                    ..key("customer.phone")
+                },
+                kind: FieldClass::Normal,
+            },
+            FieldPublication {
+                key: FieldSharingKey {
+                    record_type: "customer\n".to_owned(),
+                    ..key("customer.phone")
+                },
+                kind: FieldClass::Normal,
+            },
+            FieldPublication {
+                key: FieldSharingKey {
+                    field_id: "customer.phone ".to_owned(),
+                    ..key("customer.phone")
+                },
+                kind: FieldClass::Normal,
+            },
+        ] {
+            assert_eq!(
+                code(&malformed.validate().unwrap_err()),
+                "FIELD_PUBLICATION_INVALID"
+            );
+        }
     }
 
     #[test]

@@ -295,6 +295,8 @@ mod tests {
             effective_at: 150,
             grant_revision: revision(),
             version: 1,
+            field_class: None,
+            fresh_until: None,
         }
     }
 

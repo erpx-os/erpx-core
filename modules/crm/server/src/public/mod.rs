@@ -16,6 +16,7 @@ pub mod crm_route_command_http;
 pub mod crm_route_http;
 pub mod crm_work;
 pub mod crm_work_http;
+pub mod field_publication;
 pub mod guest_history;
 pub mod intake;
 pub mod leads_http;

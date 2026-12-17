@@ -63,6 +63,7 @@ ts-rs = { workspace = true, optional = true }
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
+erpx-crm-server.workspace = true
 tempfile.workspace = true
 uuid.workspace = true
 tower.workspace = true
@@ -375,3 +376,7 @@ path = "../../../tests/integration/identity_access/rust-first-admin-postgres.tes
 [[test]]
 name = "field_sharing_postgres"
 path = "../../../tests/integration/identity_access/rust-field-sharing-postgres.test.rs"
+
+[[test]]
+name = "field_sharing_pilot_postgres"
+path = "../../../tests/integration/identity_access/rust-field-sharing-pilot-postgres.test.rs"

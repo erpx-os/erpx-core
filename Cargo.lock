@@ -2452,6 +2452,7 @@ dependencies = [
 name = "erpx-crm-server"
 version = "0.1.0"
 dependencies = [
+ "erpx-identity-access-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
  "serde",
@@ -2633,6 +2634,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bytes",
+ "erpx-crm-server",
  "erpx-manage-erpx-server",
  "erpx-organization-server",
  "erpx-people-payroll-server",
