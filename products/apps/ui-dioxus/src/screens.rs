@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use serde_json::Value;
 
-use crate::calendar::CalendarView;
+use crate::calendar::Calendar;
 use crate::compose::{PostCompose, shared_feed_revision};
 use crate::port::{
     AppsError, AppsPort, CommentPage, MenuFieldDef, MenuFieldKind, Notice, NoticePage, Post,
@@ -686,23 +686,6 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         let p = second.clone();
         async move { p.list_notices().await }
     });
-    let cal_slug = holding_slug.clone();
-    let cal_port = port.clone();
-    let cal_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
-    let cal_stamp_key = cal_stamp.clone();
-    let cal_first = port.clone();
-    let calendar_page: Resource<(String, Result<crate::calendar::CalendarPage, AppsError>)> =
-        use_resource(move || {
-            let p = cal_first.clone();
-            let stamp = cal_stamp_key.clone();
-            async move {
-                match p.list_milestones(None).await {
-                    Ok(page) => (stamp, Ok(page)),
-                    Err(error) => (stamp, Err(error)),
-                }
-            }
-        });
-    let mut seen_cal = use_signal(move || cal_stamp.clone());
     let mut query = use_signal(|| String::new());
     let mut scope = use_signal(|| Scope::All);
     let mut opened = use_signal(|| None::<Launch>);

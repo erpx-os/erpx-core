@@ -9,9 +9,8 @@ use erpx_client::new_intent_nonce;
 use crate::port::{
     BookingError, BookingPort, ChangeKind, ChangeQuote, ChangeReceipt, DocumentEntry, DocumentRow,
     EditRoom, Guest, GuestDocument, Hotel, HotelRecord, ManageRate, ManagedBooking, ManagedRoom,
-    PaymentStatus, Purchases, Quote, QuoteGrant, QuoteLine, RECOVERY_MESSAGE, Receipt,
-    ReserveIn, RoomChoice, SearchInput, check_room, uuid_key, validate_guest, validate_recover,
-    validate_search,
+    PaymentStatus, Purchases, Quote, QuoteGrant, QuoteLine, Receipt, ReserveIn, RoomChoice,
+    SearchInput, check_room, uuid_key, validate_guest, validate_recover, validate_search,
 };
 
 const CSS: &str = include_str!("booking.css");

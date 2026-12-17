@@ -10,6 +10,10 @@ use serde_json::Value;
 use crate::booking::{BookingPort, HttpBookingPort};
 use crate::forms::{HttpPublicFormPort, PublicFormPort};
 use crate::legal_portal::{HttpLegalPortalPort, LegalPortalPort};
+use crate::notes::{
+    NoteChangeInput, NoteCreateInput, NoteResult, NotesView, change_note_body, create_note_body,
+    note_result_of, notes_view_of,
+};
 use crate::tickets::{HttpTicketPort, TicketPort};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,6 +237,38 @@ pub trait CustomerPort: Send + Sync {
         Box::pin(async move {
             Err(CustomerError::Invalid(
                 "Organization switching is not available for this account.".into(),
+            ))
+        })
+    }
+    fn list_notes<'a>(&'a self, customer_id: &'a str) -> Fut<'a, NotesView> {
+        let _ = customer_id;
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Contact notes are not available for this account.".into(),
+            ))
+        })
+    }
+    fn create_note<'a>(
+        &'a self,
+        input: &'a NoteCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, NoteResult> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Contact notes are not available for this account.".into(),
+            ))
+        })
+    }
+    fn change_note<'a>(
+        &'a self,
+        input: &'a NoteChangeInput,
+        key: &'a str,
+    ) -> Fut<'a, NoteResult> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Contact notes are not available for this account.".into(),
             ))
         })
     }
@@ -1334,6 +1370,64 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             Ok(OrgSwitch {
                 organization_id: org_id.to_owned(),
             })
+        })
+    }
+
+    fn list_notes<'a>(&'a self, customer_id: &'a str) -> Fut<'a, NotesView> {
+        Box::pin(async move {
+            self.check(customer_id, "customer id is required")?;
+            let generation = self.generation();
+            let suffix = format!("/customer-notes?customerId={}", escape(customer_id));
+            let reply = self.get(&suffix)?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            notes_view_of(&data, customer_id)
+        })
+    }
+
+    fn create_note<'a>(
+        &'a self,
+        input: &'a NoteCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, NoteResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(CustomerError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = create_note_body(input)?;
+            let generation = self.generation();
+            let reply = self.post_command("/customer-notes", key, &body)?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            note_result_of(&data)
+        })
+    }
+
+    fn change_note<'a>(
+        &'a self,
+        input: &'a NoteChangeInput,
+        key: &'a str,
+    ) -> Fut<'a, NoteResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(CustomerError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = change_note_body(input)?;
+            let generation = self.generation();
+            let reply = self.post_command("/customer-notes", key, &body)?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            let result = note_result_of(&data)?;
+            if result.id != input.id {
+                return Err(CustomerError::Unavailable(
+                    "invalid contact note result".into(),
+                ));
+            }
+            Ok(result)
         })
     }
 }

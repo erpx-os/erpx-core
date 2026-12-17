@@ -1,6 +1,4 @@
 use std::collections::BTreeMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
@@ -8,7 +6,7 @@ use erpx_client::wire::{error_code, error_message, escape};
 use erpx_client::{Context, Transport};
 use serde_json::Value;
 
-use crate::port::AppsError;
+use crate::port::{AppsError, AppsPort};
 
 const CSS: &str = ".cal-root{font-family:var(--ui-font-sans,system-ui,sans-serif);color:var(--ui-ink-strong,#182534);max-width:1100px;margin:0 auto;padding:24px 16px 48px}.cal-muted{color:var(--ui-muted,#586577);font-size:14px}.cal-card{background:var(--ui-card,#fff);border:1px solid var(--ui-line,#dce2e9);border-radius:12px;padding:16px;margin:16px 0}.cal-h2{font-size:20px;margin:0 0 4px}.cal-nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}.cal-month{font-size:16px;font-weight:650;min-width:150px;text-align:center}.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}.cal-wd{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ui-muted,#586577);text-align:center;padding:4px 0}.cal-cell{min-height:64px;border:1px solid var(--ui-line,#dce2e9);border-radius:8px;background:var(--ui-card,#fff);padding:6px;text-align:left;cursor:pointer}.cal-cell:disabled{cursor:default;color:var(--ui-muted,#586577);background:var(--ui-paper,#f2f5f8)}.cal-cell-on{border-color:var(--ui-brand,#2f69f5);background:var(--ui-brand-soft,#eaf0ff)}.cal-day{display:block;font-weight:650}.cal-count{display:inline-block;font-size:12px;font-weight:600;color:var(--ui-brand,#2f69f5);background:var(--ui-brand-soft,#eaf0ff);border-radius:999px;padding:1px 8px;margin-top:4px}.cal-list{display:flex;flex-direction:column}.cal-row{border-top:1px solid var(--ui-line,#dce2e9);padding:12px 8px}.cal-row-title{display:block;font-weight:600}.cal-row-sub{display:block;font-size:13px;color:var(--ui-muted,#586577)}.cal-btn{min-height:44px;background:var(--ui-brand,#2f69f5);color:var(--ui-on-brand,#fff);border:0;border-radius:8px;padding:10px 16px;cursor:pointer;font-size:14px}.cal-btn-ghost{background:none;color:var(--ui-brand,#2f69f5);border:1px solid var(--ui-line-strong,#b9c4d1)}.cal-btn:disabled{opacity:.65;cursor:wait}.cal-input{min-height:44px;flex:1 1 220px;min-width:0;border:1px solid var(--ui-line-strong,#b9c4d1);border-radius:8px;padding:10px 12px;font-size:14px;color:var(--ui-ink-strong,#182534)}.cal-search{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.cal-error{color:var(--ui-red,#a43f39);font-size:14px}.cal-root :focus-visible{outline:3px solid var(--ui-brand,#2f69f5);outline-offset:2px}.cal-view{display:flex;margin:12px 0}.cal-seg{flex:1 1 0;min-height:44px;padding:10px 16px;border:1px solid var(--ui-line-strong,#b9c4d1);background:var(--ui-card,#fff);color:var(--ui-brand,#2f69f5);cursor:pointer;font-size:14px}.cal-seg:first-child{border-radius:8px 0 0 8px}.cal-seg:last-child{border-radius:0 8px 8px 0}.cal-seg-on{background:var(--ui-brand,#2f69f5);color:var(--ui-on-brand,#fff);border-color:var(--ui-brand,#2f69f5)}@media (max-width:560px){.cal-root{padding:16px 12px 40px}.cal-card{padding:12px}.cal-nav{gap:6px}.cal-nav .cal-btn{flex:0 0 auto;padding:10px 12px}.cal-month{min-width:0;flex:1 1 auto;font-size:15px}.cal-grid{gap:4px}.cal-cell{min-height:52px;padding:4px}.cal-wd{padding:4px 0}}@media (prefers-reduced-motion:reduce){.cal-root,.cal-root *{transition:none!important;animation:none!important;scroll-behavior:auto!important}}";
 
@@ -54,81 +52,6 @@ pub struct Milestone {
 pub struct CalendarPage {
     pub milestones: Vec<Milestone>,
     pub source_only: bool,
-}
-
-pub type CalFut<'a, T> = Pin<Box<dyn Future<Output = Result<T, AppsError>> + Send + 'a>>;
-
-pub trait MilestoneSource: Send + Sync {
-    fn milestones<'a>(&'a self, tag: Option<&'a str>) -> CalFut<'a, CalendarPage>;
-
-    fn scope_stamp(&self) -> String {
-        String::new()
-    }
-}
-
-pub struct HttpMilestoneSource<T: Transport> {
-    base: String,
-    slug: String,
-    headers: Vec<(String, String)>,
-    context: Option<Context>,
-    transport: Arc<T>,
-}
-
-impl<T: Transport> HttpMilestoneSource<T> {
-    pub fn new(
-        base_url: impl Into<String>,
-        holding_slug: impl Into<String>,
-        headers: Vec<(String, String)>,
-        transport: T,
-    ) -> Self {
-        Self {
-            base: base_url.into().trim_end_matches('/').to_owned(),
-            slug: holding_slug.into(),
-            headers,
-            context: None,
-            transport: Arc::new(transport),
-        }
-    }
-
-    pub fn with_context(mut self, context: Context) -> Self {
-        self.context = Some(context);
-        self
-    }
-
-    pub fn scope_stamp(&self) -> String {
-        match &self.context {
-            Some(context) => format!(
-                "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
-                self.slug,
-                context.company(),
-                context.assignment(),
-                context.revision(),
-                context.assignment_version(),
-                context.branch().unwrap_or_default(),
-                context.department().unwrap_or_default()
-            ),
-            None => self.slug.clone(),
-        }
-    }
-}
-
-impl<T: Transport + Send + Sync> MilestoneSource for HttpMilestoneSource<T> {
-    fn scope_stamp(&self) -> String {
-        HttpMilestoneSource::scope_stamp(self)
-    }
-
-    fn milestones<'a>(&'a self, tag: Option<&'a str>) -> CalFut<'a, CalendarPage> {
-        Box::pin(async move {
-            fetch_milestones(
-                self.transport.as_ref(),
-                &self.base,
-                &self.slug,
-                &self.headers,
-                self.context.as_ref(),
-                tag,
-            )
-        })
-    }
 }
 
 fn send_headers(headers: &[(String, String)], context: Option<&Context>) -> Vec<(String, String)> {
@@ -948,23 +871,23 @@ pub fn CalendarViewAt(milestones: Vec<Milestone>, offset_min: i32) -> Element {
 }
 
 #[allow(non_snake_case)]
-pub fn Calendar(source: Arc<dyn MilestoneSource>, holding_slug: String) -> Element {
-    let stamp_now = format!("{}\u{1f}{}", holding_slug, source.scope_stamp());
-    let mut live_source = use_signal(|| source.clone());
+pub fn Calendar(port: Arc<dyn AppsPort>, holding_slug: String, offset_min: i32) -> Element {
+    let stamp_now = format!("{}\u{1f}{}", holding_slug, port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
     let mut key_stamp = use_signal(|| stamp_now.clone());
     let mut applied_stamp = use_signal(|| stamp_now.clone());
     let mut shown = use_signal(|| None::<(String, CalendarPage)>);
-    if !Arc::ptr_eq(&live_source.read(), &source) {
-        live_source.set(source.clone());
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
     }
-    let current_stamp = format!("{}\u{1f}{}", holding_slug, source.scope_stamp());
+    let current_stamp = format!("{}\u{1f}{}", holding_slug, port.scope_stamp());
     if *key_stamp.read() != current_stamp {
         key_stamp.set(current_stamp.clone());
     }
     let page = use_resource(move || async move {
-        let src = live_source.read().clone();
+        let p = live_port.read().clone();
         let stamp = key_stamp.read().clone();
-        let got = src.milestones(None).await;
+        let got = p.list_milestones(None).await;
         (stamp, got)
     });
     use_effect(move || {
@@ -1008,7 +931,7 @@ pub fn Calendar(source: Arc<dyn MilestoneSource>, holding_slug: String) -> Eleme
         _ => None,
     };
     if let Some(loaded) = fresh {
-        return CalendarView(loaded.milestones);
+        return CalendarViewAt(loaded.milestones, offset_min);
     }
     match fail {
         Some(error) => {
@@ -1372,17 +1295,17 @@ mod tests {
     }
 
     #[test]
-    fn dyn_source_stamp_carries_company() {
+    fn dyn_port_stamp_carries_company() {
         let ctx = Context::new("company", "assign", 3, 1, None, None).expect("context");
-        let http = HttpMilestoneSource::new(
+        let http = crate::port::HttpAppsPort::new(
             "http://127.0.0.1:4100",
             "acme",
             Vec::new(),
             Stub::new(vec![]),
         )
         .with_context(ctx);
-        let dyn_source: Arc<dyn MilestoneSource> = Arc::new(http);
-        assert!(dyn_source.scope_stamp().starts_with("acme"));
-        assert!(dyn_source.scope_stamp().contains("company"));
+        let dyn_port: Arc<dyn AppsPort> = Arc::new(http);
+        assert!(dyn_port.scope_stamp().starts_with("acme"));
+        assert!(dyn_port.scope_stamp().contains("company"));
     }
 }

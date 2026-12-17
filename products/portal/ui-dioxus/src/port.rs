@@ -938,6 +938,19 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
         })
     }
 
+    fn get_ticket<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TicketItem>> {
+        Box::pin(async move {
+            if !valid_id(id) {
+                return Err(PortalError::Invalid("ticket id is required".into()));
+            }
+            let projection = self.list_tickets().await?;
+            Ok(projection
+                .items
+                .into_iter()
+                .find(|item| item.id == id))
+        })
+    }
+
     fn submit_record_action<'a>(
         &'a self,
         binding_id: &'a str,

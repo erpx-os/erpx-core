@@ -107,6 +107,14 @@ pub fn ticket_rows(projection: &TicketProjection) -> Vec<Row> {
     projection.items.iter().map(ticket_row).collect()
 }
 
+pub fn find_ticket<'a>(projection: &'a TicketProjection, id: &str) -> Option<&'a TicketItem> {
+    projection.items.iter().find(|item| item.id == id)
+}
+
+pub fn ticket_ack_ready(schema_available: bool, item: &TicketItem) -> bool {
+    schema_available && item.response.is_some() && item.acknowledged_at.is_none()
+}
+
 pub fn thread_row(thread: &Thread) -> Row {
     Row {
         id: thread.request_id.clone(),
@@ -897,7 +905,7 @@ pub fn TicketList(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                             }
                         } else {
                             for item in &projection.items {
-                                {ticket_card(item, &slug_now, notes, attempt, failed.read().clone(), failed_for.read().clone(), notice_for.read().clone(), busy)}
+                                {ticket_card(item, &slug_now, notes, attempt, failed.read().clone(), failed_for.read().clone(), notice_for.read().clone(), busy, projection.schema_available)}
                             }
                         }
                     }
@@ -920,6 +928,7 @@ fn ticket_card(
     failed_for: Option<String>,
     notice_for: Option<String>,
     busy: bool,
+    schema_available: bool,
 ) -> Element {
     let acknowledged = item.acknowledged_at.is_some() || notice_for.as_deref() == Some(item.id.as_str());
     let item_id = item.id.clone();

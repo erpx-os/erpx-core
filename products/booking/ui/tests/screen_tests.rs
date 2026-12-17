@@ -6,13 +6,13 @@ use erpx_booking_product_ui::port::{
     BookingError, BookingPort, ChangeItem, ChangeKind, ChangeQuote, ChangeReceipt, DocumentEntry,
     DocumentRow, EditRoom, Fut, Guest, GuestDocument, Hotel, HotelImage, HotelRecord,
     HttpBookingPort, ManageRate, ManagedBooking, ManagedRoom, Night, PaymentStatus, Purchases,
-    Quote, QuoteGrant, QuoteLine, Receipt, RefundRow, ReserveIn, RoomChoice, RoomContent,
-    SearchInput, reserve_key, uuid_key, valid_checkout_url,
+    RECOVERY_MESSAGE, Quote, QuoteGrant, QuoteLine, Receipt, RefundRow, ReserveIn, RoomChoice,
+    RoomContent, SearchInput, reserve_key, uuid_key, valid_checkout_url,
 };
 use erpx_booking_product_ui::screens::{
     Pick, child_ages_of, edit_of, entry_row, error_line, find_hotel, guest_of, hotel_rows,
-    manage_href, money, offer_row, pick_hotel, purchase_label, retryable, room_of, room_row,
-    search_of,
+    manage_href, money, offer_row, pick_hotel, purchase_label, recover_of, retryable, room_of,
+    room_row, search_of,
 };
 use erpx_client::{Transport, TransportResponse};
 use serde_json::{Value, json};
@@ -981,6 +981,16 @@ impl BookingPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn recover<'a>(&'a self, _number: &'a str, _email: &'a str) -> Fut<'a, String> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(RECOVERY_MESSAGE.to_owned()),
             }
         })
     }

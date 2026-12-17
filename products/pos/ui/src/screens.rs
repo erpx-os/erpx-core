@@ -2407,7 +2407,7 @@ pub fn KitchenList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                 recovered.set(Some(kitchen_done_text(target).to_owned()));
             }
         }
-        if let Some(held) = cancel_act.read().clone() {
+        if let Some(held) = (*cancel_act.read()).clone() {
             if kitchen_cancel_landed(&fresh, &(held.0.clone(), held.1)) {
                 cancel_act.set(None);
                 cancel_ask.set(None);

@@ -2510,10 +2510,12 @@ pub fn ActivityRecord(
 #[cfg(test)]
 mod tests {
     use super::{
-        CANCEL_BLOCKED, COMPLETE_BLOCKED, OWNER_BLOCKED, OWNER_UNKNOWN, StageAction,
-        activity_change_actions, build_close_change, change_context_state, stage_actions,
+        CANCEL_BLOCKED, COMPLETE_BLOCKED, OWNER_BLOCKED, OWNER_UNKNOWN,
+        QUALIFY_CUSTOMER_BLOCKED, QUALIFY_LINK_BLOCKED, QUALIFY_STATUS_BLOCKED,
+        QUALIFY_VERSIONS_BLOCKED, StageAction, activity_change_actions, build_close_change,
+        build_qualify, change_context_state, qualify_block, reviewed_customers, stage_actions,
     };
-    use crate::port::{ActivityChangeContext, CrmError, Opportunity};
+    use crate::port::{ActivityChangeContext, CrmError, Opportunity, QualifyCustomer};
 
     fn ctx(
         can_complete: Option<bool>,
@@ -2597,7 +2599,87 @@ mod tests {
             linked_sales: Vec::new(),
             can_act,
             can_manage,
+            account_customer_id: Some("customer-1".to_owned()),
+            customers: vec![QualifyCustomer {
+                id: "customer-1".to_owned(),
+                name: "Acme Co".to_owned(),
+            }],
+            company_currency: "THB".to_owned(),
         }
+    }
+
+    fn open_opp(can_act: Option<bool>) -> Opportunity {
+        let mut found = sample_opp(can_act, None, "");
+        found.opportunity_id = None;
+        found.status = "open".to_owned();
+        found.lead_version = Some(2);
+        found
+    }
+
+    #[test]
+    fn qualify_offers_only_the_reviewed_customer() {
+        let mut found = open_opp(Some(true));
+        found.customers.push(QualifyCustomer {
+            id: "customer-2".to_owned(),
+            name: "Other Co".to_owned(),
+        });
+        let reviewed = reviewed_customers(&found);
+        assert_eq!(reviewed.len(), 1);
+        assert_eq!(reviewed[0].id, "customer-1");
+        assert!(qualify_block(&found).is_none());
+        let built = build_qualify(&found, "customer-1", "12500.00", "2026-12-31", "Reviewed")
+            .expect("qualify");
+        assert_eq!(built.expected_version, 2);
+        assert_eq!(built.customer_id, "customer-1");
+        assert!(build_qualify(&found, "customer-2", "12500.00", "2026-12-31", "Reviewed").is_err());
+    }
+
+    #[test]
+    fn qualify_fails_closed_without_confirmed_owner() {
+        assert_eq!(qualify_block(&open_opp(None)).as_deref(), Some(OWNER_UNKNOWN));
+        assert_eq!(
+            qualify_block(&open_opp(Some(false))).as_deref(),
+            Some(OWNER_BLOCKED)
+        );
+        assert!(build_qualify(&open_opp(None), "customer-1", "1.00", "2026-12-31", "Reviewed")
+            .is_err());
+    }
+
+    #[test]
+    fn qualify_needs_open_status_version_and_reviewed_link() {
+        let mut closed = open_opp(Some(true));
+        closed.status = "qualified".to_owned();
+        assert_eq!(
+            qualify_block(&closed).as_deref(),
+            Some(QUALIFY_STATUS_BLOCKED)
+        );
+        let mut versionless = open_opp(Some(true));
+        versionless.lead_version = None;
+        assert_eq!(
+            qualify_block(&versionless).as_deref(),
+            Some(QUALIFY_VERSIONS_BLOCKED)
+        );
+        let mut unlinked = open_opp(Some(true));
+        unlinked.account_customer_id = None;
+        assert_eq!(
+            qualify_block(&unlinked).as_deref(),
+            Some(QUALIFY_LINK_BLOCKED)
+        );
+        let mut absent = open_opp(Some(true));
+        absent.account_customer_id = Some("customer-9".to_owned());
+        assert_eq!(
+            qualify_block(&absent).as_deref(),
+            Some(QUALIFY_CUSTOMER_BLOCKED)
+        );
+    }
+
+    #[test]
+    fn qualify_builder_rejects_bad_value_date_and_reason() {
+        let found = open_opp(Some(true));
+        assert!(build_qualify(&found, "customer-1", "1.234", "2026-12-31", "Reviewed").is_err());
+        assert!(build_qualify(&found, "customer-1", "1.00", "2026-13-31", "Reviewed").is_err());
+        assert!(build_qualify(&found, "customer-1", "1.00", "2026-12-31", "no").is_err());
+        assert!(build_qualify(&found, "", "1.00", "2026-12-31", "Reviewed").is_err());
     }
 
     #[test]
