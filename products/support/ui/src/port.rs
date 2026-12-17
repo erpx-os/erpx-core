@@ -697,6 +697,83 @@ impl SessionChangeInput {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceTeamMemberChoice {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceTeamNodeChoice {
+    pub id: String,
+    pub kind: String,
+    pub display_name: String,
+    pub branch_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceTeamCategoryChoice {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TeamHandler {
+    pub user_id: String,
+    pub responsibility: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TeamCoverageRow {
+    pub category: String,
+    pub scope_kind: String,
+    pub scope_node_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceTeam {
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+    pub version: i64,
+    pub members: Vec<TeamHandler>,
+    pub coverage: Vec<TeamCoverageRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceTeamSummary {
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceTeamOptions {
+    pub owner: bool,
+    pub categories: Vec<ServiceTeamCategoryChoice>,
+    pub nodes: Vec<ServiceTeamNodeChoice>,
+    pub members: Vec<ServiceTeamMemberChoice>,
+    pub teams: Vec<ServiceTeam>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceTeamInput {
+    pub name: String,
+    pub active: bool,
+    pub expected_version: i64,
+    pub members: Vec<TeamHandler>,
+    pub coverage: Vec<TeamCoverageRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceTeamPreview {
+    pub previous_version: i64,
+    pub new_version: i64,
+    pub warnings: Vec<String>,
+    pub effect: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CreateTicket {
     General {
         title: String,
@@ -1202,6 +1279,46 @@ pub trait SupportPort: Send + Sync {
             ))
         })
     }
+    fn service_team_options<'a>(&'a self) -> Fut<'a, ServiceTeamOptions> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "service team options are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn list_service_teams<'a>(&'a self) -> Fut<'a, Vec<ServiceTeamSummary>> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "service team list is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn preview_service_team<'a>(
+        &'a self,
+        _id: Option<&'a str>,
+        _input: &'a ServiceTeamInput,
+    ) -> Fut<'a, ServiceTeamPreview> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "service team preview is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn save_service_team_with_key<'a>(
+        &'a self,
+        _id: Option<&'a str>,
+        _input: &'a ServiceTeamInput,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "service team saves with a held key are unavailable in this port".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -1289,13 +1406,26 @@ impl<T: Transport> HttpSupportPort<T> {
         )
     }
 
+    fn teams_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/service-teams{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
     fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
+        self.send_at(&self.url(suffix))
+    }
+
+    fn send_at(&self, url: &str) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
             return Err(FetchError::Invalid("holding slug is required".into()));
         }
         let reply = self
             .transport
-            .get(&self.url(suffix), &self.send_headers())
+            .get(url, &self.send_headers())
             .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -1311,6 +1441,10 @@ impl<T: Transport> HttpSupportPort<T> {
 
     fn get(&self, suffix: &str) -> Result<TransportResponse, SupportError> {
         self.send(suffix).map_err(FetchError::into_error)
+    }
+
+    fn get_at(&self, url: &str) -> Result<TransportResponse, SupportError> {
+        self.send_at(url).map_err(FetchError::into_error)
     }
 
     fn get_opt(
@@ -1335,6 +1469,15 @@ impl<T: Transport> HttpSupportPort<T> {
         body: &str,
         key: &str,
     ) -> Result<TransportResponse, SupportError> {
+        self.post_at(&self.url(suffix), body, Some(key))
+    }
+
+    fn post_at(
+        &self,
+        url: &str,
+        body: &str,
+        key: Option<&str>,
+    ) -> Result<TransportResponse, SupportError> {
         if self.slug.is_empty() {
             return Err(SupportError::Invalid("holding slug is required".into()));
         }
@@ -1344,10 +1487,12 @@ impl<T: Transport> HttpSupportPort<T> {
                 && !name.eq_ignore_ascii_case("idempotency-key")
         });
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
-        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        if let Some(key) = key {
+            headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        }
         let reply = self
             .transport
-            .post(&self.url(suffix), &headers, body)
+            .post(url, &headers, body)
             .map_err(SupportError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -2922,6 +3067,271 @@ fn sla_workspace_of(data: &Value) -> Result<SlaWorkspace, SupportError> {
     })
 }
 
+fn team_active_of(row: &Value) -> Result<bool, SupportError> {
+    match row.get("active") {
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(Value::Number(value)) => value
+            .as_i64()
+            .map(|number| number != 0)
+            .ok_or_else(|| malformed("service team")),
+        _ => Err(malformed("service team")),
+    }
+}
+
+fn team_handler_of(row: &Value) -> Result<TeamHandler, SupportError> {
+    let user_id = req_text(row, "user_id", "service team member")?;
+    if user_id.is_empty() {
+        return Err(malformed("service team member"));
+    }
+    Ok(TeamHandler {
+        user_id,
+        responsibility: req_text(row, "responsibility", "service team member")?,
+    })
+}
+
+fn team_coverage_of(row: &Value) -> Result<TeamCoverageRow, SupportError> {
+    Ok(TeamCoverageRow {
+        category: req_text(row, "category", "service team coverage")?,
+        scope_kind: req_text(row, "scope_kind", "service team coverage")?,
+        scope_node_id: req_text(row, "scope_node_id", "service team coverage")?,
+    })
+}
+
+fn team_handlers_of(row: &Value) -> Result<Vec<TeamHandler>, SupportError> {
+    match row.get("members") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(rows)) => rows.iter().map(team_handler_of).collect(),
+        Some(_) => Err(malformed("service team")),
+    }
+}
+
+fn team_coverage_rows_of(row: &Value) -> Result<Vec<TeamCoverageRow>, SupportError> {
+    match row.get("coverage") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(rows)) => rows.iter().map(team_coverage_of).collect(),
+        Some(_) => Err(malformed("service team")),
+    }
+}
+
+fn service_team_of(row: &Value) -> Result<ServiceTeam, SupportError> {
+    let id = req_text(row, "id", "service team")?;
+    if id.is_empty() {
+        return Err(malformed("service team"));
+    }
+    Ok(ServiceTeam {
+        id,
+        name: req_text(row, "name", "service team")?,
+        active: team_active_of(row)?,
+        version: req_num(row, "version", "service team")?,
+        members: team_handlers_of(row)?,
+        coverage: team_coverage_rows_of(row)?,
+    })
+}
+
+fn service_team_summary_of(row: &Value) -> Result<ServiceTeamSummary, SupportError> {
+    let id = req_text(row, "id", "service team")?;
+    if id.is_empty() {
+        return Err(malformed("service team"));
+    }
+    Ok(ServiceTeamSummary {
+        id,
+        name: req_text(row, "name", "service team")?,
+        active: team_active_of(row)?,
+        version: req_num(row, "version", "service team")?,
+    })
+}
+
+fn service_team_options_of(data: &Value) -> Result<ServiceTeamOptions, SupportError> {
+    let mut categories = Vec::new();
+    match data.get("categories") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(rows)) => {
+            for row in rows {
+                let pair = row
+                    .as_array()
+                    .filter(|pair| pair.len() == 2)
+                    .ok_or_else(|| malformed("service team category"))?;
+                let id = pair
+                    .first()
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| malformed("service team category"))?;
+                let label = pair
+                    .get(1)
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| malformed("service team category"))?;
+                if id.is_empty() {
+                    return Err(malformed("service team category"));
+                }
+                categories.push(ServiceTeamCategoryChoice {
+                    id: id.to_owned(),
+                    label: label.to_owned(),
+                });
+            }
+        }
+        Some(_) => return Err(malformed("service team options")),
+    }
+    let mut nodes = Vec::new();
+    match data.get("nodes") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(rows)) => {
+            for row in rows {
+                let id = req_text(row, "id", "service team node")?;
+                if id.is_empty() {
+                    return Err(malformed("service team node"));
+                }
+                nodes.push(ServiceTeamNodeChoice {
+                    id,
+                    kind: req_text(row, "kind", "service team node")?,
+                    display_name: req_text(row, "display_name", "service team node")?,
+                    branch_id: opt_text(row, "branch_id", "service team node")?,
+                });
+            }
+        }
+        Some(_) => return Err(malformed("service team options")),
+    }
+    let mut members = Vec::new();
+    match data.get("members") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(rows)) => {
+            for row in rows {
+                let id = req_text(row, "id", "service team member choice")?;
+                if id.is_empty() {
+                    return Err(malformed("service team member choice"));
+                }
+                members.push(ServiceTeamMemberChoice {
+                    id,
+                    name: req_text(row, "name", "service team member choice")?,
+                });
+            }
+        }
+        Some(_) => return Err(malformed("service team options")),
+    }
+    let mut teams = Vec::new();
+    match data.get("teams") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(rows)) => {
+            for row in rows {
+                teams.push(service_team_of(row)?);
+            }
+        }
+        Some(_) => return Err(malformed("service team options")),
+    }
+    Ok(ServiceTeamOptions {
+        owner: bool_of(data, "owner", "service team options")?,
+        categories,
+        nodes,
+        members,
+        teams,
+    })
+}
+
+fn service_team_list_of(data: &Value) -> Result<Vec<ServiceTeamSummary>, SupportError> {
+    let rows = data
+        .get("teams")
+        .and_then(Value::as_array)
+        .ok_or_else(|| SupportError::Unavailable("missing teams in Support response".into()))?;
+    let mut teams = Vec::with_capacity(rows.len());
+    for row in rows {
+        teams.push(service_team_summary_of(row)?);
+    }
+    Ok(teams)
+}
+
+fn service_team_preview_of(data: &Value) -> Result<ServiceTeamPreview, SupportError> {
+    let mut warnings = Vec::new();
+    match data.get("warnings") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(rows)) => {
+            for row in rows {
+                warnings.push(
+                    row.as_str()
+                        .ok_or_else(|| malformed("service team preview"))?
+                        .to_owned(),
+                );
+            }
+        }
+        Some(_) => return Err(malformed("service team preview")),
+    }
+    Ok(ServiceTeamPreview {
+        previous_version: req_num(data, "previousVersion", "service team preview")?,
+        new_version: req_num(data, "newVersion", "service team preview")?,
+        warnings,
+        effect: req_text(data, "effect", "service team preview")?,
+    })
+}
+
+fn validate_service_team(input: &ServiceTeamInput) -> Result<(), SupportError> {
+    if !bounded(&input.name, 2, 160) {
+        return Err(invalid("Use a team name of at least 2 characters."));
+    }
+    if !version_ok(input.expected_version) {
+        return Err(invalid("Reload the team before saving."));
+    }
+    if input.members.len() > 100 {
+        return Err(invalid("Choose at most 100 team members."));
+    }
+    let mut seen_members: Vec<&str> = Vec::new();
+    for member in &input.members {
+        if !bounded(&member.user_id, 1, 160) {
+            return Err(invalid("Choose each team member once."));
+        }
+        if !matches!(member.responsibility.as_str(), "lead" | "member") {
+            return Err(invalid("Choose a lead or member responsibility."));
+        }
+        if seen_members.contains(&member.user_id.as_str()) {
+            return Err(invalid("Choose each team member once."));
+        }
+        seen_members.push(member.user_id.as_str());
+    }
+    if !(1..=50).contains(&input.coverage.len()) {
+        return Err(invalid("Choose at least one coverage location."));
+    }
+    let mut seen_coverage: Vec<(&str, &str, &str)> = Vec::new();
+    for coverage in &input.coverage {
+        if !bounded(&coverage.category, 1, 64)
+            || !matches!(
+                coverage.scope_kind.as_str(),
+                "holding" | "branch" | "department"
+            )
+            || !bounded(&coverage.scope_node_id, 1, 160)
+        {
+            return Err(invalid("Choose a current location for this coverage."));
+        }
+        let key = (
+            coverage.category.as_str(),
+            coverage.scope_kind.as_str(),
+            coverage.scope_node_id.as_str(),
+        );
+        if seen_coverage.contains(&key) {
+            return Err(invalid("Choose each coverage once."));
+        }
+        seen_coverage.push(key);
+    }
+    if input.active && !input.members.iter().any(|member| member.responsibility == "lead") {
+        return Err(invalid("Choose a lead before activating this team."));
+    }
+    Ok(())
+}
+
+fn service_team_body(input: &ServiceTeamInput) -> Result<String, SupportError> {
+    validate_service_team(input)?;
+    Ok(serde_json::json!({
+        "name": input.name.trim(),
+        "active": input.active,
+        "expectedVersion": input.expected_version,
+        "members": input.members.iter().map(|member| serde_json::json!({
+            "userId": member.user_id.trim(),
+            "responsibility": member.responsibility,
+        })).collect::<Vec<_>>(),
+        "coverage": input.coverage.iter().map(|coverage| serde_json::json!({
+            "category": coverage.category.trim(),
+            "scopeKind": coverage.scope_kind,
+            "scopeNodeId": coverage.scope_node_id.trim(),
+        })).collect::<Vec<_>>(),
+    })
+    .to_string())
+}
+
 impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
     fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
         Box::pin(async move {
@@ -3445,6 +3855,74 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Err(malformed("portal result"));
             }
             portal_result_bound(&data, None, want)
+        })
+    }
+
+    fn service_team_options<'a>(&'a self) -> Fut<'a, ServiceTeamOptions> {
+        Box::pin(async move {
+            let reply = self.get_at(&self.teams_url(""))?;
+            let data = data_of(&reply.body)?;
+            service_team_options_of(&data)
+        })
+    }
+
+    fn list_service_teams<'a>(&'a self) -> Fut<'a, Vec<ServiceTeamSummary>> {
+        Box::pin(async move {
+            let reply = self.get_at(&self.teams_url("/list"))?;
+            let data = data_of(&reply.body)?;
+            service_team_list_of(&data)
+        })
+    }
+
+    fn preview_service_team<'a>(
+        &'a self,
+        id: Option<&'a str>,
+        input: &'a ServiceTeamInput,
+    ) -> Fut<'a, ServiceTeamPreview> {
+        Box::pin(async move {
+            let suffix = match id {
+                Some(value) if !value.trim().is_empty() => {
+                    format!("/{}/preview", escape(value.trim()))
+                }
+                Some(_) => return Err(SupportError::Invalid("team id is required".into())),
+                None => "/preview".to_owned(),
+            };
+            let body = service_team_body(input)?;
+            let reply = self.post_at(&self.teams_url(&suffix), &body, None)?;
+            let data = data_of(&reply.body)?;
+            service_team_preview_of(&data)
+        })
+    }
+
+    fn save_service_team_with_key<'a>(
+        &'a self,
+        id: Option<&'a str>,
+        input: &'a ServiceTeamInput,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            let body = service_team_body(input)?;
+            let (suffix, want_id, want_version) = match id {
+                Some(value) if !value.trim().is_empty() => {
+                    let want = input
+                        .expected_version
+                        .checked_add(1)
+                        .ok_or_else(|| malformed("service team result"))?;
+                    (
+                        format!("/{}", escape(value.trim())),
+                        value.trim().to_owned(),
+                        want,
+                    )
+                }
+                Some(_) => return Err(SupportError::Invalid("team id is required".into())),
+                None => (String::new(), format!("team-{key}"), 1),
+            };
+            let reply = self.post_at(&self.teams_url(&suffix), &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            sla_result_bound(&data, &want_id, want_version)
         })
     }
 }

@@ -7,13 +7,16 @@ use erpx_support_product_ui::port::{
     BindEvidence, CreatePortalBinding, EvidenceItem, EvidenceWorkspace, Fut, HttpSupportPort,
     Incident, IncidentCandidate, IncidentDetail, IncidentLink, IncidentPage, PortalBinding,
     PortalDecisionInput, PortalRespond, PortalResponse, PortalTicket, PortalWorkspace,
-    RevokeEvidence, SupportError, SupportPort, Ticket, TicketDetail, TicketPage,
+    RevokeEvidence, ServiceTeamCategoryChoice, ServiceTeamInput, ServiceTeamMemberChoice,
+    ServiceTeamNodeChoice, ServiceTeamOptions, SupportError, SupportPort, TeamCoverageRow,
+    TeamHandler, Ticket, TicketDetail, TicketPage,
 };
 use erpx_support_product_ui::screens::{
     build_bind_evidence, build_portal_decision, build_portal_prepare, build_portal_respond,
-    build_revoke_evidence, error_line, evidence_ready, incident_actions, incident_rows,
-    portal_actions, portal_ready, portal_row, retryable, same_portal_decision,
-    same_portal_prepare, same_portal_respond, ticket_actions, ticket_rows,
+    build_revoke_evidence, build_service_team_input, error_line, evidence_ready,
+    incident_actions, incident_rows, portal_actions, portal_ready, portal_row, retryable,
+    same_portal_decision, same_portal_prepare, same_portal_respond, same_service_team_input,
+    service_team_ready, service_team_row, ticket_actions, ticket_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -2067,6 +2070,333 @@ fn portal_defaults_fail_closed_without_http_port() {
     };
     let err = run(mock.decide_portal_with_key("b1", &decision, "short"))
         .expect_err("bad key must fail before the port default");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+}
+
+const TEAM_KEY: &str = "support-service-team-001";
+
+fn team_options(owner: bool) -> ServiceTeamOptions {
+    ServiceTeamOptions {
+        owner,
+        categories: vec![
+            ServiceTeamCategoryChoice {
+                id: "it".to_owned(),
+                label: "IT support".to_owned(),
+            },
+            ServiceTeamCategoryChoice {
+                id: "sales".to_owned(),
+                label: "Sales & Customer Support".to_owned(),
+            },
+        ],
+        nodes: vec![
+            ServiceTeamNodeChoice {
+                id: "co1".to_owned(),
+                kind: "company".to_owned(),
+                display_name: "Acme Co".to_owned(),
+                branch_id: String::new(),
+            },
+            ServiceTeamNodeChoice {
+                id: "br1".to_owned(),
+                kind: "branch".to_owned(),
+                display_name: "Bangkok".to_owned(),
+                branch_id: "br1".to_owned(),
+            },
+        ],
+        members: vec![
+            ServiceTeamMemberChoice {
+                id: "u1".to_owned(),
+                name: "Nok".to_owned(),
+            },
+            ServiceTeamMemberChoice {
+                id: "u2".to_owned(),
+                name: "Art".to_owned(),
+            },
+        ],
+        teams: Vec::new(),
+    }
+}
+
+fn team_input() -> ServiceTeamInput {
+    ServiceTeamInput {
+        name: "Helpdesk".to_owned(),
+        active: true,
+        expected_version: 3,
+        members: vec![TeamHandler {
+            user_id: "u1".to_owned(),
+            responsibility: "lead".to_owned(),
+        }],
+        coverage: vec![TeamCoverageRow {
+            category: "it".to_owned(),
+            scope_kind: "holding".to_owned(),
+            scope_node_id: "co1".to_owned(),
+        }],
+    }
+}
+
+#[test]
+fn http_service_team_options_parse_and_request() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"owner":true,"categories":[["it","IT support"],["sales","Sales & Customer Support"]],"nodes":[{"id":"co1","kind":"company","display_name":"Acme Co","branch_id":null},{"id":"br1","kind":"branch","display_name":"Bangkok","branch_id":"br1"}],"members":[{"id":"u1","name":"Nok","legalName":"Nok L"}],"teams":[{"id":"team1","company_id":"co1","name":"Helpdesk","active":1,"version":3,"configuration_json":"{}","members":[{"user_id":"u1","responsibility":"lead"}],"coverage":[{"category":"it","scope_kind":"holding","scope_node_id":"co1"}]}]}}"#,
+    );
+    let port = http(rec.clone());
+    let options = run(port.service_team_options()).expect("options");
+    assert!(options.owner);
+    assert_eq!(options.categories.len(), 2);
+    assert_eq!(options.categories[1].label, "Sales & Customer Support");
+    assert_eq!(options.nodes[0].branch_id, "");
+    assert_eq!(options.nodes[1].branch_id, "br1");
+    assert_eq!(options.members.len(), 1);
+    assert_eq!(options.teams.len(), 1);
+    let team = &options.teams[0];
+    assert_eq!(team.name, "Helpdesk");
+    assert!(team.active);
+    assert_eq!(team.version, 3);
+    assert_eq!(team.members[0].responsibility, "lead");
+    assert_eq!(team.coverage[0].scope_kind, "holding");
+    let row = service_team_row(team);
+    assert_eq!(row.title, "Helpdesk");
+    assert_eq!(row.sub, "active");
+    assert_eq!(row.tag, "v3");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/service-teams"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_service_team_list_parse_and_request() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"teams":[{"id":"team1","name":"Helpdesk","active":true,"version":3,"configuration_json":"{}"},{"id":"team2","name":"Field crew","active":false,"version":1,"configuration_json":"{}"}]}}"#,
+    );
+    let port = http(rec.clone());
+    let teams = run(port.list_service_teams()).expect("teams");
+    assert_eq!(teams.len(), 2);
+    assert!(teams[0].active);
+    assert!(!teams[1].active);
+    assert_eq!(teams[1].name, "Field crew");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/service-teams/list"
+    );
+}
+
+#[test]
+fn http_service_team_preview_create_and_update_requests() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"previousVersion":3,"newVersion":4,"previous":null,"proposed":{},"warnings":["Sales already covers it at this scope."],"effect":"New intake uses current coverage."}}"#,
+    );
+    let port = http(rec.clone());
+    let preview = run(port.preview_service_team(None, &team_input())).expect("create preview");
+    assert_eq!(preview.previous_version, 3);
+    assert_eq!(preview.new_version, 4);
+    assert_eq!(preview.warnings.len(), 1);
+    assert!(preview.effect.contains("New intake"));
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/service-teams/preview"
+    );
+    assert!(calls[0].0.contains("\"expectedVersion\":3"), "{}", calls[0].0);
+    assert!(calls[0].0.contains("\"scopeKind\":\"holding\""), "{}", calls[0].0);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"previousVersion":3,"newVersion":4,"previous":null,"proposed":{},"warnings":[],"effect":"New intake uses current coverage."}}"#,
+    );
+    let port = http(rec.clone());
+    let preview = run(port.preview_service_team(Some("team/1"), &team_input())).expect("update preview");
+    assert!(preview.warnings.is_empty());
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/service-teams/team%2F1/preview"
+    );
+}
+
+#[test]
+fn http_service_team_save_create_and_update_requests() {
+    let rec = Rec::new(200, r#"{"data":{"id":"team-support-service-team-001","version":1}}"#);
+    let port = http(rec.clone());
+    let mut create = team_input();
+    create.expected_version = 1;
+    let done = run(port.save_service_team_with_key(None, &create, TEAM_KEY)).expect("create save");
+    assert_eq!(done.id, "team-support-service-team-001");
+    assert_eq!(done.version, 1);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/service-teams"
+    );
+    assert!(calls[0].0.starts_with("POST "), "{}", calls[0].0);
+    assert!(calls[0].0.contains("\"name\":\"Helpdesk\""), "{}", calls[0].0);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(TEAM_KEY));
+    let rec = Rec::new(200, r#"{"data":{"id":"team1","version":4}}"#);
+    let port = http(rec.clone());
+    let done = run(port.save_service_team_with_key(Some("team1"), &team_input(), TEAM_KEY))
+        .expect("update save");
+    assert_eq!(done.id, "team1");
+    assert_eq!(done.version, 4);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/service-teams/team1"
+    );
+}
+
+#[test]
+fn http_service_team_validation_stays_local() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let mut short_name = team_input();
+    short_name.name = "x".to_owned();
+    let err = run(port.preview_service_team(None, &short_name)).expect_err("short name");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut no_lead = team_input();
+    no_lead.members[0].responsibility = "member".to_owned();
+    let err = run(port.save_service_team_with_key(None, &no_lead, TEAM_KEY)).expect_err("no lead");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut dup = team_input();
+    dup.members.push(dup.members[0].clone());
+    let err = run(port.save_service_team_with_key(None, &dup, TEAM_KEY)).expect_err("dup member");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let err = run(port.save_service_team_with_key(None, &team_input(), "short"))
+        .expect_err("bad key");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty(), "validation must stay local");
+}
+
+#[test]
+fn http_service_team_error_semantics() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"OWNER_REQUIRED","message":"A company owner must configure service teams."}}"#,
+    ));
+    let err = run(port.service_team_options()).expect_err("owner gate");
+    assert!(matches!(err, SupportError::Denied(_)), "{err:?}");
+    let port = http(Rec::new(
+        409,
+        r#"{"error":{"code":"VERSION_CONFLICT","message":"Team setup changed. Refresh before saving."}}"#,
+    ));
+    let err = run(port.save_service_team_with_key(Some("team1"), &team_input(), TEAM_KEY))
+        .expect_err("conflict");
+    assert!(matches!(err, SupportError::Conflict(_)), "{err:?}");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"owner":true,"categories":[],"nodes":[],"members":[{"id":"u1"}],"teams":[]}}"#,
+    ));
+    let err = run(port.service_team_options()).expect_err("malformed member");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_service_teams()).expect_err("transport down");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn service_team_builders_follow_role_and_state_gates() {
+    let options = team_options(true);
+    assert!(service_team_ready(&options));
+    let members = vec![TeamHandler {
+        user_id: "u1".to_owned(),
+        responsibility: "lead".to_owned(),
+    }];
+    let coverage = vec![TeamCoverageRow {
+        category: "it".to_owned(),
+        scope_kind: "holding".to_owned(),
+        scope_node_id: "co1".to_owned(),
+    }];
+    let built = build_service_team_input(&options, "Helpdesk", true, 1, &members, &coverage)
+        .expect("valid team");
+    assert_eq!(built.expected_version, 1);
+    let not_owner = team_options(false);
+    assert!(!service_team_ready(&not_owner));
+    let err = build_service_team_input(&not_owner, "Helpdesk", true, 1, &members, &coverage)
+        .expect_err("owner gate");
+    assert!(err.contains("company owner"), "{err}");
+    let stranger = vec![TeamHandler {
+        user_id: "u9".to_owned(),
+        responsibility: "lead".to_owned(),
+    }];
+    let err = build_service_team_input(&options, "Helpdesk", true, 1, &stranger, &coverage)
+        .expect_err("unknown member");
+    assert!(err.contains("current company list"), "{err}");
+    let member_only = vec![TeamHandler {
+        user_id: "u1".to_owned(),
+        responsibility: "member".to_owned(),
+    }];
+    let err = build_service_team_input(&options, "Helpdesk", true, 1, &member_only, &coverage)
+        .expect_err("active needs lead");
+    assert!(err.contains("lead"), "{err}");
+    assert!(build_service_team_input(&options, "Helpdesk", false, 1, &member_only, &coverage)
+        .is_ok());
+    let wrong_node = vec![TeamCoverageRow {
+        category: "it".to_owned(),
+        scope_kind: "branch".to_owned(),
+        scope_node_id: "co1".to_owned(),
+    }];
+    let err = build_service_team_input(&options, "Helpdesk", true, 1, &members, &wrong_node)
+        .expect_err("node kind mismatch");
+    assert!(err.contains("current location"), "{err}");
+    let dup_coverage = vec![coverage[0].clone(), coverage[0].clone()];
+    let err = build_service_team_input(&options, "Helpdesk", true, 1, &members, &dup_coverage)
+        .expect_err("dup coverage");
+    assert!(err.contains("each coverage once"), "{err}");
+    let bad_category = vec![TeamCoverageRow {
+        category: "unknown".to_owned(),
+        scope_kind: "holding".to_owned(),
+        scope_node_id: "co1".to_owned(),
+    }];
+    let err = build_service_team_input(&options, "Helpdesk", true, 1, &members, &bad_category)
+        .expect_err("bad category");
+    assert!(err.contains("current service category"), "{err}");
+}
+
+#[test]
+fn service_team_same_input_comparisons() {
+    let first = team_input();
+    let second = team_input();
+    assert!(same_service_team_input(&first, &second));
+    let mut changed = team_input();
+    changed.active = false;
+    assert!(!same_service_team_input(&first, &changed));
+}
+
+#[test]
+fn service_team_defaults_fail_closed_without_http_port() {
+    let mock = Mock::sample();
+    let err = run(mock.service_team_options()).expect_err("options must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("service team options are unavailable in this port".to_owned())
+    );
+    let err = run(mock.list_service_teams()).expect_err("list must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("service team list is unavailable in this port".to_owned())
+    );
+    let err = run(mock.preview_service_team(None, &team_input()))
+        .expect_err("preview must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("service team preview is unavailable in this port".to_owned())
+    );
+    let err = run(mock.save_service_team_with_key(None, &team_input(), TEAM_KEY))
+        .expect_err("save must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable(
+            "service team saves with a held key are unavailable in this port".to_owned()
+        )
+    );
+    let err = run(mock.save_service_team_with_key(None, &team_input(), "short"))
+        .expect_err("bad key must fail first");
     assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
 }
 

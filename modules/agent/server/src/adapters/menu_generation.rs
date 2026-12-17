@@ -1,6 +1,19 @@
-use crate::adapters::guided_intake_ports::{AiProviderFunding, AiProviderSnapshot};
-use crate::application::supplementary_menu::{MenuGenerationFunding, MenuProviderSnapshot};
+use crate::adapters::credential::CredentialKeys;
+use crate::adapters::guided_intake_ports::{
+    AiProviderEnv, AiProviderFunding, AiProviderKind, AiProviderSnapshot, GuidedIntakeError,
+    ai_snapshot_holds, resolve_ai_endpoint,
+};
+use crate::application::supplementary_menu::{
+    MenuGenerationFunding, MenuGenerationPorts, MenuProviderSnapshot, MenuResolvedEndpoint,
+};
+use crate::application::transport::GeneratedJson;
 use crate::domain::quota::FundingSource;
+use crate::domain::transport::{AiEndpoint, AiMessage, host_of};
+use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 
 pub fn is_simulation_snapshot(snapshot: &AiProviderSnapshot) -> bool {
     snapshot
@@ -50,5 +63,325 @@ pub fn menu_provider_snapshot(
         revision: snapshot.revision,
         settings_version: snapshot.settings_version,
         deployment_digest: snapshot.deployment_digest.clone(),
+    }
+}
+
+fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "SUPPLEMENTARY_MENU_GENERATION_UNAVAILABLE",
+        "The native supplementary menu generation service is unavailable.",
+    )
+}
+
+fn simulation_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "MENU_GENERATION_SIMULATION_UNAVAILABLE",
+        "Simulation menu generation is unavailable in the native service.",
+    )
+}
+
+fn into_business(error: GuidedIntakeError) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
+pub type MenuGenerationTransportFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<GeneratedJson, BusinessError>> + Send + 'a>>;
+
+pub trait MenuGenerationTransport: Send + Sync {
+    fn generate<'a>(
+        &'a self,
+        endpoint: &'a AiEndpoint,
+        messages: &'a [AiMessage],
+        max_tokens: i64,
+    ) -> MenuGenerationTransportFuture<'a>;
+}
+
+pub struct PgMenuGeneration {
+    pool: DatabasePool,
+    company_id: String,
+    holding_slug: String,
+    env: AiProviderEnv,
+    credential_keys: Option<CredentialKeys>,
+    transport: Arc<dyn MenuGenerationTransport>,
+    snapshot: Option<AiProviderSnapshot>,
+}
+
+impl PgMenuGeneration {
+    pub fn new(
+        pool: DatabasePool,
+        company_id: impl Into<String>,
+        holding_slug: impl Into<String>,
+        env: AiProviderEnv,
+        credential_keys: Option<CredentialKeys>,
+        transport: Arc<dyn MenuGenerationTransport>,
+    ) -> Self {
+        Self {
+            pool,
+            company_id: company_id.into(),
+            holding_slug: holding_slug.into(),
+            env,
+            credential_keys,
+            transport,
+            snapshot: None,
+        }
+    }
+}
+
+impl MenuGenerationPorts for PgMenuGeneration {
+    async fn resolve(&mut self) -> Result<MenuResolvedEndpoint, BusinessError> {
+        let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
+        let resolved = resolve_ai_endpoint(
+            &mut connection,
+            &self.company_id,
+            &self.env,
+            AiProviderKind::Text,
+            Some(&self.holding_slug),
+            self.credential_keys.as_ref(),
+        )
+        .await
+        .map_err(into_business)?;
+        let provider = host_of(&resolved.endpoint.base_url).to_owned();
+        self.snapshot = Some(resolved.snapshot.clone());
+        Ok(MenuResolvedEndpoint {
+            snapshot: menu_provider_snapshot(&resolved.snapshot, provider),
+            endpoint: resolved.endpoint,
+        })
+    }
+
+    async fn snapshot_holds(
+        &mut self,
+        snapshot: &MenuProviderSnapshot,
+    ) -> Result<bool, BusinessError> {
+        let Some(stored) = self.snapshot.as_ref() else {
+            return Ok(false);
+        };
+        if stored.company_id != self.company_id || stored.company_id != snapshot.company_id {
+            return Ok(false);
+        }
+        if menu_snapshot_id(stored) != snapshot.snapshot_id {
+            return Ok(false);
+        }
+        let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
+        ai_snapshot_holds(&mut connection, stored)
+            .await
+            .map_err(into_business)
+    }
+
+    async fn generate(
+        &mut self,
+        endpoint: &AiEndpoint,
+        messages: &[AiMessage],
+    ) -> Result<GeneratedJson, BusinessError> {
+        if self.snapshot.as_ref().is_some_and(is_simulation_snapshot) {
+            return Err(simulation_unavailable());
+        }
+        self.transport.generate(endpoint, messages, 2_000).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    struct FixtureTransport {
+        calls: Arc<Mutex<Vec<(String, usize, i64)>>>,
+    }
+
+    impl MenuGenerationTransport for FixtureTransport {
+        fn generate<'a>(
+            &'a self,
+            endpoint: &'a AiEndpoint,
+            messages: &'a [AiMessage],
+            max_tokens: i64,
+        ) -> MenuGenerationTransportFuture<'a> {
+            self.calls.lock().unwrap().push((
+                endpoint.base_url.clone(),
+                messages.len(),
+                max_tokens,
+            ));
+            Box::pin(async {
+                Ok(GeneratedJson {
+                    result: json!({"id": "menu-shift-record"}),
+                    input_tokens: 11,
+                    output_tokens: 7,
+                })
+            })
+        }
+    }
+
+    fn snapshot(
+        company_id: &str,
+        connection_id: Option<&str>,
+        funding_source: AiProviderFunding,
+        deployment_digest: Option<&str>,
+    ) -> AiProviderSnapshot {
+        AiProviderSnapshot {
+            company_id: company_id.to_owned(),
+            connection_id: connection_id.map(str::to_owned),
+            revision: 3,
+            settings_version: 5,
+            model: "fixture-model".to_owned(),
+            kind: AiProviderKind::Text,
+            funding_source,
+            deployment_digest: deployment_digest.map(str::to_owned),
+        }
+    }
+
+    fn lazy_pool() -> DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        let config =
+            DatabaseConfig::from_url("postgres://unused.invalid/menu_generation_fixture").unwrap();
+        connect_pool_lazy(&config, PoolLimits::default()).unwrap()
+    }
+
+    fn generation(
+        calls: Arc<Mutex<Vec<(String, usize, i64)>>>,
+        cached: Option<AiProviderSnapshot>,
+    ) -> PgMenuGeneration {
+        let mut value = PgMenuGeneration::new(
+            lazy_pool(),
+            "company",
+            "acme",
+            AiProviderEnv::default(),
+            None,
+            Arc::new(FixtureTransport { calls }),
+        );
+        value.snapshot = cached;
+        value
+    }
+
+    fn calls() -> Arc<Mutex<Vec<(String, usize, i64)>>> {
+        Arc::new(Mutex::new(Vec::new()))
+    }
+
+    #[test]
+    fn mapping_pins_funding_and_snapshot_ids() {
+        let simulation = snapshot(
+            "company",
+            None,
+            AiProviderFunding::Simulation,
+            Some("simulation:thai-hotel-v1"),
+        );
+        let mapped = menu_provider_snapshot(&simulation, "provider.example".to_owned());
+        assert_eq!(mapped.funding, MenuGenerationFunding::Simulation);
+        assert_eq!(mapped.snapshot_id, "deployment:simulation:thai-hotel-v1");
+        assert_eq!(mapped.company_id, "company");
+        assert_eq!(mapped.provider, "provider.example");
+        assert_eq!(mapped.model, "fixture-model");
+        let byok = snapshot("company", Some("conn-1"), AiProviderFunding::Byok, None);
+        let mapped = menu_provider_snapshot(&byok, "provider.example".to_owned());
+        assert_eq!(mapped.funding, MenuGenerationFunding::Byok);
+        assert_eq!(mapped.snapshot_id, "conn:conn-1:r3:s5");
+        assert_eq!(mapped.connection_id.as_deref(), Some("conn-1"));
+        let local = snapshot("company", Some("conn-2"), AiProviderFunding::Local, None);
+        let mapped = menu_provider_snapshot(&local, "provider.example".to_owned());
+        assert_eq!(mapped.funding, MenuGenerationFunding::Local);
+        assert_eq!(mapped.snapshot_id, "conn:conn-2:r3:s5");
+        let erpx = snapshot("company", None, AiProviderFunding::Erpx, Some("digest-1"));
+        let mapped = menu_provider_snapshot(&erpx, "provider.example".to_owned());
+        assert_eq!(mapped.funding, MenuGenerationFunding::Erpx);
+        assert_eq!(mapped.snapshot_id, "deployment:digest-1");
+        assert_eq!(mapped.revision, 3);
+        assert_eq!(mapped.settings_version, 5);
+    }
+
+    #[tokio::test]
+    async fn holds_rejects_missing_and_foreign_tenant_without_db() {
+        let byok = snapshot("company", Some("conn-1"), AiProviderFunding::Byok, None);
+        let own = menu_provider_snapshot(&byok, "provider.example".to_owned());
+        let mut uncached = generation(calls(), None);
+        assert_eq!(uncached.snapshot_holds(&own).await.unwrap(), false);
+        let foreign = snapshot(
+            "other-company",
+            Some("conn-1"),
+            AiProviderFunding::Byok,
+            None,
+        );
+        let foreign_mapped = menu_provider_snapshot(&foreign, "provider.example".to_owned());
+        assert_eq!(foreign_mapped.snapshot_id, own.snapshot_id);
+        let mut cached = generation(calls(), Some(byok));
+        assert_eq!(cached.snapshot_holds(&foreign_mapped).await.unwrap(), false);
+        let mut wrong_tenant = generation(
+            calls(),
+            Some(snapshot(
+                "other-tenant",
+                Some("conn-1"),
+                AiProviderFunding::Byok,
+                None,
+            )),
+        );
+        let foreign_own = menu_provider_snapshot(
+            &snapshot(
+                "other-tenant",
+                Some("conn-1"),
+                AiProviderFunding::Byok,
+                None,
+            ),
+            "provider.example".to_owned(),
+        );
+        assert_eq!(
+            wrong_tenant.snapshot_holds(&foreign_own).await.unwrap(),
+            false
+        );
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_simulation_without_transport() {
+        let seen = calls();
+        let mut value = generation(
+            seen.clone(),
+            Some(snapshot(
+                "company",
+                None,
+                AiProviderFunding::Simulation,
+                Some("simulation:thai-hotel-v1"),
+            )),
+        );
+        let endpoint = AiEndpoint::new("simulation://thai-hotel-v1", "fixture-model");
+        let error = value
+            .generate(&endpoint, &[AiMessage::system("design a menu")])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_SIMULATION_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn generate_delegates_to_transport_once() {
+        let seen = calls();
+        let mut value = generation(
+            seen.clone(),
+            Some(snapshot(
+                "company",
+                Some("conn-1"),
+                AiProviderFunding::Byok,
+                None,
+            )),
+        );
+        let endpoint = AiEndpoint::new("https://provider.example/v1", "fixture-model");
+        let generated = value
+            .generate(
+                &endpoint,
+                &[AiMessage::system("design"), AiMessage::user("menu")],
+            )
+            .await
+            .unwrap();
+        assert_eq!(generated.result, json!({"id": "menu-shift-record"}));
+        assert_eq!(generated.input_tokens, 11);
+        assert_eq!(generated.output_tokens, 7);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &[("https://provider.example/v1".to_owned(), 2, 2_000)]
+        );
     }
 }

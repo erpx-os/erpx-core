@@ -7,9 +7,10 @@ use crate::port::{
     CreateTicket, EvidenceItem, EvidenceWorkspace, Incident, IncidentChangeInput,
     IncidentDetail, IncidentPage, IncidentTicketSource, IncidentWorkspace, OrderSource,
     PortalBinding, PortalDecisionInput, PortalRespond, PortalWorkspace, RevokeEvidence,
-    SessionChangeInput, SessionDetail, SessionTicketSource, SessionWorkspace, SlaAcknowledge,
-    SlaAlert, SlaAttach, SlaCalendar, SlaClockItem, SlaPolicyChangeInput, SlaPolicyRecord,
-    SlaPolicySpec, SlaWorkspace, SupportError, SupportPort, SupportSession, Ticket,
+    ServiceTeam, ServiceTeamInput, ServiceTeamOptions, SessionChangeInput, SessionDetail,
+    SessionTicketSource, SessionWorkspace, SlaAcknowledge, SlaAlert, SlaAttach, SlaCalendar,
+    SlaClockItem, SlaPolicyChangeInput, SlaPolicyRecord, SlaPolicySpec, SlaWorkspace,
+    SupportError, SupportPort, SupportSession, TeamCoverageRow, TeamHandler, Ticket,
     TicketChangeInput, TicketDetail, TicketPage, TicketResult, TicketWorkspace,
 };
 
@@ -1520,6 +1521,107 @@ pub fn build_sla_acknowledge(alert: &SlaAlert, reason: &str) -> Result<SlaAcknow
         expected_version: alert.version,
         reason: reason.trim().to_owned(),
     })
+}
+
+pub fn service_team_row(team: &ServiceTeam) -> Row {
+    Row {
+        id: team.id.clone(),
+        title: team.name.clone(),
+        sub: join_bits(&[if team.active {
+            "active"
+        } else {
+            "inactive"
+        }]),
+        tag: format!("v{}", team.version),
+    }
+}
+
+pub fn service_team_ready(options: &ServiceTeamOptions) -> bool {
+    options.owner
+}
+
+pub fn build_service_team_input(
+    options: &ServiceTeamOptions,
+    name: &str,
+    active: bool,
+    expected_version: i64,
+    members: &[TeamHandler],
+    coverage: &[TeamCoverageRow],
+) -> Result<ServiceTeamInput, String> {
+    if !options.owner {
+        return Err("A company owner must configure service teams.".to_owned());
+    }
+    if !bounded_text(name, 2, 160) {
+        return Err("Use a team name of at least 2 characters.".to_owned());
+    }
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err("Reload the team before saving.".to_owned());
+    }
+    if members.len() > 100 {
+        return Err("Choose at most 100 team members.".to_owned());
+    }
+    let mut seen_members: Vec<&str> = Vec::new();
+    for member in members {
+        if !options
+            .members
+            .iter()
+            .any(|choice| choice.id == member.user_id)
+        {
+            return Err("Choose team members from the current company list.".to_owned());
+        }
+        if !matches!(member.responsibility.as_str(), "lead" | "member") {
+            return Err("Choose a lead or member responsibility.".to_owned());
+        }
+        if seen_members.contains(&member.user_id.as_str()) {
+            return Err("Choose each team member once.".to_owned());
+        }
+        seen_members.push(member.user_id.as_str());
+    }
+    if coverage.is_empty() {
+        return Err("Choose at least one coverage location.".to_owned());
+    }
+    if coverage.len() > 50 {
+        return Err("Choose at most 50 coverage locations.".to_owned());
+    }
+    let mut seen_coverage: Vec<(&str, &str, &str)> = Vec::new();
+    for row in coverage {
+        if !options.categories.iter().any(|choice| choice.id == row.category) {
+            return Err("Choose a current service category.".to_owned());
+        }
+        let node = options
+            .nodes
+            .iter()
+            .find(|choice| choice.id == row.scope_node_id)
+            .ok_or_else(|| "Choose a current location for this coverage.".to_owned())?;
+        let kind_ok = (row.scope_kind == "holding" && node.kind == "company")
+            || node.kind == row.scope_kind;
+        if !kind_ok {
+            return Err("Choose a current location for this coverage.".to_owned());
+        }
+        let key = (
+            row.category.as_str(),
+            row.scope_kind.as_str(),
+            row.scope_node_id.as_str(),
+        );
+        if seen_coverage.contains(&key) {
+            return Err("Choose each coverage once.".to_owned());
+        }
+        seen_coverage.push(key);
+    }
+    if active && !members.iter().any(|member| member.responsibility == "lead") {
+        return Err("Choose a lead before activating this team.".to_owned());
+    }
+    Ok(ServiceTeamInput {
+        name: name.trim().to_owned(),
+        active,
+        expected_version,
+        members: members.to_vec(),
+        coverage: coverage.to_vec(),
+    })
+}
+
+pub fn same_service_team_input(a: &ServiceTeamInput, b: &ServiceTeamInput) -> bool {
+    a == b
 }
 
 pub fn same_bind_evidence(a: &BindEvidence, b: &BindEvidence) -> bool {
@@ -6923,6 +7025,523 @@ pub fn PortalRecord(
                         {portal_record_body(page, port.clone(), refresh.clone())}
                     },
                     View::Ready(None) => not_found("Customer access not found"),
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ServiceTeamEditor(
+    port: TicketPort,
+    options: ServiceTeamOptions,
+    team: Option<ServiceTeam>,
+    on_refresh: Callback<()>,
+) -> Element {
+    service_team_editor(port.0, options, team, on_refresh)
+}
+
+fn current_team_input(
+    options: &ServiceTeamOptions,
+    name: &str,
+    active: bool,
+    expected_version: i64,
+    members: &[TeamHandler],
+    coverage: &[TeamCoverageRow],
+) -> Result<ServiceTeamInput, String> {
+    build_service_team_input(options, name, active, expected_version, members, coverage)
+}
+
+fn service_team_editor(
+    port: Arc<dyn SupportPort>,
+    options: ServiceTeamOptions,
+    team: Option<ServiceTeam>,
+    on_refresh: Callback<()>,
+) -> Element {
+    let editing_id = team.as_ref().map(|item| item.id.clone());
+    let expected_version = team.as_ref().map(|item| item.version).unwrap_or(1);
+    let mut name = use_signal(|| team.as_ref().map(|item| item.name.clone()).unwrap_or_default());
+    let mut active = use_signal(|| team.as_ref().map(|item| item.active).unwrap_or(true));
+    let mut members_sel =
+        use_signal(|| team.as_ref().map(|item| item.members.clone()).unwrap_or_default());
+    let mut coverage_sel =
+        use_signal(|| team.as_ref().map(|item| item.coverage.clone()).unwrap_or_default());
+    let mut new_category = use_signal(String::new);
+    let mut new_node = use_signal(String::new);
+    let mut intent = use_signal(|| None::<ServiceTeamInput>);
+    let mut preview_intent = use_signal(|| None::<ServiceTeamInput>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let mut validation = use_signal(|| None::<String>);
+    let edit_for_submit = editing_id.clone();
+    let second = port.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        let edit = edit_for_submit.clone();
+        async move {
+            match intent.read().clone() {
+                Some(input) => {
+                    let held = key.read().clone();
+                    p.save_service_team_with_key(edit.as_deref(), &input, &held)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let edit_for_preview = editing_id.clone();
+    let third = port.clone();
+    let preview = use_resource(move || {
+        let p = third.clone();
+        let edit = edit_for_preview.clone();
+        async move {
+            match preview_intent.read().clone() {
+                Some(input) => p.preview_service_team(edit.as_deref(), &input).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let got_preview = preview.read();
+    let (preview_done, preview_error) = match ((*got_preview).as_ref(), preview_intent.read().clone())
+    {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let previewing = preview_intent.read().is_some() && (*got_preview).is_none();
+    let name_now = name.read().clone();
+    let active_now = *active.read();
+    let members_now = members_sel.read().clone();
+    let coverage_now = coverage_sel.read().clone();
+    let category_now = new_category.read().clone();
+    let node_now = new_node.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let preview_shown = preview_done.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        if held_uncertain {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            key.set(String::new());
+            let mut s = submit;
+            s.restart();
+        }
+    });
+    let opts_preview = options.clone();
+    let opts_save = options.clone();
+    let opts_add = options.clone();
+    let head_title = if editing_id.is_some() {
+        "Edit service team"
+    } else {
+        "New service team"
+    };
+    rsx! {
+        section { class: "sup-card", aria_label: "{head_title}",
+            h2 { class: "sup-h2", "{head_title}" }
+            p { class: "sup-muted", "Preview first: routing warnings appear before anything is saved. Saving changes routing for new work only; existing jobs keep their team." }
+            label { class: "sup-form-label", for: "sup-team-name",
+                "Team name"
+                input {
+                    id: "sup-team-name",
+                    class: "sup-input",
+                    value: "{name_now}",
+                    oninput: move |event| name.set(event.value()),
+                }
+            }
+            label { class: "sup-form-label", for: "sup-team-active",
+                input {
+                    id: "sup-team-active",
+                    class: "sup-check",
+                    type: "checkbox",
+                    checked: active_now,
+                    onclick: move |_| {
+                        let now = *active.read();
+                        active.set(!now);
+                    },
+                }
+                "Active team"
+            }
+            p { class: "sup-form-label", "Team members" }
+            for choice in options.members.clone() {
+                {
+                    let picked_for = choice.id.clone();
+                    let picked_resp = choice.id.clone();
+                    let checked = members_now
+                        .iter()
+                        .any(|member| member.user_id == choice.id);
+                    let responsibility = members_now
+                        .iter()
+                        .find(|member| member.user_id == choice.id)
+                        .map(|member| member.responsibility.clone())
+                        .unwrap_or_else(|| "member".to_owned());
+                    rsx! {
+                        label { key: "member-{choice.id}", class: "sup-form-label", for: "sup-team-member-{choice.id}",
+                            input {
+                                id: "sup-team-member-{choice.id}",
+                                class: "sup-check",
+                                type: "checkbox",
+                                checked: checked,
+                                onclick: move |_| {
+                                    let mut picked_now = members_sel.read().clone();
+                                    if let Some(at) = picked_now
+                                        .iter()
+                                        .position(|member| member.user_id == picked_for)
+                                    {
+                                        picked_now.remove(at);
+                                    } else {
+                                        picked_now.push(TeamHandler {
+                                            user_id: picked_for.clone(),
+                                            responsibility: "member".to_owned(),
+                                        });
+                                    }
+                                    members_sel.set(picked_now);
+                                },
+                            }
+                            "{choice.name} ({choice.id})"
+                            select {
+                                class: "sup-input",
+                                value: "{responsibility}",
+                                disabled: !checked,
+                                onchange: move |event| {
+                                    let value = event.value();
+                                    let mut picked_now = members_sel.read().clone();
+                                    if let Some(member) = picked_now
+                                        .iter_mut()
+                                        .find(|member| member.user_id == picked_resp)
+                                    {
+                                        member.responsibility = value;
+                                    }
+                                    members_sel.set(picked_now);
+                                },
+                                option { value: "member", "Member" }
+                                option { value: "lead", "Lead" }
+                            }
+                        }
+                    }
+                }
+            }
+            p { class: "sup-form-label", "Coverage" }
+            for row in coverage_now.clone() {
+                div { key: "cov-{row.category}-{row.scope_kind}-{row.scope_node_id}", class: "sup-row",
+                    span { class: "sup-row-sub", "{row.category} · {row.scope_kind} · {row.scope_node_id}" }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        type: "button",
+                        onclick: move |_| {
+                            let mut picked_now = coverage_sel.read().clone();
+                            picked_now.retain(|item| {
+                                !(item.category == row.category
+                                    && item.scope_kind == row.scope_kind
+                                    && item.scope_node_id == row.scope_node_id)
+                            });
+                            coverage_sel.set(picked_now);
+                        },
+                        "Remove"
+                    }
+                }
+            }
+            label { class: "sup-form-label", for: "sup-team-category",
+                "Category"
+                select {
+                    id: "sup-team-category",
+                    class: "sup-input",
+                    value: "{category_now}",
+                    onchange: move |event| new_category.set(event.value()),
+                    option { value: "", "Choose a category" }
+                    for choice in options.categories.clone() {
+                        option { key: "cat-{choice.id}", value: "{choice.id}", "{choice.label}" }
+                    }
+                }
+            }
+            label { class: "sup-form-label", for: "sup-team-node",
+                "Location"
+                select {
+                    id: "sup-team-node",
+                    class: "sup-input",
+                    value: "{node_now}",
+                    onchange: move |event| new_node.set(event.value()),
+                    option { value: "", "Choose a location" }
+                    for choice in options.nodes.clone() {
+                        option { key: "node-{choice.id}", value: "{choice.id}", "{choice.display_name} ({choice.kind})" }
+                    }
+                }
+            }
+            button {
+                class: "sup-btn sup-btn-ghost",
+                type: "button",
+                onclick: move |_| {
+                    let category = new_category.read().clone();
+                    let node_id = new_node.read().clone();
+                    let Some(node) = opts_add
+                        .nodes
+                        .iter()
+                        .find(|choice| choice.id == node_id)
+                    else {
+                        validation.set(Some("Choose a location for this coverage.".to_owned()));
+                        return;
+                    };
+                    let scope_kind = match node.kind.as_str() {
+                        "company" => "holding",
+                        other => other,
+                    };
+                    if category.trim().is_empty() {
+                        validation.set(Some("Choose a category for this coverage.".to_owned()));
+                        return;
+                    }
+                    validation.set(None);
+                    let mut picked_now = coverage_sel.read().clone();
+                    picked_now.push(TeamCoverageRow {
+                        category,
+                        scope_kind: scope_kind.to_owned(),
+                        scope_node_id: node_id,
+                    });
+                    coverage_sel.set(picked_now);
+                },
+                "Add coverage"
+            }
+            if let Some(message) = &validation_now {
+                p { class: "sup-error", role: "alert", "{message}" }
+            }
+            if let Some(error) = &preview_error {
+                p { class: "sup-error", role: "alert", "{error_line(error)}" }
+            }
+            if let Some(done) = &preview_shown {
+                div { class: "sup-done", role: "status",
+                    p { class: "sup-empty-title", "Preview: version {done.previous_version} → {done.new_version}" }
+                    for warning in done.warnings.clone() {
+                        p { class: "sup-muted", "{warning}" }
+                    }
+                    p { class: "sup-muted", "{done.effect}" }
+                }
+            }
+            if held_uncertain {
+                {outcome_unknown_block()}
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_submit)}
+            }
+            if let Some(done) = &receipt_done {
+                div { class: "sup-done", role: "status",
+                    p { class: "sup-empty-title", "Service team saved" }
+                    p { class: "sup-muted", "{done.id} (version {done.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        type: "button",
+                        onclick: move |_| {
+                            intent.set(None);
+                            key.set(String::new());
+                            preview_intent.set(None);
+                            validation.set(None);
+                            let mut s = submit;
+                            s.restart();
+                            let mut pv = preview;
+                            pv.restart();
+                            on_refresh.call(());
+                        },
+                        "Reload teams"
+                    }
+                }
+            } else {
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        type: "button",
+                        disabled: previewing,
+                        onclick: move |_| {
+                            match current_team_input(
+                                &opts_preview,
+                                &name.read(),
+                                *active.read(),
+                                expected_version,
+                                &members_sel.read(),
+                                &coverage_sel.read(),
+                            ) {
+                                Ok(input) => {
+                                    validation.set(None);
+                                    preview_intent.set(Some(input));
+                                    let mut pv = preview;
+                                    pv.restart();
+                                }
+                                Err(message) => validation.set(Some(message)),
+                            }
+                        },
+                        "Preview changes"
+                    }
+                    button {
+                        class: "sup-btn",
+                        type: "button",
+                        disabled: submitting,
+                        onclick: move |_| {
+                            match current_team_input(
+                                &opts_save,
+                                &name.read(),
+                                *active.read(),
+                                expected_version,
+                                &members_sel.read(),
+                                &coverage_sel.read(),
+                            ) {
+                                Ok(input) => {
+                                    validation.set(None);
+                                    let held = intent.read().clone();
+                                    match held {
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && same_service_team_input(&input, &prev) =>
+                                        {
+                                            intent.set(Some(prev));
+                                        }
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && !same_service_team_input(&input, &prev) =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
+                                        _ => {
+                                            let next = seq.read().saturating_add(1);
+                                            match mint("service-team-save", next) {
+                                                Some(fresh) => {
+                                                    seq.set(next);
+                                                    key.set(fresh);
+                                                }
+                                                None => {
+                                                    validation.set(Some(ENTROPY_ERROR.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                            intent.set(Some(input));
+                                        }
+                                    }
+                                    let mut s = submit;
+                                    s.restart();
+                                }
+                                Err(message) => validation.set(Some(message)),
+                            }
+                        },
+                        "Save service team"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ServiceTeamList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.service_team_options().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut draft = use_signal(|| 0u64);
+    let got = list.read();
+    let (options, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), None),
+        View::Fail(error) => (None, Some(error.clone())),
+        View::Wait => (None, None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let rows = options
+        .as_ref()
+        .map(|page| page.teams.iter().map(service_team_row).collect::<Vec<Row>>())
+        .unwrap_or_default();
+    let picked_team = options.as_ref().and_then(|page| {
+        page.teams
+            .iter()
+            .find(|team| want.as_ref() == Some(&team.id))
+            .cloned()
+    });
+    let editor_key = match &picked_team {
+        Some(team) => format!("team-{}-v{}", team.id, team.version),
+        None => format!("team-new-{}", draft.read()),
+    };
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Service teams", &holding_slug)}
+            p { class: "sup-muted", "Company owners route new service work to these teams. Preview shows routing warnings before saving; existing jobs keep their team until an explicit repair." }
+            section { class: "sup-card", aria_label: "Service teams",
+                h2 { class: "sup-h2", "Service teams" }
+                if waiting {
+                    p { class: "sup-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if let Some(page) = &options {
+                    if page.teams.is_empty() {
+                        div { class: "sup-empty",
+                            p { class: "sup-empty-title", "No service teams yet" }
+                            p { class: "sup-muted", "A company owner can create the first team below." }
+                        }
+                    }
+                    if !page.owner {
+                        p { class: "sup-muted", role: "status", "Only a company owner can change service teams." }
+                    }
+                }
+                div { class: "sup-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "sup-row-title", "{row.title}" }
+                                span { class: "sup-row-sub", "{row.sub}" }
+                            }
+                            span { class: "sup-row-tag", "{row.tag}" }
+                        }
+                    }
+                }
+                if let Some(page) = &options {
+                    if page.owner {
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                picked.set(None);
+                                let next = draft.read().saturating_add(1);
+                                draft.set(next);
+                            },
+                            "New service team"
+                        }
+                    }
+                }
+            }
+            if let Some(page) = &options {
+                if page.owner {
+                    ServiceTeamEditor {
+                        key: "{editor_key}",
+                        port: TicketPort(port.clone()),
+                        options: page.clone(),
+                        team: picked_team.clone(),
+                        on_refresh: refresh.clone(),
+                    }
                 }
             }
         }
