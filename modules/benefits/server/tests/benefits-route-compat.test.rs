@@ -372,13 +372,18 @@ impl BenefitsPlanExecutePort for PlanProbe {
                     "Denied.",
                 ));
             }
+            if request.kind.starts_with("benefits_lk_")
+                || request.kind.starts_with("benefits_write_")
+            {
+                return Ok(serde_json::json!({"affected": 1}));
+            }
             Ok(serde_json::json!([{"label": "Published plans", "value": "2"}]))
         })
     }
 }
 
 #[tokio::test]
-async fn command_plan_executes_reads_with_full_payload_and_keeps_other_kinds_planned() {
+async fn command_plan_executes_reads_locks_writes_and_keeps_fragments_planned() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let plan_seen = Arc::new(Mutex::new(Vec::new()));
     let router = benefits_command_http_router_with_plan_executor(
@@ -437,13 +442,46 @@ async fn command_plan_executes_reads_with_full_payload_and_keeps_other_kinds_pla
     assert_eq!(plan_seen.lock().unwrap().len(), 2);
     assert_eq!(plan_seen.lock().unwrap()[1].matches("\"FALSE\"").count(), 1);
 
-    for planned_body in [
+    for executed_body in [
         r#"{"kind":"benefits_lk_package_obligations_share","values":[]}"#.to_owned(),
         r#"{"kind":"benefits_write_attachment_version_step_plan","values":[123456,"target-1",7]}"#
             .to_owned(),
+    ] {
+        let (status, body, _) = http(addr, post(&plan, HOST, origin, &executed_body)).await;
+        assert_eq!(status, 200, "{executed_body}");
+        assert!(
+            body["data"]["statements"][0]["sql"].is_string(),
+            "{executed_body}"
+        );
+        assert_eq!(body["data"]["affected"], serde_json::json!(1), "{executed_body}");
+        assert!(body["data"].get("rows").is_none(), "{executed_body}");
+    }
+    assert_eq!(plan_seen.lock().unwrap().len(), 4);
+
+    let (status, body, _) = http(
+        addr,
+        post(
+            &plan,
+            HOST,
+            origin,
+            r#"{"kind":"benefits_guard_attachment_plan_version","values":["target-1","company-1",7]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["data"]["rows"][0]["label"], "Published plans");
+    assert!(body["data"].get("affected").is_none());
+    assert_eq!(plan_seen.lock().unwrap().len(), 5);
+
+    for planned_body in [
         serde_json::json!({
             "kind": "benefits_rd_scope_fragment_records_perm_rev_noauth_nohr",
             "values": vec!["x"; 24],
+        })
+        .to_string(),
+        serde_json::json!({
+            "kind": "benefits_rd_scope_fragment_eng_records_perm_rev_noauth_nohr",
+            "values": [vec!["x"; 24], vec!["FALSE"]].concat(),
         })
         .to_string(),
         serde_json::json!({
@@ -477,8 +515,9 @@ async fn command_plan_executes_reads_with_full_payload_and_keeps_other_kinds_pla
             "{planned_body}"
         );
         assert!(body["data"].get("rows").is_none(), "{planned_body}");
+        assert!(body["data"].get("affected").is_none(), "{planned_body}");
     }
-    assert_eq!(plan_seen.lock().unwrap().len(), 2);
+    assert_eq!(plan_seen.lock().unwrap().len(), 5);
     assert!(seen.lock().unwrap().is_empty());
 
     let (status, body, _) = http(
@@ -506,7 +545,7 @@ async fn command_plan_executes_reads_with_full_payload_and_keeps_other_kinds_pla
     .await;
     assert_eq!(status, 422);
     assert_eq!(body["error"]["code"], "BENEFITS_COMMAND_REQUEST_INVALID");
-    assert_eq!(plan_seen.lock().unwrap().len(), 2);
+    assert_eq!(plan_seen.lock().unwrap().len(), 5);
 }
 
 #[tokio::test]

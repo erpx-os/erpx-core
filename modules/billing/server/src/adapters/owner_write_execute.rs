@@ -61,6 +61,36 @@ pub fn requires_tx(kind: &str) -> bool {
     )
 }
 
+pub fn pg_sql(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 16);
+    let mut bind = 0usize;
+    let mut chars = sql.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\'' | '"' => {
+                out.push(character);
+                while let Some(next) = chars.next() {
+                    out.push(next);
+                    if next == character {
+                        if chars.peek() == Some(&character) {
+                            out.push(chars.next().unwrap());
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
+            '?' => {
+                bind += 1;
+                out.push('$');
+                out.push_str(&bind.to_string());
+            }
+            _ => out.push(character),
+        }
+    }
+    out
+}
+
 pub fn returns_rows(sql: &str) -> bool {
     let head = sql.trim_start();
     head.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("SELECT"))
@@ -186,8 +216,9 @@ pub async fn execute_owner_statement(
         return Err(transaction_required());
     }
     let arguments = bind_values(&statement.values)?;
+    let sql = pg_sql(&statement.sql);
     if returns_rows(&statement.sql) {
-        let rows = sqlx::query_with(sqlx::AssertSqlSafe(statement.sql.clone()), arguments)
+        let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql.clone()), arguments)
             .fetch_all(&mut *connection)
             .await
             .map_err(|_| unavailable())?;
@@ -197,7 +228,7 @@ pub async fn execute_owner_statement(
         let rows = rows.iter().map(row_to_json).collect::<Result<Vec<_>, _>>()?;
         Ok(serde_json::json!({"rows": rows}))
     } else {
-        let result = sqlx::query_with(sqlx::AssertSqlSafe(statement.sql.clone()), arguments)
+        let result = sqlx::query_with(sqlx::AssertSqlSafe(sql), arguments)
             .execute(&mut *connection)
             .await
             .map_err(|_| unavailable())?;
@@ -254,6 +285,28 @@ mod tests {
         assert!(arguments.is_ok());
         assert!(bind_values(&[json!([1, 2])]).is_err());
         assert!(bind_values(&[json!({"a": 1})]).is_err());
+    }
+
+    #[test]
+    fn pg_sql_numbers_question_placeholders_outside_literals() {
+        assert_eq!(
+            pg_sql("UPDATE beta_billing SET customer_id=?,updated_at=? WHERE holding_id=?"),
+            "UPDATE beta_billing SET customer_id=$1,updated_at=$2 WHERE holding_id=$3"
+        );
+        assert_eq!(
+            pg_sql("SELECT '?', ?, \"a?b\", (?,?)"),
+            "SELECT '?', $1, \"a?b\", ($2,$3)"
+        );
+        assert_eq!(pg_sql("SELECT 'it''s ?', ?"), "SELECT 'it''s ?', $1");
+        assert_eq!(pg_sql("LOCK TABLE t"), "LOCK TABLE t");
+        assert_eq!(
+            pg_sql("UPDATE t SET a=$2 WHERE id=$1"),
+            "UPDATE t SET a=$2 WHERE id=$1"
+        );
+        assert_eq!(
+            pg_sql("SELECT 1 FROM t WHERE a=? AND b='x?y' AND c=?"),
+            "SELECT 1 FROM t WHERE a=$1 AND b='x?y' AND c=$2"
+        );
     }
 
     #[test]

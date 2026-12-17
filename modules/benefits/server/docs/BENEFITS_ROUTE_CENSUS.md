@@ -14,7 +14,7 @@ and the `native_owner_read_sql` / `native_benefit_lock_sql` registries.
 | `GET .../benefits?id=<election>` (retired Next dispatch) | Was rejected as malformed query; exact-path `?id=` now dispatches to the detail backend in `workspace_http` | Closed by `?id=` dispatch |
 | `GET .../benefits/{id}` (native workspace client detail) | `GET .../benefits/{id}` (same router, query-free) | Covered |
 | `POST .../benefits` (browser command, `Idempotency-Key`) | `POST .../benefits` (`benefits_command_http_router`) | Covered |
-| `POST .../benefits/command-plan` (owner read/lock/write/ENG plans) | `POST .../benefits/command-plan` (same router; 169 TS kinds verified registered) | Covered |
+| `POST .../benefits/command-plan` (owner read/lock/write/ENG plans) | `POST .../benefits/command-plan` (same router; 169 TS kinds verified registered; with `PgBenefitsPlanExecutor` mounted, 115 registered reads/guards + 48 ENG reads + 3 locks + 3 writes execute against Postgres with full payloads. The 48 direct `scope_fragment` kinds, their 48 ENG templates, and structured `sourceScope` plans stay plan-only: they are predicate fragments the caller splices into its own statement, not standalone statements) | Covered (execution wired by composition) |
 | `GET .../benefits/payroll-inputs` (lane-32 client) | `GET .../benefits/payroll-inputs` (`native_lane_32::router_for_holdings`) | Covered |
 | `GET .../benefits/settlement-events` (settlement client) | `GET .../benefits/settlement-events` (`native_settlement_events::router_for_holdings`) | Covered |
 | `POST .../benefits/executive-evidence/{search,open}` (platform native SDK) | `POST .../benefits/executive-evidence/{action}` (`benefits_executive_evidence_http_router`) | Covered |

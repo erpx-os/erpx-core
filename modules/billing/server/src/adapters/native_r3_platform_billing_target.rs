@@ -32,20 +32,19 @@ use std::{
 // domain: pure types and invariants
 // ---------------------------------------------------------------------------
 
-/// Byte-for-byte the `billingMonth` and route month validation.
 pub fn valid_month(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 7
-        && bytes[0].is_ascii_digit()
-        && bytes[1].is_ascii_digit()
-        && bytes[2].is_ascii_digit()
-        && bytes[3].is_ascii_digit()
-        && bytes[4] == b'-'
-        && bytes[5].is_ascii_digit()
-        && bytes[6].is_ascii_digit()
-        && matches!(bytes[5], b'0' | b'1')
-        && (bytes[5] == b'0' && matches!(bytes[6], b'1'..=b'9')
-            || bytes[5] == b'1' && matches!(bytes[6], b'0'..=b'2'))
+    let chars: Vec<char> = value.chars().collect();
+    chars.len() == 7
+        && chars[0].is_ascii_digit()
+        && chars[1].is_ascii_digit()
+        && chars[2].is_ascii_digit()
+        && chars[3].is_ascii_digit()
+        && chars[4] == '-'
+        && chars[5].is_ascii_digit()
+        && chars[6].is_ascii_digit()
+        && matches!(chars[5], '0' | '1')
+        && (chars[5] == '0' && matches!(chars[6], '1'..='9')
+            || chars[5] == '1' && matches!(chars[6], '0'..='2'))
 }
 
 /// The ERPX management workspace is never a customer billing target.
@@ -534,6 +533,9 @@ mod tests {
         assert!(!valid_month("2026-13"));
         assert!(!valid_month("2026-00"));
         assert!(!valid_month("202611"));
+        assert!(!valid_month("２０２６-１１"));
+        assert!(!valid_month("2026-1ก"));
+        assert!(!valid_month("😀026-11"));
         assert!(valid_customer_holding("h001"));
         assert!(!valid_customer_holding("h003"));
         assert!(!valid_customer_holding("H001"));

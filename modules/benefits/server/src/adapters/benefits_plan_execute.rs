@@ -5,13 +5,16 @@ use crate::adapters::native_benefit_lock_sql::lock_statement;
 use crate::adapters::native_owner_read_sql::{
     is_eng, plan_eng_statement, read_statement, write_statement,
 };
-use erpx_platform_runtime_server::public::postgres::DatabasePool;
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::postgres::{PgArguments, PgConnection};
-use sqlx::{Arguments, Column, Row, TypeInfo};
+use sqlx::{Arguments, Column, Connection, Row, TypeInfo};
 
 pub const MAX_ROWS: usize = 5000;
+pub const MAX_TEXT: usize = 1_048_576;
 
 pub fn invalid() -> BusinessError {
     BusinessError::new(
@@ -27,6 +30,107 @@ pub fn unavailable() -> BusinessError {
         "BENEFITS_PLAN_EXECUTE_UNAVAILABLE",
         "The Benefits plan execution is unavailable.",
     )
+}
+
+pub fn transaction_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "BENEFITS_PLAN_EXECUTE_TRANSACTION_REQUIRED",
+        "The Benefits plan lock requires the caller's transaction.",
+    )
+}
+
+fn persistence(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
+pub fn is_lock_sql(sql: &str) -> bool {
+    sql.trim_start()
+        .get(..10)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("LOCK TABLE"))
+}
+
+pub fn is_guard_sql(sql: &str) -> bool {
+    let head = sql.trim_start();
+    head.get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("EXISTS("))
+        || head
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("(SELECT"))
+}
+
+fn is_fragment_kind(kind: &str) -> bool {
+    kind.contains("scope_fragment")
+}
+
+pub fn placeholder_count(sql: &str) -> usize {
+    let mut count = 0usize;
+    let mut chars = sql.chars().peekable();
+    let mut in_single = false;
+    let mut in_double = false;
+    while let Some(character) = chars.next() {
+        if in_single {
+            if character == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    chars.next();
+                } else {
+                    in_single = false;
+                }
+            }
+            continue;
+        }
+        if in_double {
+            if character == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                } else {
+                    in_double = false;
+                }
+            }
+            continue;
+        }
+        match character {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '?' => count += 1,
+            _ => {}
+        }
+    }
+    count
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedPlan {
+    pub kind: String,
+    pub sql: String,
+    pub binds: Vec<Value>,
+    pub lock: bool,
+    pub write: bool,
+    pub guard: bool,
+}
+
+fn resolved(
+    kind: &str,
+    sql: &str,
+    binds: Vec<Value>,
+    lock: bool,
+    write: bool,
+    guard: bool,
+) -> Result<ResolvedPlan, BusinessError> {
+    if placeholder_count(sql) != binds.len() {
+        return Err(invalid());
+    }
+    Ok(ResolvedPlan {
+        kind: kind.to_owned(),
+        sql: sql.to_owned(),
+        binds,
+        lock,
+        write,
+        guard,
+    })
 }
 
 pub fn returns_rows(sql: &str) -> bool {
@@ -85,29 +189,68 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
                     return Err(invalid());
                 }
             }
-            Value::String(text) => arguments.add(text.clone()).map_err(|_| invalid())?,
+            Value::String(text) => {
+                if text.chars().count() > MAX_TEXT {
+                    return Err(invalid());
+                }
+                arguments.add(text.clone()).map_err(|_| invalid())?;
+            }
             Value::Array(_) | Value::Object(_) => return Err(invalid()),
         }
     }
     Ok(arguments)
 }
 
-pub fn resolve(kind: &str, values: &[Value]) -> Result<(String, Vec<Value>), BusinessError> {
-    if lock_statement(kind).is_some() || write_statement(kind).is_some() {
+pub fn resolve_plan(kind: &str, values: &[Value]) -> Result<ResolvedPlan, BusinessError> {
+    if is_fragment_kind(kind) {
         return Err(invalid());
+    }
+    if let Some(statement) = lock_statement(kind) {
+        if values.len() != statement.bind_count {
+            return Err(invalid());
+        }
+        return resolved(kind, statement.sql, values.to_vec(), true, false, false);
+    }
+    if let Some(statement) = write_statement(kind) {
+        if values.len() != statement.bind_count {
+            return Err(invalid());
+        }
+        return resolved(kind, statement.sql, values.to_vec(), false, true, false);
     }
     if is_eng(kind) {
         let (sql, binds) = plan_eng_statement(kind, values.to_vec()).ok_or_else(invalid)?;
-        if !returns_rows(&sql) {
-            return Err(invalid());
+        if returns_rows(&sql) {
+            return resolved(kind, &sql, binds, false, false, false);
         }
-        return Ok((sql, binds));
-    }
-    let statement = read_statement(kind).ok_or_else(invalid)?;
-    if values.len() != statement.bind_count || !returns_rows(statement.sql) {
+        if is_guard_sql(&sql) {
+            return resolved(kind, &sql, binds, false, false, true);
+        }
         return Err(invalid());
     }
-    Ok((statement.sql.to_owned(), values.to_vec()))
+    let statement = read_statement(kind).ok_or_else(invalid)?;
+    if values.len() != statement.bind_count {
+        return Err(invalid());
+    }
+    if returns_rows(statement.sql) {
+        return resolved(kind, statement.sql, values.to_vec(), false, false, false);
+    }
+    if is_guard_sql(statement.sql) {
+        return resolved(kind, statement.sql, values.to_vec(), false, false, true);
+    }
+    Err(invalid())
+}
+
+pub fn resolve(kind: &str, values: &[Value]) -> Result<(String, Vec<Value>), BusinessError> {
+    let plan = resolve_plan(kind, values)?;
+    if plan.lock || plan.write {
+        return Err(invalid());
+    }
+    let sql = if plan.guard {
+        format!("SELECT ({}) AS allowed", plan.sql)
+    } else {
+        plan.sql
+    };
+    Ok((sql, plan.binds))
 }
 
 fn cell(
@@ -188,14 +331,41 @@ pub fn row_to_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> 
     Ok(Value::Object(object))
 }
 
-pub async fn execute_plan_statement(
+async fn execute_resolved(
     connection: &mut PgConnection,
-    kind: &str,
-    values: &[Value],
+    plan: &ResolvedPlan,
 ) -> Result<Value, BusinessError> {
-    let (sql, bound) = resolve(kind, values)?;
-    let arguments = bind_values(&bound)?;
-    let rows = sqlx::query_with(sqlx::AssertSqlSafe(pg_sql(&sql)), arguments)
+    if plan.lock && !connection.is_in_transaction() {
+        return Err(transaction_required());
+    }
+    if placeholder_count(&plan.sql) != plan.binds.len() {
+        return Err(invalid());
+    }
+    let arguments = bind_values(&plan.binds)?;
+    let converted = pg_sql(&plan.sql);
+    if plan.guard {
+        let effective = format!("SELECT ({converted}) AS allowed");
+        let rows = sqlx::query_with(sqlx::AssertSqlSafe(effective), arguments)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?;
+        if rows.len() > MAX_ROWS {
+            return Err(unavailable());
+        }
+        let rows = rows
+            .iter()
+            .map(row_to_json)
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(Value::Array(rows));
+    }
+    if plan.write || plan.lock {
+        let result = sqlx::query_with(sqlx::AssertSqlSafe(converted), arguments)
+            .execute(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?;
+        return Ok(serde_json::json!({"affected": result.rows_affected()}));
+    }
+    let rows = sqlx::query_with(sqlx::AssertSqlSafe(converted), arguments)
         .fetch_all(&mut *connection)
         .await
         .map_err(|_| unavailable())?;
@@ -207,6 +377,15 @@ pub async fn execute_plan_statement(
         .map(row_to_json)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Value::Array(rows))
+}
+
+pub async fn execute_plan_statement(
+    connection: &mut PgConnection,
+    kind: &str,
+    values: &[Value],
+) -> Result<Value, BusinessError> {
+    let plan = resolve_plan(kind, values)?;
+    execute_resolved(connection, &plan).await
 }
 
 pub struct PgBenefitsPlanExecutor {
@@ -225,8 +404,18 @@ impl BenefitsPlanExecutePort for PgBenefitsPlanExecutor {
         request: BenefitsPlanExecuteRequest<'a>,
     ) -> BenefitsPlanExecuteFuture<'a> {
         Box::pin(async move {
-            let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
-            execute_plan_statement(&mut connection, request.kind, request.values).await
+            let plan = resolve_plan(request.kind, request.values)?;
+            PgUnitOfWork::new(self.pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let plan = plan.clone();
+                    Box::pin(async move {
+                        execute_resolved(&mut *connection, &plan)
+                            .await
+                            .map_err(PgTransactionError::Business)
+                    })
+                })
+                .await
+                .map_err(persistence)
         })
     }
 }
@@ -236,7 +425,7 @@ mod tests {
     use super::*;
     use crate::adapters::native_benefit_lock_sql::LK_PACKAGE_OBLIGATIONS_SHARE;
     use crate::adapters::native_owner_read_sql::{
-        GUARD_ATTACHMENT_PLAN_VERSION, RD_ATTACHMENT_BENEFIT_DEPENDENTS,
+        GUARD_ATTACHMENT_PLAN_VERSION, GUARD_PAYROLL_INPUT_COUNT, RD_ATTACHMENT_BENEFIT_DEPENDENTS,
         RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN, RD_SCOPE_FRAGMENT_RECORDS_PERM_REV_NOAUTH_NOHR,
         RD_WORKSPACE_RECORD_ENG_PERM_REV_NOAUTH_NOHR, WRITE_ATTACHMENT_VERSION_STEP_PLAN,
     };
@@ -278,6 +467,8 @@ mod tests {
         );
         assert!(bind_values(&[json!([1, 2])]).is_err());
         assert!(bind_values(&[json!({"a": 1})]).is_err());
+        assert!(bind_values(&[json!("\u{1f600}".repeat(MAX_TEXT))]).is_ok());
+        assert!(bind_values(&[json!("\u{00e9}".repeat(MAX_TEXT + 1))]).is_err());
     }
 
     #[test]
@@ -305,7 +496,56 @@ mod tests {
     }
 
     #[test]
-    fn resolve_rejects_locks_writes_guards_and_fragments() {
+    fn resolve_plan_covers_locks_writes_guards_and_rows_with_exact_arity() {
+        let lock_error = resolve_plan(LK_PACKAGE_OBLIGATIONS_SHARE, &[json!(1)]).unwrap_err();
+        assert_eq!(lock_error.code, "BENEFITS_PLAN_EXECUTE_INVALID");
+        let lock = resolve_plan(LK_PACKAGE_OBLIGATIONS_SHARE, &[]).unwrap();
+        assert!(lock.lock && !lock.write && !lock.guard);
+        assert!(lock.sql.starts_with("LOCK TABLE "));
+        assert_eq!(placeholder_count(&lock.sql), 0);
+        let write = resolve_plan(
+            WRITE_ATTACHMENT_VERSION_STEP_PLAN,
+            &[json!(1), json!("target-1"), json!(7)],
+        )
+        .unwrap();
+        assert!(write.write && !write.lock && !write.guard);
+        assert!(write.sql.starts_with("UPDATE benefit_plans"));
+        assert!(resolve_plan(WRITE_ATTACHMENT_VERSION_STEP_PLAN, &[json!(1)]).is_err());
+        let guard = resolve_plan(
+            GUARD_ATTACHMENT_PLAN_VERSION,
+            &[json!("target-1"), json!("company-1"), json!(7)],
+        )
+        .unwrap();
+        assert!(guard.guard && !guard.lock && !guard.write);
+        assert!(guard.sql.starts_with("EXISTS(SELECT 1 FROM benefit_plans"));
+        let count = resolve_plan(
+            GUARD_PAYROLL_INPUT_COUNT,
+            &[
+                json!("eng-1"),
+                json!("THB"),
+                json!("2026-12-31"),
+                json!("2026-01-01"),
+                json!(1),
+            ],
+        )
+        .unwrap();
+        assert!(count.guard && !count.lock && !count.write);
+        assert!(count.sql.starts_with("(SELECT COUNT(*)"));
+        let read = resolve_plan(RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN, &[json!("company-1")]).unwrap();
+        assert!(!read.guard && !read.lock && !read.write);
+    }
+
+    #[test]
+    fn resolve_rejects_scope_fragments_and_wraps_guards_for_legacy_callers() {
+        let fragment: Vec<Value> = (0..24).map(|_| json!("x")).collect();
+        assert!(resolve_plan(RD_SCOPE_FRAGMENT_RECORDS_PERM_REV_NOAUTH_NOHR, &fragment).is_err());
+        assert!(resolve(RD_SCOPE_FRAGMENT_RECORDS_PERM_REV_NOAUTH_NOHR, &fragment).is_err());
+        let mut eng_fragment: Vec<Value> = (0..24).map(|_| json!("x")).collect();
+        eng_fragment.push(json!("FALSE"));
+        assert!(
+            resolve_plan("benefits_rd_scope_fragment_eng_records_perm_rev_noauth_nohr", &eng_fragment)
+                .is_err()
+        );
         assert!(resolve(LK_PACKAGE_OBLIGATIONS_SHARE, &[]).is_err());
         assert!(
             resolve(
@@ -314,15 +554,33 @@ mod tests {
             )
             .is_err()
         );
-        assert!(
-            resolve(
-                GUARD_ATTACHMENT_PLAN_VERSION,
-                &[json!("target-1"), json!("company-1"), json!(7)],
-            )
-            .is_err()
+        let (sql, binds) = resolve(
+            GUARD_ATTACHMENT_PLAN_VERSION,
+            &[json!("target-1"), json!("company-1"), json!(7)],
+        )
+        .unwrap();
+        assert!(sql.starts_with("SELECT (EXISTS(SELECT 1 FROM benefit_plans"));
+        assert!(sql.ends_with(") AS allowed"));
+        assert_eq!(binds.len(), 3);
+    }
+
+    #[test]
+    fn lock_guard_and_placeholder_classification_separates_fragments() {
+        assert!(is_lock_sql("LOCK TABLE benefit_plans IN SHARE MODE"));
+        assert!(is_lock_sql("  lock table benefit_plans"));
+        assert!(!is_lock_sql("SELECT id FROM benefit_plans"));
+        assert!(is_guard_sql("EXISTS(SELECT 1 FROM benefit_plans)"));
+        assert!(is_guard_sql("(SELECT COUNT(*) FROM benefit_payroll_inputs) = ?"));
+        assert!(!is_guard_sql("(NOT EXISTS(SELECT 1 FROM benefit_plans))"));
+        assert!(!is_guard_sql("(staff_notifications.record_type <> 'benefit_election')"));
+        assert!(!is_guard_sql("(e.source_type <> 'benefit_election')"));
+        assert!(!is_guard_sql("SELECT EXISTS(SELECT 1 FROM benefit_plans)"));
+        assert_eq!(placeholder_count("SELECT '?' , ?::text, \"a?b\", (?,?)"), 3);
+        assert_eq!(placeholder_count("SELECT 'it''s ?', ?"), 1);
+        assert_eq!(
+            transaction_required().code,
+            "BENEFITS_PLAN_EXECUTE_TRANSACTION_REQUIRED"
         );
-        let fragment: Vec<Value> = (0..24).map(|_| json!("x")).collect();
-        assert!(resolve(RD_SCOPE_FRAGMENT_RECORDS_PERM_REV_NOAUTH_NOHR, &fragment).is_err());
     }
 
     #[test]

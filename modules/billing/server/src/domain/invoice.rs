@@ -604,7 +604,7 @@ fn lines_json(lines: &[InvoiceLine]) -> Result<String, BusinessError> {
 }
 
 fn parse_lines(value: &str) -> Result<Vec<InvoiceLine>, BusinessError> {
-    if value.len() > DESCRIPTION_LIMIT * INVOICE_LINE_LIMIT {
+    if value.chars().count() > DESCRIPTION_LIMIT * INVOICE_LINE_LIMIT {
         return Err(source_invalid());
     }
     serde_json::from_str(value).map_err(|_| source_invalid())
@@ -899,4 +899,28 @@ pub fn verify_readback(
 
 pub fn readback_result() -> Value {
     serde_json::json!({"ok": true})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_bound_counts_unicode_scalars() {
+        let within = format!(
+            "[{{\"description\":\"{}\",\"amount\":1,\"start\":0,\"end\":1}}]",
+            "ก".repeat(200_000)
+        );
+        assert_eq!(parse_lines(&within).unwrap().len(), 1);
+        let astral = format!(
+            "[{{\"description\":\"{}\",\"amount\":1,\"start\":0,\"end\":1}}]",
+            "😀".repeat(200_000)
+        );
+        assert_eq!(parse_lines(&astral).unwrap().len(), 1);
+        let beyond = format!(
+            "[{{\"description\":\"{}\",\"amount\":1,\"start\":0,\"end\":1}}]",
+            "ก".repeat(600_000)
+        );
+        assert!(parse_lines(&beyond).is_err());
+    }
 }

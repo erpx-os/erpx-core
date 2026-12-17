@@ -95,7 +95,7 @@ pub fn verify_beta_stripe_signature(
 }
 
 fn decode_lowercase_hex(value: &str) -> Option<[u8; 32]> {
-    if value.len() != 64 {
+    if value.chars().count() != 64 || !value.is_ascii() {
         return None;
     }
     let digit = |byte: u8| match byte {
@@ -1184,5 +1184,14 @@ mod tests {
         .await;
         assert_eq!((status, body.as_str()), (413, EVENT_TOO_LARGE_BODY));
         assert_eq!(backend.enqueued.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn signature_hex_bound_counts_unicode_scalars() {
+        assert!(decode_lowercase_hex(&"a".repeat(64)).is_some());
+        assert!(decode_lowercase_hex(&"ก".repeat(64)).is_none());
+        assert!(decode_lowercase_hex(&"😀".repeat(64)).is_none());
+        assert!(decode_lowercase_hex(&"a".repeat(63)).is_none());
+        assert!(decode_lowercase_hex(&"ก".repeat(32)).is_none());
     }
 }

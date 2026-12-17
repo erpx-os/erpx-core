@@ -10,7 +10,7 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode, body::to_bytes, header, routing::post, serde_json,
 };
 use crate::adapters::native_benefit_lock_sql::lock_statement;
-use crate::adapters::benefits_plan_execute::returns_rows;
+use crate::adapters::benefits_plan_execute::{is_guard_sql, returns_rows};
 use crate::adapters::benefit_source_read_scope::{
     BenefitSourceReadScopeActor, BenefitSourceReadScopeAuthority, benefit_source_read_scope_inbox,
     benefit_source_read_scope_records, benefit_source_read_scope_staff,
@@ -365,11 +365,12 @@ async fn planned_with_rows(
     let Some(kind) = parsed.get("kind").and_then(serde_json::Value::as_str) else {
         return Ok(data);
     };
-    if lock_statement(kind).is_some() || write_statement(kind).is_some() {
-        return Ok(data);
-    }
     let sql = data["statements"][0]["sql"].as_str().unwrap_or_default();
-    if !returns_rows(sql) {
+    let executable = lock_statement(kind).is_some()
+        || write_statement(kind).is_some()
+        || returns_rows(sql)
+        || is_guard_sql(sql);
+    if !executable {
         return Ok(data);
     }
     let values = parsed
@@ -377,7 +378,7 @@ async fn planned_with_rows(
         .and_then(serde_json::Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let rows = executor
+    let result = executor
         .execute_plan(BenefitsPlanExecuteRequest {
             host: &target.host,
             holding_slug: &target.holding_slug,
@@ -388,7 +389,14 @@ async fn planned_with_rows(
         .await?;
     let mut data = data;
     if let serde_json::Value::Object(object) = &mut data {
-        object.insert("rows".to_owned(), rows);
+        match &result {
+            serde_json::Value::Object(_) if result.get("affected").is_some() => {
+                object.insert("affected".to_owned(), result["affected"].clone());
+            }
+            _ => {
+                object.insert("rows".to_owned(), result);
+            }
+        }
     }
     Ok(data)
 }

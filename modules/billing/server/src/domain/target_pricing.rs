@@ -78,21 +78,22 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 }
 
 fn parse_month(month: &str) -> Result<(i64, i64), BusinessError> {
-    let bytes = month.as_bytes();
-    if bytes.len() != 7
-        || bytes[4] != b'-'
-        || !bytes[0..4].iter().all(u8::is_ascii_digit)
-        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+    let chars: Vec<char> = month.chars().collect();
+    if chars.len() != 7
+        || chars[4] != '-'
+        || !chars[0..4].iter().all(|character| character.is_ascii_digit())
+        || !chars[5..7].iter().all(|character| character.is_ascii_digit())
     {
         return Err(error("INVALID_BILLING_MONTH"));
     }
-    let year: i64 = month[0..4]
+    let year_text: String = chars[0..4].iter().collect();
+    let number_text: String = chars[5..7].iter().collect();
+    let year: i64 = year_text
         .parse()
         .map_err(|_| error("INVALID_BILLING_MONTH"))?;
-    let number: i64 = month[5..7]
+    let number: i64 = number_text
         .parse()
         .map_err(|_| error("INVALID_BILLING_MONTH"))?;
-    // Date.UTC remaps 0..99; Billing uses explicit four-digit months.
     if !(0..=9999).contains(&year) || !(1..=12).contains(&number) {
         return Err(error("INVALID_BILLING_MONTH"));
     }
@@ -295,6 +296,9 @@ mod tests {
         assert!(target_service_window("2026-10", -1).is_ok());
         assert!(month_bounds("2026-13").is_err());
         assert!(month_bounds("0001-01").is_ok());
+        assert!(month_bounds("２０２６-１０").is_err());
+        assert!(month_bounds("2026-1ก").is_err());
+        assert!(month_bounds("😀026-10").is_err());
     }
 
     #[test]

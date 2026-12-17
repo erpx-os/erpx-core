@@ -55,7 +55,7 @@ const unavailable = (code: string, message: string): never => {
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown, max: number): value is string =>
-  typeof value === 'string' && new TextEncoder().encode(value).length <= max;
+  typeof value === 'string' && [...value].length <= max;
 
 function benefitOwnerReadConfiguration(raw: string | undefined): BenefitOwnerReadConfig {
   if (!raw)
@@ -160,7 +160,7 @@ function readBenefitReadReply(value: unknown, expected: number): Planned {
   if (
     !record(entry) ||
     typeof entry.sql !== 'string' ||
-    entry.sql.length > 64_000 ||
+    [...entry.sql].length > 64_000 ||
     !Array.isArray(entry.values) ||
     entry.values.length !== expected ||
     !entry.values.every(item => item === null || typeof item === 'string' || typeof item === 'boolean' || Number.isSafeInteger(item))
@@ -400,7 +400,7 @@ export async function nativeBenefitSourceScopeFragment(
     return unavailable('BENEFIT_OWNER_READ_RESPONSE_INVALID', 'The native Benefits read reply was invalid.');
   const entry = value.data.statements[0];
   if (
-    !record(entry) || typeof entry.sql !== 'string' || entry.sql.length > 64_000 ||
+    !record(entry) || typeof entry.sql !== 'string' || [...entry.sql].length > 64_000 ||
     !Array.isArray(entry.values) || entry.values.length > 72 ||
     !entry.values.every(item => item === null || typeof item === 'string')
   )

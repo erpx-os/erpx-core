@@ -51,7 +51,6 @@ pub struct BillingOwnerWriteHttpRequest<'a> {
 
 #[derive(Clone, Debug)]
 pub struct BillingOwnerWriteHttpResponse {
-    /// Owner-authored statement `{sql, values}` for the caller's own unit.
     pub data: Value,
     /// Validated current context rendered by the composition backend.
     pub context: Value,
@@ -389,38 +388,8 @@ impl BillingAccessEventHttpState {
                 key,
             })
             .await?;
-        if let Some(response) = executed {
-            if !response.data.is_object() {
-                return Err(source_invalid());
-            }
-            return Ok(json_response(
-                StatusCode::OK,
-                json!({"data": response.data, "context": response.context}),
-            ));
-        }
-        let response = target
-            .target
-            .backend
-            .owner_write(BillingOwnerWriteHttpRequest {
-                host: target.host,
-                holding_slug: &target.target.holding_slug,
-                command: &command,
-                headers,
-                key,
-            })
-            .await?;
-        let sql = response
-            .data
-            .get("sql")
-            .and_then(Value::as_str)
-            .ok_or_else(source_invalid)?;
-        if sql.is_empty()
-            || !response
-                .data
-                .get("values")
-                .and_then(Value::as_array)
-                .is_some_and(|values| values.len() <= 64)
-        {
+        let response = executed.ok_or_else(source_invalid)?;
+        if !response.data.is_object() {
             return Err(source_invalid());
         }
         Ok(json_response(
@@ -545,14 +514,36 @@ mod tests {
 
     struct ExecutingFake {
         seen: Mutex<Vec<String>>,
+        data: Value,
+    }
+
+    impl ExecutingFake {
+        fn ok() -> Self {
+            Self {
+                seen: Mutex::new(Vec::new()),
+                data: json!({"affected": 1}),
+            }
+        }
     }
 
     impl BillingAccessEventHttpBackend for ExecutingFake {
         fn append<'a>(
             &'a self,
-            _request: BillingAccessEventHttpRequest<'a>,
+            request: BillingAccessEventHttpRequest<'a>,
         ) -> BillingAccessEventHttpFuture<'a, BillingAccessEventHttpResponse> {
-            Box::pin(async move { Err(source_invalid()) })
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "{}:{}:{}:{}",
+                    request.host,
+                    request.holding_slug,
+                    request.command.event_id.as_str(),
+                    request.command.outcome.as_str()
+                ));
+                Ok(BillingAccessEventHttpResponse {
+                    data: json!({"ok": true}),
+                    context: json!({"companyId": "acme-co"}),
+                })
+            })
         }
 
         fn owner_write<'a>(
@@ -576,7 +567,7 @@ mod tests {
                     serde_json::to_string(&request.command.values).unwrap()
                 ));
                 Ok(Some(BillingOwnerWriteHttpResponse {
-                    data: json!({"affected": 1}),
+                    data: self.data.clone(),
                     context: json!({"companyId": "acme-co"}),
                 }))
             })
@@ -853,32 +844,24 @@ mod tests {
     const OWNER_BODY: &[u8] = br#"{"kind":"increment_account_version","values":["h001"],"now":1}"#;
 
     #[test]
-    fn owner_write_forwards_exact_kind_and_key() {
+    fn owner_write_plan_only_backend_fails_closed() {
         let (state, fake) = state();
-        let response = block_on(state.owner_write(
-            &headers(Some("http://127.0.0.1:3102"), Some("billing:owner:1")),
-            "acme",
-            None,
-            OWNER_BODY,
-        ));
-        assert_secured(&response);
-        let (status, body) = body_of(response);
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            body,
-            r#"{"context":{"companyId":"acme-co"},"data":{"sql":"UPDATE billing_accounts SET version=version+1 WHERE holding_id=?","values":["h001"]}}"#
+        assert_error(
+            block_on(state.owner_write(
+                &headers(Some("http://127.0.0.1:3102"), Some("billing:owner:1")),
+                "acme",
+                None,
+                OWNER_BODY,
+            )),
+            StatusCode::SERVICE_UNAVAILABLE,
+            SOURCE_INVALID,
         );
-        assert_eq!(
-            fake.seen.lock().unwrap().as_slice(),
-            ["holding.erpxbrowser.test:3102:acme:increment_account_version:billing:owner:1"]
-        );
+        assert!(fake.seen.lock().unwrap().is_empty());
     }
 
     #[test]
     fn owner_write_executes_through_backend_with_full_payload() {
-        let fake = Arc::new(ExecutingFake {
-            seen: Mutex::new(Vec::new()),
-        });
+        let fake = Arc::new(ExecutingFake::ok());
         let state = BillingAccessEventHttpState::new(vec![BillingAccessEventHttpTarget {
             host: "holding.erpxbrowser.test:3102".into(),
             holding_slug: "acme".into(),
@@ -994,18 +977,18 @@ mod tests {
         );
         assert!(fake.seen.lock().unwrap().is_empty());
 
-        // The retained TS client rejects empty sql and non-array values; the
-        // router additionally bounds the statement values to 64.
-        for data in [
-            json!({"sql": "", "values": []}),
-            json!({"sql": "SELECT 1"}),
-            json!({"sql": "SELECT 1", "values": (0..65).collect::<Vec<i32>>()}),
-        ] {
-            let fake = Arc::new(Fake {
-                owner_data: data,
-                ..Fake::ok()
+        for data in [json!(["x"]), json!("x"), Value::Null] {
+            let fake = Arc::new(ExecutingFake {
+                data,
+                ..ExecutingFake::ok()
             });
-            let state = target_state(fake);
+            let state = BillingAccessEventHttpState::new(vec![BillingAccessEventHttpTarget {
+                host: "holding.erpxbrowser.test:3102".into(),
+                holding_slug: "acme".into(),
+                origin: "http://127.0.0.1:3102".into(),
+                backend: fake,
+            }])
+            .unwrap();
             assert_error(
                 block_on(state.owner_write(&headers(origin, key), "acme", None, OWNER_BODY)),
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1050,9 +1033,9 @@ mod tests {
     const HOST: &str = "holding.erpxbrowser.test:3102";
     const ORIGIN: &str = "http://127.0.0.1:3102";
     const APPEND_OK: &str = r#"{"context":{"companyId":"acme-co"},"data":{"ok":true}}"#;
-    const OWNER_OK: &str = r#"{"context":{"companyId":"acme-co"},"data":{"sql":"UPDATE billing_accounts SET version=version+1 WHERE holding_id=?","values":["h001"]}}"#;
+    const OWNER_OK: &str = r#"{"context":{"companyId":"acme-co"},"data":{"affected":1}}"#;
 
-    async fn serve_router(fake: Arc<Fake>) -> std::net::SocketAddr {
+    async fn serve_router(fake: Arc<dyn BillingAccessEventHttpBackend>) -> std::net::SocketAddr {
         let router = billing_access_event_router(vec![BillingAccessEventHttpTarget {
             host: HOST.into(),
             holding_slug: "acme".into(),
@@ -1103,7 +1086,7 @@ mod tests {
 
     #[tokio::test]
     async fn router_serves_both_routes_and_rejects_edges_exact() {
-        let fake = Arc::new(Fake::ok());
+        let fake = Arc::new(ExecutingFake::ok());
         let addr = serve_router(fake.clone()).await;
         let body = std::str::from_utf8(BODY).unwrap();
         let owner_body = std::str::from_utf8(OWNER_BODY).unwrap();
@@ -1183,7 +1166,7 @@ mod tests {
             [
                 "holding.erpxbrowser.test:3102:acme:billing-access-1:denied",
                 "holding.erpxbrowser.test:3102:acme:billing-access-1:denied",
-                "holding.erpxbrowser.test:3102:acme:increment_account_version:billing:owner:1",
+                "holding.erpxbrowser.test:3102:acme:increment_account_version:billing:owner:1:[\"h001\"]",
             ]
         );
     }
