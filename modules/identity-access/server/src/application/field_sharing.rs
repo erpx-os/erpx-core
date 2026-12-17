@@ -1655,4 +1655,54 @@ mod tests {
         assert!(repo.receipts.is_empty());
         assert_eq!(transport.sent.len(), 0);
     }
+
+    #[tokio::test]
+    async fn expired_field_policy_never_shares_through_repository() {
+        let mut repo = Fake {
+            pair: Some(active_pair()),
+            policies: vec![policy()],
+            ..Fake::default()
+        };
+        repo.policies[0].fresh_until = Some(500);
+        let decision = field_sharing_decision(
+            &mut repo,
+            "pair-1",
+            &key(),
+            "contact",
+            &revision(),
+            499,
+        )
+        .await
+        .unwrap();
+        assert_eq!(decision, SharingDecision::Share);
+        for now in [500, 501] {
+            let error = field_sharing_decision(
+                &mut repo,
+                "pair-1",
+                &key(),
+                "contact",
+                &revision(),
+                now,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.code, "FIELD_SHARING_POLICY_EXPIRED");
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_field_policy_blocks_queued_command_before_send() {
+        let mut repo = cmd_repo();
+        repo.policies[0].fresh_until = Some(300);
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let error =
+            prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(1500), 300)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_POLICY_EXPIRED");
+        assert_eq!(transport.sent.len(), 0);
+        assert!(transport.dest.is_empty());
+        assert!(repo.intents.is_empty());
+        assert!(repo.receipts.is_empty());
+    }
 }

@@ -473,6 +473,9 @@ pub fn decide_field_sharing(
     if policy.effective_at > now {
         return Err(field_policy_not_effective());
     }
+    if policy.fresh_until.is_some_and(|until| now >= until) {
+        return Err(field_policy_expired());
+    }
     match policy.sharing {
         SharingDisposition::Shareable => {
             if purpose != policy.purpose {
@@ -3604,6 +3607,60 @@ mod tests {
                 "FIELD_SHARING_POLICY_EXPIRED"
             );
         }
+    }
+
+    #[test]
+    fn expired_fresh_until_stops_sharing_decisions() {
+        let pair = active();
+        let mut masked = fresh_policy(500);
+        masked.sharing = SharingDisposition::ShareableMasked;
+        for (row, expected) in [
+            (fresh_policy(500), SharingDecision::Share),
+            (masked, SharingDecision::ShareMasked),
+        ] {
+            assert_eq!(
+                decide_field_sharing(
+                    &pair,
+                    &[row.clone()],
+                    &key("customer.phone"),
+                    "contact",
+                    &revision(),
+                    499
+                )
+                .unwrap(),
+                expected
+            );
+            for now in [500, 501] {
+                assert_eq!(
+                    code(
+                        &decide_field_sharing(
+                            &pair,
+                            &[row.clone()],
+                            &key("customer.phone"),
+                            "contact",
+                            &revision(),
+                            now
+                        )
+                        .unwrap_err()
+                    ),
+                    "FIELD_SHARING_POLICY_EXPIRED"
+                );
+            }
+        }
+        let mut open = fresh_policy(500);
+        open.fresh_until = None;
+        assert_eq!(
+            decide_field_sharing(
+                &pair,
+                &[open],
+                &key("customer.phone"),
+                "contact",
+                &revision(),
+                999_999
+            )
+            .unwrap(),
+            SharingDecision::Share
+        );
     }
 
     #[test]
