@@ -6,7 +6,7 @@
 //! returnLinks}` shape the retired TypeScript repository emitted.
 
 use crate::adapters::native_detail_links::domain::{
-    DetailLinks, project, unavailable, validate_checkout,
+    DetailLinkScope, DetailLinks, project, unavailable, validate_scope,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
@@ -16,16 +16,16 @@ pub type DetailLinkFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 pub trait DetailLinkRead: Send + Sync {
-    fn links<'a>(&'a self, checkout_id: &'a str) -> DetailLinkFuture<'a, DetailLinks>;
+    fn links<'a>(&'a self, scope: &'a DetailLinkScope) -> DetailLinkFuture<'a, DetailLinks>;
 }
 
 /// Validate, read and render the two owner-executed checkout link lists.
 pub async fn read_detail_links(
     reader: &dyn DetailLinkRead,
-    checkout_id: &str,
+    scope: &DetailLinkScope,
 ) -> Result<Value, BusinessError> {
-    validate_checkout(checkout_id)?;
-    let links = reader.links(checkout_id).await.map_err(|error| {
+    validate_scope(scope)?;
+    let links = reader.links(scope).await.map_err(|error| {
         if error.kind == FailureKind::InvalidInput {
             error
         } else {
@@ -52,13 +52,20 @@ mod tests {
     use crate::adapters::native_detail_links::domain::LinkRow;
     use std::sync::{Arc, Mutex};
 
+    fn scope() -> DetailLinkScope {
+        DetailLinkScope {
+            checkout_id: "checkout-1".to_owned(),
+            company_id: "company-1".to_owned(),
+        }
+    }
+
     struct Fake {
-        seen: Arc<Mutex<Vec<String>>>,
+        seen: Arc<Mutex<Vec<DetailLinkScope>>>,
     }
 
     impl DetailLinkRead for Fake {
-        fn links<'a>(&'a self, checkout_id: &'a str) -> DetailLinkFuture<'a, DetailLinks> {
-            *self.seen.lock().unwrap() = vec![checkout_id.to_owned()];
+        fn links<'a>(&'a self, scope: &'a DetailLinkScope) -> DetailLinkFuture<'a, DetailLinks> {
+            *self.seen.lock().unwrap() = vec![scope.clone()];
             Box::pin(async {
                 Ok(DetailLinks {
                     fulfillment: vec![LinkRow(json!({
@@ -81,8 +88,8 @@ mod tests {
     async fn handler_pins_the_retired_reply_shape_and_the_checkout_bind() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let reader = Fake { seen: seen.clone() };
-        let value = read_detail_links(&reader, "checkout-1").await.unwrap();
-        assert_eq!(*seen.lock().unwrap(), vec!["checkout-1".to_owned()]);
+        let value = read_detail_links(&reader, &scope()).await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec![scope()]);
         assert_eq!(
             value["fulfillmentLinks"][0]["fulfillment_id"],
             json!("fulfillment-1")
@@ -98,7 +105,17 @@ mod tests {
     async fn handler_fails_closed_before_reading_on_bad_identity() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let reader = Fake { seen: seen.clone() };
-        let error = read_detail_links(&reader, "bad id").await.unwrap_err();
+        let bad = DetailLinkScope {
+            checkout_id: "bad id".to_owned(),
+            company_id: "company-1".to_owned(),
+        };
+        let error = read_detail_links(&reader, &bad).await.unwrap_err();
+        assert_eq!(error.code, "ECOMMERCE_DETAIL_LINKS_REQUEST_INVALID");
+        let foreign = DetailLinkScope {
+            checkout_id: "checkout-1".to_owned(),
+            company_id: String::new(),
+        };
+        let error = read_detail_links(&reader, &foreign).await.unwrap_err();
         assert_eq!(error.code, "ECOMMERCE_DETAIL_LINKS_REQUEST_INVALID");
         assert!(seen.lock().unwrap().is_empty());
     }
@@ -107,11 +124,14 @@ mod tests {
     async fn reader_failure_maps_to_the_named_owner_error() {
         struct Broken;
         impl DetailLinkRead for Broken {
-            fn links<'a>(&'a self, _: &'a str) -> DetailLinkFuture<'a, DetailLinks> {
+            fn links<'a>(
+                &'a self,
+                _: &'a DetailLinkScope,
+            ) -> DetailLinkFuture<'a, DetailLinks> {
                 Box::pin(async { Err(unavailable()) })
             }
         }
-        let error = read_detail_links(&Broken, "checkout-1").await.unwrap_err();
+        let error = read_detail_links(&Broken, &scope()).await.unwrap_err();
         assert_eq!(error.code, "ECOMMERCE_DETAIL_LINKS_UNAVAILABLE");
     }
 }

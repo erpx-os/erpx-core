@@ -13,8 +13,9 @@ use erpx_manufacturing_product_ui::screens::{
     Pick, allowed_order_actions, approved_specs, can_cancel, can_cancel_order, can_scrap_order,
     create_note, date_ok, draft_calculate, draft_complete, draft_material_allocations,
     draft_output_allocations, draft_report, draft_spec, error_line, find_scenario, find_spec,
-    order_access_ok, order_action_label, order_actions, order_current, order_event_rows,
-    order_expected_status, order_note, pick_scenario, pick_spec, proposed_count, qty, qty_text_ok,
+    order_access_ok, order_action_label, order_actions, order_actions_for, order_current,
+    order_event_rows, order_expected_status, order_note, pick_scenario, pick_spec, proposed_count,
+    qty, qty_text_ok,
     reason_ok, rec_review_actions, rec_review_note, reserve_expiry, retryable, review_actions,
     scenario_cancel_note, scenario_rows, scenario_totals, spec_review_note, spec_rows,
 };
@@ -118,6 +119,7 @@ struct Mock {
     specs: Vec<Spec>,
     scenarios: Vec<Scenario>,
     recommendations: Vec<Recommendation>,
+    order_events: Vec<OrderEvent>,
     access: Access,
     fail: Option<ManufacturingError>,
 }
@@ -184,6 +186,16 @@ impl Mock {
                     version: 1,
                 },
             ],
+            order_events: vec![OrderEvent {
+                id: "e1".to_owned(),
+                order_id: "ord1".to_owned(),
+                version: 1,
+                action: "create".to_owned(),
+                actor_id: "planner1".to_owned(),
+                reason: "approved recommendation".to_owned(),
+                status: "planned".to_owned(),
+                created_at: 100,
+            }],
             access: Access {
                 read: true,
                 write: true,
@@ -271,6 +283,23 @@ impl ManufacturingPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(RecommendationPage { items, access }),
+            }
+        })
+    }
+
+    fn list_order_events<'a>(&'a self, order_id: &'a str) -> Fut<'a, OrderEventPage> {
+        let items: Vec<OrderEvent> = self
+            .order_events
+            .iter()
+            .filter(|event| event.order_id == order_id)
+            .cloned()
+            .collect();
+        let access = self.access.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(OrderEventPage { items, access }),
             }
         })
     }
@@ -2006,4 +2035,112 @@ fn mock_access_and_pages_carry_sample_access() {
     assert_eq!(access.role.as_deref(), Some("planner"));
     let page = run(mock.list_specs()).expect("mock specs");
     assert_eq!(page.access, access);
+}
+
+fn order_page(status: &str, access: Access) -> OrderEventPage {
+    OrderEventPage {
+        items: vec![OrderEvent {
+            id: "e9".to_owned(),
+            order_id: "ord9".to_owned(),
+            version: 4,
+            action: "report".to_owned(),
+            actor_id: "op1".to_owned(),
+            reason: "output ready".to_owned(),
+            status: status.to_owned(),
+            created_at: 42,
+        }],
+        access,
+    }
+}
+
+#[test]
+fn order_actions_for_gates_page_by_current_status_and_role() {
+    let writer = Access {
+        read: true,
+        write: true,
+        review: false,
+        role: None,
+    };
+    let reviewer = Access {
+        read: true,
+        write: false,
+        review: true,
+        role: None,
+    };
+    let full = Access {
+        read: true,
+        write: true,
+        review: true,
+        role: Some("admin".to_owned()),
+    };
+    assert_eq!(
+        order_actions_for(&order_page("planned", writer.clone())),
+        vec!["reserve", "cancel"]
+    );
+    assert!(order_actions_for(&order_page("planned", reviewer.clone())).is_empty());
+    assert_eq!(
+        order_actions_for(&order_page("awaiting_qc", reviewer.clone())),
+        vec!["pass-qc"]
+    );
+    assert_eq!(
+        order_actions_for(&order_page("awaiting_qc", writer.clone())),
+        vec!["fail-qc"]
+    );
+    assert_eq!(
+        order_actions_for(&order_page("qc_failed", full.clone())),
+        vec!["rework", "scrap"]
+    );
+    assert!(order_actions_for(&order_page("completed", full.clone())).is_empty());
+    assert!(order_actions_for(&order_page("planned", Access::none())).is_empty());
+    let mut multi = order_page("awaiting_qc", full.clone());
+    multi.items.push(OrderEvent {
+        id: "e10".to_owned(),
+        order_id: "ord9".to_owned(),
+        version: 5,
+        action: "fail-qc".to_owned(),
+        actor_id: "qc1".to_owned(),
+        reason: "defect found".to_owned(),
+        status: "qc_failed".to_owned(),
+        created_at: 43,
+    });
+    assert_eq!(order_actions_for(&multi), vec!["rework", "scrap"]);
+    let empty = OrderEventPage {
+        items: Vec::new(),
+        access: full,
+    };
+    assert!(order_actions_for(&empty).is_empty());
+}
+
+#[test]
+fn mock_order_events_feed_record_panel_actions() {
+    let mock = Mock::sample();
+    let page = run(mock.list_order_events("ord1")).expect("order events");
+    assert_eq!(page.items.len(), 1);
+    let current = order_current(&page).expect("current event");
+    assert_eq!(current.status, "planned");
+    assert_eq!(current.version, 1);
+    assert_eq!(order_actions_for(&page), vec!["reserve", "cancel"]);
+    let missing = run(mock.list_order_events("ord-gone")).expect("missing order events");
+    assert!(missing.items.is_empty());
+    assert!(order_current(&missing).is_none());
+    assert!(order_actions_for(&missing).is_empty());
+}
+
+#[test]
+fn http_order_events_carry_review_only_access_gate() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"e1","order_id":"ord1","version":2,"action":"report","actor_id":"op1","reason":"output ready","status":"awaiting_qc","created_at":10}],"context":{"permissions":["records.read","records.review"],"role":"inspector"}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_order_events("ord1")).expect("order events");
+    assert!(page.access.can_review());
+    assert!(!page.access.can_write());
+    assert_eq!(page.access.role.as_deref(), Some("inspector"));
+    assert_eq!(order_actions_for(&page), vec!["pass-qc"]);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/orders/ord1/events"
+    );
 }

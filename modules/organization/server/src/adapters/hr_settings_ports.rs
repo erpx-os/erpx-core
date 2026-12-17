@@ -73,12 +73,18 @@ impl PgHrSettingsOrganization {
 impl OrganizationPort for PgHrSettingsOrganization {
     fn overview<'a>(&'a self, actor: &'a HrSettingsActor) -> HrSettingsFuture<'a, Value> {
         let company = actor.company_id.clone();
-        let user = actor.user_id.clone();
+        let branch = actor.branch_id.clone();
+        let department = actor.department_id.clone();
         Box::pin(async move {
             let mut connection = acquire(&self.pool).await?;
-            people_core_facts::organization_overview(&mut connection, &company, &user)
-                .await
-                .map_err(|_| unavailable())
+            people_core_facts::organization_overview_windowed(
+                &mut connection,
+                &company,
+                branch.as_deref(),
+                department.as_deref(),
+            )
+            .await
+            .map_err(|_| unavailable())
         })
     }
 }

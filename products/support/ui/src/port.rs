@@ -268,6 +268,114 @@ pub struct RevokeEvidence {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortalTicket {
+    pub id: String,
+    pub version: i64,
+    pub title: String,
+    pub status: String,
+    pub source_kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortalResponse {
+    pub id: String,
+    pub version: i64,
+    pub message: String,
+    pub published_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortalBinding {
+    pub id: String,
+    pub ticket_id: String,
+    pub ticket_version: i64,
+    pub customer_name: String,
+    pub email: String,
+    pub subject: String,
+    pub summary: String,
+    pub expires_at: i64,
+    pub status: String,
+    pub version: i64,
+    pub can_approve: bool,
+    pub can_reject: bool,
+    pub can_revoke: bool,
+    pub can_respond: bool,
+    pub response: Option<PortalResponse>,
+    pub acknowledged_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortalWorkspace {
+    pub schema_available: bool,
+    pub available: bool,
+    pub can_prepare: bool,
+    pub ticket: Option<PortalTicket>,
+    pub bindings: Vec<PortalBinding>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatePortalBinding {
+    pub ticket_id: String,
+    pub ticket_version: i64,
+    pub customer_name: String,
+    pub email: String,
+    pub subject: String,
+    pub summary: String,
+    pub expires_at: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PortalDecisionInput {
+    Approve {
+        expected_version: i64,
+        reason: String,
+    },
+    Reject {
+        expected_version: i64,
+        reason: String,
+    },
+    Revoke {
+        expected_version: i64,
+        reason: String,
+    },
+}
+
+impl PortalDecisionInput {
+    pub fn action(&self) -> &'static str {
+        match self {
+            Self::Approve { .. } => "approve",
+            Self::Reject { .. } => "reject",
+            Self::Revoke { .. } => "revoke",
+        }
+    }
+
+    pub fn expected_version(&self) -> i64 {
+        match self {
+            Self::Approve { expected_version, .. }
+            | Self::Reject { expected_version, .. }
+            | Self::Revoke { expected_version, .. } => *expected_version,
+        }
+    }
+
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Approve { reason, .. }
+            | Self::Reject { reason, .. }
+            | Self::Revoke { reason, .. } => reason,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortalRespond {
+    pub expected_binding_version: i64,
+    pub expected_response_version: i64,
+    pub message: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TicketResult {
     pub id: String,
     pub status: String,
@@ -1033,6 +1141,64 @@ pub trait SupportPort: Send + Sync {
             }
             Err(SupportError::Unavailable(
                 "evidence withdrawal with a held key is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn portal_workspace<'a>(&'a self, _ticket_id: Option<&'a str>) -> Fut<'a, PortalWorkspace> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "customer access is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_portal_binding<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<PortalWorkspace>> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "customer access detail is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn prepare_portal_with_key<'a>(
+        &'a self,
+        _input: &'a CreatePortalBinding,
+        key: &'a str,
+    ) -> Fut<'a, TicketResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "customer access requests with a held key are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn decide_portal_with_key<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a PortalDecisionInput,
+        key: &'a str,
+    ) -> Fut<'a, TicketResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "customer access decisions with a held key are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn respond_portal_with_key<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a PortalRespond,
+        key: &'a str,
+    ) -> Fut<'a, TicketResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "customer responses with a held key are unavailable in this port".into(),
             ))
         })
     }
@@ -2401,6 +2567,222 @@ fn revoke_evidence_body(ticket_id: &str, input: &RevokeEvidence) -> Result<Strin
     .to_string())
 }
 
+fn portal_email_ok(value: &str) -> bool {
+    let value = value.trim();
+    if value.len() > 254 || value.contains(char::is_whitespace) {
+        return false;
+    }
+    let mut parts = value.split('@');
+    let local = parts.next().unwrap_or_default();
+    let domain = parts.next().unwrap_or_default();
+    !local.is_empty()
+        && !domain.is_empty()
+        && parts.next().is_none()
+        && domain.contains('.')
+}
+
+fn validate_portal_prepare(input: &CreatePortalBinding) -> Result<(), SupportError> {
+    if !bounded(&input.ticket_id, 1, 200) || !version_ok(input.ticket_version) {
+        return Err(invalid("Choose a current Helpdesk case."));
+    }
+    if !bounded(&input.customer_name, 1, 160) {
+        return Err(invalid("Provide the customer name."));
+    }
+    if !portal_email_ok(&input.email) {
+        return Err(invalid("Provide a valid customer email."));
+    }
+    if !bounded(&input.subject, 3, 160) {
+        return Err(invalid("Use a customer-facing subject of at least 3 characters."));
+    }
+    if !bounded(&input.summary, 3, 4_000) {
+        return Err(invalid(
+            "Provide a complete reviewed customer summary.",
+        ));
+    }
+    if input.expires_at <= 0 {
+        return Err(invalid("Choose a future access expiry."));
+    }
+    if !bounded(&input.reason, 3, 2_000) {
+        return Err(invalid(
+            "Add evidence or a reason of at least 3 characters.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_portal_decision(input: &PortalDecisionInput) -> Result<(), SupportError> {
+    if !version_ok(input.expected_version()) {
+        return Err(invalid("Reload the current customer access."));
+    }
+    if !bounded(input.reason(), 3, 2_000) {
+        return Err(invalid(
+            "Add evidence or a reason of at least 3 characters.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_portal_respond(input: &PortalRespond) -> Result<(), SupportError> {
+    if !version_ok(input.expected_binding_version) || input.expected_response_version < 0 {
+        return Err(invalid(
+            "Reload the exact binding and response before publishing.",
+        ));
+    }
+    if !bounded(&input.message, 3, 4_000) {
+        return Err(invalid("Provide a complete customer response."));
+    }
+    if !bounded(&input.reason, 3, 2_000) {
+        return Err(invalid(
+            "Add evidence or a reason of at least 3 characters.",
+        ));
+    }
+    Ok(())
+}
+
+fn portal_prepare_body(input: &CreatePortalBinding) -> Result<String, SupportError> {
+    validate_portal_prepare(input)?;
+    Ok(serde_json::json!({
+        "ticketId": input.ticket_id.trim(),
+        "ticketVersion": input.ticket_version,
+        "customerName": input.customer_name.trim(),
+        "email": input.email.trim().to_lowercase(),
+        "subject": input.subject.trim(),
+        "summary": input.summary.trim(),
+        "expiresAt": input.expires_at,
+        "reason": input.reason.trim(),
+    })
+    .to_string())
+}
+
+fn portal_decision_body(input: &PortalDecisionInput) -> Result<String, SupportError> {
+    validate_portal_decision(input)?;
+    Ok(serde_json::json!({
+        "expectedVersion": input.expected_version(),
+        "action": input.action(),
+        "reason": input.reason().trim(),
+    })
+    .to_string())
+}
+
+fn portal_respond_body(input: &PortalRespond) -> Result<String, SupportError> {
+    validate_portal_respond(input)?;
+    Ok(serde_json::json!({
+        "expectedBindingVersion": input.expected_binding_version,
+        "expectedResponseVersion": input.expected_response_version,
+        "message": input.message.trim(),
+        "reason": input.reason.trim(),
+    })
+    .to_string())
+}
+
+fn portal_ticket_of(row: &Value) -> Result<PortalTicket, SupportError> {
+    let id = req_text(row, "id", "portal ticket")?;
+    if id.is_empty() {
+        return Err(malformed("portal ticket"));
+    }
+    Ok(PortalTicket {
+        id,
+        version: req_num(row, "version", "portal ticket")?,
+        title: req_text(row, "title", "portal ticket")?,
+        status: req_text(row, "status", "portal ticket")?,
+        source_kind: opt_text(row, "sourceKind", "portal ticket")?,
+    })
+}
+
+fn portal_response_of(row: &Value) -> Result<Option<PortalResponse>, SupportError> {
+    match row {
+        Value::Null => Ok(None),
+        Value::Object(_) => {
+            let id = req_text(row, "id", "portal response")?;
+            if id.is_empty() {
+                return Err(malformed("portal response"));
+            }
+            Ok(Some(PortalResponse {
+                id,
+                version: req_num(row, "version", "portal response")?,
+                message: req_text(row, "message", "portal response")?,
+                published_at: req_num(row, "publishedAt", "portal response")?,
+            }))
+        }
+        _ => Err(malformed("portal response")),
+    }
+}
+
+fn portal_binding_of(row: &Value) -> Result<PortalBinding, SupportError> {
+    let id = req_text(row, "id", "portal binding")?;
+    if id.is_empty() {
+        return Err(malformed("portal binding"));
+    }
+    let status = req_text(row, "status", "portal binding")?;
+    if !matches!(status.as_str(), "draft" | "approved" | "rejected" | "revoked") {
+        return Err(malformed("portal binding"));
+    }
+    let acknowledged_at = match row.get("acknowledgedAt") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(value)) => Some(
+            value
+                .as_i64()
+                .ok_or_else(|| malformed("portal binding"))?,
+        ),
+        Some(_) => return Err(malformed("portal binding")),
+    };
+    Ok(PortalBinding {
+        id,
+        ticket_id: req_text(row, "ticketId", "portal binding")?,
+        ticket_version: req_num(row, "ticketVersion", "portal binding")?,
+        customer_name: req_text(row, "customerName", "portal binding")?,
+        email: req_text(row, "email", "portal binding")?,
+        subject: req_text(row, "subject", "portal binding")?,
+        summary: req_text(row, "summary", "portal binding")?,
+        expires_at: req_num(row, "expiresAt", "portal binding")?,
+        status,
+        version: req_num(row, "version", "portal binding")?,
+        can_approve: bool_of(row, "canApprove", "portal binding")?,
+        can_reject: bool_of(row, "canReject", "portal binding")?,
+        can_revoke: bool_of(row, "canRevoke", "portal binding")?,
+        can_respond: bool_of(row, "canRespond", "portal binding")?,
+        response: match row.get("response") {
+            None | Some(Value::Null) => None,
+            Some(value) => portal_response_of(value)?,
+        },
+        acknowledged_at,
+    })
+}
+
+fn portal_workspace_of(data: &Value) -> Result<PortalWorkspace, SupportError> {
+    let rows = data
+        .get("bindings")
+        .and_then(Value::as_array)
+        .ok_or_else(|| SupportError::Unavailable("missing bindings in Support response".into()))?;
+    let mut bindings = Vec::with_capacity(rows.len());
+    for row in rows {
+        bindings.push(portal_binding_of(row)?);
+    }
+    let ticket = match data.get("ticket") {
+        None | Some(Value::Null) => None,
+        Some(row) => Some(portal_ticket_of(row)?),
+    };
+    Ok(PortalWorkspace {
+        schema_available: bool_of(data, "schemaAvailable", "portal workspace")?,
+        available: bool_of(data, "available", "portal workspace")?,
+        can_prepare: bool_of(data, "canPrepare", "portal workspace")?,
+        ticket,
+        bindings,
+    })
+}
+
+fn portal_result_bound(
+    data: &Value,
+    want_id: Option<&str>,
+    want_version: i64,
+) -> Result<TicketResult, SupportError> {
+    let result = result_of(data)?;
+    if result.version != want_version || want_id.is_some_and(|id| result.id != id) {
+        return Err(malformed("portal result"));
+    }
+    Ok(result)
+}
+
 fn sla_spec_of(row: &Value) -> Result<SlaPolicySpec, SupportError> {
     let cal = row
         .get("calendar")
@@ -2963,6 +3345,106 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let reply = self.post("/evidence", &body, key)?;
             let data = data_of(&reply.body)?;
             sla_result_bound(&data, ticket_id, want)
+        })
+    }
+
+    fn portal_workspace<'a>(&'a self, ticket_id: Option<&'a str>) -> Fut<'a, PortalWorkspace> {
+        Box::pin(async move {
+            let suffix = match ticket_id {
+                Some(id) if !id.trim().is_empty() => format!("?ticketId={}", escape(id.trim())),
+                Some(_) => return Err(SupportError::Invalid("ticket id is required".into())),
+                None => String::new(),
+            };
+            let reply = self.get(&format!("/ticket-portal{suffix}"))?;
+            let data = data_of(&reply.body)?;
+            portal_workspace_of(&data)
+        })
+    }
+
+    fn get_portal_binding<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PortalWorkspace>> {
+        Box::pin(async move {
+            if id.trim().is_empty() {
+                return Err(SupportError::Invalid("binding id is required".into()));
+            }
+            let suffix = format!("/ticket-portal/{}", escape(id.trim()));
+            let Some(reply) = self.get_opt(&suffix, &["SUPPORT_PORTAL_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            Ok(Some(portal_workspace_of(&data)?))
+        })
+    }
+
+    fn prepare_portal_with_key<'a>(
+        &'a self,
+        input: &'a CreatePortalBinding,
+        key: &'a str,
+    ) -> Fut<'a, TicketResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            let body = portal_prepare_body(input)?;
+            let reply = self.post("/ticket-portal", &body, key)?;
+            let data = data_of(&reply.body)?;
+            portal_result_bound(&data, Some(&format!("support-portal-{key}")), 1)
+        })
+    }
+
+    fn decide_portal_with_key<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a PortalDecisionInput,
+        key: &'a str,
+    ) -> Fut<'a, TicketResult> {
+        Box::pin(async move {
+            if id.trim().is_empty() {
+                return Err(SupportError::Invalid("binding id is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            let body = portal_decision_body(input)?;
+            let want = input
+                .expected_version()
+                .checked_add(1)
+                .ok_or_else(|| malformed("portal result"))?;
+            let suffix = format!("/ticket-portal/{}/decisions", escape(id.trim()));
+            let reply = self.post(&suffix, &body, key)?;
+            let data = data_of(&reply.body)?;
+            portal_result_bound(&data, Some(id.trim()), want)
+        })
+    }
+
+    fn respond_portal_with_key<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a PortalRespond,
+        key: &'a str,
+    ) -> Fut<'a, TicketResult> {
+        Box::pin(async move {
+            if id.trim().is_empty() {
+                return Err(SupportError::Invalid("binding id is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            let body = portal_respond_body(input)?;
+            let want = input
+                .expected_response_version
+                .checked_add(1)
+                .ok_or_else(|| malformed("portal result"))?;
+            let suffix = format!("/ticket-portal/{}/responses", escape(id.trim()));
+            let reply = self.post(&suffix, &body, key)?;
+            let data = data_of(&reply.body)?;
+            let bound_to = data
+                .get("bindingId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| malformed("portal result"))?;
+            if bound_to != id.trim() {
+                return Err(malformed("portal result"));
+            }
+            portal_result_bound(&data, None, want)
         })
     }
 }

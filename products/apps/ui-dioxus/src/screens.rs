@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use serde_json::Value;
 
 use crate::calendar::Calendar;
-use crate::compose::{PostCompose, shared_feed_revision};
+use crate::compose::{PostCompose, bump_shared_feed_revision, shared_feed_revision};
 use crate::port::{
     AppsError, AppsPort, CommentPage, MenuFieldDef, MenuFieldKind, Notice, NoticeAudience,
     NoticePage, Post, PostComment, PostPage, PublishedMenu, PublishedMenuPage,
@@ -453,6 +453,74 @@ pub fn notice_rows(page: &NoticePage) -> Vec<Row> {
     page.items.iter().map(notice_row).collect()
 }
 
+pub const ACTION_UNCERTAIN_LINE: &str = "Result unknown \u{2014} this change may already have been recorded. Try again resends exactly this state under the same reference, so it cannot record a duplicate. Changes are locked until this resolves; opening another post discards the held reference.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostActionKind {
+    Appreciate,
+    Follow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostActionIntent {
+    pub post_id: String,
+    pub kind: PostActionKind,
+    pub active: bool,
+}
+
+pub fn same_action_intent(
+    held: &PostActionIntent,
+    post_id: &str,
+    kind: PostActionKind,
+    active: bool,
+) -> bool {
+    held.post_id == post_id && held.kind == kind && held.active == active
+}
+
+pub fn action_locked(
+    held: Option<&PostActionIntent>,
+    key: &str,
+    error: Option<&AppsError>,
+    latched: bool,
+) -> bool {
+    held.is_some()
+        && !key.is_empty()
+        && (latched || matches!(error, Some(AppsError::Unavailable(_))))
+}
+
+pub fn count_after(count: i64, was: bool, active: bool) -> i64 {
+    match (was, active) {
+        (false, true) => count.saturating_add(1),
+        (true, false) => (count - 1).max(0),
+        _ => count.max(0),
+    }
+}
+
+pub fn action_notice(kind: PostActionKind, active: bool) -> &'static str {
+    match (kind, active) {
+        (PostActionKind::Appreciate, true) => "Appreciation added.",
+        (PostActionKind::Appreciate, false) => "Appreciation removed.",
+        (PostActionKind::Follow, true) => "Following this post.",
+        (PostActionKind::Follow, false) => "Unfollowed this post.",
+    }
+}
+
+pub fn reaction_label(appreciated: bool) -> &'static str {
+    if appreciated {
+        "Appreciated"
+    } else {
+        "Appreciate"
+    }
+}
+
+pub fn follow_label(followed: bool) -> &'static str {
+    if followed {
+        "Following"
+    } else {
+        "Follow"
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     All,
@@ -845,7 +913,10 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         Some(Launch::Post(_)) => match view((*got_post_record).as_ref()) {
             View::Wait => rsx! { p { class: "app-muted", "Loading…" } },
             View::Fail(error) => fail_block(error, retry_post_record),
-            View::Ready(Some(post)) => post_detail(post),
+            View::Ready(Some(post)) => rsx! {
+                { post_detail(post) }
+                { PostActions(port.clone(), holding_slug.clone(), post.clone()) }
+            },
             View::Ready(None) => not_found("Post not found"),
         },
         Some(Launch::Notice(_)) => match view((*got_notice_record).as_ref()) {
@@ -1265,7 +1336,10 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "app-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(post)) => post_detail(post),
+                        View::Ready(Some(post)) => rsx! {
+                            { post_detail(post) }
+                            { PostActions(port.clone(), holding_slug.clone(), post.clone()) }
+                        },
                         View::Ready(None) => not_found("Post not found"),
                     }
                     if matches!(view((*got_record).as_ref()), View::Ready(Some(_))) {
@@ -1304,12 +1378,255 @@ pub fn PostRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -> 
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "app-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(post)) => post_detail(post),
+                    View::Ready(Some(post)) => rsx! {
+                        { post_detail(post) }
+                        { PostActions(port.clone(), holding_slug.clone(), post.clone()) }
+                    },
                     View::Ready(None) => not_found("Post not found"),
                 }
                 if matches!(view((*got).as_ref()), View::Ready(Some(_))) {
                     { PostComments(port.clone(), holding_slug.clone(), id.clone(), "record") }
                 }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PostActions(port: Arc<dyn AppsPort>, holding_slug: String, post: Post) -> Element {
+    let post_id = post.id.clone();
+    let mut appreciated = use_signal(|| post.appreciated);
+    let mut followed = use_signal(|| post.followed);
+    let mut count = use_signal(|| post.appreciation_count);
+    let mut intent = use_signal(|| None::<PostActionIntent>);
+    let mut held_key = use_signal(String::new);
+    let mut validation = use_signal(String::new);
+    let mut status_line = use_signal(String::new);
+    let mut latched = use_signal(|| false);
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut seeded = use_signal(|| (post.id.clone(), stamp_now.clone()));
+    let port_changed = !Arc::ptr_eq(&live_port.read(), &port);
+    if port_changed {
+        live_port.set(port.clone());
+    }
+    let current_seed = (post.id.clone(), menu_stamp(&holding_slug, &port.scope_stamp()));
+    if *seeded.read() != current_seed {
+        seeded.set(current_seed.clone());
+        appreciated.set(post.appreciated);
+        followed.set(post.followed);
+        count.set(post.appreciation_count);
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        status_line.set(String::new());
+        latched.set(false);
+    }
+    let apply = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match intent.read().clone() {
+            Some(want) => {
+                let held = held_key.read().clone();
+                let got = match want.kind {
+                    PostActionKind::Appreciate => {
+                        p.set_post_reaction(&want.post_id, want.active, &held)
+                            .await
+                    }
+                    PostActionKind::Follow => {
+                        p.set_post_follow(&want.post_id, want.active, &held)
+                            .await
+                    }
+                };
+                got.map(Some)
+            }
+            None => Ok(None),
+        }
+    });
+    use_effect(move || {
+        let got = apply.read();
+        let Some(want) = intent.read().clone() else {
+            return;
+        };
+        match (*got).as_ref() {
+            Some(Ok(Some(_))) => {
+                match want.kind {
+                    PostActionKind::Appreciate => {
+                        let was = *appreciated.read();
+                        let next = count_after(*count.read(), was, want.active);
+                        count.set(next);
+                        appreciated.set(want.active);
+                    }
+                    PostActionKind::Follow => followed.set(want.active),
+                }
+                status_line.set(action_notice(want.kind, want.active).to_owned());
+                intent.set(None);
+                held_key.set(String::new());
+                latched.set(false);
+                validation.set(String::new());
+                bump_shared_feed_revision(&seeded.read().1.clone());
+            }
+            Some(Err(error)) => {
+                let was = *latched.read();
+                let next = latch_after(was, Some(error), false);
+                if next != was {
+                    latched.set(next);
+                }
+            }
+            _ => {}
+        }
+    });
+    use_effect(move || {
+        let got = apply.read();
+        let error = match (*got).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if browse_cleared(error.as_ref()) {
+            if !held_key.read().is_empty() {
+                held_key.set(String::new());
+            }
+            if !validation.read().is_empty() {
+                validation.set(String::new());
+            }
+            if !status_line.read().is_empty() {
+                status_line.set(String::new());
+            }
+            if *latched.read() {
+                latched.set(false);
+            }
+        }
+    });
+    let got_apply = apply.read();
+    let intent_now = intent.read().clone();
+    let apply_error = match ((*got_apply).as_ref(), &intent_now) {
+        (Some(Err(error)), Some(_)) => Some(error.clone()),
+        _ => None,
+    };
+    let denied = browse_cleared(apply_error.as_ref());
+    let submitting = intent_now.is_some() && (*got_apply).is_none();
+    let saving_kind = intent_now.as_ref().map(|want| want.kind);
+    let locked = action_locked(
+        intent_now.as_ref(),
+        &held_key.read(),
+        apply_error.as_ref(),
+        *latched.read(),
+    );
+    let appreciated_now = *appreciated.read();
+    let followed_now = *followed.read();
+    let count_now = *count.read();
+    let validation_now = validation.read().clone();
+    let status_now = status_line.read().clone();
+    let toggle = {
+        let locked_now = locked;
+        let busy_now = submitting;
+        let post_id_now = post_id.clone();
+        Callback::new(move |kind: PostActionKind| {
+            if busy_now {
+                return;
+            }
+            if locked_now {
+                validation.set(String::new());
+                let mut next = apply;
+                next.restart();
+                return;
+            }
+            let was = match kind {
+                PostActionKind::Appreciate => *appreciated.read(),
+                PostActionKind::Follow => *followed.read(),
+            };
+            let active = !was;
+            let same = matches!(intent.read().as_ref(), Some(want) if same_action_intent(want, &post_id_now, kind, active));
+            if !same || held_key.read().is_empty() {
+                match erpx_client::new_intent_nonce() {
+                    Some(key) => held_key.set(key),
+                    None => {
+                        validation.set(
+                            "A secure change key could not be created. Try again.".to_owned(),
+                        );
+                        return;
+                    }
+                }
+            }
+            validation.set(String::new());
+            status_line.set(String::new());
+            intent.set(Some(PostActionIntent {
+                post_id: post_id_now.clone(),
+                kind,
+                active,
+            }));
+            let mut next = apply;
+            next.restart();
+        })
+    };
+    let retry_apply = {
+        let locked_now = locked;
+        Callback::new(move |_: ()| {
+            if locked_now {
+                validation.set(String::new());
+                let mut next = apply;
+                next.restart();
+                return;
+            }
+            if intent_now.is_none() {
+                return;
+            }
+            if held_key.read().is_empty() {
+                match erpx_client::new_intent_nonce() {
+                    Some(key) => held_key.set(key),
+                    None => {
+                        validation.set(
+                            "A secure change key could not be created. Try again.".to_owned(),
+                        );
+                        return;
+                    }
+                }
+            }
+            validation.set(String::new());
+            let mut next = apply;
+            next.restart();
+        })
+    };
+    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_)));
+    let shown_status = if status_now.is_empty() {
+        format!("{count_now} appreciations")
+    } else {
+        status_now
+    };
+    rsx! {
+        div { class: "app-post-actions",
+            div { class: "app-scope-row", role: "group", aria_label: "Post appreciation and following",
+                button {
+                    class: if appreciated_now { "app-btn app-scope-active" } else { "app-btn app-btn-ghost" },
+                    aria_pressed: if appreciated_now { "true" } else { "false" },
+                    disabled: submitting || locked,
+                    onclick: move |_| toggle.call(PostActionKind::Appreciate),
+                    if submitting && saving_kind == Some(PostActionKind::Appreciate) { "Saving\u{2026}" }
+                    if !(submitting && saving_kind == Some(PostActionKind::Appreciate)) { "{reaction_label(appreciated_now)}" }
+                }
+                button {
+                    class: if followed_now { "app-btn app-scope-active" } else { "app-btn app-btn-ghost" },
+                    aria_pressed: if followed_now { "true" } else { "false" },
+                    disabled: submitting || locked,
+                    onclick: move |_| toggle.call(PostActionKind::Follow),
+                    if submitting && saving_kind == Some(PostActionKind::Follow) { "Saving\u{2026}" }
+                    if !(submitting && saving_kind == Some(PostActionKind::Follow)) { "{follow_label(followed_now)}" }
+                }
+            }
+            p { class: "app-muted", role: "status", "{shown_status}" }
+            if !validation_now.is_empty() {
+                p { class: "app-error", role: "alert", "{validation_now}" }
+            }
+            if let Some(error) = &apply_error {
+                if locked {
+                    p { class: "app-muted", role: "alert", "{ACTION_UNCERTAIN_LINE}" }
+                }
+                {fail_block(error, retry_apply.clone())}
+                if is_forbidden {
+                    p { class: "app-muted", "Your current role cannot change this post. Sign in with an account that has access, or try again later." }
+                }
+            }
+            if denied {
+                p { class: "app-muted", "Sign in again, then try again. A denied attempt changed nothing." }
             }
         }
     }

@@ -4,11 +4,12 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_crm_product_ui::port::{
-    Activity, ActivityPage, CrmError, CrmPort, Fut, HttpCrmPort, Lead, LeadPage, LeadQualify,
+    Activity, ActivityPage, CaptureBranch, CaptureCampaign, CaptureContext, CrmError, CrmPort,
+    Fut, HttpCrmPort, Lead, LeadCreate, LeadPage, LeadQualify, lead_create_key,
 };
 use erpx_crm_product_ui::screens::{
-    activities_lead, activity_rows, error_line, lead_rows, money, qualified_count, retryable,
-    valid_close_reference,
+    activities_lead, activity_rows, build_lead_create, campaign_label, capture_block, error_line,
+    lead_rows, money, qualified_count, retryable, valid_close_reference,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1488,4 +1489,296 @@ fn valid_close_reference_counts_unicode_scalars_not_bytes() {
     assert!(!valid_close_reference(""));
     assert!(!valid_close_reference("   "));
     assert!(!valid_close_reference("bad\u{0007}id"));
+}
+
+fn lead_create(intent: &str) -> LeadCreate {
+    LeadCreate {
+        branch_id: "branch-1".to_owned(),
+        title: "Acme expansion".to_owned(),
+        contact_name: "Niran".to_owned(),
+        contact_detail: "Call Niran about expansion".to_owned(),
+        source: "Referral from partner".to_owned(),
+        source_evidence: Some("Partner email reference".to_owned()),
+        campaign_id: Some("camp-1".to_owned()),
+        account_id: None,
+        contact_id: None,
+        brief: "Needs Ramadan stock".to_owned(),
+        due_date: "2026-12-20".to_owned(),
+        intent: intent.to_owned(),
+    }
+}
+
+fn capture_ctx(can_create: Option<bool>) -> CaptureContext {
+    CaptureContext {
+        can_create,
+        branches: vec![CaptureBranch {
+            id: "branch-1".to_owned(),
+            name: "Head Office".to_owned(),
+        }],
+        campaigns: vec![CaptureCampaign {
+            id: "camp-1".to_owned(),
+            code: "SPR26".to_owned(),
+            name: "Spring".to_owned(),
+        }],
+    }
+}
+
+#[test]
+fn http_get_capture_context_parse_and_request_shape() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"branches":[{"id":"branch-1","display_name":"Head Office"},{"id":"branch-2","display_name":"Chiang Mai"}],"campaigns":[{"id":"camp-1","code":"SPR26","name":"Spring"}],"forecast":{},"canCreate":true,"purchase":null,"nextCursor":null},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let found = run(port.get_capture_context()).expect("capture context");
+    assert_eq!(found.can_create, Some(true));
+    assert_eq!(found.branches.len(), 2);
+    assert_eq!(found.branches[0].id, "branch-1");
+    assert_eq!(found.branches[0].name, "Head Office");
+    assert_eq!(found.branches[1].name, "Chiang Mai");
+    assert_eq!(found.campaigns.len(), 1);
+    assert_eq!(found.campaigns[0].code, "SPR26");
+    assert_eq!(campaign_label(&found.campaigns[0]), "SPR26 · Spring");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/workspace"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_capture_context_fail_closed_shapes() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"items":[],"campaigns":[],"canCreate":false},"context":{}}"#,
+    ));
+    let err = run(port.get_capture_context()).expect_err("missing branches must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("missing branches in CRM response".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"items":[],"branches":[],"campaigns":[]},"context":{}}"#,
+    ));
+    let found = run(port.get_capture_context()).expect("context without canCreate");
+    assert_eq!(found.can_create, None);
+    assert!(capture_block(&found).is_some());
+    let denied = run(http(Rec::new(403, r#"{"error":{"code":"X","message":"no"}}"#)).get_capture_context())
+        .expect_err("denied must fail");
+    assert_eq!(denied, CrmError::Unauthorized);
+}
+
+#[test]
+fn http_create_lead_request_shape_and_receipt() {
+    let create = lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let body = format!(
+        r#"{{"data":{{"id":"lead-{}","version":1}},"context":{{}}}}"#,
+        lead_create_key(&create)
+    );
+    let rec = PostRec::new(200, &body);
+    let port = http_post(rec.clone());
+    let receipt = run(port.create_lead(&create)).expect("create receipt");
+    assert_eq!(receipt.id, format!("lead-{}", lead_create_key(&create)));
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/leads"
+    );
+    for want in [
+        "\"branchId\":\"branch-1\"",
+        "\"title\":\"Acme expansion\"",
+        "\"contactName\":\"Niran\"",
+        "\"contactDetail\":\"Call Niran about expansion\"",
+        "\"source\":\"Referral from partner\"",
+        "\"sourceEvidence\":\"Partner email reference\"",
+        "\"campaignId\":\"camp-1\"",
+        "\"brief\":\"Needs Ramadan stock\"",
+        "\"dueDate\":\"2026-12-20\"",
+    ] {
+        assert!(calls[0].0.contains(want), "{want}");
+    }
+    assert!(!calls[0].0.contains("accountId"));
+    assert!(!calls[0].0.contains("contactId"));
+    assert!(!calls[0].0.contains("sourceKind"));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(lead_create_key(&create).as_str())
+    );
+}
+
+#[test]
+fn http_create_lead_receipt_mismatch_is_unavailable() {
+    let port = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"lead-other","version":1},"context":{}}"#,
+    ));
+    let err = run(port.create_lead(&lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("mismatched id must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("mismatched lead receipt in CRM response".to_owned())
+    );
+    let create = lead_create("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    let body = format!(
+        r#"{{"data":{{"id":"lead-{}","version":2}},"context":{{}}}}"#,
+        lead_create_key(&create)
+    );
+    let port = http_post(PostRec::new(200, &body));
+    let err = run(port.create_lead(&create)).expect_err("mismatched version must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("mismatched lead receipt in CRM response".to_owned())
+    );
+}
+
+#[test]
+fn http_create_lead_denied_maps() {
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"CRM_LEAD_SALES_REQUIRED","message":"Your role does not grant lead create access."}}"#,
+    ));
+    let err = run(port.create_lead(&lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("denied must fail");
+    assert_eq!(
+        err,
+        CrmError::Denied("Your role does not grant lead create access.".to_owned())
+    );
+}
+
+#[test]
+fn http_create_lead_validation_never_calls_transport() {
+    let rec = PostRec::new(200, r#"{"data":{"id":"lead-x","version":1},"context":{}}"#);
+    let port = http_post(rec.clone());
+    let mut short_title = lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    short_title.title = "ab".to_owned();
+    let err = run(port.create_lead(&short_title)).expect_err("short title must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a bounded lead title.".to_owned())
+    );
+    let mut orphan = lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    orphan.contact_id = Some("contact-1".to_owned());
+    let err = run(port.create_lead(&orphan)).expect_err("orphan contact must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Select the account for this contact.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn capture_builder_gates_role_branch_campaign_and_fields() {
+    let denied = capture_ctx(Some(false));
+    assert!(capture_block(&denied).is_some());
+    assert!(build_lead_create(
+        &denied,
+        "branch-1",
+        "Acme expansion",
+        "Niran",
+        "Call Niran about expansion",
+        "Referral from partner",
+        "",
+        "",
+        "Needs Ramadan stock",
+        "2026-12-20",
+    )
+    .is_err());
+    let unknown = capture_ctx(None);
+    assert!(capture_block(&unknown).is_some());
+    let found = capture_ctx(Some(true));
+    assert!(capture_block(&found).is_none());
+    let built = build_lead_create(
+        &found,
+        " branch-1 ",
+        " Acme expansion ",
+        "Niran",
+        "Call Niran about expansion",
+        "Referral from partner",
+        "  ",
+        " camp-1 ",
+        "Needs Ramadan stock",
+        "2026-12-20",
+    )
+    .expect("capture build");
+    assert_eq!(built.branch_id, "branch-1");
+    assert_eq!(built.title, "Acme expansion");
+    assert_eq!(built.source_evidence, None);
+    assert_eq!(built.campaign_id.as_deref(), Some("camp-1"));
+    assert_eq!(built.account_id, None);
+    assert_eq!(built.contact_id, None);
+    assert!(build_lead_create(
+        &found,
+        "branch-9",
+        "Acme expansion",
+        "Niran",
+        "Call Niran about expansion",
+        "Referral from partner",
+        "",
+        "",
+        "Needs Ramadan stock",
+        "2026-12-20",
+    )
+    .is_err());
+    assert!(build_lead_create(
+        &found,
+        "branch-1",
+        "Acme expansion",
+        "Niran",
+        "Call Niran about expansion",
+        "Referral from partner",
+        "",
+        "camp-9",
+        "Needs Ramadan stock",
+        "2026-12-20",
+    )
+    .is_err());
+    assert!(build_lead_create(
+        &found,
+        "branch-1",
+        "ab",
+        "Niran",
+        "Call Niran about expansion",
+        "Referral from partner",
+        "",
+        "",
+        "Needs Ramadan stock",
+        "2026-12-20",
+    )
+    .is_err());
+    assert!(build_lead_create(
+        &found,
+        "branch-1",
+        "Acme expansion",
+        "Niran",
+        "Call Niran about expansion",
+        "Referral from partner",
+        "",
+        "",
+        "Needs Ramadan stock",
+        "2026-02-30",
+    )
+    .is_err());
+}
+
+#[test]
+fn default_port_capture_paths_are_unavailable() {
+    let mock = Mock::sample();
+    let err = run(mock.get_capture_context()).expect_err("capture context must fail closed");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("Lead capture is unavailable in this port".to_owned())
+    );
+    let err = run(mock.create_lead(&lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("create must fail closed");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("Lead capture is unavailable in this port".to_owned())
+    );
 }

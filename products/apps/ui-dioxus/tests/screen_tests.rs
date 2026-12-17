@@ -9,9 +9,10 @@ use erpx_apps_product_ui::port::{
     PostPage, PublishedMenu, PublishedMenuPage,
 };
 use erpx_apps_product_ui::screens::{
-    NoticeIntent, bump_notice_revision, default_notice_audience, error_line, notice_audience_label,
-    notice_draft, notice_locked, notice_revision_of, notice_rows, post_rows, retryable,
-    same_notice_intent,
+    NoticeIntent, PostActionIntent, PostActionKind, action_locked, action_notice,
+    bump_notice_revision, count_after, default_notice_audience, error_line, follow_label,
+    notice_audience_label, notice_draft, notice_locked, notice_revision_of, notice_rows,
+    post_rows, reaction_label, retryable, same_action_intent, same_notice_intent,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 
@@ -115,6 +116,9 @@ impl Mock {
                     body: "Hello holding".to_owned(),
                     audience: "holding".to_owned(),
                     comment_count: 3,
+                    appreciation_count: 2,
+                    appreciated: true,
+                    followed: false,
                     created_at: 10,
                 },
                 Post {
@@ -124,6 +128,9 @@ impl Mock {
                     body: "Shipped".to_owned(),
                     audience: "branch".to_owned(),
                     comment_count: 0,
+                    appreciation_count: 0,
+                    appreciated: false,
+                    followed: true,
                     created_at: 20,
                 },
             ],
@@ -387,7 +394,7 @@ fn http_list_posts_request_shape() {
 fn http_list_posts_parse_page() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"items":[{"id":"post1","kind":"post","authorId":"u1","authorName":"Ada","body":"Hello","audience":"Holding","commentCount":3,"createdAt":10}],"nextCursor":"cur2","hasMore":true},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"post1","kind":"post","authorId":"u1","authorName":"Ada","body":"Hello","audience":"Holding","commentCount":3,"appreciationCount":2,"appreciated":true,"followed":false,"createdAt":10}],"nextCursor":"cur2","hasMore":true},"context":{}}"#,
     );
     let port = http(rec);
     let page = run(port.list_posts(None)).expect("page");
@@ -400,6 +407,9 @@ fn http_list_posts_parse_page() {
     assert_eq!(post.body, "Hello");
     assert_eq!(post.audience, "Holding");
     assert_eq!(post.comment_count, 3);
+    assert_eq!(post.appreciation_count, 2);
+    assert!(post.appreciated);
+    assert!(!post.followed);
     assert_eq!(post.created_at, 10);
 }
 
@@ -429,7 +439,7 @@ fn http_list_notices_parse_array() {
 fn http_get_post_parse_detail() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"id":"post1","kind":"post","author_name":"Ada","body":"Hello","audienceLabel":"Everyone in the company","commentCount":3,"created_at":10},"context":{}}"#,
+        r#"{"data":{"id":"post1","kind":"post","author_name":"Ada","body":"Hello","audienceLabel":"Everyone in the company","commentCount":3,"appreciationCount":5,"appreciated":false,"followed":true,"created_at":10},"context":{}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_post("post1")).expect("post");
@@ -440,6 +450,9 @@ fn http_get_post_parse_detail() {
     assert_eq!(post.body, "Hello");
     assert_eq!(post.audience, "Everyone in the company");
     assert_eq!(post.comment_count, 3);
+    assert_eq!(post.appreciation_count, 5);
+    assert!(!post.appreciated);
+    assert!(post.followed);
     assert_eq!(post.created_at, 10);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
@@ -582,6 +595,8 @@ fn http_list_posts_malformed_replies_are_unavailable() {
         r#"{"data":{"items":{},"nextCursor":null,"hasMore":false}}"#,
         r#"{"data":{"items":[{"id":"post1","kind":"post","authorId":"u1","body":"Hello","audience":"Holding","commentCount":3,"createdAt":10}],"nextCursor":null,"hasMore":false}}"#,
         r#"{"data":{"items":[{"id":"post1","kind":"post","authorName":"Ada","body":"Hello","audience":"Holding","createdAt":10}],"nextCursor":null,"hasMore":false}}"#,
+        r#"{"data":{"items":[{"id":"post1","kind":"post","authorName":"Ada","body":"Hello","audience":"Holding","commentCount":3,"appreciationCount":2,"createdAt":10}],"nextCursor":null,"hasMore":false}}"#,
+        r#"{"data":{"items":[{"id":"post1","kind":"post","authorName":"Ada","body":"Hello","audience":"Holding","commentCount":3,"appreciationCount":-1,"appreciated":true,"followed":false,"createdAt":10}],"nextCursor":null,"hasMore":false}}"#,
         r#"{"data":{"items":[],"nextCursor":7,"hasMore":true}}"#,
         r#"{"data":{"items":[],"nextCursor":null,"hasMore":true}}"#,
         r#"{"data":[{"id":"post1"}]}"#,
@@ -836,6 +851,81 @@ fn notice_locked_holds_only_uncertain_outcomes_with_the_same_key() {
         NoticeAudience::Branch,
         "b-2"
     ));
+}
+
+#[test]
+fn post_action_helpers_track_state_counts_and_locks() {
+    assert_eq!(count_after(2, false, true), 3);
+    assert_eq!(count_after(2, true, false), 1);
+    assert_eq!(count_after(0, true, false), 0);
+    assert_eq!(count_after(2, true, true), 2);
+    assert_eq!(count_after(2, false, false), 2);
+    assert_eq!(reaction_label(false), "Appreciate");
+    assert_eq!(reaction_label(true), "Appreciated");
+    assert_eq!(follow_label(false), "Follow");
+    assert_eq!(follow_label(true), "Following");
+    assert_eq!(
+        action_notice(PostActionKind::Appreciate, true),
+        "Appreciation added."
+    );
+    assert_eq!(
+        action_notice(PostActionKind::Appreciate, false),
+        "Appreciation removed."
+    );
+    assert_eq!(
+        action_notice(PostActionKind::Follow, true),
+        "Following this post."
+    );
+    assert_eq!(
+        action_notice(PostActionKind::Follow, false),
+        "Unfollowed this post."
+    );
+    let held = PostActionIntent {
+        post_id: "post1".to_owned(),
+        kind: PostActionKind::Appreciate,
+        active: true,
+    };
+    assert!(same_action_intent(
+        &held,
+        "post1",
+        PostActionKind::Appreciate,
+        true
+    ));
+    assert!(!same_action_intent(
+        &held,
+        "post1",
+        PostActionKind::Appreciate,
+        false
+    ));
+    assert!(!same_action_intent(
+        &held,
+        "post1",
+        PostActionKind::Follow,
+        true
+    ));
+    assert!(!same_action_intent(
+        &held,
+        "post2",
+        PostActionKind::Appreciate,
+        true
+    ));
+    let down = AppsError::Unavailable("down".to_owned());
+    assert!(action_locked(Some(&held), "key-0001", Some(&down), false));
+    assert!(action_locked(Some(&held), "key-0001", None, true));
+    assert!(!action_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Forbidden("no".to_owned())),
+        false
+    ));
+    assert!(!action_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Invalid("bad".to_owned())),
+        false
+    ));
+    assert!(!action_locked(Some(&held), "", Some(&down), true));
+    assert!(!action_locked(None, "key-0001", Some(&down), true));
 }
 
 #[test]

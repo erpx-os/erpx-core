@@ -4,26 +4,28 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_assets_product_ui::port::{
     Asset, AssetDetailView, AssetPage, AssetWorkspaceView, AssetsError, AssetsPort,
-    CompleteRequest, ConditionRequest, CreatePlanRequest, CreateRequest, CreateWorkRequest,
-    FinanceOption, Fut, HttpAssetsPort, LinkFinanceRequest, NodeOption, PersonOption,
-    PlaceRequest, Plan, PlanChangeRequest, PlanDetailView,
-    RetireRequest, RevisePlanRequest, ScheduleRequest, Work, WorkAssetOption, WorkChangeRequest,
-    WorkDetail, WorkDetailView, WorkPage, WorkWorkspaceView,
+    CompleteRequest, ConditionRequest, Consumption, CreatePlanRequest, CreateRequest,
+    CreateWorkRequest, FinanceOption, Fut, HttpAssetsPort, IssuePartRequest, LinkFinanceRequest,
+    LotAllocation, NodeOption, PersonOption, PlaceRequest, Plan, PlanChangeRequest,
+    PlanDetailView, RetireRequest, RevisePlanRequest, ScheduleRequest, SpareLotOption,
+    SpareStockOption, Work, WorkAssetOption, WorkChangeRequest, WorkDetail, WorkDetailView,
+    WorkPage, WorkWorkspaceView,
 };
 use erpx_assets_product_ui::screens::{
     PlanIntent, WorkIntent, approve_blocker, asset_rows, complete_input_error, condition_blocker,
-    condition_input_error, condition_key, create_blocker, create_branches, create_departments,
-    create_finance_options, create_input_error, create_key, create_plan_blocker,
+    condition_input_error, condition_key, consumption_row, create_blocker, create_branches,
+    create_departments, create_finance_options, create_input_error, create_key, create_plan_blocker,
     create_work_blocker, create_work_input_error, custody_assets, custody_counts, custody_label,
-    datetime_input_text, error_line, finance_candidate, link_blocker, link_candidates,
-    link_input_error, link_key, money, named_detail, place_blocker, place_input_error,
-    place_intent_error, place_key, plan_action_blocker, plan_allowed_actions, plan_blocker,
-    plan_is_owner, plan_key, plan_rows, plan_save_input_error, retire_blocker,
-    retire_input_error, retire_key, retire_renewable, retryable, revise_blocker, same_create_plan,
-    same_create_work, same_plan_intent, same_revise_plan, same_work_intent,
-    schedule_input_error, scheduled_label, scheduled_text, work_action_blocker, work_after_status,
-    work_allowed_actions, work_blocker, work_can_act, work_datetime_ms, work_key,
-    work_reason_error, work_rows, Custody,
+    datetime_input_text, error_line, finance_candidate, issue_blocker, issue_input_error,
+    link_blocker, link_candidates, link_input_error, link_key, lot_label, milli_text, money,
+    named_detail, place_blocker, place_input_error, place_intent_error, place_key,
+    plan_action_blocker, plan_allowed_actions, plan_blocker, plan_is_owner, plan_key, plan_rows,
+    plan_save_input_error, quantity_milli_of, retire_blocker, retire_input_error, retire_key,
+    retire_renewable, retryable, revise_blocker, same_create_plan, same_create_work,
+    same_plan_intent, same_revise_plan, same_work_intent, schedule_input_error, scheduled_label,
+    scheduled_text, spare_choice_label, spare_choices, spare_lots_for, work_action_blocker,
+    work_after_status, work_allowed_actions, work_blocker, work_can_act, work_datetime_ms,
+    work_key, work_reason_error, work_rows, Custody,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 
@@ -1731,7 +1733,7 @@ fn scheduled_label_formats_epoch_ms_and_unscheduled() {
 
 fn work_detail_body(owner_eligible: i64) -> String {
     format!(
-        r#"{{"data":{{"items":[],"assets":[{{"id":"ast1","code":"AST-1","name":"Pump","version":4,"condition":"good","lifecycle_status":"in_service"}}],"people":[{{"id":"u1","name":"Nok"}}],"nodes":[],"canCreate":true,"work":{{"id":"w1","company_id":"co1","branch_id":"br1","department_id":null,"asset_id":"ast1","title":"Fix pump","priority":"high","status":"in_progress","owner_id":"u1","scheduled_at":1735689600000,"downtime_started_at":1735689600000,"downtime_ended_at":null,"blocked_reason":null,"completion_evidence":null,"resulting_condition":null,"version":3,"created_by":"u1","created_at":1735680000000,"updated_at":1735689600000,"asset_code":"AST-1","asset_name":"Pump","owner_name":"Nok","owner_eligible":{owner_eligible},"can_review":0}},"history":[{{"id":"e1","work_order_id":"w1","version":1,"action":"create","actor_id":"u1","reason":"Pump failed","status":"open","owner_id":"u1","scheduled_at":null,"downtime_started_at":null,"downtime_ended_at":null,"created_at":1735680000000}}],"consumptions":[],"spares":{{"stock":[],"lots":[]}}}},"context":{{"userId":"u1"}}}}"#
+        r#"{{"data":{{"items":[],"assets":[{{"id":"ast1","code":"AST-1","name":"Pump","version":4,"condition":"good","lifecycle_status":"in_service"}}],"people":[{{"id":"u1","name":"Nok"}}],"nodes":[],"canCreate":true,"work":{{"id":"w1","company_id":"co1","branch_id":"br1","department_id":null,"asset_id":"ast1","title":"Fix pump","priority":"high","status":"in_progress","owner_id":"u1","scheduled_at":1735689600000,"downtime_started_at":1735689600000,"downtime_ended_at":null,"blocked_reason":null,"completion_evidence":null,"resulting_condition":null,"version":3,"created_by":"u1","created_at":1735680000000,"updated_at":1735689600000,"asset_code":"AST-1","asset_name":"Pump","owner_name":"Nok","owner_eligible":{owner_eligible},"can_review":0}},"history":[{{"id":"e1","work_order_id":"w1","version":1,"action":"create","actor_id":"u1","reason":"Pump failed","status":"open","owner_id":"u1","scheduled_at":null,"downtime_started_at":null,"downtime_ended_at":null,"created_at":1735680000000}}],"consumptions":[{{"id":"c1","company_id":"co1","warehouse_id":"wh1","product_id":"prod1","quantity_milli":1000,"value_minor":25000,"currency":"THB","movement_date":1735689600000,"journal_id":"j1","journal_status":"posted","product_name":"Bearing","reason":"Fitted","created_at":1735689600000}}],"spares":{{"stock":[{{"warehouse_id":"wh1","warehouse_name":"Main store","product_id":"prod1","sku":"BRG-1","product_name":"Bearing","unit":"pcs","tracking_mode":"lot","available_milli":5000}}],"lots":[{{"lot_id":"lot1","warehouse_id":"wh1","product_id":"prod1","lot_code":"L-1","serial_number":null,"quantity_milli":3000,"version":2,"expiry_date":"2026-12-31"}},{{"lot_id":"lot2","warehouse_id":"wh1","product_id":"prod1","lot_code":null,"serial_number":"SN-2","quantity_milli":2000,"version":1,"expiry_date":null}},{{"lot_id":"lot9","warehouse_id":"wh2","product_id":"prod1","lot_code":"L-9","serial_number":null,"quantity_milli":9000,"version":1,"expiry_date":null}}]}}}},"context":{{"userId":"u1"}}}}"#
     )
 }
 
@@ -1767,6 +1769,31 @@ fn http_get_work_detail_parses_server_view() {
     assert_eq!(detail.history[0].actor_id, "u1");
     assert_eq!(detail.history[0].reason, "Pump failed");
     assert_eq!(detail.history[0].version, 1);
+    assert_eq!(detail.stock.len(), 1);
+    assert_eq!(detail.stock[0].warehouse_id, "wh1");
+    assert_eq!(detail.stock[0].warehouse_name, "Main store");
+    assert_eq!(detail.stock[0].product_id, "prod1");
+    assert_eq!(detail.stock[0].sku, "BRG-1");
+    assert_eq!(detail.stock[0].product_name, "Bearing");
+    assert_eq!(detail.stock[0].unit, "pcs");
+    assert_eq!(detail.stock[0].tracking_mode, "lot");
+    assert_eq!(detail.stock[0].available_milli, 5_000);
+    assert_eq!(detail.lots.len(), 3);
+    assert_eq!(detail.lots[0].lot_code, "L-1");
+    assert_eq!(detail.lots[0].serial_number, "");
+    assert_eq!(detail.lots[0].quantity_milli, 3_000);
+    assert_eq!(detail.lots[0].version, 2);
+    assert_eq!(detail.lots[0].expiry_date.as_deref(), Some("2026-12-31"));
+    assert_eq!(detail.lots[1].serial_number, "SN-2");
+    assert_eq!(detail.lots[1].expiry_date, None);
+    assert_eq!(detail.lots[2].warehouse_id, "wh2");
+    assert_eq!(detail.consumptions.len(), 1);
+    assert_eq!(detail.consumptions[0].id, "c1");
+    assert_eq!(detail.consumptions[0].product_name, "Bearing");
+    assert_eq!(detail.consumptions[0].quantity_milli, 1_000);
+    assert_eq!(detail.consumptions[0].value_minor, 25_000);
+    assert_eq!(detail.consumptions[0].currency, "THB");
+    assert_eq!(detail.consumptions[0].journal_status, "posted");
     let calls = rec.calls();
     assert_eq!(
         calls[0].1,
@@ -2199,6 +2226,9 @@ fn work_view(
         assets: Vec::new(),
         actor_id: actor.to_owned(),
         history: Vec::new(),
+        stock: Vec::new(),
+        lots: Vec::new(),
+        consumptions: Vec::new(),
     }
 }
 
@@ -2252,7 +2282,10 @@ fn work_role_blockers_match_owner_and_reviewer_policy() {
     assert!(work_allowed_actions("cancelled").is_empty());
     assert_eq!(work_allowed_actions("open"), ["schedule", "start", "cancel"]);
     assert_eq!(work_allowed_actions("scheduled"), ["schedule", "start", "cancel"]);
-    assert_eq!(work_allowed_actions("in_progress"), ["block", "complete", "cancel"]);
+    assert_eq!(
+        work_allowed_actions("in_progress"),
+        ["block", "issue-part", "complete", "cancel"]
+    );
     assert_eq!(work_allowed_actions("blocked"), ["resume", "cancel"]);
 }
 
@@ -3049,4 +3082,469 @@ fn plan_key_shape_and_datetime_input_round_trip() {
     assert_eq!(work_datetime_ms(&datetime_input_text(ms)), Some(ms));
     let epoch_ms = work_datetime_ms("2025-01-01T00:00").expect("epoch wall time");
     assert_eq!(datetime_input_text(epoch_ms), "2025-01-01T00:00");
+}
+
+fn issue_request() -> IssuePartRequest {
+    IssuePartRequest {
+        expected_version: 3,
+        warehouse_id: "wh1".to_owned(),
+        product_id: "prod1".to_owned(),
+        quantity_milli: 5_000,
+        entry_date: "2025-01-15".to_owned(),
+        allocations: vec![
+            LotAllocation {
+                lot_id: "lot1".to_owned(),
+                quantity_milli: 3_000,
+                balance_version: 2,
+            },
+            LotAllocation {
+                lot_id: "lot2".to_owned(),
+                quantity_milli: 2_000,
+                balance_version: 1,
+            },
+        ],
+        reason: "Fitted new bearing".to_owned(),
+        idempotency_key: ok_key(),
+    }
+}
+
+#[test]
+fn http_issue_part_posts_real_command_and_receipt() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"w1","version":4,"status":"in_progress"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.issue_part("w1", &issue_request())).expect("issue outcome");
+    assert_eq!(outcome.id, "w1");
+    assert_eq!(outcome.version, 4);
+    assert_eq!(outcome.status, "in_progress");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(ok_key().as_str()));
+    let body = &calls[0].3;
+    for fragment in [
+        r#""action":"issue-part""#,
+        r#""expectedVersion":3"#,
+        r#""warehouseId":"wh1""#,
+        r#""productId":"prod1""#,
+        r#""quantityMilli":5000"#,
+        r#""entryDate":"2025-01-15""#,
+        r#""lotId":"lot1","quantityMilli":3000,"balanceVersion":2"#,
+        r#""lotId":"lot2","quantityMilli":2000,"balanceVersion":1"#,
+        r#""reason":"Fitted new bearing""#,
+    ] {
+        assert!(body.contains(fragment), "missing {fragment} in {body}");
+    }
+}
+
+#[test]
+fn http_issue_part_validation_and_receipt_mismatch_fail_locally() {
+    let mut request = issue_request();
+    request.quantity_milli = 0;
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.issue_part("w1", &request)).expect_err("zero quantity must fail"),
+        AssetsError::Invalid("Enter a quantity greater than zero.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+
+    let mut request = issue_request();
+    request.entry_date = "2025-02-30".to_owned();
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.issue_part("w1", &request)).expect_err("bad entry date must fail"),
+        AssetsError::Invalid("Enter a real date in YYYY-MM-DD form.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+
+    let mut request = issue_request();
+    request.allocations = (0..201)
+        .map(|index| LotAllocation {
+            lot_id: format!("lot{index}"),
+            quantity_milli: 1_000,
+            balance_version: 1,
+        })
+        .collect();
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.issue_part("w1", &request)).expect_err("oversized allocations must fail"),
+        AssetsError::Invalid("Allocate at most 200 lots.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+
+    let mut request = issue_request();
+    request.allocations[0].quantity_milli = 0;
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.issue_part("w1", &request)).expect_err("zero lot quantity must fail"),
+        AssetsError::Invalid("Enter a lot quantity greater than zero.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+
+    let mut request = issue_request();
+    request.allocations[0].balance_version = 0;
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert!(matches!(
+        run(port.issue_part("w1", &request)).expect_err("zero balance version must fail"),
+        AssetsError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+
+    let port = cmd_http(CmdRec::new(
+        200,
+        r#"{"data":{"id":"w1","version":4,"status":"blocked"},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.issue_part("w1", &issue_request())).expect_err("wrong status must fail"),
+        AssetsError::Unavailable("work command receipt mismatch".to_owned())
+    );
+    let port = cmd_http(CmdRec::new(
+        200,
+        r#"{"data":{"id":"w1","version":9,"status":"in_progress"},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.issue_part("w1", &issue_request())).expect_err("wrong version must fail"),
+        AssetsError::Unavailable("work command receipt mismatch".to_owned())
+    );
+}
+
+#[test]
+fn http_work_detail_malformed_spares_are_unavailable_not_dropped() {
+    let body = work_detail_body(1).replace("\"available_milli\":5000", "\"available_milli\":-1");
+    let port = http(Rec::new(200, &body));
+    assert_eq!(
+        run(port.get_work_detail("w1")).expect_err("negative stock must fail"),
+        AssetsError::Unavailable("malformed spare stock row".to_owned())
+    );
+    let body =
+        work_detail_body(1).replace("\"quantity_milli\":3000,\"version\":2", "\"quantity_milli\":3000,\"version\":0");
+    let port = http(Rec::new(200, &body));
+    assert_eq!(
+        run(port.get_work_detail("w1")).expect_err("zero lot version must fail"),
+        AssetsError::Unavailable("malformed spare lot row".to_owned())
+    );
+    let body = work_detail_body(1).replace("\"spares\":{", "\"sparesX\":{");
+    let port = http(Rec::new(200, &body));
+    assert_eq!(
+        run(port.get_work_detail("w1")).expect_err("missing spares must fail"),
+        AssetsError::Unavailable("missing spares".to_owned())
+    );
+    let body = work_detail_body(1).replace("\"currency\":\"THB\",", "\"currencyX\":\"THB\",");
+    let port = http(Rec::new(200, &body));
+    assert_eq!(
+        run(port.get_work_detail("w1")).expect_err("missing currency must fail"),
+        AssetsError::Unavailable("malformed consumption row".to_owned())
+    );
+}
+
+fn spare_view() -> WorkDetailView {
+    let mut view = work_view("in_progress", "u1", true, false, true);
+    view.stock = vec![
+        SpareStockOption {
+            warehouse_id: "wh1".to_owned(),
+            warehouse_name: "Main store".to_owned(),
+            product_id: "prod1".to_owned(),
+            sku: "BRG-1".to_owned(),
+            product_name: "Bearing".to_owned(),
+            unit: "pcs".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            available_milli: 5_000,
+        },
+        SpareStockOption {
+            warehouse_id: "wh1".to_owned(),
+            warehouse_name: "Main store".to_owned(),
+            product_id: "prod2".to_owned(),
+            sku: "SCR-2".to_owned(),
+            product_name: "Screw".to_owned(),
+            unit: "pcs".to_owned(),
+            tracking_mode: "none".to_owned(),
+            available_milli: 2_000,
+        },
+        SpareStockOption {
+            warehouse_id: "wh1".to_owned(),
+            warehouse_name: "Main store".to_owned(),
+            product_id: "prod3".to_owned(),
+            sku: "OLD-3".to_owned(),
+            product_name: "Old part".to_owned(),
+            unit: "pcs".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            available_milli: 0,
+        },
+    ];
+    view.lots = vec![
+        SpareLotOption {
+            lot_id: "lot1".to_owned(),
+            warehouse_id: "wh1".to_owned(),
+            product_id: "prod1".to_owned(),
+            lot_code: "L-1".to_owned(),
+            serial_number: String::new(),
+            quantity_milli: 3_000,
+            version: 2,
+            expiry_date: Some("2026-12-31".to_owned()),
+        },
+        SpareLotOption {
+            lot_id: "lot2".to_owned(),
+            warehouse_id: "wh1".to_owned(),
+            product_id: "prod1".to_owned(),
+            lot_code: String::new(),
+            serial_number: "SN-2".to_owned(),
+            quantity_milli: 2_000,
+            version: 1,
+            expiry_date: None,
+        },
+        SpareLotOption {
+            lot_id: "lot9".to_owned(),
+            warehouse_id: "wh2".to_owned(),
+            product_id: "prod1".to_owned(),
+            lot_code: "L-9".to_owned(),
+            serial_number: String::new(),
+            quantity_milli: 9_000,
+            version: 1,
+            expiry_date: None,
+        },
+    ];
+    view
+}
+
+#[test]
+fn spare_quantity_and_labels_hold_milli_boundaries() {
+    assert_eq!(quantity_milli_of("1"), Some(1_000));
+    assert_eq!(quantity_milli_of("1.5"), Some(1_500));
+    assert_eq!(quantity_milli_of("0.001"), Some(1));
+    assert_eq!(quantity_milli_of(" 2.25 "), Some(2_250));
+    assert_eq!(quantity_milli_of("1.2300"), Some(1_230));
+    assert_eq!(quantity_milli_of("0"), None);
+    assert_eq!(quantity_milli_of("0.000"), None);
+    assert_eq!(quantity_milli_of("-1"), None);
+    assert_eq!(quantity_milli_of("1.2345"), None);
+    assert_eq!(quantity_milli_of(".5"), None);
+    assert_eq!(quantity_milli_of("1."), None);
+    assert_eq!(quantity_milli_of("1,000"), None);
+    assert_eq!(quantity_milli_of(""), None);
+    assert_eq!(quantity_milli_of("9007199254740991"), None);
+    assert_eq!(milli_text(0), "0");
+    assert_eq!(milli_text(1), "0.001");
+    assert_eq!(milli_text(1_500), "1.5");
+    assert_eq!(milli_text(2_000), "2");
+    assert_eq!(milli_text(12_345), "12.345");
+    assert_eq!(milli_text(-500), "-0.5");
+
+    let view = spare_view();
+    let choices = spare_choices(&view);
+    assert_eq!(choices.len(), 2);
+    assert_eq!(choices[0].product_id, "prod1");
+    assert_eq!(
+        spare_choice_label(choices[0]),
+        "BRG-1 · Bearing · Main store · 5 pcs"
+    );
+    let lots = spare_lots_for(&view, choices[0]);
+    assert_eq!(lots.len(), 2);
+    assert_eq!(lot_label(lots[0], "pcs"), "L-1 · available 3 pcs");
+    assert_eq!(lot_label(lots[1], "pcs"), "SN-2 · available 2 pcs");
+    assert_eq!(work_after_status("issue-part"), "in_progress");
+    assert_eq!(
+        consumption_row(&Consumption {
+            id: "c1".to_owned(),
+            product_name: "Bearing".to_owned(),
+            quantity_milli: 1_500,
+            value_minor: 25_000,
+            currency: "THB".to_owned(),
+            journal_status: "posted".to_owned(),
+        }),
+        erpx_assets_product_ui::screens::Row {
+            id: "c1".to_owned(),
+            title: "Bearing · 1.5".to_owned(),
+            sub: "posted".to_owned(),
+            amount: "250.00 THB".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn issue_blockers_and_inputs_match_server_policy() {
+    let view = spare_view();
+    assert_eq!(issue_blocker(&view), None);
+    assert_eq!(work_action_blocker(&view, "issue-part"), None);
+    assert_eq!(
+        issue_input_error(
+            &view,
+            "wh1",
+            "prod1",
+            "5",
+            "2025-01-15",
+            &[
+                ("lot1".to_owned(), "3".to_owned()),
+                ("lot2".to_owned(), "2".to_owned()),
+            ],
+            "Fitted new bearing"
+        ),
+        None
+    );
+    assert_eq!(
+        issue_input_error(&view, "wh1", "prod2", "2", "2025-01-15", &[], "Used two screws"),
+        None
+    );
+    assert_eq!(
+        issue_input_error(&view, "whX", "prod1", "1", "2025-01-15", &[], "Fitted a part"),
+        Some("Choose a spare part and warehouse.")
+    );
+    assert_eq!(
+        issue_input_error(&view, "wh1", "prod3", "1", "2025-01-15", &[], "Fitted a part"),
+        Some("Choose an available spare part and warehouse.")
+    );
+    assert_eq!(
+        issue_input_error(&view, "wh1", "prod1", "0", "2025-01-15", &[], "Fitted a part"),
+        Some("Enter a quantity greater than zero.")
+    );
+    assert_eq!(
+        issue_input_error(&view, "wh1", "prod1", "6", "2025-01-15", &[], "Fitted a part"),
+        Some("The quantity exceeds available spare stock.")
+    );
+    assert_eq!(
+        issue_input_error(&view, "wh1", "prod1", "1", "2025-02-30", &[], "Fitted a part"),
+        Some("Enter a real date in YYYY-MM-DD form.")
+    );
+    assert_eq!(
+        issue_input_error(
+            &view,
+            "wh1",
+            "prod1",
+            "5",
+            "2025-01-15",
+            &[("lot1".to_owned(), "1".to_owned())],
+            "Fitted new bearing"
+        ),
+        Some("Allocate the full issued quantity to the selected lots or serials.")
+    );
+    assert_eq!(
+        issue_input_error(
+            &view,
+            "wh1",
+            "prod1",
+            "5",
+            "2025-01-15",
+            &[
+                ("lot1".to_owned(), "4".to_owned()),
+                ("lot2".to_owned(), "1".to_owned()),
+            ],
+            "Fitted new bearing"
+        ),
+        Some("A lot quantity exceeds the available lot balance.")
+    );
+    assert_eq!(
+        issue_input_error(
+            &view,
+            "wh1",
+            "prod1",
+            "2",
+            "2025-01-15",
+            &[
+                ("lot1".to_owned(), "1".to_owned()),
+                ("lot1".to_owned(), "1".to_owned()),
+            ],
+            "Fitted new bearing"
+        ),
+        Some("Allocate each lot once.")
+    );
+    assert_eq!(
+        issue_input_error(
+            &view,
+            "wh1",
+            "prod1",
+            "1",
+            "2025-01-15",
+            &[("lot9".to_owned(), "1".to_owned())],
+            "Fitted new bearing"
+        ),
+        Some("Choose lots from the selected warehouse and product.")
+    );
+    assert_eq!(
+        issue_input_error(
+            &view,
+            "wh1",
+            "prod1",
+            "1",
+            "2025-01-15",
+            &[("lot1".to_owned(), "abc".to_owned())],
+            "Fitted new bearing"
+        ),
+        Some("Enter a lot quantity greater than zero, or leave it empty.")
+    );
+    assert_eq!(
+        issue_input_error(
+            &view,
+            "wh1",
+            "prod1",
+            "5",
+            "2025-01-15",
+            &[
+                ("lot1".to_owned(), "3".to_owned()),
+                ("lot2".to_owned(), "2".to_owned()),
+            ],
+            "no"
+        ),
+        Some("Enter a reason between 3 and 2000 characters.")
+    );
+    let many: Vec<(String, String)> = (0..201)
+        .map(|index| (format!("lot{index}"), "1".to_owned()))
+        .collect();
+    assert_eq!(
+        issue_input_error(&view, "wh1", "prod1", "1", "2025-01-15", &many, "Fitted a part"),
+        Some("Allocate at most 200 lots.")
+    );
+
+    let empty = work_view("in_progress", "u1", true, false, true);
+    assert!(issue_blocker(&empty)
+        .expect("stock blocker")
+        .contains("No available spare stock"));
+    let stranger = spare_view();
+    let mut stranger = stranger;
+    stranger.actor_id = "u9".to_owned();
+    stranger.work.owner_id = "u1".to_owned();
+    assert!(issue_blocker(&stranger)
+        .expect("owner blocker")
+        .contains("current owner or an eligible reviewer"));
+    let open = spare_view();
+    let mut open = open;
+    open.work.state = "open".to_owned();
+    assert!(issue_blocker(&open)
+        .expect("state blocker")
+        .contains("cannot be issue-part"));
+}
+
+#[test]
+fn issue_intent_guard_blocks_changed_retry() {
+    let held = WorkIntent::IssuePart(issue_request());
+    assert_eq!(held.action(), "issue-part");
+    assert_eq!(held.expected_version(), 3);
+    let mut same_request = issue_request();
+    same_request.warehouse_id = " wh1 ".to_owned();
+    same_request.reason = " Fitted new bearing ".to_owned();
+    same_request.idempotency_key = "assets-work-issue-part-dddddddddddddddddddddddddddddddd".to_owned();
+    assert!(same_work_intent(&held, &WorkIntent::IssuePart(same_request)));
+    let mut changed = issue_request();
+    changed.quantity_milli = 4_000;
+    assert!(!same_work_intent(&held, &WorkIntent::IssuePart(changed)));
+    let mut changed = issue_request();
+    changed.allocations[0].balance_version = 9;
+    assert!(!same_work_intent(&held, &WorkIntent::IssuePart(changed)));
+    assert!(!same_work_intent(
+        &held,
+        &WorkIntent::Change("block", WorkChangeRequest {
+            expected_version: 3,
+            reason: "Fitted new bearing".to_owned(),
+            idempotency_key: ok_key(),
+        })
+    ));
 }

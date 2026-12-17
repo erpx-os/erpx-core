@@ -7,22 +7,19 @@
 
 use crate::adapters::native_detail_links::application::{DetailLinkFuture, DetailLinkRead};
 use crate::adapters::native_detail_links::domain::{
-    DetailLinks, LinkRow, unavailable, validate_checkout,
+    DetailLinkScope, DetailLinks, LinkRow, unavailable, validate_scope,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
 use sqlx::{QueryBuilder, Row};
 
-/// Retired TS literal: `ecommerceOrderedList('*', 'ecommerce_fulfillment_links', 'checkout_id=?')`.
-pub const FULFILLMENT_LINKS_SQL: &str =
-    "SELECT * FROM ecommerce_fulfillment_links WHERE checkout_id=?";
+pub const FULFILLMENT_LINKS_SQL: &str = "SELECT l.* FROM ecommerce_fulfillment_links l JOIN ecommerce_checkouts c ON c.id=l.checkout_id JOIN ecommerce_carts cart ON cart.id=c.cart_id WHERE l.checkout_id=? AND cart.company_id=?";
 
 /// Closed Commerce-owned return projection, inlined byte-for-byte at the join.
 pub const COMMERCE_RETURNS_SQL: &str = "SELECT \"id\",\"company_id\",\"branch_id\",\"order_id\",\"fulfillment_id\",\"invoice_id\",\"kind\",\"number\",\"return_date\",\"reason\",\"status\",\"subtotal_minor\",\"tax_minor\",\"total_minor\",\"stock_journal_id\",\"credit_journal_id\",\"version\",\"requested_by\",\"approved_by\",\"created_at\",\"updated_at\",\"credited_minor\",\"refund_minor\",\"base_credit_minor\",\"base_credited_minor\",\"base_refund_minor\",\"fx_journal_id\",\"goods_fx_journal_id\" FROM commerce_returns";
 
-/// Retired TS literal: `ecommerceOrderedList('l.*,r.status current_return_status,r.version current_return_version', ...)`.
-pub const RETURN_LINKS_SQL: &str = "SELECT l.*,r.status current_return_status,r.version current_return_version FROM ecommerce_return_links l JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"order_id\",\"fulfillment_id\",\"invoice_id\",\"kind\",\"number\",\"return_date\",\"reason\",\"status\",\"subtotal_minor\",\"tax_minor\",\"total_minor\",\"stock_journal_id\",\"credit_journal_id\",\"version\",\"requested_by\",\"approved_by\",\"created_at\",\"updated_at\",\"credited_minor\",\"refund_minor\",\"base_credit_minor\",\"base_credited_minor\",\"base_refund_minor\",\"fx_journal_id\",\"goods_fx_journal_id\" FROM commerce_returns) r ON r.id=l.commerce_return_id WHERE l.checkout_id=?";
+pub const RETURN_LINKS_SQL: &str = "SELECT l.*,r.status current_return_status,r.version current_return_version FROM ecommerce_return_links l JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"order_id\",\"fulfillment_id\",\"invoice_id\",\"kind\",\"number\",\"return_date\",\"reason\",\"status\",\"subtotal_minor\",\"tax_minor\",\"total_minor\",\"stock_journal_id\",\"credit_journal_id\",\"version\",\"requested_by\",\"approved_by\",\"created_at\",\"updated_at\",\"credited_minor\",\"refund_minor\",\"base_credit_minor\",\"base_credited_minor\",\"base_refund_minor\",\"fx_journal_id\",\"goods_fx_journal_id\" FROM commerce_returns) r ON r.id=l.commerce_return_id JOIN ecommerce_checkouts c ON c.id=l.checkout_id JOIN ecommerce_carts cart ON cart.id=c.cart_id WHERE l.checkout_id=? AND cart.company_id=?";
 
 pub struct PgDetailLinkRead {
     pool: DatabasePool,
@@ -34,18 +31,20 @@ impl PgDetailLinkRead {
     }
 }
 
-/// Execute one retired owner statement with its single checkout bind and keep
-/// the full row as JSON. The statement text is never taken from the request.
 async fn fetch_rows(
     pool: DatabasePool,
     statement: &str,
-    checkout_id: &str,
+    scope: &DetailLinkScope,
 ) -> Result<Vec<LinkRow>, BusinessError> {
     let mut parts = statement.split('?');
     let mut query = QueryBuilder::new("SELECT to_jsonb(source) FROM (");
     query.push(parts.next().unwrap_or(""));
-    for tail in parts {
-        query.push_bind(checkout_id);
+    for (index, tail) in parts.enumerate() {
+        if index == 0 {
+            query.push_bind(scope.checkout_id.as_str());
+        } else {
+            query.push_bind(scope.company_id.as_str());
+        }
         query.push(tail);
     }
     query.push(") source");
@@ -64,13 +63,13 @@ async fn fetch_rows(
 }
 
 impl DetailLinkRead for PgDetailLinkRead {
-    fn links<'a>(&'a self, checkout_id: &'a str) -> DetailLinkFuture<'a, DetailLinks> {
+    fn links<'a>(&'a self, scope: &'a DetailLinkScope) -> DetailLinkFuture<'a, DetailLinks> {
         let pool = self.pool.clone();
-        let checkout = checkout_id.to_owned();
+        let scope = scope.clone();
         Box::pin(async move {
-            validate_checkout(&checkout)?;
-            let fulfillment = fetch_rows(pool.clone(), FULFILLMENT_LINKS_SQL, &checkout).await?;
-            let returns = fetch_rows(pool, RETURN_LINKS_SQL, &checkout).await?;
+            validate_scope(&scope)?;
+            let fulfillment = fetch_rows(pool.clone(), FULFILLMENT_LINKS_SQL, &scope).await?;
+            let returns = fetch_rows(pool, RETURN_LINKS_SQL, &scope).await?;
             Ok(DetailLinks {
                 fulfillment,
                 returns,
@@ -84,19 +83,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retired_statements_are_byte_identical_and_single_bind() {
+    fn scoped_statements_bind_checkout_then_company_and_stay_read_only() {
         assert_eq!(
             FULFILLMENT_LINKS_SQL,
-            "SELECT * FROM ecommerce_fulfillment_links WHERE checkout_id=?"
+            "SELECT l.* FROM ecommerce_fulfillment_links l JOIN ecommerce_checkouts c ON c.id=l.checkout_id JOIN ecommerce_carts cart ON cart.id=c.cart_id WHERE l.checkout_id=? AND cart.company_id=?"
         );
         assert_eq!(
             RETURN_LINKS_SQL,
             format!(
-                "SELECT l.*,r.status current_return_status,r.version current_return_version FROM ecommerce_return_links l JOIN ({COMMERCE_RETURNS_SQL}) r ON r.id=l.commerce_return_id WHERE l.checkout_id=?"
+                "SELECT l.*,r.status current_return_status,r.version current_return_version FROM ecommerce_return_links l JOIN ({COMMERCE_RETURNS_SQL}) r ON r.id=l.commerce_return_id JOIN ecommerce_checkouts c ON c.id=l.checkout_id JOIN ecommerce_carts cart ON cart.id=c.cart_id WHERE l.checkout_id=? AND cart.company_id=?"
             )
         );
         for sql in [FULFILLMENT_LINKS_SQL, RETURN_LINKS_SQL] {
-            assert_eq!(sql.matches('?').count(), 1);
+            assert_eq!(sql.matches('?').count(), 2);
+            assert!(sql.contains("cart.company_id=?"));
             assert!(sql.starts_with("SELECT "));
             assert!(!sql.contains(';'));
             let upper = sql.to_uppercase();
@@ -112,19 +112,24 @@ mod tests {
     }
 
     #[test]
-    fn sqlx_builder_keeps_the_checkout_bind_in_order() {
+    fn sqlx_builder_keeps_the_checkout_then_company_binds_in_order() {
         let mut parts = RETURN_LINKS_SQL.split('?');
         let mut query = QueryBuilder::new("SELECT to_jsonb(source) FROM (");
         query.push(parts.next().unwrap());
-        for tail in parts {
-            query.push_bind("checkout-1");
+        for (index, tail) in parts.enumerate() {
+            if index == 0 {
+                query.push_bind("checkout-1");
+            } else {
+                query.push_bind("company-1");
+            }
             query.push(tail);
         }
         query.push(") source");
         let rendered = query.into_sql();
         let rendered = rendered.as_str();
-        assert_eq!(rendered.matches('$').count(), 1);
+        assert_eq!(rendered.matches('$').count(), 2);
         assert!(rendered.contains("$1"));
+        assert!(rendered.contains("$2"));
         assert!(rendered.contains("current_return_version"));
         assert!(!rendered.contains('?'));
     }

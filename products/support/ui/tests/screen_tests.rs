@@ -4,13 +4,16 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_support_product_ui::port::{
-    BindEvidence, EvidenceItem, EvidenceWorkspace, Fut, HttpSupportPort, Incident,
-    IncidentCandidate, IncidentDetail, IncidentLink, IncidentPage, RevokeEvidence, SupportError,
-    SupportPort, Ticket, TicketDetail, TicketPage,
+    BindEvidence, CreatePortalBinding, EvidenceItem, EvidenceWorkspace, Fut, HttpSupportPort,
+    Incident, IncidentCandidate, IncidentDetail, IncidentLink, IncidentPage, PortalBinding,
+    PortalDecisionInput, PortalRespond, PortalResponse, PortalTicket, PortalWorkspace,
+    RevokeEvidence, SupportError, SupportPort, Ticket, TicketDetail, TicketPage,
 };
 use erpx_support_product_ui::screens::{
-    build_bind_evidence, build_revoke_evidence, error_line, evidence_ready, incident_actions,
-    incident_rows, retryable, ticket_actions, ticket_rows,
+    build_bind_evidence, build_portal_decision, build_portal_prepare, build_portal_respond,
+    build_revoke_evidence, error_line, evidence_ready, incident_actions, incident_rows,
+    portal_actions, portal_ready, portal_row, retryable, same_portal_decision,
+    same_portal_prepare, same_portal_respond, ticket_actions, ticket_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1513,6 +1516,556 @@ fn evidence_defaults_fail_closed_without_http_port() {
         reason: "Wrong file attached".to_owned(),
     };
     let err = run(mock.revoke_evidence_with_key("t1", &revoke, "short"))
+        .expect_err("bad key must fail before the port default");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+}
+
+fn portal_binding(id: &str, status: &str) -> PortalBinding {
+    PortalBinding {
+        id: id.to_owned(),
+        ticket_id: "t1".to_owned(),
+        ticket_version: 2,
+        customer_name: "Acme Co".to_owned(),
+        email: "buyer@acme.test".to_owned(),
+        subject: "Printer update".to_owned(),
+        summary: "We are reviewing the printer issue.".to_owned(),
+        expires_at: 1_800_000_000_000,
+        status: status.to_owned(),
+        version: 1,
+        can_approve: false,
+        can_reject: false,
+        can_revoke: false,
+        can_respond: false,
+        response: None,
+        acknowledged_at: None,
+    }
+}
+
+fn portal_workspace(can_prepare: bool) -> PortalWorkspace {
+    PortalWorkspace {
+        schema_available: true,
+        available: true,
+        can_prepare,
+        ticket: Some(PortalTicket {
+            id: "t1".to_owned(),
+            version: 2,
+            title: "Cannot print".to_owned(),
+            status: "open".to_owned(),
+            source_kind: "general".to_owned(),
+        }),
+        bindings: Vec::new(),
+    }
+}
+
+fn prepare_input() -> CreatePortalBinding {
+    CreatePortalBinding {
+        ticket_id: "t1".to_owned(),
+        ticket_version: 2,
+        customer_name: "Acme Co".to_owned(),
+        email: "Buyer@Acme.Test".to_owned(),
+        subject: "Printer update".to_owned(),
+        summary: "We are reviewing the printer issue.".to_owned(),
+        expires_at: 1_800_000_000_000,
+        reason: "Customer asked for an update".to_owned(),
+    }
+}
+
+const PORTAL_WORKSPACE_BODY: &str = r#"{"data":{"companyId":"co1","schemaAvailable":true,"available":true,"contextKey":null,"canPrepare":true,"ticket":{"id":"t1","version":2,"title":"Cannot print","status":"open","sourceKind":"general"},"bindings":[{"id":"b1","ticketId":"t1","ticketVersion":2,"customerName":"Acme Co","email":"buyer@acme.test","subject":"Printer update","summary":"We are reviewing the printer issue.","expiresAt":1800000000000,"status":"draft","version":1,"canApprove":true,"canReject":true,"canRevoke":false,"canRespond":false,"response":null,"acknowledgedAt":null}]}}"#;
+
+#[test]
+fn http_portal_workspace_parse_and_request() {
+    let rec = Rec::new(200, PORTAL_WORKSPACE_BODY);
+    let port = http(rec.clone());
+    let page = run(port.portal_workspace(Some("t1"))).expect("workspace");
+    assert!(page.schema_available);
+    assert!(page.available);
+    assert!(page.can_prepare);
+    let ticket = page.ticket.expect("ticket");
+    assert_eq!(ticket.id, "t1");
+    assert_eq!(ticket.version, 2);
+    assert_eq!(ticket.source_kind, "general");
+    assert_eq!(page.bindings.len(), 1);
+    let binding = &page.bindings[0];
+    assert_eq!(binding.id, "b1");
+    assert_eq!(binding.status, "draft");
+    assert_eq!(binding.version, 1);
+    assert_eq!(binding.expires_at, 1_800_000_000_000);
+    assert!(binding.can_approve);
+    assert!(binding.can_reject);
+    assert!(!binding.can_revoke);
+    assert!(!binding.can_respond);
+    assert_eq!(binding.response, None);
+    assert_eq!(binding.acknowledged_at, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/ticket-portal?ticketId=t1"
+    );
+}
+
+#[test]
+fn http_portal_workspace_unavailable_shapes_parse() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"companyId":"co1","schemaAvailable":false,"available":false,"contextKey":null,"canPrepare":false,"ticket":null,"bindings":[]}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.portal_workspace(None)).expect("workspace");
+    assert!(!page.schema_available);
+    assert!(!page.available);
+    assert!(!portal_ready(&page));
+    assert_eq!(page.ticket, None);
+    assert!(page.bindings.is_empty());
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/ticket-portal"
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"companyId":"co1","schemaAvailable":true,"available":false,"contextKey":null,"canPrepare":false,"ticket":null,"bindings":[]}}"#,
+    ));
+    let page = run(port.portal_workspace(None)).expect("workspace");
+    assert!(page.schema_available);
+    assert!(!page.available);
+    assert!(!portal_ready(&page));
+}
+
+#[test]
+fn http_portal_binding_detail_request_and_not_found() {
+    let rec = Rec::new(200, PORTAL_WORKSPACE_BODY);
+    let port = http(rec.clone());
+    let got = run(port.get_portal_binding("b/1")).expect("binding workspace");
+    let page = got.expect("some workspace");
+    assert_eq!(page.bindings.len(), 1);
+    assert_eq!(page.bindings[0].id, "b1");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/ticket-portal/b%2F1"
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"SUPPORT_PORTAL_NOT_FOUND","message":"Support customer access is unavailable."}}"#,
+    ));
+    assert_eq!(run(port.get_portal_binding("gone")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+    ));
+    let err = run(port.get_portal_binding("b1")).expect_err("generic 404 must fail");
+    assert_eq!(err, SupportError::NotFound);
+}
+
+#[test]
+fn http_portal_prepare_request_and_result() {
+    let rec = Rec::new(
+        201,
+        r#"{"data":{"id":"support-portal-support-portal-prepare-001","status":"draft","version":1}}"#,
+    );
+    let port = http(rec.clone());
+    let input = prepare_input();
+    let done = run(port.prepare_portal_with_key(&input, "support-portal-prepare-001"))
+        .expect("prepare result");
+    assert_eq!(done.id, "support-portal-support-portal-prepare-001");
+    assert_eq!(done.status, "draft");
+    assert_eq!(done.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "), "{:?}", calls[0].0);
+    assert!(calls[0].0.contains(r#""ticketId":"t1""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""ticketVersion":2"#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""email":"buyer@acme.test""#),
+        "{}",
+        calls[0].0
+    );
+    assert!(calls[0].0.contains(r#""expiresAt":1800000000000"#), "{}", calls[0].0);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/ticket-portal"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("support-portal-prepare-001")
+    );
+}
+
+#[test]
+fn http_portal_decision_request_and_result() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"b1","status":"approved","version":2}}"#,
+    );
+    let port = http(rec.clone());
+    let input = PortalDecisionInput::Approve {
+        expected_version: 1,
+        reason: "Reviewed the summary".to_owned(),
+    };
+    let done = run(port.decide_portal_with_key("b1", &input, "support-portal-decision-001"))
+        .expect("decision result");
+    assert_eq!(done.id, "b1");
+    assert_eq!(done.status, "approved");
+    assert_eq!(done.version, 2);
+    let calls = rec.calls();
+    assert!(calls[0].0.contains(r#""action":"approve""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""expectedVersion":1"#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/ticket-portal/b1/decisions"
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"b1","status":"approved","version":5}}"#,
+    ));
+    let err = run(port.decide_portal_with_key("b1", &input, "support-portal-decision-001"))
+        .expect_err("wrong version must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn http_portal_respond_request_and_result() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"support-portal-response-support-portal-respond-01","bindingId":"b1","version":2,"status":"published","message":"The printer is repaired.","publishedAt":1800000000001}}"#,
+    );
+    let port = http(rec.clone());
+    let input = PortalRespond {
+        expected_binding_version: 2,
+        expected_response_version: 1,
+        message: "The printer is repaired.".to_owned(),
+        reason: "Engineer confirmed repair".to_owned(),
+    };
+    let done = run(port.respond_portal_with_key("b1", &input, "support-portal-respond-01"))
+        .expect("respond result");
+    assert_eq!(done.status, "published");
+    assert_eq!(done.version, 2);
+    let calls = rec.calls();
+    assert!(
+        calls[0].0.contains(r#""expectedResponseVersion":1"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""expectedBindingVersion":2"#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/ticket-portal/b1/responses"
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"r1","bindingId":"other","version":2,"status":"published","message":"The printer is repaired.","publishedAt":1}}"#,
+    ));
+    let err = run(port.respond_portal_with_key("b1", &input, "support-portal-respond-01"))
+        .expect_err("wrong binding must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn http_portal_write_validation_stays_local() {
+    let rec = Rec::new(200, r#"{"data":{"id":"x","status":"draft","version":1}}"#);
+    let port = http(rec.clone());
+    let mut bad_email = prepare_input();
+    bad_email.email = "not-an-email".to_owned();
+    let err = run(port.prepare_portal_with_key(&bad_email, "support-portal-prepare-001"))
+        .expect_err("bad email must fail locally");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut bad_expiry = prepare_input();
+    bad_expiry.expires_at = 0;
+    let err = run(port.prepare_portal_with_key(&bad_expiry, "support-portal-prepare-001"))
+        .expect_err("zero expiry must fail locally");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let mut short_subject = prepare_input();
+    short_subject.subject = "Hi".to_owned();
+    let err = run(port.prepare_portal_with_key(&short_subject, "support-portal-prepare-001"))
+        .expect_err("short subject must fail locally");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let decision = PortalDecisionInput::Revoke {
+        expected_version: 2,
+        reason: "no".to_owned(),
+    };
+    let err = run(port.decide_portal_with_key("b1", &decision, "support-portal-decision-001"))
+        .expect_err("short reason must fail locally");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let err = run(port.decide_portal_with_key(" ", &decision, "support-portal-decision-001"))
+        .expect_err("blank binding id must fail locally");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let respond = PortalRespond {
+        expected_binding_version: 2,
+        expected_response_version: -1,
+        message: "The printer is repaired.".to_owned(),
+        reason: "Engineer confirmed repair".to_owned(),
+    };
+    let err = run(port.respond_portal_with_key("b1", &respond, "support-portal-respond-01"))
+        .expect_err("negative response version must fail locally");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let err = run(port.prepare_portal_with_key(&prepare_input(), "short"))
+        .expect_err("bad key must fail locally");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_portal_malformed_rows_are_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"schemaAvailable":true,"available":true,"canPrepare":false,"ticket":null}}"#,
+    ));
+    let err = run(port.portal_workspace(None)).expect_err("missing bindings must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"schemaAvailable":true,"available":true,"canPrepare":false,"ticket":null,"bindings":[{"id":"b1","ticketId":"t1","ticketVersion":2,"customerName":"Acme Co","email":"buyer@acme.test","subject":"Printer update","summary":"We are reviewing it.","expiresAt":1800000000000,"status":"pending","version":1,"canApprove":false,"canReject":false,"canRevoke":false,"canRespond":false,"response":null,"acknowledgedAt":null}]}}"#,
+    ));
+    let err = run(port.portal_workspace(None)).expect_err("bad status must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"schemaAvailable":true,"available":true,"canPrepare":false,"ticket":null,"bindings":[{"id":"b1","ticketId":"t1","ticketVersion":2,"customerName":"Acme Co","email":"buyer@acme.test","subject":"Printer update","summary":"We are reviewing it.","expiresAt":1800000000000,"status":"approved","version":2,"canApprove":false,"canReject":false,"canRevoke":true,"canRespond":true,"response":{"id":"r1","version":1},"acknowledgedAt":null}]}}"#,
+    ));
+    let err = run(port.portal_workspace(None)).expect_err("bad response must fail");
+    assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn http_portal_error_semantics() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.portal_workspace(None)).expect_err("must be unauthorized");
+    assert_eq!(err, SupportError::Unauthorized);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_portal_binding("b1")).expect_err("must be denied");
+    assert_eq!(err, SupportError::Denied("No access".to_owned()));
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.portal_workspace(Some("t1"))).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn portal_builders_follow_role_and_state_gates() {
+    let mut not_ready = portal_workspace(false);
+    not_ready.schema_available = false;
+    not_ready.available = false;
+    let err = build_portal_prepare(
+        &not_ready,
+        "Acme Co",
+        "buyer@acme.test",
+        "Printer update",
+        "We are reviewing the printer issue.",
+        1_800_000_000_000,
+        "Customer asked for an update",
+    )
+    .expect_err("schema gate must fail");
+    assert!(err.contains("not ready"), "{err}");
+    let mut unavailable = portal_workspace(false);
+    unavailable.available = false;
+    let err = build_portal_prepare(
+        &unavailable,
+        "Acme Co",
+        "buyer@acme.test",
+        "Printer update",
+        "We are reviewing the printer issue.",
+        1_800_000_000_000,
+        "Customer asked for an update",
+    )
+    .expect_err("available gate must fail");
+    assert!(err.contains("authorized Helpdesk colleague"), "{err}");
+    let no_prepare = portal_workspace(false);
+    let err = build_portal_prepare(
+        &no_prepare,
+        "Acme Co",
+        "buyer@acme.test",
+        "Printer update",
+        "We are reviewing the printer issue.",
+        1_800_000_000_000,
+        "Customer asked for an update",
+    )
+    .expect_err("can_prepare gate must fail");
+    assert!(err.contains("can prepare"), "{err}");
+    let mut cancelled = portal_workspace(true);
+    cancelled.ticket.as_mut().expect("ticket").status = "cancelled".to_owned();
+    let err = build_portal_prepare(
+        &cancelled,
+        "Acme Co",
+        "buyer@acme.test",
+        "Printer update",
+        "We are reviewing the printer issue.",
+        1_800_000_000_000,
+        "Customer asked for an update",
+    )
+    .expect_err("cancelled gate must fail");
+    assert!(err.contains("cancelled"), "{err}");
+    let ready = portal_workspace(true);
+    let err = build_portal_prepare(
+        &ready,
+        "Acme Co",
+        "nope",
+        "Printer update",
+        "We are reviewing the printer issue.",
+        1_800_000_000_000,
+        "Customer asked for an update",
+    )
+    .expect_err("email gate must fail");
+    assert!(err.contains("email"), "{err}");
+    let err = build_portal_prepare(
+        &ready,
+        "Acme Co",
+        "buyer@acme.test",
+        "Printer update",
+        "We are reviewing the printer issue.",
+        0,
+        "Customer asked for an update",
+    )
+    .expect_err("expiry gate must fail");
+    assert!(err.contains("expiry"), "{err}");
+    let built = build_portal_prepare(
+        &ready,
+        " Acme Co ",
+        "Buyer@Acme.Test",
+        "Printer update",
+        "We are reviewing the printer issue.",
+        1_800_000_000_000,
+        "Customer asked for an update",
+    )
+    .expect("prepare builds");
+    assert_eq!(built.ticket_id, "t1");
+    assert_eq!(built.ticket_version, 2);
+    assert_eq!(built.customer_name, "Acme Co");
+    assert_eq!(built.email, "buyer@acme.test");
+    let mut binding = portal_binding("b1", "draft");
+    for action in ["approve", "reject", "revoke"] {
+        let err = build_portal_decision(&binding, action, "Reviewed the summary")
+            .expect_err("flag gate must fail");
+        assert!(!err.is_empty(), "{action}");
+    }
+    let err = build_portal_decision(&binding, "publish", "Reviewed the summary")
+        .expect_err("unknown action must fail");
+    assert!(err.contains("available"), "{err}");
+    binding.can_approve = true;
+    let decision = build_portal_decision(&binding, "approve", "Reviewed the summary")
+        .expect("approve builds");
+    assert_eq!(decision.action(), "approve");
+    assert_eq!(decision.expected_version(), 1);
+    let err = build_portal_decision(&binding, "approve", "no")
+        .expect_err("short reason must fail");
+    assert!(err.contains("at least 3 characters"), "{err}");
+    let err = build_portal_respond(&binding, "The printer is repaired.", "Repair confirmed")
+        .expect_err("respond flag gate must fail");
+    assert!(err.contains("different authorized colleague"), "{err}");
+    binding.can_respond = true;
+    binding.status = "approved".to_owned();
+    binding.version = 2;
+    let respond = build_portal_respond(&binding, "The printer is repaired.", "Repair confirmed")
+        .expect("respond builds");
+    assert_eq!(respond.expected_binding_version, 2);
+    assert_eq!(respond.expected_response_version, 0);
+    binding.response = Some(PortalResponse {
+        id: "r1".to_owned(),
+        version: 3,
+        message: "Earlier answer".to_owned(),
+        published_at: 1_700_000_000_000,
+    });
+    let respond = build_portal_respond(&binding, "The printer is repaired.", "Repair confirmed")
+        .expect("respond builds on current response");
+    assert_eq!(respond.expected_response_version, 3);
+}
+
+#[test]
+fn portal_actions_and_row_follow_flags() {
+    let mut binding = portal_binding("b1", "approved");
+    assert!(portal_actions(&binding).is_empty());
+    binding.can_approve = true;
+    binding.can_reject = true;
+    binding.can_revoke = true;
+    binding.can_respond = true;
+    let actions = portal_actions(&binding);
+    let names: Vec<&str> = actions.iter().map(|item| item.action.as_str()).collect();
+    assert_eq!(names, ["approve", "reject", "revoke", "respond"]);
+    let row = portal_row(&binding);
+    assert_eq!(row.id, "b1");
+    assert_eq!(row.title, "Printer update");
+    assert_eq!(row.sub, "approved · Acme Co");
+    assert_eq!(row.tag, "buyer@acme.test");
+}
+
+#[test]
+fn portal_same_input_comparisons() {
+    let first = prepare_input();
+    let mut second = prepare_input();
+    assert!(same_portal_prepare(&first, &second));
+    second.summary = "Different summary text".to_owned();
+    assert!(!same_portal_prepare(&first, &second));
+    let approve = PortalDecisionInput::Approve {
+        expected_version: 1,
+        reason: "Reviewed the summary".to_owned(),
+    };
+    let approve_again = PortalDecisionInput::Approve {
+        expected_version: 1,
+        reason: "Reviewed the summary".to_owned(),
+    };
+    let reject = PortalDecisionInput::Reject {
+        expected_version: 1,
+        reason: "Reviewed the summary".to_owned(),
+    };
+    assert!(same_portal_decision(&approve, &approve_again));
+    assert!(!same_portal_decision(&approve, &reject));
+    let respond = PortalRespond {
+        expected_binding_version: 2,
+        expected_response_version: 0,
+        message: "The printer is repaired.".to_owned(),
+        reason: "Repair confirmed".to_owned(),
+    };
+    let mut respond_next = respond.clone();
+    assert!(same_portal_respond(&respond, &respond_next));
+    respond_next.expected_response_version = 1;
+    assert!(!same_portal_respond(&respond, &respond_next));
+}
+
+#[test]
+fn portal_defaults_fail_closed_without_http_port() {
+    let mock = Mock::sample();
+    let err = run(mock.portal_workspace(None)).expect_err("workspace must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("customer access is unavailable in this port".to_owned())
+    );
+    let err = run(mock.get_portal_binding("b1")).expect_err("detail must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable(
+            "customer access detail is unavailable in this port".to_owned()
+        )
+    );
+    let err = run(mock.prepare_portal_with_key(&prepare_input(), "support-portal-prepare-001"))
+        .expect_err("prepare must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable(
+            "customer access requests with a held key are unavailable in this port".to_owned()
+        )
+    );
+    let decision = PortalDecisionInput::Approve {
+        expected_version: 1,
+        reason: "Reviewed the summary".to_owned(),
+    };
+    let err = run(mock.decide_portal_with_key("b1", &decision, "short"))
         .expect_err("bad key must fail before the port default");
     assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
 }

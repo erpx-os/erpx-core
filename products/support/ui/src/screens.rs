@@ -3,14 +3,14 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    BindEvidence, CreateIncident, CreateSession, CreateSlaPolicy, CreateTicket, EvidenceItem,
-    EvidenceWorkspace,
-    Incident, IncidentChangeInput, IncidentDetail, IncidentPage, IncidentTicketSource,
-    IncidentWorkspace, OrderSource, RevokeEvidence, SessionChangeInput, SessionDetail,
-    SessionTicketSource, SessionWorkspace, SlaAcknowledge, SlaAlert, SlaAttach, SlaCalendar,
-    SlaClockItem, SlaPolicyChangeInput, SlaPolicyRecord, SlaPolicySpec, SlaWorkspace,
-    SupportError, SupportPort, SupportSession, Ticket, TicketChangeInput, TicketDetail,
-    TicketPage, TicketResult, TicketWorkspace,
+    BindEvidence, CreateIncident, CreatePortalBinding, CreateSession, CreateSlaPolicy,
+    CreateTicket, EvidenceItem, EvidenceWorkspace, Incident, IncidentChangeInput,
+    IncidentDetail, IncidentPage, IncidentTicketSource, IncidentWorkspace, OrderSource,
+    PortalBinding, PortalDecisionInput, PortalRespond, PortalWorkspace, RevokeEvidence,
+    SessionChangeInput, SessionDetail, SessionTicketSource, SessionWorkspace, SlaAcknowledge,
+    SlaAlert, SlaAttach, SlaCalendar, SlaClockItem, SlaPolicyChangeInput, SlaPolicyRecord,
+    SlaPolicySpec, SlaWorkspace, SupportError, SupportPort, SupportSession, Ticket,
+    TicketChangeInput, TicketDetail, TicketPage, TicketResult, TicketWorkspace,
 };
 
 const CSS: &str = include_str!("support.css");
@@ -1610,6 +1610,245 @@ pub fn build_revoke_evidence(
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortalAction {
+    pub action: String,
+    pub label: String,
+}
+
+pub fn portal_actions(binding: &PortalBinding) -> Vec<PortalAction> {
+    let mut out = Vec::new();
+    if binding.can_approve {
+        out.push(PortalAction {
+            action: "approve".to_owned(),
+            label: "Approve customer access".to_owned(),
+        });
+    }
+    if binding.can_reject {
+        out.push(PortalAction {
+            action: "reject".to_owned(),
+            label: "Reject customer access".to_owned(),
+        });
+    }
+    if binding.can_revoke {
+        out.push(PortalAction {
+            action: "revoke".to_owned(),
+            label: "Revoke customer access".to_owned(),
+        });
+    }
+    if binding.can_respond {
+        out.push(PortalAction {
+            action: "respond".to_owned(),
+            label: "Publish a customer response".to_owned(),
+        });
+    }
+    out
+}
+
+pub fn portal_ready(workspace: &PortalWorkspace) -> bool {
+    workspace.available
+}
+
+pub fn portal_row(binding: &PortalBinding) -> Row {
+    Row {
+        id: binding.id.clone(),
+        title: binding.subject.clone(),
+        sub: join_bits(&[&binding.status, &binding.customer_name]),
+        tag: binding.email.clone(),
+    }
+}
+
+fn portal_email_ok(value: &str) -> bool {
+    let value = value.trim();
+    if value.len() > 254 || value.contains(char::is_whitespace) {
+        return false;
+    }
+    let mut parts = value.split('@');
+    let local = parts.next().unwrap_or_default();
+    let domain = parts.next().unwrap_or_default();
+    !local.is_empty()
+        && !domain.is_empty()
+        && parts.next().is_none()
+        && domain.contains('.')
+}
+
+pub fn build_portal_prepare(
+    workspace: &PortalWorkspace,
+    customer_name: &str,
+    email: &str,
+    subject: &str,
+    summary: &str,
+    expires_at: i64,
+    reason: &str,
+) -> Result<CreatePortalBinding, String> {
+    if !workspace.schema_available {
+        return Err(
+            "Customer ticket access is not ready. Contact your administrator to finish setup."
+                .to_owned(),
+        );
+    }
+    if !workspace.available {
+        return Err(
+            "Ask an authorized Helpdesk colleague to prepare and review customer access."
+                .to_owned(),
+        );
+    }
+    if !workspace.can_prepare {
+        return Err("Choose a role that can prepare customer access.".to_owned());
+    }
+    let ticket = workspace
+        .ticket
+        .as_ref()
+        .ok_or_else(|| "Choose an authorized Helpdesk case first.".to_owned())?;
+    if ticket.status == "cancelled" {
+        return Err("A cancelled ticket cannot receive new customer access.".to_owned());
+    }
+    if !bounded_text(customer_name, 1, 160) {
+        return Err("Provide the customer name.".to_owned());
+    }
+    if !portal_email_ok(email) {
+        return Err("Provide a valid customer email.".to_owned());
+    }
+    if !bounded_text(subject, 3, 160) {
+        return Err("Use a customer-facing subject of at least 3 characters.".to_owned());
+    }
+    if !bounded_text(summary, 3, 4_000) {
+        return Err("Provide a complete reviewed customer summary.".to_owned());
+    }
+    if expires_at <= 0 {
+        return Err("Choose a valid access expiry.".to_owned());
+    }
+    if !bounded_text(reason, 3, 2_000) {
+        return Err(
+            "Add evidence or a reason of at least 3 characters before recording the change."
+                .to_owned(),
+        );
+    }
+    Ok(CreatePortalBinding {
+        ticket_id: ticket.id.clone(),
+        ticket_version: ticket.version,
+        customer_name: customer_name.trim().to_owned(),
+        email: email.trim().to_lowercase(),
+        subject: subject.trim().to_owned(),
+        summary: summary.trim().to_owned(),
+        expires_at,
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn build_portal_decision(
+    binding: &PortalBinding,
+    action: &str,
+    reason: &str,
+) -> Result<PortalDecisionInput, String> {
+    let expected_version = binding.version;
+    let reason = reason.trim().to_owned();
+    let change = match action {
+        "approve" => {
+            if !binding.can_approve {
+                return Err(
+                    "Another Support manager must approve this customer access.".to_owned(),
+                );
+            }
+            PortalDecisionInput::Approve {
+                expected_version,
+                reason,
+            }
+        }
+        "reject" => {
+            if !binding.can_reject {
+                return Err(
+                    "Another Support manager must reject this customer access.".to_owned(),
+                );
+            }
+            PortalDecisionInput::Reject {
+                expected_version,
+                reason,
+            }
+        }
+        "revoke" => {
+            if !binding.can_revoke {
+                return Err("Choose a role that can revoke customer access.".to_owned());
+            }
+            PortalDecisionInput::Revoke {
+                expected_version,
+                reason,
+            }
+        }
+        _ => return Err("Choose an available customer access action.".to_owned()),
+    };
+    if !bounded_text(change.reason(), 3, 2_000) {
+        return Err(
+            "Add evidence or a reason of at least 3 characters before recording the change."
+                .to_owned(),
+        );
+    }
+    Ok(change)
+}
+
+pub fn build_portal_respond(
+    binding: &PortalBinding,
+    message: &str,
+    reason: &str,
+) -> Result<PortalRespond, String> {
+    if !binding.can_respond {
+        return Err(
+            "A different authorized colleague must publish the response.".to_owned(),
+        );
+    }
+    if !bounded_text(message, 3, 4_000) {
+        return Err("Provide a complete customer response.".to_owned());
+    }
+    if !bounded_text(reason, 3, 2_000) {
+        return Err(
+            "Add evidence or a reason of at least 3 characters before recording the change."
+                .to_owned(),
+        );
+    }
+    Ok(PortalRespond {
+        expected_binding_version: binding.version,
+        expected_response_version: binding.response.as_ref().map_or(0, |item| item.version),
+        message: message.trim().to_owned(),
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn same_portal_prepare(a: &CreatePortalBinding, b: &CreatePortalBinding) -> bool {
+    a.ticket_id == b.ticket_id
+        && a.ticket_version == b.ticket_version
+        && a.customer_name == b.customer_name
+        && a.email == b.email
+        && a.subject == b.subject
+        && a.summary == b.summary
+        && a.expires_at == b.expires_at
+        && a.reason == b.reason
+}
+
+pub fn same_portal_decision(a: &PortalDecisionInput, b: &PortalDecisionInput) -> bool {
+    match (a, b) {
+        (
+            PortalDecisionInput::Approve { reason: x, .. },
+            PortalDecisionInput::Approve { reason: y, .. },
+        )
+        | (
+            PortalDecisionInput::Reject { reason: x, .. },
+            PortalDecisionInput::Reject { reason: y, .. },
+        )
+        | (
+            PortalDecisionInput::Revoke { reason: x, .. },
+            PortalDecisionInput::Revoke { reason: y, .. },
+        ) => x == y,
+        _ => false,
+    }
+}
+
+pub fn same_portal_respond(a: &PortalRespond, b: &PortalRespond) -> bool {
+    a.expected_binding_version == b.expected_binding_version
+        && a.expected_response_version == b.expected_response_version
+        && a.message == b.message
+        && a.reason == b.reason
+}
+
 pub fn expiry_ms(value: &str) -> Option<i64> {
     let bytes = value.trim().as_bytes();
     if bytes.len() != 16 && bytes.len() != 19 {
@@ -1835,6 +2074,11 @@ fn TicketDetailBlock(port: TicketPort, detail: TicketDetail, on_refresh: Callbac
         {ticket_detail(&detail.ticket)}
         {ticket_history(&detail)}
         EvidencePanel {
+            port: port.clone(),
+            detail: detail.clone(),
+            on_refresh: on_refresh.clone(),
+        }
+        PortalPanel {
             port: port.clone(),
             detail: detail.clone(),
             on_refresh: on_refresh.clone(),
@@ -2972,6 +3216,708 @@ fn sla_attach_panel(
 #[component]
 fn SlaPolicyCreatePanel(port: TicketPort, on_refresh: Callback<()>) -> Element {
     sla_policy_create_panel(port.0, on_refresh)
+}
+
+fn portal_binding_block(binding: &PortalBinding) -> Element {
+    let expires_line = expiry_label(binding.expires_at);
+    rsx! {
+        div { class: "sup-actions", aria_label: "Customer access",
+            p { class: "sup-empty-title", "{binding.subject} · {binding.status}" }
+            p { class: "sup-muted", "{binding.customer_name} · {binding.email} · revision {binding.version}" }
+            p { class: "sup-muted", "{binding.summary}" }
+            p { class: "sup-muted", "Access expires {expires_line}" }
+            if let Some(response) = &binding.response {
+                p { class: "sup-muted", "Published response · revision {response.version}" }
+                p { class: "sup-muted", "{response.message}" }
+            }
+            if let Some(acknowledged_at) = binding.acknowledged_at {
+                p { class: "sup-muted", "Customer acknowledged {expiry_label(acknowledged_at)}" }
+            }
+        }
+    }
+}
+
+#[component]
+fn PortalBindingPanels(
+    port: TicketPort,
+    binding: PortalBinding,
+    on_refresh: Callback<()>,
+) -> Element {
+    rsx! {
+        {portal_binding_block(&binding)}
+        PortalDecisionPanel {
+            port: port.clone(),
+            binding: binding.clone(),
+            on_refresh: on_refresh.clone(),
+        }
+        PortalRespondPanel {
+            port: port,
+            binding: binding.clone(),
+            on_refresh: on_refresh,
+        }
+    }
+}
+
+#[component]
+fn PortalDecisionPanel(
+    port: TicketPort,
+    binding: PortalBinding,
+    on_refresh: Callback<()>,
+) -> Element {
+    portal_decision_panel(port.0, binding, on_refresh)
+}
+
+fn portal_decision_panel(
+    port: Arc<dyn SupportPort>,
+    binding: PortalBinding,
+    on_refresh: Callback<()>,
+) -> Element {
+    let decisions: Vec<PortalAction> = portal_actions(&binding)
+        .into_iter()
+        .filter(|item| item.action != "respond")
+        .collect();
+    let first = decisions.first().map(|item| item.action.clone());
+    let mut picked = use_signal(move || first);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<PortalDecisionInput>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let binding_id = binding.id.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        let binding_id = binding_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(change) => {
+                    let held = key.read().clone();
+                    p.decide_portal_with_key(&binding_id, &change, &held)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let picked_now = picked.read().clone().unwrap_or_default();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let refresh_for_retry = on_refresh.clone();
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        if held_uncertain {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            key.set(String::new());
+            let mut s = submit;
+            s.restart();
+            refresh_for_retry.call(());
+        }
+    });
+    let binding_for_submit = binding.clone();
+    let decision_id = format!("sup-portal-decision-{}", binding.id);
+    let reason_id = format!("sup-portal-reason-{}", binding.id);
+    rsx! {
+        div { class: "sup-actions", aria_label: "Customer access review",
+            if decisions.is_empty() {
+                p { class: "sup-muted", "No customer access decision is available for your role." }
+            } else {
+                label { class: "sup-form-label", for: "{decision_id}",
+                    "Customer access review"
+                    select {
+                        id: "{decision_id}",
+                        class: "sup-input",
+                        value: "{picked_now}",
+                        onchange: move |event| picked.set(Some(event.value())),
+                        for item in decisions.clone() {
+                            option { key: "{item.action}", value: "{item.action}", "{item.label}" }
+                        }
+                    }
+                }
+                label { class: "sup-form-label", for: "{reason_id}",
+                    "Authority evidence and review reason"
+                    input {
+                        id: "{reason_id}",
+                        class: "sup-input",
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "sup-error", role: "alert", "{message}" }
+                }
+                if held_uncertain {
+                    {outcome_unknown_block()}
+                }
+                if let Some(error) = &submit_error {
+                    {fail_block(error, retry_submit)}
+                }
+                if let Some(done) = &receipt_done {
+                    div { class: "sup-done", role: "status",
+                        p { class: "sup-empty-title", "Customer access decision recorded" }
+                        p { class: "sup-muted", "Access status {done.status} · revision {done.version}." }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                intent.set(None);
+                                key.set(String::new());
+                                reason.set(String::new());
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                                on_refresh.call(());
+                            },
+                            "Reload customer access"
+                        }
+                    }
+                } else {
+                    button {
+                        class: "sup-btn",
+                        type: "button",
+                        disabled: submitting,
+                        onclick: move |_| {
+                            let action = picked.read().clone().unwrap_or_default();
+                            match build_portal_decision(
+                                &binding_for_submit,
+                                &action,
+                                &reason.read(),
+                            ) {
+                                Ok(change) => {
+                                    validation.set(None);
+                                    let held = intent.read().clone();
+                                    match held {
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && same_portal_decision(&change, &prev) =>
+                                        {
+                                            intent.set(Some(prev));
+                                        }
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && !same_portal_decision(&change, &prev) =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
+                                        _ => {
+                                            let next = seq.read().saturating_add(1);
+                                            match mint("portal-decision", next) {
+                                                Some(fresh) => {
+                                                    seq.set(next);
+                                                    key.set(fresh);
+                                                }
+                                                None => {
+                                                    validation.set(Some(
+                                                        ENTROPY_ERROR.to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            }
+                                            intent.set(Some(change));
+                                        }
+                                    }
+                                    let mut s = submit;
+                                    s.restart();
+                                }
+                                Err(message) => validation.set(Some(message)),
+                            }
+                        },
+                        "Record customer access decision"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn PortalRespondPanel(
+    port: TicketPort,
+    binding: PortalBinding,
+    on_refresh: Callback<()>,
+) -> Element {
+    portal_respond_panel(port.0, binding, on_refresh)
+}
+
+fn portal_respond_panel(
+    port: Arc<dyn SupportPort>,
+    binding: PortalBinding,
+    on_refresh: Callback<()>,
+) -> Element {
+    let mut message = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<PortalRespond>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let binding_id = binding.id.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        let binding_id = binding_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(change) => {
+                    let held = key.read().clone();
+                    p.respond_portal_with_key(&binding_id, &change, &held)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let message_now = message.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let refresh_for_retry = on_refresh.clone();
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        if held_uncertain {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            key.set(String::new());
+            let mut s = submit;
+            s.restart();
+            refresh_for_retry.call(());
+        }
+    });
+    let binding_for_submit = binding.clone();
+    let message_id = format!("sup-portal-response-{}", binding.id);
+    let reason_id = format!("sup-portal-response-reason-{}", binding.id);
+    let can_respond = binding.can_respond;
+    rsx! {
+        div { class: "sup-actions", aria_label: "Customer response",
+            if !can_respond {
+                p { class: "sup-muted", "A different authorized colleague must publish the response." }
+            } else {
+                p { class: "sup-muted", "Publishing does not approve a ticket resolution or close the case. Customer acknowledgement never closes the staff ticket." }
+                label { class: "sup-form-label", for: "{message_id}",
+                    "Customer-facing response"
+                    input {
+                        id: "{message_id}",
+                        class: "sup-input",
+                        value: "{message_now}",
+                        oninput: move |event| message.set(event.value()),
+                    }
+                }
+                label { class: "sup-form-label", for: "{reason_id}",
+                    "Authority evidence and review reason"
+                    input {
+                        id: "{reason_id}",
+                        class: "sup-input",
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(text) = &validation_now {
+                    p { class: "sup-error", role: "alert", "{text}" }
+                }
+                if held_uncertain {
+                    {outcome_unknown_block()}
+                }
+                if let Some(error) = &submit_error {
+                    {fail_block(error, retry_submit)}
+                }
+                if let Some(done) = &receipt_done {
+                    div { class: "sup-done", role: "status",
+                        p { class: "sup-empty-title", "Customer response published" }
+                        p { class: "sup-muted", "Response version {done.version}." }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                intent.set(None);
+                                key.set(String::new());
+                                message.set(String::new());
+                                reason.set(String::new());
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                                on_refresh.call(());
+                            },
+                            "Reload customer access"
+                        }
+                    }
+                } else {
+                    button {
+                        class: "sup-btn",
+                        type: "button",
+                        disabled: submitting,
+                        onclick: move |_| {
+                            match build_portal_respond(
+                                &binding_for_submit,
+                                &message.read(),
+                                &reason.read(),
+                            ) {
+                                Ok(change) => {
+                                    validation.set(None);
+                                    let held = intent.read().clone();
+                                    match held {
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && same_portal_respond(&change, &prev) =>
+                                        {
+                                            intent.set(Some(prev));
+                                        }
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && !same_portal_respond(&change, &prev) =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
+                                        _ => {
+                                            let next = seq.read().saturating_add(1);
+                                            match mint("portal-response", next) {
+                                                Some(fresh) => {
+                                                    seq.set(next);
+                                                    key.set(fresh);
+                                                }
+                                                None => {
+                                                    validation.set(Some(
+                                                        ENTROPY_ERROR.to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            }
+                                            intent.set(Some(change));
+                                        }
+                                    }
+                                    let mut s = submit;
+                                    s.restart();
+                                }
+                                Err(text) => validation.set(Some(text)),
+                            }
+                        },
+                        "Publish customer response"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn PortalPanel(
+    port: TicketPort,
+    detail: TicketDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    portal_panel(port.0, detail, on_refresh)
+}
+
+fn portal_panel(
+    port: Arc<dyn SupportPort>,
+    detail: TicketDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    let first = port.clone();
+    let load_id = detail.ticket.id.clone();
+    let load = use_resource(move || {
+        let p = first.clone();
+        let load_id = load_id.clone();
+        async move { p.portal_workspace(Some(&load_id)).await }
+    });
+    let mut customer_name = use_signal(String::new);
+    let mut email = use_signal(String::new);
+    let mut subject = use_signal(String::new);
+    let mut summary = use_signal(String::new);
+    let mut expires_local = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<CreatePortalBinding>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match intent.read().clone() {
+                Some(change) => {
+                    let held = key.read().clone();
+                    p.prepare_portal_with_key(&change, &held).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_load = load.read();
+    let (load_error, workspace) = match view((*got_load).as_ref()) {
+        View::Ready(found) => (None, Some(found.clone())),
+        View::Fail(error) => (Some(error.clone()), None),
+        View::Wait => (None, None),
+    };
+    let waiting = (*got_load).is_none();
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let customer_now = customer_name.read().clone();
+    let email_now = email.read().clone();
+    let subject_now = subject.read().clone();
+    let summary_now = summary.read().clone();
+    let expires_now = expires_local.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let refresh_for_retry = on_refresh.clone();
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        if held_uncertain {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            key.set(String::new());
+            let mut s = submit;
+            s.restart();
+            refresh_for_retry.call(());
+        }
+    });
+    let retry_load = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    let workspace_for_submit = workspace.clone().unwrap_or(PortalWorkspace {
+        schema_available: false,
+        available: false,
+        can_prepare: false,
+        ticket: None,
+        bindings: Vec::new(),
+    });
+    let managed = detail.ticket.managed;
+    let ticket_id = detail.ticket.id.clone();
+    let name_id = format!("sup-portal-name-{ticket_id}");
+    let email_id = format!("sup-portal-email-{ticket_id}");
+    let subject_id = format!("sup-portal-subject-{ticket_id}");
+    let summary_id = format!("sup-portal-summary-{ticket_id}");
+    let expires_id = format!("sup-portal-expires-{ticket_id}");
+    let reason_id = format!("sup-portal-prepare-reason-{ticket_id}");
+    rsx! {
+        div { class: "sup-actions", aria_label: "Customer ticket access",
+            p { class: "sup-empty-title", "Customer ticket access" }
+            p { class: "sup-muted", "Approve only the customer-facing case summary. Internal ticket notes remain private." }
+            if managed {
+                p { class: "sup-muted", "This case is managed in Field Service." }
+            } else {
+                if waiting {
+                    p { class: "sup-muted", "Loading…" }
+                }
+                if let Some(error) = &load_error {
+                    {fail_block(error, retry_load)}
+                }
+                if let Some(ws) = &workspace {
+                    if !ws.schema_available {
+                        p { class: "sup-muted", role: "status", "Customer ticket access is not ready. Contact your administrator to finish setup." }
+                    } else if !ws.available {
+                        p { class: "sup-muted", role: "status", "Ask an authorized Helpdesk colleague to prepare and review customer access." }
+                    } else {
+                        if ws.can_prepare && ws.ticket.is_some() {
+                            p { class: "sup-muted", "Write only the summary approved for this customer. Internal case title, notes and resolution are not copied automatically." }
+                            label { class: "sup-form-label", for: "{name_id}",
+                                "Customer name"
+                                input {
+                                    id: "{name_id}",
+                                    class: "sup-input",
+                                    value: "{customer_now}",
+                                    oninput: move |event| customer_name.set(event.value()),
+                                }
+                            }
+                            label { class: "sup-form-label", for: "{email_id}",
+                                "Verified customer email"
+                                input {
+                                    id: "{email_id}",
+                                    class: "sup-input",
+                                    value: "{email_now}",
+                                    oninput: move |event| email.set(event.value()),
+                                }
+                            }
+                            label { class: "sup-form-label", for: "{subject_id}",
+                                "Customer-facing subject"
+                                input {
+                                    id: "{subject_id}",
+                                    class: "sup-input",
+                                    value: "{subject_now}",
+                                    oninput: move |event| subject.set(event.value()),
+                                }
+                            }
+                            label { class: "sup-form-label", for: "{summary_id}",
+                                "Customer-facing case summary"
+                                input {
+                                    id: "{summary_id}",
+                                    class: "sup-input",
+                                    value: "{summary_now}",
+                                    oninput: move |event| summary.set(event.value()),
+                                }
+                            }
+                            label { class: "sup-form-label", for: "{expires_id}",
+                                "Access expires"
+                                input {
+                                    id: "{expires_id}",
+                                    class: "sup-input",
+                                    type: "datetime-local",
+                                    value: "{expires_now}",
+                                    oninput: move |event| expires_local.set(event.value()),
+                                }
+                            }
+                            label { class: "sup-form-label", for: "{reason_id}",
+                                "Authority evidence and review reason"
+                                input {
+                                    id: "{reason_id}",
+                                    class: "sup-input",
+                                    value: "{reason_now}",
+                                    oninput: move |event| reason.set(event.value()),
+                                }
+                            }
+                            if let Some(message) = &validation_now {
+                                p { class: "sup-error", role: "alert", "{message}" }
+                            }
+                            if held_uncertain {
+                                {outcome_unknown_block()}
+                            }
+                            if let Some(error) = &submit_error {
+                                {fail_block(error, retry_submit)}
+                            }
+                            if let Some(done) = &receipt_done {
+                                div { class: "sup-done", role: "status",
+                                    p { class: "sup-empty-title", "Customer access prepared" }
+                                    p { class: "sup-muted", "Access status {done.status} · revision {done.version}. Another Support manager must review it." }
+                                    button {
+                                        class: "sup-btn sup-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| {
+                                            intent.set(None);
+                                            key.set(String::new());
+                                            customer_name.set(String::new());
+                                            email.set(String::new());
+                                            subject.set(String::new());
+                                            summary.set(String::new());
+                                            expires_local.set(String::new());
+                                            reason.set(String::new());
+                                            validation.set(None);
+                                            let mut s = submit;
+                                            s.restart();
+                                            on_refresh.call(());
+                                        },
+                                        "Reload customer access"
+                                    }
+                                }
+                            } else {
+                                button {
+                                    class: "sup-btn",
+                                    type: "button",
+                                    disabled: submitting,
+                                    onclick: move |_| {
+                                        let expires_at =
+                                            expiry_ms(&expires_local.read()).unwrap_or(0);
+                                        match build_portal_prepare(
+                                            &workspace_for_submit,
+                                            &customer_name.read(),
+                                            &email.read(),
+                                            &subject.read(),
+                                            &summary.read(),
+                                            expires_at,
+                                            &reason.read(),
+                                        ) {
+                                            Ok(change) => {
+                                                validation.set(None);
+                                                let held = intent.read().clone();
+                                                match held {
+                                                    Some(prev)
+                                                        if held_uncertain
+                                                            && !key.read().is_empty()
+                                                            && same_portal_prepare(&change, &prev) =>
+                                                    {
+                                                        intent.set(Some(prev));
+                                                    }
+                                                    Some(prev)
+                                                        if held_uncertain
+                                                            && !key.read().is_empty()
+                                                            && !same_portal_prepare(&change, &prev) =>
+                                                    {
+                                                        validation.set(Some(
+                                                            EDIT_AFTER_UNCERTAIN.to_owned(),
+                                                        ));
+                                                        return;
+                                                    }
+                                                    _ => {
+                                                        let next = seq.read().saturating_add(1);
+                                                        match mint("portal-prepare", next) {
+                                                            Some(fresh) => {
+                                                                seq.set(next);
+                                                                key.set(fresh);
+                                                            }
+                                                            None => {
+                                                                validation.set(Some(
+                                                                    ENTROPY_ERROR.to_owned(),
+                                                                ));
+                                                                return;
+                                                            }
+                                                        }
+                                                        intent.set(Some(change));
+                                                    }
+                                                }
+                                                let mut s = submit;
+                                                s.restart();
+                                            }
+                                            Err(message) => validation.set(Some(message)),
+                                        }
+                                    },
+                                    "Prepare customer access"
+                                }
+                            }
+                        } else {
+                            p { class: "sup-muted", "Only a Company Support manager can prepare customer access for this case." }
+                        }
+                        if ws.bindings.is_empty() {
+                            p { class: "sup-muted", "No customer access has been prepared for this case yet." }
+                        }
+                        for binding in ws.bindings.clone() {
+                            PortalBindingPanels {
+                                key: "portal-{binding.id}-v{binding.version}",
+                                port: TicketPort(port.clone()),
+                                binding: binding.clone(),
+                                on_refresh: on_refresh.clone(),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[component]
@@ -5797,6 +6743,186 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PortalList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.portal_workspace(None).await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_portal_binding(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let (rows, list_error, workspace) = match view((*got).as_ref()) {
+        View::Ready(page) => (
+            if page.available {
+                page.bindings.iter().map(portal_row).collect()
+            } else {
+                Vec::new()
+            },
+            None,
+            Some(page.clone()),
+        ),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
+        View::Wait => (Vec::new(), None, None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Customer ticket access", &holding_slug)}
+            p { class: "sup-muted", "Approve only the customer-facing case summary. Internal ticket notes remain private. Prepare access from the case record; a different Support manager reviews and publishes." }
+            section { class: "sup-card", aria_label: "Customer ticket access",
+                h2 { class: "sup-h2", "Customer ticket access" }
+                if waiting {
+                    p { class: "sup-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if let Some(ws) = &workspace {
+                    if !ws.schema_available {
+                        p { class: "sup-muted", role: "status", "Customer ticket access is not ready. Contact your administrator to finish setup." }
+                    }
+                    if ws.schema_available && !ws.available {
+                        p { class: "sup-muted", role: "status", "Ask an authorized Helpdesk colleague to prepare and review customer access." }
+                    }
+                    if ws.available && rows.is_empty() {
+                        div { class: "sup-empty",
+                            p { class: "sup-empty-title", "No customer access yet" }
+                            p { class: "sup-muted", "Prepared customer access will appear here as soon as it arrives." }
+                        }
+                    }
+                }
+                div { class: "sup-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "sup-row-title", "{row.title}" }
+                                span { class: "sup-row-sub", "{row.sub}" }
+                            }
+                            span { class: "sup-row-tag", "{row.tag}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "sup-card", aria_label: "Customer access record",
+                    h2 { class: "sup-h2", "Customer access {id}" }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(page)) => rsx! {
+                            {portal_record_body(page, port.clone(), refresh.clone())}
+                        },
+                        View::Ready(None) => not_found("Customer access not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn portal_record_body(
+    workspace: &PortalWorkspace,
+    port: Arc<dyn SupportPort>,
+    on_refresh: Callback<()>,
+) -> Element {
+    let binding = workspace.bindings.first();
+    rsx! {
+        if !workspace.schema_available {
+            p { class: "sup-muted", role: "status", "Customer ticket access is not ready. Contact your administrator to finish setup." }
+        } else if !workspace.available {
+            p { class: "sup-muted", role: "status", "Ask an authorized Helpdesk colleague to prepare and review customer access." }
+        } else if let Some(binding) = binding {
+            PortalBindingPanels {
+                key: "record-{binding.id}-v{binding.version}",
+                port: TicketPort(port.clone()),
+                binding: binding.clone(),
+                on_refresh: on_refresh,
+            }
+        } else {
+            {not_found("Customer access not found")}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PortalRecord(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                p.get_portal_binding(&want).await
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Customer ticket access", &holding_slug)}
+            section { class: "sup-card", aria_label: "Customer access record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(page)) => rsx! {
+                        {portal_record_body(page, port.clone(), refresh.clone())}
+                    },
+                    View::Ready(None) => not_found("Customer access not found"),
                 }
             }
         }

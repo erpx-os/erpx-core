@@ -326,6 +326,7 @@ pub struct HttpAccountPort<T: Transport> {
     base: String,
     headers: Vec<(String, String)>,
     transport: T,
+    holding: Option<String>,
 }
 
 impl<T: Transport> HttpAccountPort<T> {
@@ -334,6 +335,19 @@ impl<T: Transport> HttpAccountPort<T> {
             base: base_url.into().trim_end_matches('/').to_owned(),
             headers,
             transport,
+            holding: None,
+        }
+    }
+
+    pub fn with_holding(
+        base_url: impl Into<String>,
+        headers: Vec<(String, String)>,
+        transport: T,
+        holding_slug: impl Into<String>,
+    ) -> Self {
+        Self {
+            holding: Some(holding_slug.into()),
+            ..Self::new(base_url, headers, transport)
         }
     }
 
@@ -545,6 +559,28 @@ impl<T: Transport> HttpAccountPort<T> {
             AccountError::Unavailable("malformed role selection in Account response".into())
         })
     }
+
+    fn fetch_assignments(&self) -> Result<Vec<Assignment>, AccountError> {
+        let slug = self.holding.as_deref().filter(|slug| valid_slug(slug)).ok_or_else(|| {
+            AccountError::Invalid("Open a workspace to view your access.".into())
+        })?;
+        let suffix = format!("/api/v1/holdings/{}/iam/my-access", escape(slug));
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        assignments_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed assignments in Account response".into())
+        })
+    }
+
+    fn fetch_assignment(&self, id: &str) -> Result<Option<Assignment>, AccountError> {
+        if !valid_assignment_id(id) {
+            return Err(AccountError::Invalid(
+                "Select a current assignment.".into(),
+            ));
+        }
+        let rows = self.fetch_assignments()?;
+        Ok(rows.into_iter().find(|row| row.id == id))
+    }
 }
 
 enum FetchError {
@@ -601,6 +637,23 @@ fn checked_token(token: &str) -> Result<(), AccountError> {
         ));
     }
     Ok(())
+}
+
+fn valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.chars().count() <= 128
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+}
+
+fn valid_assignment_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && !value.chars().any(char::is_control)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
 fn opaque_handle(value: &str) -> bool {
@@ -885,6 +938,50 @@ fn switcher_of(data: &Value) -> Option<SwitcherContext> {
     })
 }
 
+fn decision_of(row: &Value) -> Option<Decision> {
+    Some(Decision {
+        permission: non_empty_of(row, "permission")?,
+        result: non_empty_of(row, "result")?,
+        reasons: strings_of(row, "reasons")?,
+        conditions: strings_of(row, "conditions")?,
+    })
+}
+
+fn assignment_of(row: &Value) -> Option<Assignment> {
+    let rows = row.get("decisions")?.as_array()?;
+    let mut decisions = Vec::with_capacity(rows.len());
+    for decision in rows {
+        decisions.push(decision_of(decision)?);
+    }
+    Some(Assignment {
+        id: non_empty_of(row, "id")?,
+        company: non_empty_of(row, "company")?,
+        role: non_empty_of(row, "role")?,
+        scope: non_empty_of(row, "scope")?,
+        expires_at: count_of(row, "expiresAt")?,
+        active: row.get("active")?.as_bool()?,
+        identity: non_empty_of(row, "identity")?,
+        decisions,
+    })
+}
+
+fn assignments_of(data: &Value) -> Option<Vec<Assignment>> {
+    let rows = data.get("assignments")?.as_array()?;
+    let mut assignments = Vec::with_capacity(rows.len());
+    for row in rows {
+        assignments.push(assignment_of(row)?);
+    }
+    for (index, assignment) in assignments.iter().enumerate() {
+        if assignments[..index]
+            .iter()
+            .any(|seen| seen.id == assignment.id)
+        {
+            return None;
+        }
+    }
+    Some(assignments)
+}
+
 fn selected_of(data: &Value) -> Option<RoleSelected> {
     let href = match data.get("href")? {
         Value::Null => None,
@@ -936,5 +1033,13 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
 
     fn select_role<'a>(&'a self, input: &'a RoleSelection) -> Fut<'a, RoleSelected> {
         Box::pin(async move { self.fetch_select_role(input) })
+    }
+
+    fn list_assignments<'a>(&'a self) -> Fut<'a, Vec<Assignment>> {
+        Box::pin(async move { self.fetch_assignments() })
+    }
+
+    fn get_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Assignment>> {
+        Box::pin(async move { self.fetch_assignment(id) })
     }
 }

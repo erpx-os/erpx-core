@@ -4,9 +4,10 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityCreate,
-    ActivityPage, CrmError, CrmPort, Lead, LeadPage, LeadQualify, LinkedSales, Opportunity,
-    OpportunityChange, QualifyCustomer, activity_change_receipt_matches,
-    activity_create_receipt_matches, valid_activity_date, valid_expected_value,
+    ActivityPage, CaptureCampaign, CaptureContext, CrmError, CrmPort, Lead, LeadCreate, LeadPage,
+    LeadQualify, LinkedSales, Opportunity, OpportunityChange, QualifyCustomer,
+    activity_change_receipt_matches, activity_create_receipt_matches, lead_create_receipt_matches,
+    valid_activity_date, valid_expected_value,
 };
 
 const CSS: &str = include_str!("crm.css");
@@ -683,6 +684,100 @@ pub fn build_qualify(
         close_date: close_date.trim().to_owned(),
         expected_version: opp.lead_version.unwrap_or_default(),
         reason: trimmed.to_owned(),
+        intent,
+    })
+}
+
+const NONCE_BLOCKED_CAPTURE: &str =
+    "A secure reference could not be created, so no lead was captured. Try again.";
+const CAPTURE_ROLE_BLOCKED: &str =
+    "Capturing leads is not available for your role. Ask a sales manager if you need access.";
+const CAPTURE_UNKNOWN_BLOCKED: &str =
+    "Capture availability is unknown — reload the leads before capturing a new lead.";
+
+pub fn capture_block(ctx: &CaptureContext) -> Option<String> {
+    match ctx.can_create {
+        Some(true) => None,
+        Some(false) => Some(CAPTURE_ROLE_BLOCKED.to_owned()),
+        None => Some(CAPTURE_UNKNOWN_BLOCKED.to_owned()),
+    }
+}
+
+pub fn campaign_label(campaign: &CaptureCampaign) -> String {
+    join_bits(&[&campaign.code, &campaign.name])
+}
+
+fn bounded_text(value: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&value.trim().encode_utf16().count())
+}
+
+pub fn build_lead_create(
+    ctx: &CaptureContext,
+    branch_id: &str,
+    title: &str,
+    contact_name: &str,
+    contact_detail: &str,
+    source: &str,
+    source_evidence: &str,
+    campaign_id: &str,
+    brief: &str,
+    due_date: &str,
+) -> Result<LeadCreate, String> {
+    if let Some(note) = capture_block(ctx) {
+        return Err(note);
+    }
+    let branch = branch_id.trim();
+    if !ctx.branches.iter().any(|item| item.id == branch) {
+        return Err("Choose a branch for this lead.".to_owned());
+    }
+    if !bounded_text(title, 3, 160) {
+        return Err("Use a title of 3 to 160 characters.".to_owned());
+    }
+    if !bounded_text(contact_name, 2, 160) {
+        return Err("Use a contact name of 2 to 160 characters.".to_owned());
+    }
+    if !bounded_text(contact_detail, 3, 2_000) {
+        return Err("Use contact details of 3 to 2,000 characters.".to_owned());
+    }
+    if !bounded_text(source, 3, 2_000) {
+        return Err("Use a source of 3 to 2,000 characters.".to_owned());
+    }
+    let evidence = source_evidence.trim();
+    let evidence = if evidence.is_empty() {
+        None
+    } else if bounded_text(evidence, 3, 2_000) {
+        Some(evidence.to_owned())
+    } else {
+        return Err("Use source evidence of 3 to 2,000 characters.".to_owned());
+    };
+    let campaign = campaign_id.trim();
+    let campaign = if campaign.is_empty() {
+        None
+    } else if ctx.campaigns.iter().any(|item| item.id == campaign) {
+        Some(campaign.to_owned())
+    } else {
+        return Err("Choose a campaign from the list, or no campaign.".to_owned());
+    };
+    if !bounded_text(brief, 3, 2_000) {
+        return Err("Use a brief of 3 to 2,000 characters.".to_owned());
+    }
+    let due = due_date.trim();
+    if !valid_activity_date(due) {
+        return Err("Use a valid follow-up due date.".to_owned());
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_CAPTURE.to_owned())?;
+    Ok(LeadCreate {
+        branch_id: branch.to_owned(),
+        title: title.trim().to_owned(),
+        contact_name: contact_name.trim().to_owned(),
+        contact_detail: contact_detail.trim().to_owned(),
+        source: source.trim().to_owned(),
+        source_evidence: evidence,
+        campaign_id: campaign,
+        account_id: None,
+        contact_id: None,
+        brief: brief.trim().to_owned(),
+        due_date: due.to_owned(),
         intent,
     })
 }
@@ -1977,6 +2072,320 @@ fn LeadActivities(port: ActivitiesPort, holding_slug: String, lead_id: String) -
     ActivityList(port.0, holding_slug, lead_id)
 }
 
+#[derive(Clone)]
+struct CapturePort(Arc<dyn CrmPort>);
+
+impl PartialEq for CapturePort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn LeadCapturePanel(
+    port: CapturePort,
+    holding_slug: String,
+    on_created: Callback<String>,
+) -> Element {
+    LeadCapture(port.0, holding_slug, on_created)
+}
+
+#[allow(non_snake_case)]
+pub fn LeadCapture(
+    port: Arc<dyn CrmPort>,
+    holding_slug: String,
+    on_created: Callback<String>,
+) -> Element {
+    let first = port.clone();
+    let context = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_capture_context().await }
+    });
+    let mut branch = use_signal(String::new);
+    let mut title = use_signal(String::new);
+    let mut contact_name = use_signal(String::new);
+    let mut contact_detail = use_signal(String::new);
+    let mut source = use_signal(String::new);
+    let mut evidence = use_signal(String::new);
+    let mut campaign = use_signal(String::new);
+    let mut brief = use_signal(String::new);
+    let mut due = use_signal(String::new);
+    let mut pending = use_signal(|| None::<LeadCreate>);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match pending.read().clone() {
+                Some(create) => p.create_lead(&create).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_context = context.read();
+    let (ctx, ctx_error) = match (*got_context).as_ref() {
+        None => (None, None),
+        Some(Ok(found)) => (Some(found.clone()), None),
+        Some(Err(error)) => (None, Some(error.clone())),
+    };
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), pending.read().clone()) {
+        (Some(Ok(Some(done))), Some(create)) if lead_create_receipt_matches(&done, &create) => {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(CrmError::Unavailable(
+                "The recorded response did not match this lead. Retry this capture or reload the leads."
+                    .to_owned(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = pending.read().is_some() && (*got_submit).is_none();
+    let held_uncertain = matches!(&submit_error, Some(CrmError::Unavailable(_)));
+    let locked = submitting || held_uncertain;
+    let done_id = receipt.as_ref().map(|done| done.id.clone());
+    let show_id = done_id.clone();
+    let branch_now = branch.read().clone();
+    let title_now = title.read().clone();
+    let contact_now = contact_name.read().clone();
+    let detail_now = contact_detail.read().clone();
+    let source_now = source.read().clone();
+    let evidence_now = evidence.read().clone();
+    let campaign_now = campaign.read().clone();
+    let brief_now = brief.read().clone();
+    let due_now = due.read().clone();
+    let validation_now = validation.read().clone();
+    let retry_context = Callback::new(move |_: ()| {
+        let mut r = context;
+        r.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        let mut c = context;
+        c.restart();
+    });
+    let ctx_for_submit = ctx.clone();
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("Capture lead", &holding_slug)}
+            section { class: "crm-card", aria_label: "Capture lead",
+                h2 { class: "crm-h2", "Capture lead" }
+                if (*got_context).is_none() {
+                    p { class: "crm-muted", "Loading…" }
+                }
+                if let Some(error) = &ctx_error {
+                    {fail_block(error, retry_context)}
+                }
+                if let Some(found) = &ctx {
+                    if let Some(note) = capture_block(found) {
+                        p { class: "crm-muted", role: "status", "{note}" }
+                    } else if found.branches.is_empty() {
+                        p { class: "crm-muted", role: "status",
+                            "No branch is available for a new lead."
+                        }
+                    } else if let Some(done) = &receipt {
+                        div { class: "crm-done", role: "status",
+                            p { class: "crm-empty-title", "Lead captured" }
+                            p { class: "crm-muted",
+                                "Lead version {done.version} was recorded."
+                            }
+                            button {
+                                class: "crm-btn crm-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    if let Some(id) = show_id.clone() {
+                                        on_created.call(id);
+                                    }
+                                },
+                                "Show the new lead"
+                            }
+                        }
+                    } else {
+                        label { class: "crm-form-label", r#for: "crm-lead-branch",
+                            "Branch"
+                            select {
+                                id: "crm-lead-branch",
+                                class: "crm-input",
+                                value: "{branch_now}",
+                                disabled: locked,
+                                onchange: move |event| branch.set(event.value()),
+                                option { value: "", "Choose branch" }
+                                for item in found.branches.clone() {
+                                    option { key: "{item.id}", value: "{item.id}",
+                                        if item.name.is_empty() { "{item.id}" } else { "{item.name}" }
+                                    }
+                                }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-lead-title",
+                            "Inquiry title"
+                            input {
+                                id: "crm-lead-title",
+                                class: "crm-input",
+                                value: "{title_now}",
+                                disabled: locked,
+                                oninput: move |event| title.set(event.value()),
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-lead-contact",
+                            "Contact name"
+                            input {
+                                id: "crm-lead-contact",
+                                class: "crm-input",
+                                value: "{contact_now}",
+                                disabled: locked,
+                                oninput: move |event| contact_name.set(event.value()),
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-lead-detail",
+                            "Contact details and requested channel"
+                            textarea {
+                                id: "crm-lead-detail",
+                                class: "crm-input crm-area",
+                                value: "{detail_now}",
+                                disabled: locked,
+                                oninput: move |event| contact_detail.set(event.value()),
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-lead-source",
+                            "Inquiry source"
+                            input {
+                                id: "crm-lead-source",
+                                class: "crm-input",
+                                value: "{source_now}",
+                                disabled: locked,
+                                oninput: move |event| source.set(event.value()),
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-lead-evidence",
+                            "Source evidence"
+                            textarea {
+                                id: "crm-lead-evidence",
+                                class: "crm-input crm-area",
+                                value: "{evidence_now}",
+                                disabled: locked,
+                                oninput: move |event| evidence.set(event.value()),
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-lead-campaign",
+                            "Campaign"
+                            select {
+                                id: "crm-lead-campaign",
+                                class: "crm-input",
+                                value: "{campaign_now}",
+                                disabled: locked,
+                                onchange: move |event| campaign.set(event.value()),
+                                option { value: "", "No linked campaign" }
+                                for item in found.campaigns.clone() {
+                                    option { key: "{item.id}", value: "{item.id}", "{campaign_label(&item)}" }
+                                }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-lead-brief",
+                            "Customer needs and conditions"
+                            textarea {
+                                id: "crm-lead-brief",
+                                class: "crm-input crm-area",
+                                value: "{brief_now}",
+                                disabled: locked,
+                                oninput: move |event| brief.set(event.value()),
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-lead-due",
+                            "Follow-up due date"
+                            input {
+                                id: "crm-lead-due",
+                                class: "crm-input",
+                                type: "date",
+                                value: "{due_now}",
+                                disabled: locked,
+                                oninput: move |event| due.set(event.value()),
+                            }
+                        }
+                        if let Some(message) = &validation_now {
+                            p { class: "crm-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &submit_error {
+                            {fail_block(error, retry_submit)}
+                        }
+                        button {
+                            class: "crm-btn",
+                            type: "button",
+                            disabled: locked,
+                            onclick: move |_| {
+                                let Some(found) = ctx_for_submit.clone() else {
+                                    return;
+                                };
+                                if held_uncertain {
+                                    let Some(prev) = pending.read().clone() else {
+                                        return;
+                                    };
+                                    let same = branch.read().trim() == prev.branch_id.as_str()
+                                        && title.read().trim() == prev.title.as_str()
+                                        && contact_name.read().trim() == prev.contact_name.as_str()
+                                        && contact_detail.read().trim() == prev.contact_detail.as_str()
+                                        && source.read().trim() == prev.source.as_str()
+                                        && evidence.read().trim()
+                                            == prev.source_evidence.as_deref().unwrap_or("")
+                                        && campaign.read().trim()
+                                            == prev.campaign_id.as_deref().unwrap_or("")
+                                        && brief.read().trim() == prev.brief.as_str()
+                                        && due.read().trim() == prev.due_date.as_str();
+                                    if same {
+                                        validation.set(None);
+                                        let mut s = submit;
+                                        s.restart();
+                                    } else {
+                                        validation.set(Some(
+                                            "This lead is already being captured. Retry the recorded capture or reload the leads."
+                                                .to_owned(),
+                                        ));
+                                    }
+                                    return;
+                                }
+                                match build_lead_create(
+                                    &found,
+                                    &branch.read(),
+                                    &title.read(),
+                                    &contact_name.read(),
+                                    &contact_detail.read(),
+                                    &source.read(),
+                                    &evidence.read(),
+                                    &campaign.read(),
+                                    &brief.read(),
+                                    &due.read(),
+                                ) {
+                                    Ok(mut create) => {
+                                        validation.set(None);
+                                        if let Some(prev) = pending.read().clone() {
+                                            let mut held = create.clone();
+                                            held.intent = prev.intent.clone();
+                                            if held == prev {
+                                                create.intent = prev.intent;
+                                            }
+                                        }
+                                        pending.set(Some(create));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => validation.set(Some(message)),
+                                }
+                            },
+                            if submitting { "Capturing…" } else { "Capture lead" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -2014,6 +2423,11 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
         let mut r = record;
         r.restart();
     });
+    let created = Callback::new(move |id: String| {
+        picked.set(Some(id));
+        let mut r = list;
+        r.restart();
+    });
     rsx! {
         div { class: "crm-root",
             style { "{CSS}" }
@@ -2047,6 +2461,11 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
+            }
+            LeadCapturePanel {
+                port: CapturePort(port.clone()),
+                holding_slug: holding_slug.clone(),
+                on_created: created,
             }
             if let Some(id) = &activities_id {
                 section { class: "crm-card", aria_label: "Lead record",

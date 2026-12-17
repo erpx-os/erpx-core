@@ -127,6 +127,48 @@ pub struct LeadQualifyReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureBranch {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureCampaign {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureContext {
+    pub can_create: Option<bool>,
+    pub branches: Vec<CaptureBranch>,
+    pub campaigns: Vec<CaptureCampaign>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeadCreate {
+    pub branch_id: String,
+    pub title: String,
+    pub contact_name: String,
+    pub contact_detail: String,
+    pub source: String,
+    pub source_evidence: Option<String>,
+    pub campaign_id: Option<String>,
+    pub account_id: Option<String>,
+    pub contact_id: Option<String>,
+    pub brief: String,
+    pub due_date: String,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeadCreateReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActivityRecipient {
     pub id: String,
     pub name: String,
@@ -237,6 +279,20 @@ pub trait CrmPort: Send + Sync {
         Box::pin(async move {
             Err(CrmError::Unavailable(
                 "Lead qualification is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_capture_context<'a>(&'a self) -> Fut<'a, CaptureContext> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Lead capture is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn create_lead<'a>(&'a self, _create: &'a LeadCreate) -> Fut<'a, LeadCreateReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Lead capture is unavailable in this port".into(),
             ))
         })
     }
@@ -714,6 +770,145 @@ pub(crate) fn qualify_receipt_matches(
         && !receipt.opportunity_id.is_empty()
         && receipt.opportunity_id.chars().count() <= 200
         && !receipt.opportunity_id.chars().any(char::is_control)
+}
+
+pub fn lead_create_key(create: &LeadCreate) -> String {
+    shared_command_key(
+        "crm-lead-create",
+        &[
+            create.branch_id.trim(),
+            create.title.trim(),
+            create.contact_name.trim(),
+            create.contact_detail.trim(),
+            create.source.trim(),
+            create.source_evidence.as_deref().unwrap_or("").trim(),
+            create.campaign_id.as_deref().unwrap_or("").trim(),
+            create.account_id.as_deref().unwrap_or("").trim(),
+            create.contact_id.as_deref().unwrap_or("").trim(),
+            create.brief.trim(),
+            create.due_date.trim(),
+            &create.intent,
+        ],
+    )
+}
+
+fn text_len(value: &str) -> usize {
+    value.trim().encode_utf16().count()
+}
+
+fn valid_create_id(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= 200
+        && !trimmed.chars().any(char::is_control)
+}
+
+fn validate_lead_create(create: &LeadCreate) -> Result<(), CrmError> {
+    if !(8..=64).contains(&create.intent.len())
+        || !create
+            .intent
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+    {
+        return Err(CrmError::Invalid("Use a valid capture intent.".into()));
+    }
+    if !valid_create_id(&create.branch_id) {
+        return Err(CrmError::Invalid("Use a valid branch.".into()));
+    }
+    if !(3..=160).contains(&text_len(&create.title)) {
+        return Err(CrmError::Invalid("Use a bounded lead title.".into()));
+    }
+    if !(2..=160).contains(&text_len(&create.contact_name)) {
+        return Err(CrmError::Invalid("Use a bounded contact name.".into()));
+    }
+    if !(3..=2_000).contains(&text_len(&create.contact_detail)) {
+        return Err(CrmError::Invalid("Use a bounded contact detail.".into()));
+    }
+    if !(3..=2_000).contains(&text_len(&create.source)) {
+        return Err(CrmError::Invalid("Use a bounded source.".into()));
+    }
+    if !(3..=2_000).contains(&text_len(&create.brief)) {
+        return Err(CrmError::Invalid("Use a bounded brief.".into()));
+    }
+    if !valid_activity_date(create.due_date.trim()) {
+        return Err(CrmError::Invalid("Use a valid due date.".into()));
+    }
+    if let Some(evidence) = &create.source_evidence {
+        if !(3..=2_000).contains(&text_len(evidence)) {
+            return Err(CrmError::Invalid("Use bounded source evidence.".into()));
+        }
+    }
+    for value in [&create.campaign_id, &create.account_id, &create.contact_id]
+        .into_iter()
+        .flatten()
+    {
+        if !valid_create_id(value) {
+            return Err(CrmError::Invalid("Use valid linked identifiers.".into()));
+        }
+    }
+    if create.account_id.is_none() && create.contact_id.is_some() {
+        return Err(CrmError::Invalid("Select the account for this contact.".into()));
+    }
+    Ok(())
+}
+
+fn lead_create_receipt_of(root: &Value) -> Result<LeadCreateReceipt, CrmError> {
+    let row = root
+        .get("data")
+        .filter(|value| value.is_object())
+        .unwrap_or(root);
+    let id = row
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| CrmError::Unavailable("missing lead id in CRM response".into()))?;
+    let version = int_of(row, &["version"]).ok_or_else(|| {
+        CrmError::Unavailable("missing lead version in CRM response".into())
+    })?;
+    Ok(LeadCreateReceipt { id, version })
+}
+
+pub(crate) fn lead_create_receipt_matches(
+    receipt: &LeadCreateReceipt,
+    create: &LeadCreate,
+) -> bool {
+    receipt.id == format!("lead-{}", lead_create_key(create)) && receipt.version == 1
+}
+
+fn capture_context_of(data: &Value) -> Result<CaptureContext, CrmError> {
+    let branches = data
+        .get("branches")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CrmError::Unavailable("missing branches in CRM response".into()))?;
+    let campaigns = data
+        .get("campaigns")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CrmError::Unavailable("missing campaigns in CRM response".into()))?;
+    Ok(CaptureContext {
+        can_create: data.get("canCreate").and_then(Value::as_bool),
+        branches: branches
+            .iter()
+            .filter_map(|row| {
+                let id = opt_text(row, &["id"])?;
+                Some(CaptureBranch {
+                    id,
+                    name: text_of(row, &["display_name", "displayName", "name"]),
+                })
+            })
+            .collect(),
+        campaigns: campaigns
+            .iter()
+            .filter_map(|row| {
+                let id = opt_text(row, &["id"])?;
+                Some(CaptureCampaign {
+                    id,
+                    code: text_of(row, &["code"]),
+                    name: text_of(row, &["name"]),
+                })
+            })
+            .collect(),
+    })
 }
 
 pub fn command_key(lead_id: &str, change: &OpportunityChange) -> String {
@@ -1254,6 +1449,70 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
         })
     }
 
+    fn get_capture_context<'a>(&'a self) -> Fut<'a, CaptureContext> {
+        Box::pin(async move {
+            let reply = self.get("/workspace")?;
+            let data = data_of(&reply.body)?;
+            capture_context_of(&data)
+        })
+    }
+
+    fn create_lead<'a>(&'a self, create: &'a LeadCreate) -> Fut<'a, LeadCreateReceipt> {
+        Box::pin(async move {
+            validate_lead_create(create)?;
+            let mut body = serde_json::json!({
+                "branchId": create.branch_id.trim(),
+                "title": create.title.trim(),
+                "contactName": create.contact_name.trim(),
+                "contactDetail": create.contact_detail.trim(),
+                "source": create.source.trim(),
+                "brief": create.brief.trim(),
+                "dueDate": create.due_date.trim(),
+            });
+            let object = body.as_object_mut().expect("lead create body");
+            if let Some(evidence) = &create.source_evidence {
+                object.insert(
+                    "sourceEvidence".to_owned(),
+                    Value::String(evidence.trim().to_owned()),
+                );
+            }
+            if let Some(campaign_id) = &create.campaign_id {
+                object.insert(
+                    "campaignId".to_owned(),
+                    Value::String(campaign_id.trim().to_owned()),
+                );
+            }
+            if let Some(account_id) = &create.account_id {
+                object.insert(
+                    "accountId".to_owned(),
+                    Value::String(account_id.trim().to_owned()),
+                );
+            }
+            if let Some(contact_id) = &create.contact_id {
+                object.insert(
+                    "contactId".to_owned(),
+                    Value::String(contact_id.trim().to_owned()),
+                );
+            }
+            let body = body.to_string();
+            let key = lead_create_key(create);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let reply = self.post("/leads", &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            let receipt = lead_create_receipt_of(&root)?;
+            if !lead_create_receipt_matches(&receipt, create) {
+                return Err(CrmError::Unavailable(
+                    "mismatched lead receipt in CRM response".into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
     fn list_activities<'a>(&'a self, lead_id: &'a str) -> Fut<'a, ActivityPage> {
         Box::pin(async move {
             if lead_id.is_empty() {
@@ -1425,12 +1684,13 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivityChange, ActivityCreate, ActivityReceipt, LeadQualify, LeadQualifyReceipt,
-        OpportunityChange, OpportunityReceipt, activity_change_context_of,
-        activity_change_key, activity_change_receipt_matches, activity_create_receipt_matches,
-        activity_key, command_key, opportunity_receipt_matches, qualify_key,
+        ActivityChange, ActivityCreate, ActivityReceipt, LeadCreate, LeadCreateReceipt,
+        LeadQualify, LeadQualifyReceipt, OpportunityChange, OpportunityReceipt,
+        activity_change_context_of, activity_change_key, activity_change_receipt_matches,
+        activity_create_receipt_matches, activity_key, command_key, lead_create_key,
+        lead_create_receipt_matches, opportunity_receipt_matches, qualify_key,
         qualify_receipt_matches, valid_command_key, valid_expected_value, validate_activity,
-        validate_activity_change, validate_change, validate_qualify,
+        validate_activity_change, validate_change, validate_lead_create, validate_qualify,
     };
 
     fn opp(intent: &str) -> OpportunityChange {
@@ -1801,5 +2061,73 @@ mod tests {
         let mut blank_opportunity = receipt.clone();
         blank_opportunity.opportunity_id = String::new();
         assert!(!qualify_receipt_matches(&blank_opportunity, "lead-1", &qualify));
+    }
+
+    fn lead_create(intent: &str) -> LeadCreate {
+        LeadCreate {
+            branch_id: "branch-1".to_owned(),
+            title: "Acme expansion".to_owned(),
+            contact_name: "Niran".to_owned(),
+            contact_detail: "Call Niran about expansion".to_owned(),
+            source: "Referral from partner".to_owned(),
+            source_evidence: Some("Partner email reference".to_owned()),
+            campaign_id: None,
+            account_id: None,
+            contact_id: None,
+            brief: "Needs Ramadan stock".to_owned(),
+            due_date: "2026-12-20".to_owned(),
+            intent: intent.to_owned(),
+        }
+    }
+
+    #[test]
+    fn lead_create_key_stable_per_intent_and_distinct_for_new_intent() {
+        let create = lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(lead_create_key(&create), lead_create_key(&create));
+        assert_ne!(
+            lead_create_key(&create),
+            lead_create_key(&lead_create("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+        );
+        assert!(valid_command_key(&lead_create_key(&create)));
+    }
+
+    #[test]
+    fn lead_create_validate_mirrors_server_bounds() {
+        assert!(validate_lead_create(&lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).is_ok());
+        let mut short_title = lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        short_title.title = "ab".to_owned();
+        assert!(validate_lead_create(&short_title).is_err());
+        let mut long_title = lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        long_title.title = "a".repeat(161);
+        assert!(validate_lead_create(&long_title).is_err());
+        let mut short_name = lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        short_name.contact_name = "x".to_owned();
+        assert!(validate_lead_create(&short_name).is_err());
+        let mut bad_date = lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        bad_date.due_date = "2026-02-30".to_owned();
+        assert!(validate_lead_create(&bad_date).is_err());
+        let mut orphan_contact = lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        orphan_contact.contact_id = Some("contact-1".to_owned());
+        assert!(validate_lead_create(&orphan_contact).is_err());
+        let mut linked = orphan_contact;
+        linked.account_id = Some("account-1".to_owned());
+        assert!(validate_lead_create(&linked).is_ok());
+        assert!(validate_lead_create(&lead_create("short")).is_err());
+    }
+
+    #[test]
+    fn lead_create_receipt_matches_only_key_derived_id_at_version_one() {
+        let create = lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let receipt = LeadCreateReceipt {
+            id: format!("lead-{}", lead_create_key(&create)),
+            version: 1,
+        };
+        assert!(lead_create_receipt_matches(&receipt, &create));
+        let mut wrong_id = receipt.clone();
+        wrong_id.id = "lead-other".to_owned();
+        assert!(!lead_create_receipt_matches(&wrong_id, &create));
+        let mut wrong_version = receipt;
+        wrong_version.version = 2;
+        assert!(!lead_create_receipt_matches(&wrong_version, &create));
     }
 }

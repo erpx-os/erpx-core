@@ -66,6 +66,7 @@ pub(crate) mod sales_service_products_http;
 pub(crate) mod posting_setup;
 pub(crate) mod posting_setup_http;
 pub(crate) mod commerce_masters;
+pub(crate) mod commerce_masters_backend;
 pub(crate) mod commerce_masters_http;
 pub(crate) mod commerce_returns;
 pub(crate) mod commerce_returns_backend;

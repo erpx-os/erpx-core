@@ -218,6 +218,40 @@ pub struct WorkWorkspaceView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpareStockOption {
+    pub warehouse_id: String,
+    pub warehouse_name: String,
+    pub product_id: String,
+    pub sku: String,
+    pub product_name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+    pub available_milli: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpareLotOption {
+    pub lot_id: String,
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub lot_code: String,
+    pub serial_number: String,
+    pub quantity_milli: i64,
+    pub version: i64,
+    pub expiry_date: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Consumption {
+    pub id: String,
+    pub product_name: String,
+    pub quantity_milli: i64,
+    pub value_minor: i64,
+    pub currency: String,
+    pub journal_status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkDetailView {
     pub work: WorkDetail,
     pub can_create: bool,
@@ -225,6 +259,28 @@ pub struct WorkDetailView {
     pub assets: Vec<WorkAssetOption>,
     pub actor_id: String,
     pub history: Vec<WorkEvent>,
+    pub stock: Vec<SpareStockOption>,
+    pub lots: Vec<SpareLotOption>,
+    pub consumptions: Vec<Consumption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LotAllocation {
+    pub lot_id: String,
+    pub quantity_milli: i64,
+    pub balance_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssuePartRequest {
+    pub expected_version: i64,
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub quantity_milli: i64,
+    pub entry_date: String,
+    pub allocations: Vec<LotAllocation>,
+    pub reason: String,
+    pub idempotency_key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -590,6 +646,18 @@ pub trait AssetsPort: Send + Sync {
         Box::pin(async move {
             Err(AssetsError::Unavailable(
                 "Cancelling work is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn issue_part<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a IssuePartRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Issuing spare parts is unavailable in this view.".to_owned(),
             ))
         })
     }
@@ -1471,6 +1539,67 @@ fn work_asset_of(row: &Value) -> Result<WorkAssetOption, AssetsError> {
     })
 }
 
+fn spare_stock_of(row: &Value) -> Result<SpareStockOption, AssetsError> {
+    let warehouse_id = req_text(row, "warehouse_id", "spare stock")?;
+    let product_id = req_text(row, "product_id", "spare stock")?;
+    let tracking_mode = req_text(row, "tracking_mode", "spare stock")?;
+    let available_milli = req_minor(row, "available_milli", "spare stock")?;
+    if warehouse_id.is_empty() || product_id.is_empty() || tracking_mode.is_empty() || available_milli < 0 {
+        return Err(malformed("spare stock"));
+    }
+    Ok(SpareStockOption {
+        warehouse_id,
+        warehouse_name: req_text(row, "warehouse_name", "spare stock")?,
+        product_id,
+        sku: req_text(row, "sku", "spare stock")?,
+        product_name: req_text(row, "product_name", "spare stock")?,
+        unit: req_text(row, "unit", "spare stock")?,
+        tracking_mode,
+        available_milli,
+    })
+}
+
+fn spare_lot_of(row: &Value) -> Result<SpareLotOption, AssetsError> {
+    let lot_id = req_text(row, "lot_id", "spare lot")?;
+    let warehouse_id = req_text(row, "warehouse_id", "spare lot")?;
+    let product_id = req_text(row, "product_id", "spare lot")?;
+    let quantity_milli = req_minor(row, "quantity_milli", "spare lot")?;
+    let version = req_minor(row, "version", "spare lot")?;
+    if lot_id.is_empty() || warehouse_id.is_empty() || product_id.is_empty() || quantity_milli < 0 || version < 1 {
+        return Err(malformed("spare lot"));
+    }
+    let expiry_date = match row.get("expiry_date") {
+        Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        _ => return Err(malformed("spare lot")),
+    };
+    Ok(SpareLotOption {
+        lot_id,
+        warehouse_id,
+        product_id,
+        lot_code: opt_text(row, "lot_code", "spare lot")?,
+        serial_number: opt_text(row, "serial_number", "spare lot")?,
+        quantity_milli,
+        version,
+        expiry_date,
+    })
+}
+
+fn consumption_of(row: &Value) -> Result<Consumption, AssetsError> {
+    let id = req_text(row, "id", "consumption")?;
+    if id.is_empty() {
+        return Err(malformed("consumption"));
+    }
+    Ok(Consumption {
+        id,
+        product_name: req_text(row, "product_name", "consumption")?,
+        quantity_milli: req_minor(row, "quantity_milli", "consumption")?,
+        value_minor: req_minor(row, "value_minor", "consumption")?,
+        currency: req_text(row, "currency", "consumption")?,
+        journal_status: req_text(row, "journal_status", "consumption")?,
+    })
+}
+
 fn work_event_of(row: &Value) -> Result<WorkEvent, AssetsError> {
     let version = req_minor(row, "version", "work")?;
     if version < 1 {
@@ -1987,6 +2116,33 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 .iter()
                 .map(work_event_of)
                 .collect::<Result<Vec<WorkEvent>, AssetsError>>()?;
+            let spares = data
+                .get("spares")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| AssetsError::Unavailable("missing spares".into()))?;
+            let stock_rows = spares
+                .get("stock")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing spare stock list".into()))?;
+            let stock = stock_rows
+                .iter()
+                .map(spare_stock_of)
+                .collect::<Result<Vec<SpareStockOption>, AssetsError>>()?;
+            let lot_rows = spares
+                .get("lots")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing spare lot list".into()))?;
+            let lots = lot_rows
+                .iter()
+                .map(spare_lot_of)
+                .collect::<Result<Vec<SpareLotOption>, AssetsError>>()?;
+            let consumptions = data
+                .get("consumptions")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing consumption list".into()))?
+                .iter()
+                .map(consumption_of)
+                .collect::<Result<Vec<Consumption>, AssetsError>>()?;
             Ok(Some(WorkDetailView {
                 work,
                 can_create,
@@ -1994,6 +2150,9 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 assets,
                 actor_id: actor_of(&reply.body)?,
                 history,
+                stock,
+                lots,
+                consumptions,
             }))
         })
     }
@@ -2229,6 +2388,82 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 &request.reason,
                 &request.idempotency_key,
                 "",
+            )?)
+        })
+    }
+
+    fn issue_part<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a IssuePartRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            const MAX_QUANTITY: i64 = 9_007_199_254_740_991;
+            if request.warehouse_id.trim().is_empty() {
+                return Err(AssetsError::Invalid("Choose a warehouse.".into()));
+            }
+            if request.product_id.trim().is_empty() {
+                return Err(AssetsError::Invalid("Choose a spare part.".into()));
+            }
+            if !(1..=MAX_QUANTITY).contains(&request.quantity_milli) {
+                return Err(AssetsError::Invalid(
+                    "Enter a quantity greater than zero.".into(),
+                ));
+            }
+            if !valid_date(request.entry_date.trim()) {
+                return Err(AssetsError::Invalid(
+                    "Enter a real date in YYYY-MM-DD form.".into(),
+                ));
+            }
+            if request.allocations.len() > 200 {
+                return Err(AssetsError::Invalid(
+                    "Allocate at most 200 lots.".into(),
+                ));
+            }
+            for allocation in &request.allocations {
+                if allocation.lot_id.trim().is_empty() {
+                    return Err(AssetsError::Invalid("Choose a source lot.".into()));
+                }
+                if !(1..=MAX_QUANTITY).contains(&allocation.quantity_milli) {
+                    return Err(AssetsError::Invalid(
+                        "Enter a lot quantity greater than zero.".into(),
+                    ));
+                }
+                if allocation.balance_version < 1 {
+                    return Err(AssetsError::Invalid(
+                        "Refresh to load the current lot balance.".into(),
+                    ));
+                }
+            }
+            let allocations = request
+                .allocations
+                .iter()
+                .map(|allocation| {
+                    format!(
+                        "{{\"lotId\":{},\"quantityMilli\":{},\"balanceVersion\":{}}}",
+                        quoted(allocation.lot_id.trim()),
+                        allocation.quantity_milli,
+                        allocation.balance_version,
+                    )
+                })
+                .collect::<Vec<String>>()
+                .join(",");
+            let extra = format!(
+                ",\"warehouseId\":{},\"productId\":{},\"quantityMilli\":{},\"entryDate\":{},\"allocations\":[{}]",
+                quoted(request.warehouse_id.trim()),
+                quoted(request.product_id.trim()),
+                request.quantity_milli,
+                quoted(request.entry_date.trim()),
+                allocations,
+            );
+            Ok(self.work_post(
+                id,
+                "issue-part",
+                "in_progress",
+                request.expected_version,
+                &request.reason,
+                &request.idempotency_key,
+                &extra,
             )?)
         })
     }

@@ -69,7 +69,9 @@ pub mod routine_editor_staff {
 
 /// Organization Pg facts mirrored for the People Core composition ports.
 pub mod people_core_facts {
-    pub use crate::adapters::people_core_facts::{leave_defaults, organization_overview};
+    pub use crate::adapters::people_core_facts::{
+        leave_defaults, organization_overview, organization_overview_windowed,
+    };
 }
 
 /// Organization Pg ports for people-payroll HR settings

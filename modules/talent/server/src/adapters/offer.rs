@@ -4,10 +4,11 @@
 //! `talent_hire_handoffs`) plus read-only application/requisition/candidate and
 //! IAM facts, the immutable People consumption receipt (read only) and the
 //! shared command receipt, audit and outbox tables. The Finance Money snapshot
-//! is a composed producer port: absent a producer every offer create fails
-//! closed with `TALENT_OFFER_MONEY_SNAPSHOT_UNAVAILABLE` before any row is
-//! written. The caller's serializable Holding transaction is required and no
-//! commit is performed here.
+//! producer is composed by default (`PgTalentOffers::new`); only the explicit
+//! `without_money_snapshot` constructor fails closed with
+//! `TALENT_OFFER_MONEY_SNAPSHOT_UNAVAILABLE` before any row is written. The
+//! caller's serializable Holding transaction is required and no commit is
+//! performed here.
 use crate::application::offer::{
     OfferFuture, TalentHireHandoffReadRepository, TalentOfferCommandRepository,
 };
@@ -224,14 +225,21 @@ impl PgOfferMoneySnapshotCapture for PgTalentOfferMoneyCapture {
 
 static FINANCE_CAPTURE: PgTalentOfferMoneyCapture = PgTalentOfferMoneyCapture;
 
+fn finance_capture() -> &'static dyn PgOfferMoneySnapshotCapture {
+    &FINANCE_CAPTURE
+}
+
 pub struct PgTalentOffers<'c> {
     connection: &'c mut PgConnection,
     capture: Option<&'c dyn PgOfferMoneySnapshotCapture>,
 }
 
 impl<'c> PgTalentOffers<'c> {
-    /// Without a Finance producer port the offer command fails closed.
     pub fn new(connection: &'c mut PgConnection) -> Self {
+        Self::with_finance_money_snapshot(connection)
+    }
+
+    pub fn without_money_snapshot(connection: &'c mut PgConnection) -> Self {
         Self {
             connection,
             capture: None,
@@ -251,7 +259,7 @@ impl<'c> PgTalentOffers<'c> {
     pub fn with_finance_money_snapshot(connection: &'c mut PgConnection) -> Self {
         Self {
             connection,
-            capture: Some(&FINANCE_CAPTURE),
+            capture: Some(finance_capture()),
         }
     }
 
@@ -1085,5 +1093,20 @@ mod tests {
                 .code,
             "TALENT_OFFER_READBACK_INVALID"
         );
+    }
+
+    #[test]
+    fn default_money_capture_is_the_finance_producer() {
+        let capture: &'static dyn PgOfferMoneySnapshotCapture = finance_capture();
+        let finance: &'static dyn PgOfferMoneySnapshotCapture = &FINANCE_CAPTURE;
+        assert!(std::ptr::addr_eq(capture, finance));
+    }
+
+    #[test]
+    fn finance_capture_input_binds_each_actor_company() {
+        let (company, input, _) = capture_input(&actor("company-b"), &request(), NOW).unwrap();
+        assert_eq!(company.as_str(), "company-b");
+        assert_eq!(input.source_id, "talent-offer-1");
+        assert_eq!(input.amount_units, 4_500_050);
     }
 }

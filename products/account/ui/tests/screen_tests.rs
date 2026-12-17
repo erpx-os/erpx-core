@@ -350,23 +350,201 @@ fn invitation_rejects_unusable_tokens_without_a_transport_call() {
     }
 }
 
+fn holding_port(rec: Rec) -> HttpAccountPort<Rec> {
+    HttpAccountPort::with_holding(
+        "https://account.example.test",
+        stale_headers(),
+        rec,
+        "acme",
+    )
+}
+
+const ASSIGNMENTS_BODY: &str = r#"{"data":{"assignments":[{"id":"assignment-1","company":"Acme · Acme HQ","role":"Finance","scope":"Company","expiresAt":1800000000000,"active":true,"identity":"local","decisions":[{"result":"allowed","permission":"finance.read","role":"finance","revision":3,"assignmentId":"assignment-1","scope":"company","reasons":["Granted by the selected role."],"conditions":[]},{"result":"unavailable","permission":"people.read","role":"finance","revision":3,"assignmentId":"assignment-1","scope":"company","reasons":["This capability is unavailable."],"conditions":[]}]}],"context":{"userId":"user-1"}}"#;
+
+fn sample_read_assignment() -> Assignment {
+    Assignment {
+        id: "assignment-1".to_owned(),
+        company: "Acme · Acme HQ".to_owned(),
+        role: "Finance".to_owned(),
+        scope: "Company".to_owned(),
+        expires_at: 1_800_000_000_000,
+        active: true,
+        identity: "local".to_owned(),
+        decisions: vec![
+            Decision {
+                permission: "finance.read".to_owned(),
+                result: "allowed".to_owned(),
+                reasons: vec!["Granted by the selected role.".to_owned()],
+                conditions: Vec::new(),
+            },
+            Decision {
+                permission: "people.read".to_owned(),
+                result: "unavailable".to_owned(),
+                reasons: vec!["This capability is unavailable.".to_owned()],
+                conditions: Vec::new(),
+            },
+        ],
+    }
+}
+
 #[test]
-fn assignment_reads_fail_closed_without_a_transport_call() {
-    let rec = Rec::new(200, PROFILE_BODY);
+fn assignments_require_holding_slug_without_a_transport_call() {
+    let rec = Rec::new(200, ASSIGNMENTS_BODY);
     let http = port(rec.clone());
     assert_eq!(
         run(http.list_assignments()),
-        Err(AccountError::Unavailable(
-            "Account access read is unavailable in this port.".to_owned()
+        Err(AccountError::Invalid(
+            "Open a workspace to view your access.".to_owned()
         ))
     );
     assert_eq!(
         run(http.get_assignment("assignment-1")),
-        Err(AccountError::Unavailable(
-            "Account access detail read is unavailable in this port.".to_owned()
+        Err(AccountError::Invalid(
+            "Open a workspace to view your access.".to_owned()
         ))
     );
     assert_eq!(rec.calls().len(), 0);
+    let long = "a".repeat(129);
+    for slug in ["", "Acme", "acme/x", "acme x", "acme\nx", long.as_str()] {
+        let rec = Rec::new(200, ASSIGNMENTS_BODY);
+        let http = HttpAccountPort::with_holding(
+            "https://account.example.test",
+            stale_headers(),
+            rec.clone(),
+            slug,
+        );
+        assert_eq!(
+            run(http.list_assignments()),
+            Err(AccountError::Invalid(
+                "Open a workspace to view your access.".to_owned()
+            )),
+            "{slug:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "{slug:?}");
+    }
+}
+
+#[test]
+fn assignments_read_exact_route_and_parse_rows_and_decisions() {
+    let rec = Rec::new(200, ASSIGNMENTS_BODY);
+    let got = run(holding_port(rec.clone()).list_assignments());
+    assert_eq!(got, Ok(vec![sample_read_assignment()]));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/holdings/acme/iam/my-access"
+    );
+    assert_eq!(header(&calls[0].2, "cookie"), Some("session=abc"));
+    assert_eq!(header(&calls[0].2, "x-custom"), Some("keep"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), None);
+}
+
+#[test]
+fn assignments_empty_list_and_get_assignment_found_or_absent() {
+    let empty = Rec::new(
+        200,
+        r#"{"data":{"assignments":[]},"context":{"userId":"user-1"}}"#,
+    );
+    assert_eq!(run(holding_port(empty).list_assignments()), Ok(Vec::new()));
+    let rec = Rec::new(200, ASSIGNMENTS_BODY);
+    assert_eq!(
+        run(holding_port(rec.clone()).get_assignment("assignment-1")),
+        Ok(Some(sample_read_assignment()))
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let absent = Rec::new(200, ASSIGNMENTS_BODY);
+    assert_eq!(
+        run(holding_port(absent).get_assignment("assignment-9")),
+        Ok(None)
+    );
+}
+
+#[test]
+fn assignments_preserve_denied_not_found_and_transport_semantics() {
+    let missing = Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    );
+    assert_eq!(
+        run(holding_port(missing.clone()).list_assignments()),
+        Err(AccountError::NotFound)
+    );
+    assert_eq!(
+        run(holding_port(missing).get_assignment("assignment-1")),
+        Err(AccountError::NotFound)
+    );
+    for status in [401, 403] {
+        let denied = Rec::new(
+            status,
+            r#"{"error":{"code":"SIGN_IN_REQUIRED","message":"Sign in to read your access."}}"#,
+        );
+        assert_eq!(
+            run(holding_port(denied).list_assignments()),
+            Err(AccountError::Unauthorized)
+        );
+    }
+    let broken = Rec::down("connection refused");
+    assert_eq!(
+        run(holding_port(broken).list_assignments()),
+        Err(AccountError::Unavailable("connection refused".to_owned()))
+    );
+}
+
+#[test]
+fn assignments_reject_malformed_bodies_without_fabricating_fields() {
+    let row = r#"{"id":"assignment-1","company":"Acme","role":"Finance","scope":"Company","expiresAt":1800000000000,"active":true,"identity":"local","decisions":[]}"#;
+    let bodies = [
+        "not json".to_owned(),
+        r#"{"data":{"context":{"userId":"user-1"}}}"#.to_owned(),
+        r#"{"data":{"assignments":{}}}"#.to_owned(),
+        format!(
+            r#"{{"data":{{"assignments":[{{"id":"assignment-1","company":"Acme","role":"Finance","scope":"Company","expiresAt":1800000000000,"active":true,"decisions":[]}}]}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"assignments":[{{"id":"assignment-1","company":"Acme","role":"Finance","scope":"Company","expiresAt":"soon","active":true,"identity":"local","decisions":[]}}]}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"assignments":[{{"id":"assignment-1","company":"Acme","role":"Finance","scope":"Company","expiresAt":1800000000000,"active":"yes","identity":"local","decisions":[]}}]}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"assignments":[{{"id":"assignment-1","company":"Acme","role":"Finance","scope":"Company","expiresAt":1800000000000,"active":true,"identity":"local","decisions":[{{"result":"allowed","reasons":[],"conditions":[]}}]}}]}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"assignments":[{{"id":"assignment-1","company":"Acme","role":"Finance","scope":"Company","expiresAt":1800000000000,"active":true,"identity":"local","decisions":[{{"result":"allowed","permission":"finance.read","reasons":[1],"conditions":[]}}]}}]}}}}"#
+        ),
+        format!(r#"{{"data":{{"assignments":[{row},{row}]}}}}"#),
+    ];
+    for body in &bodies {
+        let rec = Rec::new(200, body);
+        assert_eq!(
+            run(holding_port(rec.clone()).list_assignments()),
+            Err(AccountError::Unavailable(
+                "malformed assignments in Account response".to_owned()
+            )),
+            "{body}"
+        );
+        assert_eq!(rec.calls().len(), 1, "{body}");
+    }
+}
+
+#[test]
+fn get_assignment_rejects_unusable_ids_without_a_transport_call() {
+    let long = "a".repeat(201);
+    for id in ["", "a/b", "a b", "a\nb", long.as_str()] {
+        let rec = Rec::new(200, ASSIGNMENTS_BODY);
+        assert_eq!(
+            run(holding_port(rec.clone()).get_assignment(id)),
+            Err(AccountError::Invalid(
+                "Select a current assignment.".to_owned()
+            )),
+            "{id:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "{id:?}");
+    }
 }
 
 fn sample_assignment() -> Assignment {

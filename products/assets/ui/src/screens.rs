@@ -1,14 +1,15 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
 
 use crate::port::{
     Asset, AssetDetailView, AssetPage, AssetWorkspaceView, AssetsError, AssetsPort,
-    CompleteRequest, ConditionRequest, CreatePlanRequest, CreateRequest, CreateWorkRequest,
-    FinanceOption, LinkFinanceRequest, NodeOption, Plan, PlanChangeRequest, PlanDetailView,
-    PlanPage, PlaceRequest, RetireRequest, RevisePlanRequest, ScheduleRequest, Work,
-    WorkAssetOption, WorkChangeRequest, WorkDetailView, WorkPage, WorkWorkspaceView,
-    decimal_cost_ok, valid_date,
+    CompleteRequest, ConditionRequest, Consumption, CreatePlanRequest, CreateRequest,
+    CreateWorkRequest, FinanceOption, IssuePartRequest, LinkFinanceRequest, LotAllocation,
+    NodeOption, Plan, PlanChangeRequest, PlanDetailView, PlanPage, PlaceRequest, RetireRequest,
+    RevisePlanRequest, ScheduleRequest, SpareLotOption, SpareStockOption, Work, WorkAssetOption,
+    WorkChangeRequest, WorkDetailView, WorkPage, WorkWorkspaceView, decimal_cost_ok, valid_date,
 };
 
 const CSS: &str = include_str!("assets.css");
@@ -547,7 +548,7 @@ pub fn work_can_act(view: &WorkDetailView) -> bool {
 pub fn work_allowed_actions(state: &str) -> Vec<&'static str> {
     match state {
         "open" | "scheduled" => vec!["schedule", "start", "cancel"],
-        "in_progress" => vec!["block", "complete", "cancel"],
+        "in_progress" => vec!["block", "issue-part", "complete", "cancel"],
         "blocked" => vec!["resume", "cancel"],
         _ => Vec::new(),
     }
@@ -556,7 +557,7 @@ pub fn work_allowed_actions(state: &str) -> Vec<&'static str> {
 pub fn work_after_status(action: &str) -> &'static str {
     match action {
         "schedule" => "scheduled",
-        "start" | "resume" => "in_progress",
+        "start" | "resume" | "issue-part" => "in_progress",
         "block" => "blocked",
         "complete" => "completed",
         "cancel" => "cancelled",
@@ -570,6 +571,7 @@ pub fn work_action_label(action: &str) -> &'static str {
         "start" => "Start work",
         "block" => "Block work",
         "resume" => "Resume work",
+        "issue-part" => "Issue spare parts",
         "complete" => "Complete work",
         "cancel" => "Cancel work",
         _ => "Record action",
@@ -715,11 +717,191 @@ pub fn work_datetime_ms(value: &str) -> Option<i64> {
     (ms >= 1).then_some(ms)
 }
 
+pub fn quantity_milli_of(value: &str) -> Option<i64> {
+    const MAX_QUANTITY: i64 = 9_007_199_254_740_991;
+    let text = value.trim();
+    let (whole_text, fraction_text) = match text.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (text, None),
+    };
+    if whole_text.is_empty() || !whole_text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let whole: i64 = whole_text.parse().ok()?;
+    let fraction: i64 = match fraction_text {
+        None => 0,
+        Some(fraction) => {
+            if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            if fraction.len() > 3 && fraction[3..].bytes().any(|byte| byte != b'0') {
+                return None;
+            }
+            let mut padded = fraction[..fraction.len().min(3)].to_owned();
+            while padded.len() < 3 {
+                padded.push('0');
+            }
+            padded.parse().ok()?
+        }
+    };
+    let milli = whole.checked_mul(1000)?.checked_add(fraction)?;
+    (1..=MAX_QUANTITY).contains(&milli).then_some(milli)
+}
+
+pub fn milli_text(milli: i64) -> String {
+    let sign = if milli < 0 { "-" } else { "" };
+    let absolute = milli.unsigned_abs();
+    let whole = absolute / 1000;
+    let fraction = absolute % 1000;
+    if fraction == 0 {
+        format!("{sign}{whole}")
+    } else {
+        let mut text = format!("{fraction:03}");
+        while text.ends_with('0') {
+            text.pop();
+        }
+        format!("{sign}{whole}.{text}")
+    }
+}
+
+pub fn spare_choices(view: &WorkDetailView) -> Vec<&SpareStockOption> {
+    view.stock
+        .iter()
+        .filter(|choice| choice.available_milli > 0)
+        .collect()
+}
+
+pub fn spare_lots_for<'a>(
+    view: &'a WorkDetailView,
+    choice: &SpareStockOption,
+) -> Vec<&'a SpareLotOption> {
+    view.lots
+        .iter()
+        .filter(|lot| {
+            lot.warehouse_id == choice.warehouse_id && lot.product_id == choice.product_id
+        })
+        .collect()
+}
+
+pub fn spare_choice_label(choice: &SpareStockOption) -> String {
+    join_bits(&[
+        &choice.sku,
+        &choice.product_name,
+        &choice.warehouse_name,
+    ]) + &format!(" · {} {}", milli_text(choice.available_milli), choice.unit)
+}
+
+pub fn lot_label(lot: &SpareLotOption, unit: &str) -> String {
+    let face = if !lot.serial_number.trim().is_empty() {
+        lot.serial_number.trim()
+    } else if !lot.lot_code.trim().is_empty() {
+        lot.lot_code.trim()
+    } else {
+        lot.lot_id.trim()
+    };
+    format!("{face} · available {} {unit}", milli_text(lot.quantity_milli))
+}
+
+pub fn consumption_row(consumption: &Consumption) -> Row {
+    Row {
+        id: consumption.id.clone(),
+        title: join_bits(&[
+            &consumption.product_name,
+            &milli_text(consumption.quantity_milli),
+        ]),
+        sub: consumption.journal_status.clone(),
+        amount: money(consumption.value_minor, &consumption.currency),
+    }
+}
+
+pub fn issue_blocker(view: &WorkDetailView) -> Option<String> {
+    if let Some(blocker) = work_action_blocker(view, "issue-part") {
+        return Some(blocker);
+    }
+    if spare_choices(view).is_empty() {
+        return Some(
+            "No available spare stock. Receive or reserve the required parts before issuing them."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn issue_input_error(
+    view: &WorkDetailView,
+    warehouse_id: &str,
+    product_id: &str,
+    quantity: &str,
+    entry_date: &str,
+    allocations: &[(String, String)],
+    reason: &str,
+) -> Option<&'static str> {
+    let choice = view.stock.iter().find(|choice| {
+        choice.warehouse_id == warehouse_id.trim() && choice.product_id == product_id.trim()
+    });
+    let Some(choice) = choice else {
+        return Some("Choose a spare part and warehouse.");
+    };
+    if choice.available_milli < 1 {
+        return Some("Choose an available spare part and warehouse.");
+    }
+    let Some(amount) = quantity_milli_of(quantity) else {
+        return Some("Enter a quantity greater than zero.");
+    };
+    if amount > choice.available_milli {
+        return Some("The quantity exceeds available spare stock.");
+    }
+    if !valid_date(entry_date.trim()) {
+        return Some("Enter a real date in YYYY-MM-DD form.");
+    }
+    if allocations.len() > 200 {
+        return Some("Allocate at most 200 lots.");
+    }
+    let mut allocated: i64 = 0;
+    for (index, (lot_id, lot_quantity)) in allocations.iter().enumerate() {
+        if lot_quantity.trim().is_empty() {
+            continue;
+        }
+        let lot_id = lot_id.trim();
+        if allocations[..index]
+            .iter()
+            .any(|(seen, _)| seen.trim() == lot_id)
+        {
+            return Some("Allocate each lot once.");
+        }
+        let Some(lot) = view.lots.iter().find(|lot| {
+            lot.lot_id == lot_id
+                && lot.warehouse_id == choice.warehouse_id
+                && lot.product_id == choice.product_id
+        }) else {
+            return Some("Choose lots from the selected warehouse and product.");
+        };
+        let Some(lot_amount) = quantity_milli_of(lot_quantity) else {
+            return Some("Enter a lot quantity greater than zero, or leave it empty.");
+        };
+        if lot_amount > lot.quantity_milli {
+            return Some("A lot quantity exceeds the available lot balance.");
+        }
+        allocated += lot_amount;
+    }
+    if choice.tracking_mode != "none" {
+        if spare_lots_for(view, choice).is_empty() {
+            return Some("No eligible lot or serial is available for the selected part.");
+        }
+        if allocated != amount {
+            return Some("Allocate the full issued quantity to the selected lots or serials.");
+        }
+    }
+    work_reason_error(reason)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkIntent {
     Change(&'static str, WorkChangeRequest),
     Schedule(ScheduleRequest),
     Complete(CompleteRequest),
+    IssuePart(IssuePartRequest),
 }
 
 impl WorkIntent {
@@ -728,6 +910,7 @@ impl WorkIntent {
             Self::Change(action, _) => action,
             Self::Schedule(_) => "schedule",
             Self::Complete(_) => "complete",
+            Self::IssuePart(_) => "issue-part",
         }
     }
 
@@ -736,6 +919,7 @@ impl WorkIntent {
             Self::Change(_, request) => request.expected_version,
             Self::Schedule(request) => request.expected_version,
             Self::Complete(request) => request.expected_version,
+            Self::IssuePart(request) => request.expected_version,
         }
     }
 }
@@ -758,6 +942,20 @@ pub fn same_work_intent(held: &WorkIntent, candidate: &WorkIntent) -> bool {
                 && r1.resulting_condition == r2.resulting_condition
                 && r1.evidence.trim() == r2.evidence.trim()
                 && r1.reason.trim() == r2.reason.trim()
+        }
+        (WorkIntent::IssuePart(r1), WorkIntent::IssuePart(r2)) => {
+            r1.expected_version == r2.expected_version
+                && r1.warehouse_id.trim() == r2.warehouse_id.trim()
+                && r1.product_id.trim() == r2.product_id.trim()
+                && r1.quantity_milli == r2.quantity_milli
+                && r1.entry_date.trim() == r2.entry_date.trim()
+                && r1.reason.trim() == r2.reason.trim()
+                && r1.allocations.len() == r2.allocations.len()
+                && r1.allocations.iter().zip(r2.allocations.iter()).all(|(a, b)| {
+                    a.lot_id.trim() == b.lot_id.trim()
+                        && a.quantity_milli == b.quantity_milli
+                        && a.balance_version == b.balance_version
+                })
         }
         _ => false,
     }
@@ -2492,6 +2690,7 @@ fn work_detail_view(view: &WorkDetailView) -> Element {
         work.owner.trim()
     };
     let scheduled = scheduled_text(work.scheduled_at);
+    let consumption_rows: Vec<Row> = view.consumptions.iter().map(consumption_row).collect();
     rsx! {
         div {
             dl { class: "ast-fields",
@@ -2518,7 +2717,33 @@ fn work_detail_view(view: &WorkDetailView) -> Element {
                     }
                 }
             }
+            h3 { class: "ast-h3", "Spare parts issued" }
+            if consumption_rows.is_empty() {
+                p { class: "ast-muted", "No spare parts issued yet." }
+            }
+            div { class: "ast-rows",
+                for row in consumption_rows.clone() {
+                    div { key: "consumption-{row.id}", class: "ast-row",
+                        span {
+                            span { class: "ast-row-title", "{row.title}" }
+                            span { class: "ast-row-sub", "{row.sub}" }
+                        }
+                        span { class: "ast-row-amount", "{row.amount}" }
+                    }
+                }
+            }
         }
+    }
+}
+
+fn spare_key(choice: &SpareStockOption) -> String {
+    format!("{}\u{1f}{}", choice.warehouse_id, choice.product_id)
+}
+
+fn spare_ids(key: &str) -> (String, String) {
+    match key.split_once('\u{1f}') {
+        Some((warehouse_id, product_id)) => (warehouse_id.to_owned(), product_id.to_owned()),
+        None => (String::new(), String::new()),
     }
 }
 
@@ -2544,6 +2769,10 @@ fn WorkActions(
     let mut when_text = use_signal(String::new);
     let mut condition = use_signal(|| "good".to_owned());
     let mut evidence = use_signal(String::new);
+    let mut spare = use_signal(String::new);
+    let mut quantity = use_signal(String::new);
+    let mut entry_date = use_signal(String::new);
+    let mut lot_quantity = use_signal(HashMap::<String, String>::new);
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<WorkIntent>);
     let mut validation = use_signal(|| None::<String>);
@@ -2575,6 +2804,9 @@ fn WorkActions(
                 Some(WorkIntent::Complete(request)) => {
                     p.complete_work(&submit_id, &request).await.map(Some)
                 }
+                Some(WorkIntent::IssuePart(request)) => {
+                    p.issue_part(&submit_id, &request).await.map(Some)
+                }
                 None => Ok(None),
             }
         }
@@ -2599,6 +2831,30 @@ fn WorkActions(
     let evidence_now = evidence.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
+    let spare_now = spare.read().clone();
+    let quantity_now = quantity.read().clone();
+    let entry_date_now = entry_date.read().clone();
+    let choices = spare_choices(&view);
+    let chosen = choices
+        .iter()
+        .find(|choice| spare_key(choice) == spare_now)
+        .or_else(|| choices.first())
+        .map(|choice| (*choice).clone());
+    let chosen_key = chosen.as_ref().map(spare_key).unwrap_or_default();
+    let chosen_unit = chosen
+        .as_ref()
+        .map(|choice| choice.unit.clone())
+        .unwrap_or_default();
+    let chosen_lots: Vec<SpareLotOption> = chosen
+        .as_ref()
+        .map(|choice| {
+            spare_lots_for(&view, choice)
+                .iter()
+                .map(|lot| (*lot).clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let lot_quantity_now = lot_quantity.read().clone();
     let view_for_submit = view.clone();
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
@@ -2618,6 +2874,10 @@ fn WorkActions(
         when_text.set(String::new());
         condition.set("good".to_owned());
         evidence.set(String::new());
+        spare.set(String::new());
+        quantity.set(String::new());
+        entry_date.set(String::new());
+        lot_quantity.set(HashMap::new());
         reason.set(String::new());
         let mut s = submit;
         s.restart();
@@ -2727,6 +2987,66 @@ fn WorkActions(
                         }
                     }
                 }
+                if action_now == "issue-part" {
+                    if choices.is_empty() {
+                        p { class: "ast-muted", "No available spare stock. Receive or reserve the required parts before issuing them." }
+                    } else {
+                        label { class: "ast-form-label", r#for: "ast-spare-choice",
+                            "Spare and warehouse"
+                            select {
+                                id: "ast-spare-choice",
+                                class: "ast-input",
+                                value: "{chosen_key}",
+                                onchange: move |event| spare.set(event.value()),
+                                for choice in choices.clone() {
+                                    option { key: "{spare_key(choice)}", value: "{spare_key(choice)}", "{spare_choice_label(choice)}" }
+                                }
+                            }
+                        }
+                        label { class: "ast-form-label", r#for: "ast-spare-quantity",
+                            "Quantity"
+                            input {
+                                id: "ast-spare-quantity",
+                                class: "ast-input",
+                                value: "{quantity_now}",
+                                oninput: move |event| quantity.set(event.value()),
+                            }
+                        }
+                        label { class: "ast-form-label", r#for: "ast-spare-entry-date",
+                            "Used on"
+                            input {
+                                id: "ast-spare-entry-date",
+                                class: "ast-input",
+                                r#type: "date",
+                                value: "{entry_date_now}",
+                                oninput: move |event| entry_date.set(event.value()),
+                            }
+                        }
+                        if chosen.as_ref().is_some_and(|choice| choice.tracking_mode != "none") {
+                            div {
+                                if chosen_lots.is_empty() {
+                                    p { class: "ast-muted", "No eligible lot or serial is available." }
+                                }
+                                for lot in chosen_lots.clone() {
+                                    label { class: "ast-form-label", r#for: "ast-lot-{lot.lot_id}",
+                                        "{lot_label(&lot, &chosen_unit)}"
+                                        input {
+                                            id: "ast-lot-{lot.lot_id}",
+                                            class: "ast-input",
+                                            value: "{lot_quantity_now.get(&lot.lot_id).cloned().unwrap_or_default()}",
+                                            oninput: move |event| {
+                                                let mut next = lot_quantity.read().clone();
+                                                next.insert(lot.lot_id.clone(), event.value());
+                                                lot_quantity.set(next);
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        p { class: "ast-muted", "Finance reviews the spare cost before this work can close." }
+                    }
+                }
                 label { class: "ast-form-label", r#for: "ast-work-reason",
                     "Reason"
                     textarea {
@@ -2757,6 +3077,62 @@ fn WorkActions(
                             "complete" => {
                                 complete_input_error(&condition_text, &evidence_text, &reason_text)
                             }
+                            "issue-part" => {
+                                let requested = spare_ids(&spare.read().clone());
+                                let effective = view_for_submit
+                                    .stock
+                                    .iter()
+                                    .find(|choice| {
+                                        choice.warehouse_id == requested.0
+                                            && choice.product_id == requested.1
+                                    })
+                                    .or_else(|| {
+                                        spare_choices(&view_for_submit).first().copied()
+                                    });
+                                let (warehouse_id, product_id) = effective
+                                    .map(|choice| {
+                                        (
+                                            choice.warehouse_id.clone(),
+                                            choice.product_id.clone(),
+                                        )
+                                    })
+                                    .unwrap_or(requested);
+                                let lots_now = view_for_submit
+                                    .stock
+                                    .iter()
+                                    .find(|choice| {
+                                        choice.warehouse_id == warehouse_id
+                                            && choice.product_id == product_id
+                                    })
+                                    .map(|choice| {
+                                        spare_lots_for(&view_for_submit, choice)
+                                            .iter()
+                                            .map(|lot| (*lot).clone())
+                                            .collect::<Vec<SpareLotOption>>()
+                                    })
+                                    .unwrap_or_default();
+                                let raw_allocations: Vec<(String, String)> = lots_now
+                                    .iter()
+                                    .filter_map(|lot| {
+                                        let text = lot_quantity
+                                            .read()
+                                            .get(&lot.lot_id)
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        (!text.trim().is_empty())
+                                            .then(|| (lot.lot_id.clone(), text))
+                                    })
+                                    .collect();
+                                issue_input_error(
+                                    &view_for_submit,
+                                    &warehouse_id,
+                                    &product_id,
+                                    &quantity.read().clone(),
+                                    &entry_date.read().clone(),
+                                    &raw_allocations,
+                                    &reason_text,
+                                )
+                            }
                             _ => work_reason_error(&reason_text),
                         };
                         match input_error {
@@ -2777,6 +3153,76 @@ fn WorkActions(
                                             expected_version: version,
                                             resulting_condition: condition_text.clone(),
                                             evidence: evidence_text.trim().to_owned(),
+                                            reason: reason_text.trim().to_owned(),
+                                            idempotency_key: key,
+                                        })
+                                    }),
+                                    "issue-part" => work_key("issue-part").map(|key| {
+                                        let requested = spare_ids(&spare.read().clone());
+                                        let effective = view_for_submit
+                                            .stock
+                                            .iter()
+                                            .find(|choice| {
+                                                choice.warehouse_id == requested.0
+                                                    && choice.product_id == requested.1
+                                            })
+                                            .or_else(|| {
+                                                spare_choices(&view_for_submit)
+                                                    .first()
+                                                    .copied()
+                                            });
+                                        let (warehouse_id, product_id) = effective
+                                            .map(|choice| {
+                                                (
+                                                    choice.warehouse_id.clone(),
+                                                    choice.product_id.clone(),
+                                                )
+                                            })
+                                            .unwrap_or(requested);
+                                        let lots_now = view_for_submit
+                                            .stock
+                                            .iter()
+                                            .find(|choice| {
+                                                choice.warehouse_id == warehouse_id
+                                                    && choice.product_id == product_id
+                                            })
+                                            .map(|choice| {
+                                                spare_lots_for(&view_for_submit, choice)
+                                                    .iter()
+                                                    .map(|lot| (*lot).clone())
+                                                    .collect::<Vec<SpareLotOption>>()
+                                            })
+                                            .unwrap_or_default();
+                                        let allocations = lots_now
+                                            .iter()
+                                            .filter_map(|lot| {
+                                                let text = lot_quantity
+                                                    .read()
+                                                    .get(&lot.lot_id)
+                                                    .cloned()
+                                                    .unwrap_or_default();
+                                                if text.trim().is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(LotAllocation {
+                                                        lot_id: lot.lot_id.clone(),
+                                                        quantity_milli: quantity_milli_of(&text)
+                                                            .unwrap_or(0),
+                                                        balance_version: lot.version,
+                                                    })
+                                                }
+                                            })
+                                            .collect();
+                                        WorkIntent::IssuePart(IssuePartRequest {
+                                            expected_version: version,
+                                            warehouse_id: warehouse_id.trim().to_owned(),
+                                            product_id: product_id.trim().to_owned(),
+                                            quantity_milli: quantity_milli_of(
+                                                &quantity.read().clone(),
+                                            )
+                                            .unwrap_or(0),
+                                            entry_date: entry_date.read().trim().to_owned(),
+                                            allocations,
                                             reason: reason_text.trim().to_owned(),
                                             idempotency_key: key,
                                         })

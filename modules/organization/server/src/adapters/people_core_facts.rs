@@ -154,6 +154,40 @@ pub async fn leave_defaults(
     ))
 }
 
+fn node_window_binds(
+    branch_id: Option<&str>,
+    department_id: Option<&str>,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
+    (
+        branch_id.map(str::to_owned),
+        branch_id.map(str::to_owned),
+        branch_id.map(str::to_owned),
+        department_id.map(str::to_owned),
+        department_id.map(str::to_owned),
+    )
+}
+
+fn position_in_window(
+    position_branch: Option<&str>,
+    position_department: Option<&str>,
+    actor_branch: Option<&str>,
+    actor_department: Option<&str>,
+) -> bool {
+    let branch_ok = actor_branch.is_none()
+        || position_branch.is_none()
+        || position_branch == actor_branch;
+    let department_ok = actor_department.is_none()
+        || position_department.is_none()
+        || position_department == actor_department;
+    branch_ok && department_ok
+}
+
 /// Company-wide organization overview facts for People Core. Mirror of
 /// `OrganizationOverviewPort::overview(company, user)`: the Company-wide
 /// visibility window (all branch/department binds null, as the retained
@@ -167,14 +201,25 @@ pub async fn organization_overview(
     user_id: &str,
 ) -> Result<Value, BusinessError> {
     let _ = user_id;
+    organization_overview_windowed(c, company_id, None, None).await
+}
+
+pub async fn organization_overview_windowed(
+    c: &mut PgConnection,
+    company_id: &str,
+    branch_id: Option<&str>,
+    department_id: Option<&str>,
+) -> Result<Value, BusinessError> {
     let company = CompanyId::new(company_id)?;
+    let (window_branch, window_branch_id, window_branch_row, window_department, window_department_id) =
+        node_window_binds(branch_id, department_id);
     let node_rows = sqlx::query(NODES_SQL)
         .bind(company.as_str())
-        .bind(Option::<&str>::None)
-        .bind(Option::<&str>::None)
-        .bind(Option::<&str>::None)
-        .bind(Option::<&str>::None)
-        .bind(Option::<&str>::None)
+        .bind(window_branch.as_deref())
+        .bind(window_branch_id.as_deref())
+        .bind(window_branch_row.as_deref())
+        .bind(window_department.as_deref())
+        .bind(window_department_id.as_deref())
         .fetch_all(&mut *c)
         .await
         .map_err(|_| unavailable())?;
@@ -210,10 +255,21 @@ pub async fn organization_overview(
         .fetch_all(&mut *c)
         .await
         .map_err(|_| unavailable())?;
-    let positions: Vec<Value> = position_rows
-        .iter()
-        .map(position_value)
-        .collect::<Result<_, _>>()?;
+    let mut positions: Vec<Value> = Vec::with_capacity(position_rows.len());
+    for row in &position_rows {
+        let position_branch: Option<String> =
+            row.try_get("branch_id").map_err(|_| unavailable())?;
+        let position_department: Option<String> =
+            row.try_get("department_id").map_err(|_| unavailable())?;
+        if position_in_window(
+            position_branch.as_deref(),
+            position_department.as_deref(),
+            branch_id,
+            department_id,
+        ) {
+            positions.push(position_value(row)?);
+        }
+    }
     Ok(json!({
         "templates": templates,
         "nodes": nodes,
@@ -293,5 +349,52 @@ mod tests {
         assert!(LEVELS_SQL.contains("ORDER BY level_number"));
         assert!(TEMPLATES_SQL.contains("ORDER BY name"));
         assert!(POSITIONS_SQL.contains("ORDER BY l.level_number,p.title,p.id"));
+    }
+
+    #[test]
+    fn node_window_binds_duplicate_actor_windows() {
+        assert_eq!(
+            node_window_binds(Some("br-1"), Some("dept-1")),
+            (
+                Some("br-1".to_owned()),
+                Some("br-1".to_owned()),
+                Some("br-1".to_owned()),
+                Some("dept-1".to_owned()),
+                Some("dept-1".to_owned()),
+            )
+        );
+        assert_eq!(node_window_binds(None, None), (None, None, None, None, None));
+        assert_eq!(
+            node_window_binds(Some("br-2"), None),
+            (
+                Some("br-2".to_owned()),
+                Some("br-2".to_owned()),
+                Some("br-2".to_owned()),
+                None,
+                None,
+            )
+        );
+        assert_eq!(
+            node_window_binds(None, Some("dept-2")),
+            (
+                None,
+                None,
+                None,
+                Some("dept-2".to_owned()),
+                Some("dept-2".to_owned()),
+            )
+        );
+    }
+
+    #[test]
+    fn position_in_window_matches_retained_overview_filter() {
+        assert!(position_in_window(Some("br-1"), Some("dept-1"), None, None));
+        assert!(position_in_window(Some("br-1"), Some("dept-1"), Some("br-1"), None));
+        assert!(!position_in_window(Some("br-2"), Some("dept-1"), Some("br-1"), None));
+        assert!(position_in_window(None, None, Some("br-1"), Some("dept-1")));
+        assert!(position_in_window(Some("br-1"), None, Some("br-1"), Some("dept-1")));
+        assert!(position_in_window(None, Some("dept-1"), Some("br-1"), Some("dept-1")));
+        assert!(!position_in_window(Some("br-1"), Some("dept-2"), Some("br-1"), Some("dept-1")));
+        assert!(!position_in_window(Some("br-2"), None, Some("br-1"), Some("dept-1")));
     }
 }

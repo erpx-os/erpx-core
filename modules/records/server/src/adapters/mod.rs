@@ -25,6 +25,7 @@ pub(crate) mod record_search_http;
 pub(crate) mod request_access;
 pub(crate) mod request_ai_drain_postgres;
 pub(crate) mod request_ai_drain_worker;
+pub(crate) mod request_page;
 pub(crate) mod request_page_http;
 pub(crate) mod request_preview;
 pub(crate) mod rfq_request_source;

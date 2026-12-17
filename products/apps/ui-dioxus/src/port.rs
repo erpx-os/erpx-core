@@ -15,6 +15,9 @@ pub struct Post {
     pub body: String,
     pub audience: String,
     pub comment_count: i64,
+    pub appreciation_count: i64,
+    pub appreciated: bool,
+    pub followed: bool,
     pub created_at: i64,
 }
 
@@ -100,6 +103,13 @@ impl NoticeAudience {
             Self::Department => "department",
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostStateReceipt {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,6 +304,30 @@ pub trait AppsPort: Send + Sync {
             Err(AppsError::Unavailable(
                 "feed post posting is unavailable".into(),
             ))
+        })
+    }
+
+    fn set_post_reaction<'a>(
+        &'a self,
+        _post_id: &'a str,
+        _active: bool,
+        _idempotency_key: &'a str,
+    ) -> Fut<'a, PostStateReceipt> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "post appreciation is unavailable".into(),
+            ))
+        })
+    }
+
+    fn set_post_follow<'a>(
+        &'a self,
+        _post_id: &'a str,
+        _active: bool,
+        _idempotency_key: &'a str,
+    ) -> Fut<'a, PostStateReceipt> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable("post follow is unavailable".into()))
         })
     }
 
@@ -563,7 +597,24 @@ fn req_int(row: &Value, key: &str) -> Option<i64> {
     row.get(key)?.as_i64()
 }
 
+fn req_bool(row: &Value, key: &str) -> Option<bool> {
+    row.get(key)?.as_bool()
+}
+
+fn post_state_of(row: &Value) -> Option<(i64, bool, bool)> {
+    let count = req_int(row, "appreciationCount")?;
+    if count < 0 {
+        return None;
+    }
+    Some((
+        count,
+        req_bool(row, "appreciated")?,
+        req_bool(row, "followed")?,
+    ))
+}
+
 fn post_list_of(row: &Value) -> Option<Post> {
+    let (appreciation_count, appreciated, followed) = post_state_of(row)?;
     Some(Post {
         id: id_of(row)?,
         kind: req_str(row, "kind")?,
@@ -571,11 +622,15 @@ fn post_list_of(row: &Value) -> Option<Post> {
         body: req_str(row, "body")?,
         audience: req_str(row, "audience")?,
         comment_count: req_int(row, "commentCount")?,
+        appreciation_count,
+        appreciated,
+        followed,
         created_at: req_int(row, "createdAt")?,
     })
 }
 
 fn post_detail_of(row: &Value) -> Option<Post> {
+    let (appreciation_count, appreciated, followed) = post_state_of(row)?;
     Some(Post {
         id: id_of(row)?,
         kind: req_str(row, "kind")?,
@@ -583,6 +638,9 @@ fn post_detail_of(row: &Value) -> Option<Post> {
         body: req_str(row, "body")?,
         audience: req_str(row, "audienceLabel")?,
         comment_count: req_int(row, "commentCount")?,
+        appreciation_count,
+        appreciated,
+        followed,
         created_at: req_int(row, "created_at")?,
     })
 }
@@ -973,6 +1031,27 @@ fn posted_post_of(row: &Value) -> Option<PostedPost> {
     })
 }
 
+fn post_state_receipt_of(
+    row: &Value,
+    post_id: &str,
+    expected_status: &str,
+) -> Option<PostStateReceipt> {
+    let id = row.get("id")?.as_str()?;
+    if id != post_id || !bounded_text(id, 180) {
+        return None;
+    }
+    let version = row.get("version")?.as_i64()?;
+    let status = row.get("status")?.as_str()?;
+    if version < 1 || status != expected_status {
+        return None;
+    }
+    Some(PostStateReceipt {
+        id: id.to_owned(),
+        version,
+        status: status.to_owned(),
+    })
+}
+
 fn posted_notice_of(row: &Value) -> Option<PostedNotice> {
     let id = row.get("id")?.as_str()?;
     if !bounded_text(id, 180) {
@@ -1060,6 +1139,31 @@ impl<T: Transport + Send + Sync> HttpAppsPort<T> {
             let data = data_of(&reply.body)?;
             posted_comment_of(&data)
                 .ok_or_else(|| AppsError::Unavailable("malformed comment receipt".into()))
+        })
+    }
+
+    fn set_post_state_inner<'a>(
+        &'a self,
+        post_id: &'a str,
+        active: bool,
+        idempotency_key: &'a str,
+        segment: &'static str,
+        on_status: &'static str,
+        off_status: &'static str,
+    ) -> Fut<'a, PostStateReceipt> {
+        Box::pin(async move {
+            self.check_record(post_id, "post id is required")?;
+            if !key_ok(idempotency_key) {
+                return Err(AppsError::Invalid("a valid posting key is required".into()));
+            }
+            let sent = serde_json::json!({ "active": active }).to_string();
+            let suffix = format!("/feed/{}/{segment}", escape(post_id));
+            let reply = self.post_inner(&suffix, &sent, idempotency_key, true)?;
+            let data = data_of(&reply.body)?;
+            let expected = if active { on_status } else { off_status };
+            post_state_receipt_of(&data, post_id, expected).ok_or_else(|| {
+                AppsError::Unavailable("malformed post state receipt".into())
+            })
         })
     }
 }
@@ -1233,6 +1337,38 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             posted_post_of(&data)
                 .ok_or_else(|| AppsError::Unavailable("malformed post receipt".into()))
         })
+    }
+
+    fn set_post_reaction<'a>(
+        &'a self,
+        post_id: &'a str,
+        active: bool,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, PostStateReceipt> {
+        self.set_post_state_inner(
+            post_id,
+            active,
+            idempotency_key,
+            "reactions",
+            "active",
+            "inactive",
+        )
+    }
+
+    fn set_post_follow<'a>(
+        &'a self,
+        post_id: &'a str,
+        active: bool,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, PostStateReceipt> {
+        self.set_post_state_inner(
+            post_id,
+            active,
+            idempotency_key,
+            "follows",
+            "followed",
+            "unfollowed",
+        )
     }
 
     fn publish_notice<'a>(
@@ -2453,6 +2589,149 @@ mod menu_tests {
             )),
             Err(AppsError::Unavailable("malformed notice receipt".into()))
         );
+    }
+
+    #[test]
+    fn set_reaction_posts_active_key_origin_and_checks_receipt() {
+        let stub = Stub::new(vec![
+            reply(
+                200,
+                r#"{"data":{"id":"post-1","version":3,"status":"active"}}"#,
+            ),
+            reply(
+                200,
+                r#"{"data":{"id":"post-1","version":4,"status":"inactive"}}"#,
+            ),
+        ]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let on = run(port.set_post_reaction("post-1", true, "key-00000001"))
+            .expect("reaction on");
+        assert_eq!(on.id, "post-1");
+        assert_eq!(on.version, 3);
+        assert_eq!(on.status, "active");
+        let off = run(port.set_post_reaction("post-1", false, "key-00000002"))
+            .expect("reaction off");
+        assert_eq!(off.status, "inactive");
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 2);
+        assert_eq!(logged[0].0, "POST");
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/feed/post-1/reactions"
+        );
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| name == "idempotency-key" && value == "key-00000001")
+                .count(),
+            1
+        );
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| name == "origin" && value == "http://127.0.0.1:4100")
+                .count(),
+            1
+        );
+        let on_body: Value = serde_json::from_str(&logged[0].3).expect("json body");
+        assert_eq!(on_body["active"], true);
+        let off_body: Value = serde_json::from_str(&logged[1].3).expect("json body");
+        assert_eq!(off_body["active"], false);
+    }
+
+    #[test]
+    fn set_follow_posts_active_key_origin_and_checks_receipt() {
+        let stub = Stub::new(vec![
+            reply(
+                200,
+                r#"{"data":{"id":"post-1","version":2,"status":"followed"}}"#,
+            ),
+            reply(
+                200,
+                r#"{"data":{"id":"post-1","version":3,"status":"unfollowed"}}"#,
+            ),
+        ]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let on = run(port.set_post_follow("post-1", true, "key-00000001")).expect("follow on");
+        assert_eq!(on.status, "followed");
+        let off = run(port.set_post_follow("post-1", false, "key-00000002"))
+            .expect("follow off");
+        assert_eq!(off.status, "unfollowed");
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 2);
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/feed/post-1/follows"
+        );
+        let on_body: Value = serde_json::from_str(&logged[0].3).expect("json body");
+        assert_eq!(on_body["active"], true);
+        let off_body: Value = serde_json::from_str(&logged[1].3).expect("json body");
+        assert_eq!(off_body["active"], false);
+    }
+
+    #[test]
+    fn set_post_state_rejects_bad_refs_without_a_call() {
+        let stub = Stub::new(vec![]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert!(matches!(
+            run(port.set_post_reaction("", true, "key-00000001")),
+            Err(AppsError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.set_post_follow("post-1", true, "short")),
+            Err(AppsError::Invalid(_))
+        ));
+        assert!(calls.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn set_post_state_maps_forbidden_and_malformed_receipts() {
+        let denied = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![reply(
+                403,
+                r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your role cannot change this post."}}"#,
+            )]),
+        );
+        assert_eq!(
+            run(denied.set_post_reaction("post-1", true, "key-00000001")),
+            Err(AppsError::Forbidden(
+                "Your role cannot change this post.".into()
+            ))
+        );
+        let wrong_status = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![reply(
+                200,
+                r#"{"data":{"id":"post-1","version":3,"status":"inactive"}}"#,
+            )]),
+        );
+        assert!(matches!(
+            run(wrong_status.set_post_reaction("post-1", true, "key-00000001")),
+            Err(AppsError::Unavailable(_))
+        ));
+        let wrong_id = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![reply(
+                200,
+                r#"{"data":{"id":"post-2","version":3,"status":"followed"}}"#,
+            )]),
+        );
+        assert!(matches!(
+            run(wrong_id.set_post_follow("post-1", true, "key-00000001")),
+            Err(AppsError::Unavailable(_))
+        ));
     }
 
     #[test]

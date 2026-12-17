@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, Family, FirstAdminInput,
+    AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, Family,
     Invitation, Profile, ProfileSave, RevokeInput, RevokeScope, Revoked, RoleSelected,
     RoleSelection, Security, SwitcherRole, SwitcherWorkspace, reason_chars,
 };
@@ -1452,119 +1452,8 @@ pub fn RoleContext(port: Arc<dyn AccountPort>) -> Element {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct FirstAdminAttempt {
-    input: FirstAdminInput,
-    key: String,
-}
-
 #[allow(non_snake_case)]
-pub fn FirstAdministratorRecord(port: Arc<dyn AccountPort>) -> Element {
-    let attempt = use_signal(|| None::<FirstAdminAttempt>);
-    let failed = use_signal(|| None::<AccountError>);
-    let done = use_signal(|| None::<String>);
-    let name = use_signal(String::new);
-    let email = use_signal(String::new);
-    let password = use_signal(String::new);
-    let confirm = use_signal(String::new);
-    let write_port = port.clone();
-    let create_write = use_resource(move || {
-        let p = write_port.clone();
-        async move {
-            let current = attempt.read().clone();
-            match current {
-                Some(current) => Some((
-                    current.key.clone(),
-                    p.create_first_administrator(&current.input).await,
-                )),
-                None => None,
-            }
-        }
-    });
-    use_effect(move || {
-        let Some(current) = attempt.read().clone() else {
-            return;
-        };
-        let outcome = (*create_write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
-            return;
-        };
-        if came_key != current.key {
-            return;
-        }
-        match result {
-            Ok(created) => {
-                let mut a = attempt;
-                a.set(None);
-                let mut d = done;
-                d.set(Some(first_admin_created_line(&created)));
-                let mut f = failed;
-                f.set(None);
-                let mut p = password;
-                p.set(String::new());
-                let mut c = confirm;
-                c.set(String::new());
-            }
-            Err(error) => {
-                if !retryable(&error) {
-                    let mut a = attempt;
-                    a.set(None);
-                }
-                let mut f = failed;
-                f.set(Some(error));
-            }
-        }
-    });
-    let failed_now = failed.read().clone();
-    let busy = attempt.read().is_some() && failed_now.is_none();
-    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
-    let done_now = done.read().clone();
-    let name_now = name.read().clone();
-    let email_now = email.read().clone();
-    let password_now = password.read().clone();
-    let confirm_now = confirm.read().clone();
-    let locked = busy || held || done_now.is_some();
-    let submit = Callback::new(move |_: ()| {
-        if done.read().is_some() || attempt.read().is_some() {
-            return;
-        }
-        let current_name = name.read().trim().to_owned();
-        let current_email = email.read().trim().to_owned();
-        let current_password = password.read().clone();
-        let current_confirm = confirm.read().clone();
-        if let Some(message) = first_admin_issue(
-            &current_name,
-            &current_email,
-            &current_password,
-            &current_confirm,
-        ) {
-            let mut f = failed;
-            f.set(Some(AccountError::Invalid(message)));
-            return;
-        }
-        let Some(key) = mint_key("account-first-administrator", &[&current_email]) else {
-            let mut f = failed;
-            f.set(Some(AccountError::Unavailable(
-                SECURE_KEY_TEXT.to_owned(),
-            )));
-            return;
-        };
-        let mut a = attempt;
-        a.set(Some(FirstAdminAttempt {
-            input: FirstAdminInput {
-                name: current_name,
-                email: current_email,
-                password: current_password,
-            },
-            key,
-        }));
-        let mut f = failed;
-        f.set(None);
-    });
-    let retry_write = Callback::new(move |_: ()| {
-        let mut w = create_write;
-        w.restart();
-    });
+pub fn FirstAdministratorRecord(_port: Arc<dyn AccountPort>) -> Element {
     rsx! {
         div { class: "acc-root",
             style { "{CSS}" }
@@ -1575,115 +1464,8 @@ pub fn FirstAdministratorRecord(port: Arc<dyn AccountPort>) -> Element {
                     code { "erpx-server first-admin" }
                     ". The browser never creates the first administrator."
                 }
-                if let Some(message) = &done_now {
-                    p { class: "acc-muted", role: "status", "{message}" }
-                } else {
-                    label { class: "acc-label", r#for: "acc-first-name", "Name" }
-                    input {
-                        id: "acc-first-name",
-                        class: "acc-input",
-                        r#type: "text",
-                        autocomplete: "name",
-                        maxlength: "100",
-                        required: true,
-                        disabled: locked,
-                        value: "{name_now}",
-                        aria_label: "Name",
-                        oninput: move |e| {
-                            let mut n = name;
-                            n.set(e.value());
-                            let mut f = failed;
-                            f.set(None);
-                        },
-                    }
-                    label { class: "acc-label", r#for: "acc-first-email", "Email" }
-                    input {
-                        id: "acc-first-email",
-                        class: "acc-input",
-                        r#type: "email",
-                        autocomplete: "email",
-                        required: true,
-                        disabled: locked,
-                        value: "{email_now}",
-                        aria_label: "Email",
-                        oninput: move |e| {
-                            let mut v = email;
-                            v.set(e.value());
-                            let mut f = failed;
-                            f.set(None);
-                        },
-                    }
-                    label { class: "acc-label", r#for: "acc-first-password", "Password" }
-                    input {
-                        id: "acc-first-password",
-                        class: "acc-input",
-                        r#type: "password",
-                        autocomplete: "new-password",
-                        minlength: "12",
-                        maxlength: "128",
-                        required: true,
-                        disabled: locked,
-                        value: "{password_now}",
-                        aria_label: "Password",
-                        oninput: move |e| {
-                            let mut p = password;
-                            p.set(e.value());
-                            let mut f = failed;
-                            f.set(None);
-                        },
-                        onkeydown: move |e| {
-                            if e.key() == Key::Named(NamedKey::Enter) {
-                                e.prevent_default();
-                                submit.call(());
-                            }
-                        },
-                    }
-                    label { class: "acc-label", r#for: "acc-first-confirm", "Confirm password" }
-                    input {
-                        id: "acc-first-confirm",
-                        class: "acc-input",
-                        r#type: "password",
-                        autocomplete: "new-password",
-                        minlength: "12",
-                        maxlength: "128",
-                        required: true,
-                        disabled: locked,
-                        value: "{confirm_now}",
-                        aria_label: "Confirm password",
-                        oninput: move |e| {
-                            let mut c = confirm;
-                            c.set(e.value());
-                            let mut f = failed;
-                            f.set(None);
-                        },
-                        onkeydown: move |e| {
-                            if e.key() == Key::Named(NamedKey::Enter) {
-                                e.prevent_default();
-                                submit.call(());
-                            }
-                        },
-                    }
-                    div { class: "acc-tools",
-                        button {
-                            class: "acc-btn",
-                            disabled: locked,
-                            onclick: move |_| submit.call(()),
-                            "Review bootstrap details"
-                        }
-                        if held {
-                            button {
-                                class: "acc-btn acc-btn-ghost",
-                                onclick: move |_| retry_write.call(()),
-                                "Retry bootstrap check"
-                            }
-                        }
-                    }
-                }
-                if busy {
-                    p { class: "acc-muted", role: "status", "Working…" }
-                }
-                if let Some(error) = &failed_now {
-                    p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                p { class: "acc-muted",
+                    "After bootstrap, sign in with the created administrator account."
                 }
             }
         }
