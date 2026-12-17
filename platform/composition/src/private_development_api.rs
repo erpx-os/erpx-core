@@ -3065,6 +3065,7 @@ pub struct LocalApiConfiguration {
     database: RuntimeDatabase,
     holding_database: RuntimeDatabase,
     lan: Option<LocalLanConfiguration>,
+    installation: Option<LocalInstallationIdentity>,
 }
 impl fmt::Debug for LocalApiConfiguration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -3183,6 +3184,7 @@ impl LocalApiConfiguration {
             database,
             holding_database,
             lan,
+            installation: None,
         })
     }
     pub fn listen_address(&self) -> SocketAddr {
@@ -3235,6 +3237,300 @@ fn check_local_data_home(path: &Path) -> Result<(), &'static str> {
         }
     }
     Ok(())
+}
+
+const LOCAL_INSTALLATION_IDENTITY_FILE: &str = "installation-identity.json";
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LocalInstallationIdentity {
+    installation_id: String,
+    secret_key: String,
+    public_key: String,
+    fingerprint: String,
+}
+
+impl LocalInstallationIdentity {
+    pub fn installation_id(&self) -> &str {
+        &self.installation_id
+    }
+
+    pub fn public_key(&self) -> &str {
+        &self.public_key
+    }
+
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    fn derive(secret: &[u8]) -> (String, String) {
+        use sha2::{Digest, Sha256};
+        let public = Sha256::digest(secret);
+        let fingerprint = Sha256::digest(public);
+        let encode = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        (encode(&public), encode(&fingerprint))
+    }
+
+    fn from_secret(installation_id: String, secret_key: String) -> Self {
+        let secret = decode_hex64(&secret_key).unwrap_or_default();
+        let (public_key, fingerprint) = Self::derive(&secret);
+        Self {
+            installation_id,
+            secret_key,
+            public_key,
+            fingerprint,
+        }
+    }
+
+    fn parse(json: &str) -> Result<Self, &'static str> {
+        if json.len() > 8192 {
+            return Err("LOCAL_INSTALLATION_IDENTITY_INVALID");
+        }
+        let identity: Self =
+            serde_json::from_str(json).map_err(|_| "LOCAL_INSTALLATION_IDENTITY_INVALID")?;
+        let secret =
+            decode_hex64(&identity.secret_key).ok_or("LOCAL_INSTALLATION_IDENTITY_INVALID")?;
+        let (public_key, fingerprint) = Self::derive(&secret);
+        if identity.installation_id.is_empty()
+            || identity.installation_id.len() > 200
+            || identity.installation_id.chars().any(char::is_control)
+            || identity.public_key != public_key
+            || identity.fingerprint != fingerprint
+        {
+            return Err("LOCAL_INSTALLATION_IDENTITY_INVALID");
+        }
+        Ok(identity)
+    }
+
+    fn to_json(&self) -> Result<String, &'static str> {
+        serde_json::to_string(self).map_err(|_| "LOCAL_INSTALLATION_IDENTITY_INVALID")
+    }
+}
+
+fn decode_hex64(value: &str) -> Option<Vec<u8>> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    let mut decoded = Vec::with_capacity(32);
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let high = (bytes[index] as char).to_digit(16)?;
+        let low = (bytes[index + 1] as char).to_digit(16)?;
+        decoded.push(((high << 4) | low) as u8);
+        index += 2;
+    }
+    Some(decoded)
+}
+
+fn local_installation_identity_path(data_home: &Path) -> std::path::PathBuf {
+    data_home.join(LOCAL_INSTALLATION_IDENTITY_FILE)
+}
+
+fn generate_local_installation_identity() -> LocalInstallationIdentity {
+    let mut secret = [0u8; 32];
+    secret[..16].copy_from_slice(&uuid::Uuid::new_v4().into_bytes());
+    secret[16..].copy_from_slice(&uuid::Uuid::new_v4().into_bytes());
+    let secret_key = secret
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    LocalInstallationIdentity::from_secret(uuid::Uuid::new_v4().to_string(), secret_key)
+}
+
+fn load_local_installation_identity(path: &Path) -> Result<LocalInstallationIdentity, &'static str> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|_| "LOCAL_INSTALLATION_IDENTITY_UNAVAILABLE")?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 8192 {
+        return Err("LOCAL_INSTALLATION_IDENTITY_UNAVAILABLE");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err("LOCAL_INSTALLATION_IDENTITY_UNAVAILABLE");
+        }
+    }
+    let json = fs::read_to_string(path)
+        .map_err(|_| "LOCAL_INSTALLATION_IDENTITY_UNAVAILABLE")?;
+    LocalInstallationIdentity::parse(&json)
+}
+
+fn ensure_local_installation_identity(
+    data_home: &Path,
+) -> Result<LocalInstallationIdentity, &'static str> {
+    let path = local_installation_identity_path(data_home);
+    if path.exists() {
+        return load_local_installation_identity(&path);
+    }
+    let identity = generate_local_installation_identity();
+    let json = identity.to_json()?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return load_local_installation_identity(&path);
+        }
+        Err(_) => return Err("LOCAL_INSTALLATION_IDENTITY_UNAVAILABLE"),
+    };
+    use std::io::Write;
+    file.write_all(json.as_bytes())
+        .and_then(|()| file.write_all(b"\n"))
+        .and_then(|()| file.sync_all())
+        .map_err(|_| "LOCAL_INSTALLATION_IDENTITY_UNAVAILABLE")?;
+    Ok(identity)
+}
+
+impl LocalApiConfiguration {
+    pub fn data_home(&self) -> &Path {
+        &self.data_home
+    }
+
+    pub fn installation_id(&self) -> Option<&str> {
+        self.installation
+            .as_ref()
+            .map(|identity| identity.installation_id())
+    }
+
+    pub fn installation_fingerprint(&self) -> Option<&str> {
+        self.installation
+            .as_ref()
+            .map(|identity| identity.fingerprint())
+    }
+
+    pub fn local_installation(&self) -> Option<&LocalInstallationIdentity> {
+        self.installation.as_ref()
+    }
+
+    pub fn ensure_installation_identity(&mut self) -> Result<(), &'static str> {
+        if self.installation.is_none() {
+            self.installation = Some(ensure_local_installation_identity(&self.data_home)?);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod local_installation_identity_tests {
+    use super::*;
+
+    fn temp_home() -> std::path::PathBuf {
+        let home = std::env::temp_dir().join(format!(
+            "erpx-installation-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    #[test]
+    fn generated_identity_persists_with_owner_only_mode_and_reloads() {
+        let home = temp_home();
+        let first = ensure_local_installation_identity(&home).unwrap();
+        let second = ensure_local_installation_identity(&home).unwrap();
+        assert_eq!(first.installation_id(), second.installation_id());
+        assert_eq!(first.fingerprint(), second.fingerprint());
+        assert_eq!(first.public_key().len(), 64);
+        assert_eq!(first.fingerprint().len(), 64);
+        assert_ne!(first.public_key(), first.secret_key);
+        let path = local_installation_identity_path(&home);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let loaded = load_local_installation_identity(&path).unwrap();
+        assert_eq!(loaded.installation_id(), first.installation_id());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn distinct_data_homes_get_distinct_installations() {
+        let one = temp_home();
+        let two = temp_home();
+        let first = ensure_local_installation_identity(&one).unwrap();
+        let second = ensure_local_installation_identity(&two).unwrap();
+        assert_ne!(first.installation_id(), second.installation_id());
+        assert_ne!(first.fingerprint(), second.fingerprint());
+        let _ = fs::remove_dir_all(&one);
+        let _ = fs::remove_dir_all(&two);
+    }
+
+    #[test]
+    fn tampered_identity_is_rejected() {
+        let home = temp_home();
+        let identity = ensure_local_installation_identity(&home).unwrap();
+        let mut tampered = identity.clone();
+        tampered.fingerprint = "0".repeat(64);
+        let path = local_installation_identity_path(&home);
+        assert_eq!(
+            LocalInstallationIdentity::parse(&tampered.to_json().unwrap()),
+            Err("LOCAL_INSTALLATION_IDENTITY_INVALID")
+        );
+        fs::write(&path, tampered.to_json().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert_eq!(
+            ensure_local_installation_identity(&home),
+            Err("LOCAL_INSTALLATION_IDENTITY_INVALID")
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_readable_identity_file_is_rejected() {
+        let home = temp_home();
+        ensure_local_installation_identity(&home).unwrap();
+        let path = local_installation_identity_path(&home);
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(
+            ensure_local_installation_identity(&home),
+            Err("LOCAL_INSTALLATION_IDENTITY_UNAVAILABLE")
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn parsed_configuration_has_no_installation_until_ensured() {
+        let home = temp_home();
+        let json = format!(
+            "{{\"version\":1,\"mode\":\"local\",\"transport\":\"direct-loopback\",\"listen\":\"127.0.0.1:3199\",\"dataHome\":\"{}\",\"database\":{{\"url\":\"postgres://erpx_local_a_app:secret@127.0.0.1:5432/erpx_local_a\"}},\"holdingDatabase\":{{\"url\":\"postgres://erpx_local_b_app:secret@127.0.0.1:5432/erpx_local_b\"}}}}",
+            home.display()
+        );
+        let mut configuration = LocalApiConfiguration::parse(&json).unwrap();
+        assert_eq!(configuration.installation_id(), None);
+        assert_eq!(configuration.installation_fingerprint(), None);
+        configuration.ensure_installation_identity().unwrap();
+        let installation_id = configuration.installation_id().unwrap().to_owned();
+        let fingerprint = configuration.installation_fingerprint().unwrap().to_owned();
+        assert!(!installation_id.is_empty());
+        assert_eq!(fingerprint.len(), 64);
+        configuration.ensure_installation_identity().unwrap();
+        assert_eq!(configuration.installation_id(), Some(installation_id.as_str()));
+        let _ = fs::remove_dir_all(&home);
+    }
 }
 const LOCAL_HOLDING_ID: &str = "h001";
 const LOCAL_HOLDING_SLUG: &str = "local";
@@ -3515,8 +3811,9 @@ pub async fn run_local_api_file(
     path: &Path,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), &'static str> {
-    let configuration = LocalApiConfiguration::from_file(path)?;
+    let mut configuration = LocalApiConfiguration::from_file(path)?;
     check_local_data_home(&configuration.data_home)?;
+    configuration.ensure_installation_identity()?;
     apply_local_migrations(&configuration).await?;
     let lan = configuration.lan.clone();
     let configuration = configuration.into_development_configuration()?;

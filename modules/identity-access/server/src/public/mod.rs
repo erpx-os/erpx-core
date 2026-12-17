@@ -90,6 +90,7 @@ pub mod sales_recipient;
 pub mod work_admission;
 
 pub mod effective_authority;
+pub mod field_sharing;
 pub mod release_reviewers;
 
 pub mod account_revocation;
