@@ -102,6 +102,8 @@ fn sample_milestone(id: &str, title: &str) -> Milestone {
         state: "planned".to_owned(),
         due_at: 1_768_435_200_000,
         owner: "Ada".to_owned(),
+        owner_user_id: "user-1".to_owned(),
+        version: 1,
         overdue: false,
         depends_on: vec!["Site prep".to_owned()],
         blocked_by: Vec::new(),
@@ -365,6 +367,68 @@ fn http_get_project_parse_detail() {
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1"
+    );
+}
+
+#[test]
+fn http_get_project_by_id_only_never_lists() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"project-1","company_id":"co1","branch_id":null,"department_id":null,"title":"Alpha","description":"Site build","owner_user_id":"user-1","lifecycle_status":"active","version":2,"updated_at":1768435200000}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_project("project-1")).expect("project");
+    assert_eq!(got.expect("some project").title, "Alpha");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1"
+    );
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"a/b","company_id":"co1","branch_id":null,"department_id":null,"title":"Alpha","description":"Site build","owner_user_id":"user-1","lifecycle_status":"active","version":2,"updated_at":1768435200000}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_project("a/b")).expect("project");
+    assert_eq!(got.expect("some project").id, "a/b");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/a%2Fb"
+    );
+}
+
+#[test]
+fn http_get_project_denied_transport_generic_404_never_none() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PACKAGE_REQUIRED","message":"This Project work requires its purchased capability or retained history."}}"#,
+    ));
+    let err = run(port.get_project("project-1")).expect_err("denied detail must fail");
+    assert_eq!(err, ProjectsError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_project("project-1")).expect_err("transport detail must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_project("project-1")).expect_err("generic 404 detail must fail");
+    assert_eq!(err, ProjectsError::Unavailable("Not found.".to_owned()));
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"PROJECT_READ_UNAVAILABLE","message":"The current projects could not be read."}}"#,
+    ));
+    let err = run(port.get_project("project-1")).expect_err("server error detail must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("The current projects could not be read.".to_owned())
     );
 }
 

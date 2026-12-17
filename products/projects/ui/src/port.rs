@@ -662,8 +662,8 @@ fn month_days(year: i64, month: i64) -> i64 {
 
 fn civil_days(year: i64, month: i64, day: i64) -> Option<i64> {
     let shifted = if month <= 2 { year - 1 } else { year };
-    let era = shifted.div_euclid(146_097);
-    let yoe = shifted.rem_euclid(146_097);
+    let era = shifted.div_euclid(400);
+    let yoe = shifted.rem_euclid(400);
     let mp = (month + 9) % 12;
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;

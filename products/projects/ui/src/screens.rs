@@ -1512,14 +1512,31 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
             }
         }
     });
+    let fourth = port.clone();
+    let record = use_resource(move || {
+        let p = fourth.clone();
+        let projects = projects;
+        async move {
+            let got = projects.read();
+            match (*got).as_ref() {
+                Some(Ok(page)) => match first_project_id(page) {
+                    Some(project_id) => p.get_project(&project_id).await,
+                    None => Ok(None),
+                },
+                Some(Err(error)) => Err(error.clone()),
+                None => Ok(None),
+            }
+        }
+    });
     let mut picked_milestone = use_signal(|| None::<String>);
     let mut picked_member = use_signal(|| None::<String>);
     let got_projects = projects.read();
     let (proj_value, proj_caption) = tile(view((*got_projects).as_ref()), |page: &ProjectPage| {
         (page.items.len(), "Visible projects".to_owned())
     });
-    let owner_id = match (*got_projects).as_ref() {
-        Some(Ok(page)) => page.items.first().map(|project| project.owner.clone()),
+    let got_record = record.read();
+    let owner_id = match (*got_record).as_ref() {
+        Some(Ok(Some(project))) => Some(project.owner.clone()),
         _ => None,
     };
     let got_milestones = milestones.read();
@@ -1542,8 +1559,12 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         let mut r = members;
         r.restart();
     });
-    let first_project = match (*got_projects).as_ref() {
-        Some(Ok(page)) => page.items.first().cloned(),
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let first_project_id_value = match (*got_projects).as_ref() {
+        Some(Ok(page)) => first_project_id(page),
         _ => None,
     };
     let (roster_ids, roster_ready) = match (*got_members).as_ref() {
@@ -1564,6 +1585,8 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         m.restart();
         let mut mb = members;
         mb.restart();
+        let mut r = record;
+        r.restart();
     });
     let reload_home_milestones = Callback::new(move |_: ()| {
         let mut p = projects;
@@ -1572,6 +1595,8 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         m.restart();
         let mut mb = members;
         mb.restart();
+        let mut r = record;
+        r.restart();
     });
     rsx! {
         div { class: "proj-root",
@@ -1601,17 +1626,24 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                     on_saved: reload_home,
                 }
             }
-            if let Some(project) = &first_project {
+            if first_project_id_value.is_some() {
                 section { class: "proj-card", aria_label: "First project",
                     h2 { class: "proj-h2", "First project" }
-                    {project_detail(project)}
-                    ProjectEditorPanel {
-                        key: "edit-{project.id}-v{project.version}-{roster_key}",
-                        port: EditorPort(port.clone()),
-                        project: project.clone(),
-                        members: roster_ids.clone(),
-                        members_ready: roster_ready,
-                        on_saved: reload_home,
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(project)) => rsx! {
+                            {project_detail(project)}
+                            ProjectEditorPanel {
+                                key: "edit-{project.id}-v{project.version}-{roster_key}",
+                                port: EditorPort(port.clone()),
+                                project: project.clone(),
+                                members: roster_ids.clone(),
+                                members_ready: roster_ready,
+                                on_saved: reload_home,
+                            }
+                        },
+                        View::Ready(None) => not_found("Project not found"),
                     }
                 }
             }
@@ -1674,14 +1706,14 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                     }
                 }
             }
-            if let Some(project) = &first_project {
+            if let Some(project_id) = &first_project_id_value {
                 section { class: "proj-card", aria_label: "Add milestone",
                     h2 { class: "proj-h2", "Add milestone" }
                     MilestoneCreatePanel {
-                        key: "mile-new-{project.id}-{roster_key}",
+                        key: "mile-new-{project_id}-{roster_key}",
                         port: EditorPort(port.clone()),
-                        project_id: project.id.clone(),
-                        owner_id: Some(project.owner.clone()),
+                        project_id: project_id.clone(),
+                        owner_id: owner_id.clone(),
                         members: roster_ids.clone(),
                         members_ready: roster_ready,
                         on_saved: reload_home_milestones,
