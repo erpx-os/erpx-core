@@ -3406,5 +3406,18 @@
     "permittedScopes": [
       "platform"
     ]
+  },
+  {
+    "id": "agent.menu.publish",
+    "label": "Publish supplementary menus",
+    "module": "agent",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
   }
 ]
