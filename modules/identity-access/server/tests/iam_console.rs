@@ -569,6 +569,22 @@ async fn overview_audit_inspector_matrix_and_my_access() {
     ).await.unwrap();
     assert_eq!(inspected["result"], json!("allowed"));
     assert_eq!(inspected["executionAuthorized"], json!(false));
+
+    let foreign_user = inspect_iam_access(
+        &mut InspectorProbe { reads: ReadProbe },
+        &actor(),
+        &json!({"userId": "u2", "assignmentId": "a1", "permission": "finance.read", "recordType": "invoice", "recordId": "r1"}),
+    ).await.unwrap_err();
+    assert_eq!(foreign_user.code, "ASSIGNMENT_NOT_FOUND");
+    assert_eq!(format!("{:?}", foreign_user.kind), "NotFound");
+
+    let foreign_assignment = inspect_iam_access(
+        &mut InspectorProbe { reads: ReadProbe },
+        &actor(),
+        &json!({"userId": "u1", "assignmentId": "a9", "permission": "finance.read", "recordType": "invoice", "recordId": "r1"}),
+    ).await.unwrap_err();
+    assert_eq!(foreign_assignment.code, "ASSIGNMENT_NOT_FOUND");
+    assert_eq!(format!("{:?}", foreign_assignment.kind), "NotFound");
 }
 
 #[tokio::test]

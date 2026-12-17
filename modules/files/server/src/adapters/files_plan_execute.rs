@@ -41,8 +41,30 @@ pub fn holds_transaction_lock(sql: &str) -> bool {
     upper.contains("FOR UPDATE") || upper.contains("PG_ADVISORY")
 }
 
+fn writes_rows(sql: &str) -> bool {
+    let normalized: String = sql
+        .chars()
+        .map(|character| {
+            if matches!(character, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let upper = normalized.to_ascii_uppercase();
+    upper.contains(" INSERT ")
+        || upper.contains("UPDATE ")
+        || upper.contains(" DELETE ")
+        || upper.contains(" MERGE ")
+        || upper.starts_with("INSERT ")
+        || upper.starts_with("UPDATE ")
+        || upper.starts_with("DELETE ")
+        || upper.starts_with("MERGE ")
+}
+
 pub fn executable_read(kind: &str, sql: &str) -> bool {
-    is_read(kind) && returns_rows(sql) && !holds_transaction_lock(sql)
+    is_read(kind) && returns_rows(sql) && !holds_transaction_lock(sql) && !writes_rows(sql)
 }
 
 pub fn pg_sql(sql: &str, binds: usize) -> Result<String, BusinessError> {
@@ -239,6 +261,10 @@ impl PgFilesPlanExecutor {
     pub fn new(pool: DatabasePool) -> Self {
         Self { pool }
     }
+
+    pub fn executes_read(kind: &str, sql: &str) -> bool {
+        executable_read(kind, sql)
+    }
 }
 
 impl FilesPlanExecutePort for PgFilesPlanExecutor {
@@ -247,6 +273,13 @@ impl FilesPlanExecutePort for PgFilesPlanExecutor {
         request: FilesPlanExecuteRequest<'a>,
     ) -> FilesPlanExecuteFuture<'a> {
         Box::pin(async move {
+            if request.host.is_empty()
+                || request.holding_slug.is_empty()
+                || !executable_read(request.kind, request.sql)
+            {
+                return Err(invalid());
+            }
+            pg_sql(request.sql, request.values.len())?;
             let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
             let value =
                 execute_plan_statement(&mut connection, request.sql, request.values).await?;
@@ -299,5 +332,133 @@ mod tests {
             "files_guard_social_publish_image",
             "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (SELECT true) THEN 1 ELSE 0 END)"
         ));
+        assert!(!executable_read(
+            RD_FILES_SET_BY_ID,
+            "WITH gone AS (DELETE FROM attachment_sets WHERE id=? RETURNING id) SELECT id FROM gone"
+        ));
+        assert!(!executable_read(
+            RD_FILES_SET_BY_ID,
+            "SELECT id FROM attachment_sets WHERE id=? ON CONFLICT DO UPDATE SET state=?"
+        ));
+    }
+
+    fn lazy_executor() -> PgFilesPlanExecutor {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        use std::time::Duration;
+        let config = DatabaseConfig::from_url("postgres://unused.invalid/erpx").unwrap();
+        let pool = connect_pool_lazy(
+            &config,
+            PoolLimits {
+                max_connections: 1,
+                acquire_timeout: Duration::from_secs(1),
+            },
+        )
+        .unwrap();
+        PgFilesPlanExecutor::new(pool)
+    }
+
+    #[test]
+    fn registered_reads_classify_by_lock_only() {
+        let mut locked = 0_usize;
+        for (kind, sql) in crate::domain::files_wave1b::READS {
+            if holds_transaction_lock(sql) {
+                locked += 1;
+                assert!(!PgFilesPlanExecutor::executes_read(kind, sql), "{kind}");
+            } else {
+                assert!(PgFilesPlanExecutor::executes_read(kind, sql), "{kind}");
+            }
+        }
+        assert!(locked > 0);
+        assert!(PgFilesPlanExecutor::executes_read(
+            crate::domain::files_wave1b::RD_FILES_ORPHAN_REFERENCE,
+            "SELECT candidate.key FROM attachments source"
+        ));
+        for kind in ["SR_001", "SR_056", "", "files_guard_social_publish_image"] {
+            assert!(
+                !PgFilesPlanExecutor::executes_read(kind, "SELECT * FROM attachment_sets"),
+                "{kind}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn executor_rejects_forged_kinds_and_writes_before_the_pool() {
+        use crate::adapters::files_wave1b_http::{
+            FilesPlanExecutePort, FilesPlanExecuteRequest,
+        };
+        use erpx_platform_runtime_server::public::http_support::HeaderMap;
+        let executor = lazy_executor();
+        let headers = HeaderMap::new();
+        let cases: [(&str, &str, Vec<Value>); 5] = [
+            (
+                "SR_001",
+                "SELECT * FROM attachment_sets WHERE id=? AND company_id=?",
+                vec![Value::String("set-1".into()), Value::String("company-1".into())],
+            ),
+            (
+                RD_FILES_SET_BY_ID,
+                "SELECT * FROM attachment_sets WHERE id=? AND company_id=? FOR UPDATE",
+                vec![Value::String("set-1".into()), Value::String("company-1".into())],
+            ),
+            (
+                RD_FILES_SET_BY_ID,
+                "INSERT INTO attachment_sets(id,company_id) VALUES(?,?)",
+                vec![Value::String("set-1".into()), Value::String("company-1".into())],
+            ),
+            (
+                RD_FILES_SET_BY_ID,
+                "WITH gone AS (DELETE FROM attachment_sets WHERE id=? RETURNING id) SELECT id FROM gone",
+                vec![Value::String("set-1".into())],
+            ),
+            (
+                RD_FILES_SET_BY_ID,
+                "SELECT * FROM attachment_sets WHERE id=? AND company_id=?",
+                vec![Value::String("set-1".into())],
+            ),
+        ];
+        for (kind, sql, values) in &cases {
+            let error = executor
+                .execute_plan(FilesPlanExecuteRequest {
+                    host: "acme.example.test",
+                    holding_slug: "acme",
+                    headers: &headers,
+                    kind,
+                    sql,
+                    values,
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "FILES_PLAN_EXECUTE_INVALID", "{kind} {sql}");
+        }
+    }
+
+    #[tokio::test]
+    async fn executor_requires_tenant_scope_before_the_pool() {
+        use crate::adapters::files_wave1b_http::{
+            FilesPlanExecutePort, FilesPlanExecuteRequest,
+        };
+        use erpx_platform_runtime_server::public::http_support::HeaderMap;
+        let executor = lazy_executor();
+        let headers = HeaderMap::new();
+        let values = vec![
+            Value::String("set-1".into()),
+            Value::String("company-1".into()),
+        ];
+        for (host, holding_slug) in [("", "acme"), ("acme.example.test", ""), ("", "")] {
+            let error = executor
+                .execute_plan(FilesPlanExecuteRequest {
+                    host,
+                    holding_slug,
+                    headers: &headers,
+                    kind: RD_FILES_SET_BY_ID,
+                    sql: "SELECT * FROM attachment_sets WHERE id=? AND company_id=?",
+                    values: &values,
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "FILES_PLAN_EXECUTE_INVALID", "{host} {holding_slug}");
+        }
     }
 }

@@ -6,13 +6,20 @@
 //! a closure over facts already read in their unit, a mapped set of per-hold
 //! facts for readers that prepared them together with the holds, and the
 //! bounded work-rows read composition binds on its own Holding connection.
+use crate::adapters::quality_purchase_source::{
+    PurchaseAxesResolver, QualityOriginResolver, QualitySourceActor, quality_source_access_pg,
+};
 use crate::adapters::quality_read::PgQualityRead;
 use crate::application::quality::{
-    QualityActor, QualityHold, QualityReadRepository, QualitySourceAccess, SourceAccess,
+    QualityActor, QualityHold, QualityReadRepository, QualitySourceAccess, QualityWork,
+    SourceAccess, quality_work_from_workspace,
 };
+use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
+
+type Error = PgTransactionError<BusinessError>;
 
 /// Closure-backed source gate. `None` keeps the work item unchanged, matching
 /// the retained `qualitySourceAccess` disabled-enforcement branch.
@@ -153,9 +160,76 @@ impl<'c> PgQualityWork<'c> {
     }
 }
 
+pub async fn read_quality_work(
+    connection: &mut PgConnection,
+    actor: &QualityActor,
+    source_actor: &QualitySourceActor,
+    origin: &mut dyn QualityOriginResolver,
+    axes: &dyn PurchaseAxesResolver,
+    same_person: &dyn Fn(&str) -> bool,
+) -> Result<QualityWork, Error> {
+    if quality_work_rows_denied(actor) {
+        return Ok(QualityWork { items: Vec::new() });
+    }
+    let data = {
+        let mut read = PgQualityRead { connection };
+        read.workspace(&actor.company_id, actor.branch_id.as_ref())
+            .await
+            .map_err(PgTransactionError::Business)?
+    };
+    let mut mapped = MappedSourceAccess::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for hold in &data.holds {
+        if !seen.insert(hold.id.as_str().to_owned()) {
+            continue;
+        }
+        let access = quality_source_access_pg(
+            connection,
+            source_actor,
+            Some(hold.id.as_str()),
+            origin,
+            axes,
+        )
+        .await?;
+        mapped = mapped.with(&hold.id, Some(access));
+    }
+    quality_work_from_workspace(actor, &data, &mapped, same_person)
+        .map_err(PgTransactionError::Business)
+}
+
+pub struct PgQualitySourcedWork<'c> {
+    connection: &'c mut PgConnection,
+}
+
+impl<'c> PgQualitySourcedWork<'c> {
+    pub fn new(connection: &'c mut PgConnection) -> Self {
+        Self { connection }
+    }
+
+    pub async fn work(
+        &mut self,
+        actor: &QualityActor,
+        source_actor: &QualitySourceActor,
+        origin: &mut dyn QualityOriginResolver,
+        axes: &dyn PurchaseAxesResolver,
+        same_person: &dyn Fn(&str) -> bool,
+    ) -> Result<QualityWork, Error> {
+        read_quality_work(
+            &mut *self.connection,
+            actor,
+            source_actor,
+            origin,
+            axes,
+            same_person,
+        )
+        .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::quality::QualityWorkspaceData;
     use crate::domain::quality::HoldStatus;
     use erpx_platform_shared_server::public::{CompanyId, RecordId, UserId};
 
@@ -267,6 +341,97 @@ mod tests {
             }
         }
         let error = visible_quality_holds(vec![hold("hold-1")], &Failing).unwrap_err();
+        assert_eq!(error.code, "QUALITY_SOURCE_UNAVAILABLE");
+    }
+
+    fn work_data(holds: Vec<QualityHold>) -> QualityWorkspaceData {
+        QualityWorkspaceData {
+            holds,
+            hold_products: BTreeMap::new(),
+            stock: Vec::new(),
+            lots: Vec::new(),
+            products: Vec::new(),
+            specifications: Vec::new(),
+            specification_metrics: Vec::new(),
+            alerts: Vec::new(),
+        }
+    }
+
+    fn work_actor() -> QualityActor {
+        actor(&["quality.read", "quality.inspect"], None)
+    }
+
+    #[test]
+    fn sourced_work_hides_history_denied_and_downgrades_unsettled() {
+        let data = work_data(vec![hold("hold-1"), hold("hold-2"), hold("hold-3")]);
+        let mapped = MappedSourceAccess::new()
+            .with("hold-1", Some(access(false, true, true)))
+            .with("hold-2", Some(access(true, false, true)))
+            .with("hold-3", Some(access(true, true, true)));
+        let work =
+            quality_work_from_workspace(&work_actor(), &data, &mapped, &|_| false).unwrap();
+        assert_eq!(work.items.len(), 2);
+        let downgraded = &work.items[0];
+        assert_eq!(downgraded.id, "hold-2");
+        assert!(!downgraded.can_act);
+        assert_eq!(downgraded.queue, "waiting");
+        assert!(!downgraded.relationships.iter().any(|value| value == "approval"));
+        let settled = &work.items[1];
+        assert_eq!(settled.id, "hold-3");
+        assert!(settled.can_act);
+        assert_eq!(settled.queue, "todo");
+    }
+
+    #[test]
+    fn sourced_work_admits_all_when_enforcement_disabled() {
+        let data = work_data(vec![hold("hold-1")]);
+        let open = FnSourceAccess::new(|_| None);
+        let work = quality_work_from_workspace(&work_actor(), &data, &open, &|_| false).unwrap();
+        assert_eq!(work.items.len(), 1);
+        assert!(work.items[0].can_act);
+    }
+
+    #[test]
+    fn sourced_work_denied_actor_projects_empty() {
+        let data = work_data(vec![hold("hold-1")]);
+        let mapped = MappedSourceAccess::new();
+        let denied = actor(&[], None);
+        let work = quality_work_from_workspace(&denied, &data, &mapped, &|_| false).unwrap();
+        assert!(work.items.is_empty());
+        let scoped = actor(&["quality.read"], Some("department"));
+        let work = quality_work_from_workspace(&scoped, &data, &mapped, &|_| false).unwrap();
+        assert!(work.items.is_empty());
+    }
+
+    #[test]
+    fn sourced_work_same_person_blocks_action() {
+        let data = work_data(vec![hold("hold-1")]);
+        let mapped = MappedSourceAccess::new().with("hold-1", Some(access(true, true, true)));
+        let work = quality_work_from_workspace(&work_actor(), &data, &mapped, &|user| user == "alias")
+            .unwrap();
+        assert_eq!(work.items.len(), 1);
+        assert!(!work.items[0].can_act);
+        assert_eq!(work.items[0].relationships, vec!["requested".to_owned()]);
+    }
+
+    #[test]
+    fn sourced_work_propagates_source_errors() {
+        struct Failing;
+        impl SourceAccess for Failing {
+            fn source_access(
+                &self,
+                _hold_id: &str,
+            ) -> Result<Option<QualitySourceAccess>, BusinessError> {
+                Err(BusinessError::new(
+                    erpx_platform_shared_server::public::FailureKind::Unavailable,
+                    "QUALITY_SOURCE_UNAVAILABLE",
+                    "Source facts unavailable.",
+                ))
+            }
+        }
+        let data = work_data(vec![hold("hold-1")]);
+        let error =
+            quality_work_from_workspace(&work_actor(), &data, &Failing, &|_| false).unwrap_err();
         assert_eq!(error.code, "QUALITY_SOURCE_UNAVAILABLE");
     }
 }

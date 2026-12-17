@@ -27,8 +27,9 @@ use super::native_lane_11::domain::{
 };
 use super::native_lane_45::application::{SessionListRead, execute as execute_session_list};
 use super::native_lane_45::postgres::PgSessionListRead;
+use super::iam_console_postgres::overview_value;
 use crate::application::iam_console::{
-    IamConsoleCommandPorts, IamConsoleFuture, IamConsoleReadPorts,
+    IamConsoleCommandPorts, IamConsoleFuture, IamConsoleReadPorts, IamInspectorPorts,
 };
 use crate::domain::iam_console::{AuditCursor, IamConsoleActor};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
@@ -308,6 +309,55 @@ impl<P: IamConsoleCommandPorts, S> IamConsoleCommandPorts for ConsoleReadsWithSe
     }
     fn local_recovery_ready<'a>(&'a mut self, user_id: &'a str) -> IamConsoleFuture<'a, bool> {
         self.inner.local_recovery_ready(user_id)
+    }
+}
+
+impl<P: IamConsoleReadPorts + IamInspectorPorts + Send, S: ConsoleSessionSource> IamInspectorPorts
+    for ConsoleReadsWithSessions<P, S>
+{
+    fn overview<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Value> {
+        Box::pin(async move { overview_value(self, actor).await })
+    }
+    fn person<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        user_id: &'a str,
+    ) -> IamConsoleFuture<'a, Option<String>> {
+        self.inner.person(company_id, user_id)
+    }
+    fn aliases<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        person_id: &'a str,
+    ) -> IamConsoleFuture<'a, Vec<String>> {
+        self.inner.aliases(company_id, person_id)
+    }
+    fn access<'a>(
+        &'a mut self,
+        target: &'a Value,
+        kind: &'a str,
+        id: &'a str,
+    ) -> IamConsoleFuture<'a, Value> {
+        self.inner.access(target, kind, id)
+    }
+    fn record<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        kind: &'a str,
+        id: &'a str,
+    ) -> IamConsoleFuture<'a, Value> {
+        self.inner.record(company_id, kind, id)
+    }
+    fn flow<'a>(
+        &'a mut self,
+        target: &'a Value,
+        kind: &'a str,
+        id: &'a str,
+    ) -> IamConsoleFuture<'a, (bool, Option<String>)> {
+        self.inner.flow(target, kind, id)
+    }
+    fn is_api_error(error: &BusinessError) -> bool {
+        P::is_api_error(error)
     }
 }
 
