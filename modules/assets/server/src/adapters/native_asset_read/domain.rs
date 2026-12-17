@@ -47,7 +47,7 @@ pub fn validate_id(id: &str) -> Result<(), BusinessError> {
 
 fn valid_token(value: &str, max: usize) -> bool {
     !value.is_empty()
-        && value.len() <= max
+        && value.chars().count() <= max
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -58,7 +58,7 @@ pub fn valid_slug(slug: &str) -> bool {
 }
 
 pub fn valid_host(host: &str) -> bool {
-    !host.is_empty() && host.len() <= 512 && !host.chars().any(char::is_control)
+    !host.is_empty() && host.chars().count() <= 512 && !host.chars().any(char::is_control)
 }
 
 #[cfg(test)]
@@ -81,6 +81,12 @@ mod tests {
         assert!(!valid_slug(""));
         assert!(valid_host("acme.example.test"));
         assert!(!valid_host("acme.example.test\n"));
+    }
+
+    #[test]
+    fn host_bound_counts_unicode_scalars() {
+        assert!(valid_host(&"\u{00e9}".repeat(512)));
+        assert!(!valid_host(&"\u{00e9}".repeat(513)));
     }
 
     #[test]

@@ -65,7 +65,7 @@ pub struct NativeReadPlanScope {
 }
 
 impl NativeReadPlanScope {
-    fn as_scope(&self) -> ReadScope<'_> {
+    pub(crate) fn as_scope(&self) -> ReadScope<'_> {
         ReadScope {
             asset_id: self.asset_id.as_deref(),
             company_id: self.company_id.as_deref(),
@@ -105,6 +105,28 @@ pub trait NativeReadPlanBackend: Send + Sync {
     fn plan<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a>;
 }
 
+pub type AssetsPlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
+
+pub struct AssetsPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub scope: &'a NativeReadPlanScope,
+}
+
+pub trait AssetsPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: AssetsPlanExecuteRequest<'a>,
+    ) -> AssetsPlanExecuteFuture<'a>;
+}
+
+fn executes(kind: &str) -> bool {
+    is_owner_read(kind) || is_owner_guard(kind) || is_owner_lock(kind)
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PlanEnvelope {
@@ -122,6 +144,7 @@ pub struct NativeReadPlanTarget {
 
 struct AppState {
     targets: BTreeMap<(String, String), NativeReadPlanTarget>,
+    plan_executor: Option<Arc<dyn AssetsPlanExecutePort>>,
 }
 
 fn missing() -> BusinessError {
@@ -163,7 +186,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|p| {
-                (1..=5).contains(&p.len())
+                (1..=5).contains(&p.chars().count())
                     && p.bytes().all(|b| b.is_ascii_digit())
                     && p.parse::<u16>().is_ok_and(|v| v > 0)
             })
@@ -172,7 +195,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -256,6 +279,13 @@ fn bounded_response(body: serde_json::Value) -> Response {
 pub fn native_assets_read_router(
     targets: Vec<NativeReadPlanTarget>,
 ) -> Result<Router, BusinessError> {
+    native_assets_read_router_with_plan_executor(targets, None)
+}
+
+pub fn native_assets_read_router_with_plan_executor(
+    targets: Vec<NativeReadPlanTarget>,
+    plan_executor: Option<Arc<dyn AssetsPlanExecutePort>>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -290,6 +320,7 @@ pub fn native_assets_read_router(
         )
         .with_state(Arc::new(AppState {
             targets: configured,
+            plan_executor,
         })))
 }
 
@@ -364,8 +395,34 @@ async fn plan_route(
             .await
             .map_err(|_| invalid())?;
         let envelope: PlanEnvelope = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if envelope.kind.is_empty() || envelope.kind.len() > 120 || !admitted(&envelope.kind) {
+        if envelope.kind.is_empty()
+            || envelope.kind.chars().count() > 120
+            || !admitted(&envelope.kind)
+        {
             return Err(invalid());
+        }
+        if let Some(executor) = &state.plan_executor {
+            if executes(&envelope.kind) {
+                let mut planned = plan(&envelope.kind, &envelope.scope)?;
+                let executed = executor
+                    .execute_plan(AssetsPlanExecuteRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: &headers,
+                        kind: &envelope.kind,
+                        scope: &envelope.scope,
+                    })
+                    .await?;
+                if let serde_json::Value::Object(object) = &mut planned {
+                    match executed {
+                        serde_json::Value::Object(values) => object.extend(values),
+                        other => {
+                            object.insert("rows".to_owned(), other);
+                        }
+                    }
+                }
+                return Ok(planned);
+            }
         }
         target
             .backend
@@ -535,5 +592,279 @@ mod tests {
         assert!(!valid_origin("http://acme.example.test"));
         assert!(valid_slug("acme-dev_1"));
         assert!(!valid_slug("Acme"));
+    }
+
+    struct ProbeBackend {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl NativeReadPlanBackend for ProbeBackend {
+        fn plan<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(request.kind.to_owned());
+                plan(request.kind, request.scope)
+            })
+        }
+    }
+
+    struct ProbeExecutor {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        deny: bool,
+    }
+
+    impl AssetsPlanExecutePort for ProbeExecutor {
+        fn execute_plan<'a>(
+            &'a self,
+            request: AssetsPlanExecuteRequest<'a>,
+        ) -> AssetsPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "{}|{}|{}",
+                    request.host, request.holding_slug, request.kind
+                ));
+                if self.deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                if is_owner_lock(request.kind) {
+                    Ok(serde_json::json!({"affected": 0}))
+                } else {
+                    Ok(serde_json::json!({"rows": [{"id": "asset-1"}]}))
+                }
+            })
+        }
+    }
+
+    fn scope_json() -> serde_json::Value {
+        serde_json::json!({
+            "assetId": "asset-1",
+            "companyId": "company-1",
+            "isBase": true,
+            "targetId": "target-1",
+            "assignmentId": "assignment-1",
+            "userId": "user-1",
+            "role": "owner",
+            "departmentId": "department-1",
+            "financeAssetId": "finance-1",
+            "witness": "witness-1",
+            "fromMs": 1704067200000i64,
+            "toMs": 1735689600000i64,
+            "assignmentVersion": 7,
+            "roleRevision": 3,
+            "sessionId": "session-1",
+            "identityVersion": 2,
+            "emergencyUntil": 9999999999999i64,
+            "revision": 5,
+            "hrAppointmentVersion": 11
+        })
+    }
+
+    async fn post(
+        router: &Router,
+        path: &str,
+        origin: &str,
+        body: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        use erpx_platform_runtime_server::public::http_support::body::{Body, to_bytes};
+        use tower::ServiceExt;
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("host", "acme.example.test")
+            .header("origin", origin)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn executor_routes_execute_reads_guards_and_locks_with_full_payload() {
+        let backend_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let plan_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor: Arc<dyn AssetsPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: plan_seen.clone(),
+            deny: false,
+        });
+        let router = native_assets_read_router_with_plan_executor(
+            vec![NativeReadPlanTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend: Arc::new(ProbeBackend {
+                    seen: backend_seen.clone(),
+                }),
+            }],
+            Some(executor),
+        )
+        .unwrap();
+        let read_body = serde_json::json!({
+            "kind": kinds::RD_ATTACHMENT_DESCRIPTOR,
+            "scope": scope_json()
+        })
+        .to_string();
+        let (status, payload) = post(
+            &router,
+            "/api/v1/holdings/acme/assets/read-plan",
+            "https://acme.example.test",
+            &read_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{payload}");
+        assert_eq!(payload["data"]["kind"], kinds::RD_ATTACHMENT_DESCRIPTOR);
+        assert_eq!(payload["data"]["rows"][0]["id"], "asset-1");
+        assert!(payload["data"]["statement"]["sql"].as_str().is_some());
+        assert_eq!(payload["data"]["statement"]["values"], serde_json::json!(["target-1", "company-1"]));
+        let guard_body = serde_json::json!({
+            "kind": kinds::GD_FILE_AUTHORITY,
+            "scope": scope_json()
+        })
+        .to_string();
+        let (status, payload) = post(
+            &router,
+            "/api/v1/holdings/acme/assets/guard-plan",
+            "https://acme.example.test",
+            &guard_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{payload}");
+        assert_eq!(payload["data"]["rows"][0]["id"], "asset-1");
+        assert!(payload["data"]["statement"]["sql"].as_str().is_some());
+        let lock_body = serde_json::json!({
+            "kind": kinds::LK_FINANCE_ASSET,
+            "scope": scope_json()
+        })
+        .to_string();
+        let (status, payload) = post(
+            &router,
+            "/api/v1/holdings/acme/assets/lock-plan",
+            "https://acme.example.test",
+            &lock_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{payload}");
+        assert_eq!(payload["data"]["affected"], 0);
+        assert_eq!(payload["data"]["statement"]["sql"], "LOCK TABLE finance_assets IN SHARE MODE");
+        assert!(backend_seen.lock().unwrap().is_empty());
+        assert_eq!(plan_seen.lock().unwrap().len(), 3);
+        let predicate_body = serde_json::json!({
+            "kind": kinds::PD_ACTUAL_ASSET,
+            "scope": scope_json()
+        })
+        .to_string();
+        let (status, payload) = post(
+            &router,
+            "/api/v1/holdings/acme/assets/predicate-plan",
+            "https://acme.example.test",
+            &predicate_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{payload}");
+        assert!(payload["data"]["statement"]["sql"].as_str().is_some());
+        assert!(payload["data"].get("rows").is_none());
+        assert_eq!(plan_seen.lock().unwrap().len(), 3);
+        assert_eq!(
+            backend_seen.lock().unwrap().as_slice(),
+            &[kinds::PD_ACTUAL_ASSET.to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn executor_route_preserves_not_found_origin_and_denial_semantics() {
+        let backend_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let plan_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor: Arc<dyn AssetsPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: plan_seen.clone(),
+            deny: false,
+        });
+        let router = native_assets_read_router_with_plan_executor(
+            vec![NativeReadPlanTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend: Arc::new(ProbeBackend {
+                    seen: backend_seen.clone(),
+                }),
+            }],
+            Some(executor),
+        )
+        .unwrap();
+        let body = serde_json::json!({
+            "kind": kinds::RD_ATTACHMENT_DESCRIPTOR,
+            "scope": {"targetId": "target-1", "companyId": "company-1"}
+        })
+        .to_string();
+        let (status, payload) = post(
+            &router,
+            "/api/v1/holdings/unknown/assets/read-plan",
+            "https://acme.example.test",
+            &body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{payload}");
+        assert_eq!(payload["error"]["code"], "NOT_FOUND");
+        let (status, payload) = post(
+            &router,
+            "/api/v1/holdings/acme/assets/read-plan",
+            "https://evil.example.test",
+            &body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{payload}");
+        assert_eq!(payload["error"]["code"], "ORIGIN_FORBIDDEN");
+        let (status, payload) = post(
+            &router,
+            "/api/v1/holdings/acme/assets/read-plan",
+            "https://acme.example.test",
+            r#"{"kind":"bogus.read","scope":{}}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{payload}");
+        assert_eq!(payload["error"]["code"], "ASSETS_READ_PLAN_INVALID");
+        assert!(plan_seen.lock().unwrap().is_empty());
+        assert!(backend_seen.lock().unwrap().is_empty());
+        let denying: Arc<dyn AssetsPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: plan_seen.clone(),
+            deny: true,
+        });
+        let denied_router = native_assets_read_router_with_plan_executor(
+            vec![NativeReadPlanTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend: Arc::new(ProbeBackend {
+                    seen: backend_seen.clone(),
+                }),
+            }],
+            Some(denying),
+        )
+        .unwrap();
+        let (status, payload) = post(
+            &denied_router,
+            "/api/v1/holdings/acme/assets/read-plan",
+            "https://acme.example.test",
+            &body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{payload}");
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+        assert_eq!(plan_seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn slug_bound_counts_unicode_scalars_before_ascii_shape() {
+        assert!(valid_slug(&"a".repeat(128)));
+        assert!(!valid_slug(&"a".repeat(129)));
+        assert!(valid_origin("https://acme.example.test:3443"));
+        assert!(!valid_origin("https://acme.example.test:99999x"));
     }
 }

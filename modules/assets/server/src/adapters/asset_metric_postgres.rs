@@ -176,6 +176,18 @@ impl PgAssetMetricExec {
         )
     }
 
+    pub async fn source_rows(
+        &self,
+        actor: &AssetMetricActor,
+        source: &MetricSource,
+    ) -> Result<Vec<serde_json::Value>, BusinessError> {
+        let bound = Self::planned_source(actor, source)?;
+        let rows = fetch_bound(&self.pool, &bound).await?;
+        rows.iter()
+            .map(crate::adapters::plan_execute::row_to_json)
+            .collect()
+    }
+
     /// Execute the gated executive statement and map label/value rows.
     pub async fn exec_rows(
         &self,
@@ -293,6 +305,22 @@ mod tests {
         let sql = positional(probe.sql, probe.binds).unwrap();
         assert!(sql.contains("$6"), "{sql}");
         assert!(!sql.contains('?'), "{sql}");
+    }
+
+    #[test]
+    fn planned_source_rejects_forged_kinds_before_execution() {
+        let source = MetricSource {
+            metric: AssetMetricId::ActiveAssets,
+            definition: AssetMetricId::ActiveAssets.definition(),
+            kind: "bogus.metric-source",
+            enforced: true,
+        };
+        assert_eq!(
+            PgAssetMetricExec::planned_source(&actor(), &source)
+                .unwrap_err()
+                .code,
+            "ASSETS_READ_PLAN_INVALID"
+        );
     }
 }
 
