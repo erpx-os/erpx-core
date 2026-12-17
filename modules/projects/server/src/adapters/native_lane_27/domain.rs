@@ -246,7 +246,7 @@ pub fn handoff_scope(
 }
 
 fn valid_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
 pub fn check_handoff(row: &HandoffRow) -> Result<(), BusinessError> {
@@ -282,7 +282,7 @@ pub fn check_handoff_work(row: &HandoffWorkRow) -> Result<(), BusinessError> {
 }
 
 fn parse_minor(value: &str) -> Option<i64> {
-    if value.is_empty() || value.len() > 19 {
+    if value.is_empty() || value.chars().count() > 19 {
         return None;
     }
     value.parse::<i64>().ok()
@@ -309,7 +309,7 @@ pub fn check_work_log(row: &WorkLogRow) -> Result<(), BusinessError> {
     if !valid_id(&row.id)
         || !valid_id(&row.project_id)
         || !valid_id(&row.user_id)
-        || row.work_date.len() != 10
+        || row.work_date.chars().count() != 10
         || row.minutes < 1
         || row.minutes > 1440
         || !matches!(row.state.as_str(), "submitted" | "approved" | "rejected")

@@ -61,7 +61,7 @@ fn artifact_version() -> &'static str {
 }
 
 fn is_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.chars().count() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn extract_literal<'a>(s: &'a str, marker: &str) -> Option<&'a str> {

@@ -85,6 +85,28 @@ pub struct ShiftPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KitchenItem {
+    pub id: String,
+    pub state: String,
+    pub station: String,
+    pub product_name: String,
+    pub sale_numbers: String,
+    pub note: String,
+    pub modifiers_json: String,
+    pub quantity_milli: i64,
+    pub business_date: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KitchenPage {
+    pub items: Vec<KitchenItem>,
+    pub can_sell: bool,
+    pub can_kitchen: bool,
+    pub can_approve: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PosError {
     Unauthorized,
     Forbidden,
@@ -206,6 +228,34 @@ pub trait PosPort: Send + Sync {
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "Return requests are not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn list_kitchen<'a>(&'a self) -> Fut<'a, KitchenPage> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Kitchen queue is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn transition_kitchen<'a>(
+        &'a self,
+        id: &'a str,
+        version: i64,
+        state: &'a str,
+    ) -> Fut<'a, ()> {
+        let _ = (id, version, state);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Kitchen updates are not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn cancel_kitchen<'a>(&'a self, id: &'a str, version: i64, reason: &'a str) -> Fut<'a, ()> {
+        let _ = (id, version, reason);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Kitchen cancellation is not available on this connection.".to_owned(),
             ))
         })
     }
@@ -492,6 +542,38 @@ fn pay_of(row: &Value) -> Option<Pay> {
     })
 }
 
+fn kitchen_of(row: &Value) -> Option<KitchenItem> {
+    let id = row.get("id")?.as_str()?.to_owned();
+    let state = text_of(row, &["state", "status"]);
+    if id.is_empty() || state.is_empty() {
+        return None;
+    }
+    let name = text_of(row, &["product_name", "productName"]);
+    Some(KitchenItem {
+        id: id.clone(),
+        state,
+        station: text_of(row, &["station"]),
+        product_name: if name.is_empty() {
+            text_of(row, &["product_id", "productId"])
+        } else {
+            name
+        },
+        sale_numbers: text_of(row, &["sale_numbers", "saleNumbers"]),
+        note: text_of(row, &["note"]),
+        modifiers_json: text_of(row, &["modifiers_json", "modifiersJson"]),
+        quantity_milli: minor_of(row, &["quantity_milli", "quantityMilli"]),
+        business_date: text_of(row, &["business_date", "businessDate"]),
+        version: minor_of(row, &["version"]),
+    })
+}
+
+fn perm_of(data: &Value, key: &str) -> bool {
+    data.get("permissions")
+        .and_then(|permissions| permissions.get(key))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 fn text_of(row: &Value, keys: &[&str]) -> String {
     keys.iter()
         .find_map(|key| row.get(*key).and_then(Value::as_str))
@@ -590,6 +672,17 @@ fn refund_receipt(body: &str) -> Result<(), PosError> {
         return Err(PosError::Unavailable("refund receipt mismatch".to_owned()));
     }
     Ok(())
+}
+
+fn kitchen_receipt(body: &str, id: &str, version: i64, target: &str) -> Result<(), PosError> {
+    let data = data_of(body)?;
+    let found_id = data.get("id").and_then(Value::as_str).unwrap_or_default();
+    let state = data.get("state").and_then(Value::as_str).unwrap_or_default();
+    let found = data.get("version").and_then(Value::as_i64);
+    if found_id == id && state == target && found == version.checked_add(1) {
+        return Ok(());
+    }
+    Err(PosError::Unavailable("kitchen receipt mismatch".to_owned()))
 }
 
 fn rows_of<'a>(value: Option<&'a Value>, label: &str) -> Result<&'a Vec<Value>, PosError> {
@@ -1005,6 +1098,95 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             }
             let reply = self.post_cmd("refund.request", &body, nonce)?;
             refund_receipt(&reply.body)?;
+            Ok(())
+        })
+    }
+
+    fn list_kitchen<'a>(&'a self) -> Fut<'a, KitchenPage> {
+        Box::pin(async move {
+            let reply = self.get_front("?tab=kitchen")?;
+            let data = data_of(&reply.body)?;
+            let mut items = Vec::new();
+            for row in rows_of(data.get("kitchen"), "kitchen")? {
+                items.push(
+                    kitchen_of(row).ok_or_else(|| {
+                        PosError::Unavailable("malformed kitchen row".to_owned())
+                    })?,
+                );
+            }
+            Ok(KitchenPage {
+                items,
+                can_sell: perm_of(&data, "pos.sell"),
+                can_kitchen: perm_of(&data, "pos.kitchen"),
+                can_approve: perm_of(&data, "pos.approve"),
+            })
+        })
+    }
+
+    fn transition_kitchen<'a>(
+        &'a self,
+        id: &'a str,
+        version: i64,
+        state: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(PosError::Invalid("kitchen item id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid(
+                    "kitchen item version is required".into(),
+                ));
+            }
+            let (operation, target) = match state {
+                "draft" => ("kitchen.send", "queued"),
+                "queued" => ("kitchen.start", "preparing"),
+                "preparing" => ("kitchen.ready", "ready"),
+                "ready" => ("kitchen.deliver", "delivered"),
+                _ => {
+                    return Err(PosError::Invalid(
+                        "Review the kitchen item status.".into(),
+                    ));
+                }
+            };
+            let body = serde_json::json!({
+                "id": id,
+                "expectedVersion": version
+            });
+            let version_text = version.to_string();
+            let namespace = format!("pos.{operation}");
+            let key = command_key(&namespace, &[id, &version_text]);
+            let reply = self.post_cmd(operation, &body, &key)?;
+            kitchen_receipt(&reply.body, id, version, target)?;
+            Ok(())
+        })
+    }
+
+    fn cancel_kitchen<'a>(&'a self, id: &'a str, version: i64, reason: &'a str) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(PosError::Invalid("kitchen item id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid(
+                    "kitchen item version is required".into(),
+                ));
+            }
+            let reason = reason.trim();
+            if !(3..=500).contains(&reason.chars().count()) {
+                return Err(PosError::Invalid(
+                    "Enter a reason between 3 and 500 characters.".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "id": id,
+                "expectedVersion": version,
+                "reason": reason
+            });
+            let version_text = version.to_string();
+            let key = command_key("pos.kitchen.cancel", &[id, &version_text, reason]);
+            let reply = self.post_cmd("kitchen.cancel", &body, &key)?;
+            kitchen_receipt(&reply.body, id, version, "cancelled")?;
             Ok(())
         })
     }

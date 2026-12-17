@@ -172,7 +172,7 @@ pub async fn read_stock_receipt_source(
     order_id: &str,
 ) -> Result<StockReceiptSource, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 || order_id.is_empty() || order_id.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 || order_id.is_empty() || order_id.chars().count() > 200 {
         return Err(missing());
     }
     let row: Option<OrderSqlRow> = sqlx::query_as(ORDER)

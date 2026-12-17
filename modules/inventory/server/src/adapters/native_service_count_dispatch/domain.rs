@@ -104,10 +104,10 @@ fn decimal_text(value: &Value, scale: usize) -> bool {
         None => (text, None),
     };
     !whole.is_empty()
-        && whole.len() <= 12
+        && whole.chars().count() <= 12
         && whole.bytes().all(|b| b.is_ascii_digit())
         && fraction.is_none_or(|f| {
-            !f.is_empty() && f.len() <= scale && f.bytes().all(|b| b.is_ascii_digit())
+            !f.is_empty() && f.chars().count() <= scale && f.bytes().all(|b| b.is_ascii_digit())
         })
 }
 

@@ -116,7 +116,7 @@ pub async fn read_service_count_generic_facts(
     }
     decisions.sort_by(|a, b| b["created_at"].as_i64().cmp(&a["created_at"].as_i64()));
     let result = json!({"count":count,"lines":lines,"lotLines":lots,"decisions":decisions});
-    if serde_json::to_vec(&result).map_err(|_| invalid())?.len() > 2 * 1024 * 1024 {
+    if serde_json::to_string(&result).map_err(|_| invalid())?.chars().count() > 2 * 1024 * 1024 {
         return Err(invalid());
     }
     source.require_current(c).await?;

@@ -162,6 +162,7 @@ pub enum BindField {
     FromMs,
     /// Executive engagement range upper bound (exclusive), epoch milliseconds; bound as a PG integer.
     ToMs,
+    NowMs,
 }
 
 /// Scope facts a kind needs from its caller before its plan can be bound.

@@ -1,8 +1,9 @@
+use super::native_guard;
 use super::native_read::bind;
 use super::native_read_http::{
     NativeReadPlanBackend, NativeReadPlanFuture, NativeReadPlanRequest, plan,
 };
-use crate::public::native_read::{BindField, invalid, is_owner_lock, plan as registry_plan};
+use crate::public::native_read::{BindField, invalid, plan as registry_plan};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -51,8 +52,18 @@ fn renumber_placeholders(sql: &str, bind_count: usize) -> Result<String, Busines
 fn integer_field(field: BindField) -> bool {
     matches!(
         field,
-        BindField::Version | BindField::FromMs | BindField::ToMs
+        BindField::Version | BindField::FromMs | BindField::ToMs | BindField::NowMs
     )
+}
+
+const MAX_TEXT_SCALARS: usize = 6000;
+
+fn guard_sql(condition: &str) -> String {
+    format!("SELECT ({condition}) AS allowed")
+}
+
+fn is_table_lock(sql: &str) -> bool {
+    sql.trim_start().starts_with("LOCK TABLE")
 }
 
 type BoundQuery<'q> = Query<'q, sqlx::Postgres, PgArguments>;
@@ -61,16 +72,22 @@ fn bind_query<'q>(
     mut query: BoundQuery<'q>,
     fields: &[BindField],
     binds: &'q [Option<String>],
-) -> BoundQuery<'q> {
+) -> Result<BoundQuery<'q>, BusinessError> {
     for (field, value) in fields.iter().zip(binds.iter()) {
         if integer_field(*field) {
             let parsed = value.as_deref().and_then(|raw| raw.parse::<i64>().ok());
             query = query.bind(parsed);
         } else {
+            if value
+                .as_deref()
+                .is_some_and(|text| text.chars().count() > MAX_TEXT_SCALARS)
+            {
+                return Err(invalid());
+            }
             query = query.bind(value.as_deref());
         }
     }
-    query
+    Ok(query)
 }
 
 fn row_json(row: &PgRow) -> Value {
@@ -158,12 +175,74 @@ async fn fetch_rows(
     fields: Vec<BindField>,
     binds: Vec<Option<String>>,
 ) -> Result<Vec<Value>, BusinessError> {
-    let query = bind_query(sqlx::query(AssertSqlSafe(sql)), &fields, &binds);
+    let query = bind_query(sqlx::query(AssertSqlSafe(sql)), &fields, &binds)?;
     let rows = query
         .fetch_all(&mut *connection)
         .await
         .map_err(|_| unavailable())?;
     Ok(rows.iter().map(row_json).collect())
+}
+
+async fn execute_affected(
+    connection: &mut PgConnection,
+    sql: String,
+    fields: Vec<BindField>,
+    binds: Vec<Option<String>>,
+) -> Result<u64, BusinessError> {
+    let query = bind_query(sqlx::query(AssertSqlSafe(sql)), &fields, &binds)?;
+    let result = query
+        .execute(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    Ok(result.rows_affected())
+}
+
+async fn fetch_value(
+    pool: DatabasePool,
+    sql: String,
+    fields: Vec<BindField>,
+    binds: Vec<Option<String>>,
+) -> Result<Vec<Value>, BusinessError> {
+    let unit = PgUnitOfWork::new(pool);
+    unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+        let sql = sql.clone();
+        let fields = fields.clone();
+        let binds = binds.clone();
+        Box::pin(async move {
+            fetch_rows(connection, sql, fields, binds)
+                .await
+                .map_err(PgTransactionError::from)
+        })
+    })
+    .await
+    .map_err(|error| match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    })
+}
+
+async fn execute_value(
+    pool: DatabasePool,
+    sql: String,
+    fields: Vec<BindField>,
+    binds: Vec<Option<String>>,
+) -> Result<u64, BusinessError> {
+    let unit = PgUnitOfWork::new(pool);
+    unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+        let sql = sql.clone();
+        let fields = fields.clone();
+        let binds = binds.clone();
+        Box::pin(async move {
+            execute_affected(connection, sql, fields, binds)
+                .await
+                .map_err(PgTransactionError::from)
+        })
+    })
+    .await
+    .map_err(|error| match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    })
 }
 
 impl NativeReadPlanBackend for PgMarketingReadBackend {
@@ -174,8 +253,32 @@ impl NativeReadPlanBackend for PgMarketingReadBackend {
 
     fn execute<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a> {
         Box::pin(async move {
-            if is_owner_lock(request.kind) {
-                return plan(request.kind, request.scope);
+            if let Some(guard) = native_guard::guard(request.kind) {
+                let binds = native_guard::bind_guard(request.kind, &request.scope.as_scope())?;
+                let sql = renumber_placeholders(&guard_sql(guard.condition), binds.len())?;
+                let rows = fetch_value(self.pool.clone(), sql, guard.binds.to_vec(), binds).await?;
+                return Ok(serde_json::json!({
+                    "kind": guard.kind,
+                    "caller": "marketing.owner-guard",
+                    "rows": rows,
+                }));
+            }
+            if let Some(statement) = native_guard::statement(request.kind) {
+                let binds =
+                    native_guard::bind_statement(request.kind, &request.scope.as_scope())?;
+                let sql = renumber_placeholders(statement.sql, binds.len())?;
+                let affected = execute_value(
+                    self.pool.clone(),
+                    sql,
+                    statement.binds.to_vec(),
+                    binds,
+                )
+                .await?;
+                return Ok(serde_json::json!({
+                    "kind": statement.kind,
+                    "caller": "marketing.owner-statement",
+                    "affected": affected,
+                }));
             }
             let planned = plan(request.kind, request.scope)?;
             let caller = planned
@@ -188,23 +291,12 @@ impl NativeReadPlanBackend for PgMarketingReadBackend {
             let sql = renumber_placeholders(bound.sql, bound.binds.len())?;
             let kind = bound.kind;
             let binds = bound.binds.clone();
-            let unit = PgUnitOfWork::new(self.pool.clone());
-            let rows = unit
-                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                    let sql = sql.clone();
-                    let fields = fields.clone();
-                    let binds = binds.clone();
-                    Box::pin(async move {
-                        fetch_rows(connection, sql, fields, binds)
-                            .await
-                            .map_err(PgTransactionError::from)
-                    })
-                })
-                .await
-                .map_err(|error| match error {
-                    PgTransactionError::Business(error) => error,
-                    PgTransactionError::Persistence(_) => unavailable(),
-                })?;
+            let rows = if is_table_lock(&sql) {
+                execute_value(self.pool.clone(), sql, fields, binds).await?;
+                Vec::new()
+            } else {
+                fetch_value(self.pool.clone(), sql, fields, binds).await?
+            };
             Ok(serde_json::json!({
                 "kind": kind,
                 "caller": caller,
@@ -242,7 +334,279 @@ mod tests {
         assert_eq!(flags, vec![false, false, true]);
         assert!(integer_field(BindField::FromMs));
         assert!(integer_field(BindField::ToMs));
+        assert!(integer_field(BindField::NowMs));
         assert!(!integer_field(BindField::CompanyId));
         assert!(!integer_field(BindField::WorkIds));
+    }
+
+    #[test]
+    fn guard_sql_wraps_the_exact_condition() {
+        assert_eq!(
+            guard_sql("EXISTS(SELECT 1 FROM marketing_assets WHERE id=? AND version=?)"),
+            "SELECT (EXISTS(SELECT 1 FROM marketing_assets WHERE id=? AND version=?)) AS allowed"
+        );
+        assert!(is_table_lock("LOCK TABLE marketing_assets IN SHARE MODE"));
+        assert!(!is_table_lock("SELECT id FROM marketing_assets WHERE id=? FOR SHARE"));
+    }
+
+    #[tokio::test]
+    async fn pg_backend_executes_locks_guards_and_version_steps() {
+        use crate::adapters::native_read_http::{NativeReadPlanScope, native_guard};
+        use crate::public::native_read as kinds;
+        use erpx_platform_runtime_server::public::http_support::HeaderMap;
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+
+        let url = match std::env::var("ERPX_MARKETING_TEST_DATABASE_URL") {
+            Ok(url) => url,
+            Err(_) => {
+                eprintln!("skipping pg_backend_executes_locks_guards_and_version_steps: ERPX_MARKETING_TEST_DATABASE_URL absent");
+                return;
+            }
+        };
+        let pool = connect_pool_lazy(
+            &DatabaseConfig::from_url(&url).unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap();
+        let mut connection = pool.raw().acquire().await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(
+            "
+            DROP TABLE IF EXISTS marketing_assets,marketing_campaigns,marketing_asset_events,marketing_lead_candidates,marketing_engagement_events,marketing_campaign_costs,marketing_touches,marketing_public_receipts,marketing_public_limits,command_receipts,assignments CASCADE;
+            CREATE TABLE marketing_assets(id text primary key,company_id text not null,kind text not null,status text not null,version bigint not null,updated_at bigint not null,configuration_json text,preview_json text,name text);
+            CREATE TABLE marketing_campaigns(id text primary key,company_id text not null,version bigint not null);
+            CREATE TABLE marketing_asset_events(id text primary key);
+            CREATE TABLE marketing_lead_candidates(id text primary key);
+            CREATE TABLE marketing_engagement_events(id text primary key);
+            CREATE TABLE marketing_campaign_costs(id text primary key);
+            CREATE TABLE marketing_touches(id text primary key);
+            CREATE TABLE marketing_public_receipts(id text primary key);
+            CREATE TABLE marketing_public_limits(id text primary key);
+            CREATE TABLE command_receipts(id text primary key);
+            CREATE TABLE assignments(id text primary key,user_id text not null,role text not null,company_id text not null,scope_kind text not null,scope_node_id text,modules_json text not null);
+            CREATE OR REPLACE FUNCTION iam_assignment_active(text,bigint) RETURNS boolean LANGUAGE sql AS $$ SELECT true $$;
+            CREATE OR REPLACE FUNCTION iam_principal_active(text,text,bigint) RETURNS boolean LANGUAGE sql AS $$ SELECT true $$;
+            CREATE OR REPLACE FUNCTION iam_role_allows(text,text,text) RETURNS boolean LANGUAGE sql AS $$ SELECT true $$;
+            INSERT INTO marketing_assets VALUES ('asset-1','company-1','content','active',3,1000,'{}','{}','Asset One'),('form-1','company-1','form','active',3,1000,'{}','{}','Form One'),('foreign-1','company-2','content','active',3,1000,'{}','{}','Foreign');
+            INSERT INTO marketing_campaigns VALUES ('campaign-1','company-1',2),('foreign-campaign','company-2',2);
+            INSERT INTO assignments VALUES ('assignment-1','user-1','owner','company-1','holding',NULL,'[\"marketing\"]'),('assignment-other','user-2','owner','company-1','holding',NULL,'[\"other\"]'),('assignment-empty','user-3','owner','company-1','holding',NULL,'[]');
+            ",
+        ))
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        drop(connection);
+
+        let backend = PgMarketingReadBackend::new(pool.clone());
+        let headers = HeaderMap::default();
+        let scope = NativeReadPlanScope {
+            asset_id: Some("asset-1".to_owned()),
+            company_id: Some("company-1".to_owned()),
+            version: Some(3),
+            campaign_id: Some("campaign-1".to_owned()),
+            assignment_id: Some("assignment-1".to_owned()),
+            user_id: Some("user-1".to_owned()),
+            role: Some("owner".to_owned()),
+            now_ms: Some(1_700_000_000_000),
+            ..NativeReadPlanScope::default()
+        };
+        let run = |kind: &'static str, scope: NativeReadPlanScope| {
+            let backend = &backend;
+            let headers = &headers;
+            async move {
+                backend
+                    .execute(NativeReadPlanRequest {
+                        host: "acme.example.test",
+                        holding_slug: "acme",
+                        headers,
+                        kind,
+                        scope: &scope,
+                    })
+                    .await
+                    .unwrap_or_else(|error| panic!("{kind}: {error:?}"))
+            }
+        };
+
+        let allowed = |value: &Value| value["rows"][0]["allowed"].as_bool().unwrap();
+
+        let guard = run(native_guard::GUARD_ATTACHMENT_ASSET_VERSION, scope.clone()).await;
+        assert!(allowed(&guard));
+        let foreign = run(
+            native_guard::GUARD_ATTACHMENT_ASSET_VERSION,
+            NativeReadPlanScope {
+                company_id: Some("company-2".to_owned()),
+                ..scope.clone()
+            },
+        )
+        .await;
+        assert!(!allowed(&foreign));
+        let wrong_version = run(
+            native_guard::GUARD_ATTACHMENT_ASSET_VERSION,
+            NativeReadPlanScope {
+                version: Some(9),
+                ..scope.clone()
+            },
+        )
+        .await;
+        assert!(!allowed(&wrong_version));
+
+        let campaign_guard =
+            run(native_guard::GUARD_ATTACHMENT_CAMPAIGN_VERSION, scope.clone()).await;
+        assert!(!allowed(&campaign_guard));
+        let campaign_guard = run(
+            native_guard::GUARD_ATTACHMENT_CAMPAIGN_VERSION,
+            NativeReadPlanScope {
+                version: Some(2),
+                ..scope.clone()
+            },
+        )
+        .await;
+        assert!(allowed(&campaign_guard));
+
+        let content_guard = run(native_guard::GUARD_FORM_CONTENT_EXISTS, scope.clone()).await;
+        assert!(allowed(&content_guard));
+        let form_guard = run(
+            native_guard::GUARD_FORM_CONTENT_EXISTS,
+            NativeReadPlanScope {
+                asset_id: Some("form-1".to_owned()),
+                ..scope.clone()
+            },
+        )
+        .await;
+        assert!(!allowed(&form_guard));
+
+        let module_guard = run(native_guard::GUARD_MODULE_MEMBER_EXISTS, scope.clone()).await;
+        assert!(allowed(&module_guard));
+        let other_module = run(
+            native_guard::GUARD_MODULE_MEMBER_EXISTS,
+            NativeReadPlanScope {
+                assignment_id: Some("assignment-other".to_owned()),
+                ..scope.clone()
+            },
+        )
+        .await;
+        assert!(!allowed(&other_module));
+        let empty_module = run(
+            native_guard::GUARD_MODULE_MEMBER_EXISTS,
+            NativeReadPlanScope {
+                assignment_id: Some("assignment-empty".to_owned()),
+                ..scope.clone()
+            },
+        )
+        .await;
+        assert!(allowed(&empty_module));
+
+        let file_guard = run(native_guard::GUARD_FILE_AUTHORITY, scope.clone()).await;
+        assert!(allowed(&file_guard));
+        let reviewer_guard = run(native_guard::GUARD_ATTACHMENT_REVIEWER, scope.clone()).await;
+        assert!(allowed(&reviewer_guard));
+        let foreign_file_guard = run(
+            native_guard::GUARD_FILE_AUTHORITY,
+            NativeReadPlanScope {
+                company_id: Some("company-2".to_owned()),
+                ..scope.clone()
+            },
+        )
+        .await;
+        assert!(!allowed(&foreign_file_guard));
+
+        for kind in [
+            kinds::LK_ATTACHMENT_READ,
+            kinds::LK_PACKAGE_OBLIGATION,
+            kinds::LK_PUBLIC_FORM_READ,
+            kinds::LK_PURCHASE,
+            kinds::LK_CRM_PURCHASE_SOURCE_READ,
+        ] {
+            let locked = run(kind, scope.clone()).await;
+            assert_eq!(locked["rows"], serde_json::json!([]), "{kind}");
+        }
+        let content_lock = run(kinds::LK_FORM_CONTENT, scope.clone()).await;
+        assert_eq!(content_lock["rows"].as_array().unwrap().len(), 1);
+        let foreign_lock = run(
+            kinds::LK_FORM_CONTENT,
+            NativeReadPlanScope {
+                company_id: Some("company-2".to_owned()),
+                ..scope.clone()
+            },
+        )
+        .await;
+        assert_eq!(foreign_lock["rows"], serde_json::json!([]));
+        let versioned_lock = run(
+            kinds::LK_FORM_VERSIONED,
+            NativeReadPlanScope {
+                asset_id: Some("form-1".to_owned()),
+                ..scope.clone()
+            },
+        )
+        .await;
+        assert_eq!(versioned_lock["rows"].as_array().unwrap().len(), 1);
+        let stale_lock = run(
+            kinds::LK_FORM_VERSIONED,
+            NativeReadPlanScope {
+                asset_id: Some("form-1".to_owned()),
+                version: Some(9),
+                ..scope.clone()
+            },
+        )
+        .await;
+        assert_eq!(stale_lock["rows"], serde_json::json!([]));
+
+        let stepped = run(
+            native_guard::STATEMENT_ATTACHMENT_ASSET_VERSION_STEP,
+            scope.clone(),
+        )
+        .await;
+        assert_eq!(stepped["affected"], serde_json::json!(1));
+        let stepped_again = run(
+            native_guard::STATEMENT_ATTACHMENT_ASSET_VERSION_STEP,
+            scope.clone(),
+        )
+        .await;
+        assert_eq!(stepped_again["affected"], serde_json::json!(0));
+        let campaign_stepped = run(
+            native_guard::STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP,
+            NativeReadPlanScope {
+                version: Some(2),
+                ..scope.clone()
+            },
+        )
+        .await;
+        assert_eq!(campaign_stepped["affected"], serde_json::json!(1));
+        let campaign_stepped_again = run(
+            native_guard::STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP,
+            NativeReadPlanScope {
+                version: Some(2),
+                ..scope.clone()
+            },
+        )
+        .await;
+        assert_eq!(campaign_stepped_again["affected"], serde_json::json!(0));
+
+        let read = run(kinds::RD_ASSET_POINT, scope.clone()).await;
+        assert_eq!(read["rows"].as_array().unwrap().len(), 1);
+
+        let mut connection = pool.raw().acquire().await.unwrap();
+        let asset: (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(
+            "SELECT version,updated_at FROM marketing_assets WHERE id='asset-1'",
+        ))
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(asset, (4, 1_700_000_000_000));
+        let campaign: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(
+            "SELECT version FROM marketing_campaigns WHERE id='campaign-1'",
+        ))
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(campaign, 3);
+        let foreign_asset: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(
+            "SELECT version FROM marketing_assets WHERE id='foreign-1'",
+        ))
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(foreign_asset, 3);
     }
 }

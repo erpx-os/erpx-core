@@ -20,7 +20,7 @@ impl NativeCommand {
             return Err(invalid());
         };
         if kind.is_empty()
-            || kind.len() > 120
+            || kind.chars().count() > 120
             || !kind
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
@@ -78,9 +78,9 @@ pub struct CommandPlan<'a> {
 
 fn serialized_len(value: &Value) -> usize {
     match value {
-        Value::String(text) => text.len() + 2,
+        Value::String(text) => text.chars().count() + 2,
         Value::Null | Value::Bool(_) | Value::Number(_) => 32,
-        other => other.to_string().len(),
+        other => other.to_string().chars().count(),
     }
 }
 
@@ -113,6 +113,17 @@ mod tests {
         .unwrap();
         assert_eq!(c.values.len(), 3);
         assert_eq!(c.now, 42);
+    }
+
+    #[test]
+    fn value_bounds_count_unicode_scalars() {
+        let at_limit = "\u{00e9}".repeat(MAX_VALUE_BYTES - 2);
+        let parsed = NativeCommand::parse(&json!({"kind":"inventory_stmt_1","values":[at_limit]})).unwrap();
+        assert_eq!(parsed.values.len(), 1);
+        let emoji_at_limit = "\u{1f600}".repeat(MAX_VALUE_BYTES - 2);
+        assert!(NativeCommand::parse(&json!({"kind":"inventory_stmt_1","values":[emoji_at_limit]})).is_ok());
+        let over_limit = "\u{00e9}".repeat(MAX_VALUE_BYTES - 1);
+        assert!(NativeCommand::parse(&json!({"kind":"inventory_stmt_1","values":[over_limit]})).is_err());
     }
 
     #[test]

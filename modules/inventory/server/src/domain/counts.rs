@@ -198,11 +198,11 @@ fn decimal(value: &str, scale: usize, code: &'static str) -> Result<i64, Busines
     let whole = parts.next().unwrap_or_default();
     let fraction = parts.next();
     if whole.is_empty()
-        || whole.len() > 12
+        || whole.chars().count() > 12
         || !whole.bytes().all(|b| b.is_ascii_digit())
         || parts.next().is_some()
         || fraction.is_some_and(|f| {
-            f.is_empty() || f.len() > scale || !f.bytes().all(|b| b.is_ascii_digit())
+            f.is_empty() || f.chars().count() > scale || !f.bytes().all(|b| b.is_ascii_digit())
         })
     {
         return Err(failed());
@@ -212,7 +212,7 @@ fn decimal(value: &str, scale: usize, code: &'static str) -> Result<i64, Busines
     let fraction: i64 = if fraction.is_empty() {
         0
     } else {
-        fraction.parse::<i64>().map_err(|_| failed())? * 10_i64.pow((scale - fraction.len()) as u32)
+        fraction.parse::<i64>().map_err(|_| failed())? * 10_i64.pow((scale - fraction.chars().count()) as u32)
     };
     safe(whole * 10_i64.pow(scale as u32) + fraction)
 }

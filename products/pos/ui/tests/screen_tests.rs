@@ -2,12 +2,17 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
+use erpx_client::wire::command_key;
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pos_product_ui::port::{
-    Fut, HttpPosPort, Line, Pay, PosError, PosPort, Sale, SalePage, Shift, ShiftPage, Ticket,
+    Fut, HttpPosPort, KitchenItem, KitchenPage, Line, Pay, PosError, PosPort, Sale, SalePage,
+    Shift, ShiftPage, Ticket,
 };
 use erpx_pos_product_ui::screens::{
-    blockers, due_minor, error_line, line_editable, lookup_ready, lookup_sale_id, money, retryable,
+    blockers, due_minor, error_line, history_rows, history_sale_id, kitchen_action,
+    kitchen_adv_landed, kitchen_can_act, kitchen_can_cancel, kitchen_cancel_landed,
+    kitchen_done_text, kitchen_items, kitchen_reason_ok, kitchen_state_label, kitchen_stations,
+    line_editable, lookup_ready, lookup_sale_id, money, option_summary, retryable,
     return_reason_ok, sale_rows, shift_rows,
 };
 
@@ -342,6 +347,66 @@ fn mock_failure_surfaces_error() {
     mock.fail = Some(PosError::Unavailable("down".to_owned()));
     let err = run(mock.list_sales(None)).expect_err("page must fail");
     assert_eq!(err, PosError::Unavailable("down".to_owned()));
+}
+
+#[derive(Clone)]
+struct CmdRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    reply: Arc<Result<(u16, String), String>>,
+}
+
+impl CmdRec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for CmdRec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("get is not used by commands".to_owned())
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+}
+
+fn cmd_http(transport: CmdRec) -> HttpPosPort<CmdRec> {
+    HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        transport,
+    )
+    .with_context(ctx())
 }
 
 fn ctx() -> Context {
@@ -1170,4 +1235,426 @@ fn screens_source_has_no_mock_rows() {
         assert!(!src.contains(banned), "screens.rs contains {banned}");
         assert!(!port.contains(banned), "port.rs contains {banned}");
     }
+}
+
+fn make_kitchen(state: &str, version: i64) -> KitchenItem {
+    KitchenItem {
+        id: "k1".to_owned(),
+        state: state.to_owned(),
+        station: "Grill".to_owned(),
+        product_name: "Rice".to_owned(),
+        sale_numbers: "S-1".to_owned(),
+        note: String::new(),
+        modifiers_json: "[]".to_owned(),
+        quantity_milli: 2000,
+        business_date: "2026-12-16".to_owned(),
+        version,
+    }
+}
+
+fn make_kitchen_page(item: KitchenItem) -> KitchenPage {
+    KitchenPage {
+        items: vec![item],
+        can_sell: true,
+        can_kitchen: true,
+        can_approve: true,
+    }
+}
+
+#[test]
+fn http_list_kitchen_request_and_parse() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"kitchen":[{"id":"k1","state":"queued","station":"Grill","product_name":"Rice","sale_numbers":"S-1, S-2","note":"Less spicy","modifiers_json":"[]","quantity_milli":2000,"business_date":"2026-12-16","version":2},{"id":"k2","state":"draft","product_id":"p9","quantity_milli":1000,"version":1}],"permissions":{"pos.sell":true,"pos.kitchen":true,"pos.approve":false}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_kitchen()).expect("kitchen page");
+    assert_eq!(page.items.len(), 2);
+    let first = &page.items[0];
+    assert_eq!(first.id, "k1");
+    assert_eq!(first.state, "queued");
+    assert_eq!(first.station, "Grill");
+    assert_eq!(first.product_name, "Rice");
+    assert_eq!(first.sale_numbers, "S-1, S-2");
+    assert_eq!(first.note, "Less spicy");
+    assert_eq!(first.quantity_milli, 2000);
+    assert_eq!(first.version, 2);
+    assert_eq!(page.items[1].product_name, "p9");
+    assert!(page.can_sell);
+    assert!(page.can_kitchen);
+    assert!(!page.can_approve);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/front-workspace?tab=kitchen"
+    );
+}
+
+#[test]
+fn http_list_kitchen_missing_or_malformed_fails_closed() {
+    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    assert_eq!(
+        run(port.list_kitchen()).expect_err("missing kitchen must fail"),
+        PosError::Unavailable("missing kitchen list".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"kitchen":{}},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.list_kitchen()).expect_err("non-list kitchen must fail"),
+        PosError::Unavailable("missing kitchen list".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"kitchen":[{"state":"queued"}]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.list_kitchen()).expect_err("id-less kitchen row must fail"),
+        PosError::Unavailable("malformed kitchen row".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"kitchen":[{"id":"k1"}]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.list_kitchen()).expect_err("state-less kitchen row must fail"),
+        PosError::Unavailable("malformed kitchen row".to_owned())
+    );
+}
+
+#[test]
+fn http_list_kitchen_denied_and_down() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.list_kitchen()).expect_err("denied must fail"),
+        PosError::Forbidden
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.list_kitchen()).expect_err("transport must fail"),
+        PosError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn mock_default_kitchen_port_fails_closed() {
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.list_kitchen()).expect_err("fabricated queue must fail"),
+        PosError::Unavailable("Kitchen queue is unavailable in this port.".to_owned())
+    );
+    assert_eq!(
+        run(mock.transition_kitchen("k1", 1, "queued")).expect_err("fabricated update must fail"),
+        PosError::Unavailable(
+            "Kitchen updates are not available on this connection.".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.cancel_kitchen("k1", 1, "Burnt food")).expect_err("fabricated cancel must fail"),
+        PosError::Unavailable(
+            "Kitchen cancellation is not available on this connection.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn kitchen_helpers_match_legacy_flow() {
+    assert_eq!(kitchen_state_label("draft"), "Not sent");
+    assert_eq!(kitchen_state_label("queued"), "Kitchen pending");
+    assert_eq!(kitchen_state_label("preparing"), "In progress");
+    assert_eq!(kitchen_state_label("ready"), "Ready to serve");
+    assert_eq!(kitchen_state_label("delivered"), "Delivered");
+    assert_eq!(kitchen_state_label("cancelled"), "Cancelled");
+    assert_eq!(kitchen_state_label(""), "Unknown status");
+    assert_eq!(kitchen_state_label("weird-state"), "weird-state");
+    assert_eq!(
+        kitchen_action("draft"),
+        Some(("Send to kitchen", "queued"))
+    );
+    assert_eq!(
+        kitchen_action("queued"),
+        Some(("Start · consume ingredients", "preparing"))
+    );
+    assert_eq!(
+        kitchen_action("preparing"),
+        Some(("Ready to serve", "ready"))
+    );
+    assert_eq!(kitchen_action("ready"), Some(("Delivered", "delivered")));
+    assert_eq!(kitchen_action("delivered"), None);
+    assert_eq!(kitchen_action("cancelled"), None);
+    assert_eq!(kitchen_action(""), None);
+    assert_eq!(kitchen_done_text("queued"), "Item sent to the kitchen.");
+    assert_eq!(kitchen_done_text("preparing"), "Preparation started.");
+    assert_eq!(kitchen_done_text("ready"), "Item ready to serve.");
+    assert_eq!(kitchen_done_text("delivered"), "Item delivered.");
+    assert_eq!(kitchen_done_text("cancelled"), "Item cancelled.");
+    assert_eq!(kitchen_done_text("other"), "Kitchen item updated.");
+}
+
+#[test]
+fn kitchen_permissions_gate_actions_and_cancel() {
+    let page = make_kitchen_page(make_kitchen("queued", 1));
+    assert!(kitchen_can_act(&page, &make_kitchen("draft", 1)));
+    assert!(kitchen_can_act(&page, &make_kitchen("queued", 1)));
+    assert!(kitchen_can_act(&page, &make_kitchen("preparing", 1)));
+    assert!(kitchen_can_act(&page, &make_kitchen("ready", 1)));
+    assert!(!kitchen_can_act(&page, &make_kitchen("delivered", 1)));
+    assert!(!kitchen_can_act(&page, &make_kitchen("queued", 0)));
+    let mut sell_only = make_kitchen_page(make_kitchen("queued", 1));
+    sell_only.can_kitchen = false;
+    sell_only.can_approve = false;
+    assert!(kitchen_can_act(&sell_only, &make_kitchen("draft", 1)));
+    assert!(kitchen_can_act(&sell_only, &make_kitchen("ready", 1)));
+    assert!(!kitchen_can_act(&sell_only, &make_kitchen("queued", 1)));
+    assert!(!kitchen_can_act(&sell_only, &make_kitchen("preparing", 1)));
+    assert!(!kitchen_can_cancel(&sell_only, &make_kitchen("queued", 1)));
+    let mut kitchen_only = make_kitchen_page(make_kitchen("queued", 1));
+    kitchen_only.can_sell = false;
+    kitchen_only.can_approve = false;
+    assert!(kitchen_can_act(&kitchen_only, &make_kitchen("preparing", 1)));
+    assert!(!kitchen_can_cancel(&kitchen_only, &make_kitchen("queued", 1)));
+    assert!(kitchen_can_cancel(&page, &make_kitchen("draft", 1)));
+    assert!(kitchen_can_cancel(&page, &make_kitchen("preparing", 1)));
+    assert!(kitchen_can_cancel(&page, &make_kitchen("delivered", 1)));
+    assert!(!kitchen_can_cancel(&page, &make_kitchen("cancelled", 1)));
+    assert!(!kitchen_can_cancel(&page, &make_kitchen("queued", 0)));
+    let mut no_kitchen = make_kitchen_page(make_kitchen("queued", 1));
+    no_kitchen.can_kitchen = false;
+    assert!(!kitchen_can_cancel(&no_kitchen, &make_kitchen("queued", 1)));
+}
+
+#[test]
+fn kitchen_reason_station_and_filter_helpers() {
+    assert!(!kitchen_reason_ok(""));
+    assert!(!kitchen_reason_ok("ab"));
+    assert!(!kitchen_reason_ok("  ab  "));
+    assert!(kitchen_reason_ok("abc"));
+    assert!(kitchen_reason_ok(&"x".repeat(500)));
+    assert!(!kitchen_reason_ok(&"x".repeat(501)));
+    let mut page = make_kitchen_page(make_kitchen("queued", 1));
+    let mut second = make_kitchen("preparing", 1);
+    second.id = "k2".to_owned();
+    second.station = "Fry".to_owned();
+    let mut dup = make_kitchen("ready", 1);
+    dup.id = "k3".to_owned();
+    let mut blank = make_kitchen("draft", 1);
+    blank.id = "k4".to_owned();
+    blank.station = "  ".to_owned();
+    page.items = vec![page.items[0].clone(), second.clone(), dup, blank];
+    assert_eq!(
+        kitchen_stations(&page),
+        vec!["Grill".to_owned(), "Fry".to_owned()]
+    );
+    assert_eq!(kitchen_items(&page, None).len(), 4);
+    let grill = kitchen_items(&page, Some("Grill"));
+    assert_eq!(grill.len(), 2);
+    assert_eq!(grill[0].id, "k1");
+    assert!(kitchen_items(&page, Some("Bar")).is_empty());
+}
+
+#[test]
+fn kitchen_landed_helpers() {
+    let page = make_kitchen_page(make_kitchen("preparing", 2));
+    assert!(kitchen_adv_landed(
+        &page,
+        &("k1".to_owned(), 1, "queued".to_owned())
+    ));
+    assert!(!kitchen_adv_landed(
+        &page,
+        &("k1".to_owned(), 2, "queued".to_owned())
+    ));
+    assert!(kitchen_adv_landed(
+        &page,
+        &("gone".to_owned(), 1, "ready".to_owned())
+    ));
+    assert!(!kitchen_cancel_landed(&page, &("k1".to_owned(), 2)));
+    assert!(kitchen_cancel_landed(&page, &("k1".to_owned(), 1)));
+    assert!(kitchen_cancel_landed(&page, &("gone".to_owned(), 1)));
+}
+
+#[test]
+fn option_summary_parses_snapshot() {
+    assert_eq!(
+        option_summary(
+            r#"[{"id":"m1","name":"Extra spicy","priceMinor":0,"quantity":2,"groupName":"Spice"},{"id":"m2","name":"No cilantro","priceMinor":0}]"#
+        ),
+        "Spice: Extra spicy ×2, No cilantro"
+    );
+    assert_eq!(option_summary("[]"), "");
+    assert_eq!(option_summary("not json"), "");
+    assert_eq!(option_summary(r#"[{"id":"m1","name":"X"}]"#), "");
+    assert_eq!(
+        option_summary(r#"[{"id":"m1","name":"X","priceMinor":0,"quantity":0}]"#),
+        ""
+    );
+    assert_eq!(
+        option_summary(r#"[{"id":"m1","name":"Bad\u0001name","priceMinor":0}]"#),
+        ""
+    );
+}
+
+#[test]
+fn history_helpers_filter_completed() {
+    let page = SalePage {
+        items: vec![
+            Sale {
+                id: "s1".to_owned(),
+                number: "S-1".to_owned(),
+                state: "completed".to_owned(),
+                total_minor: 100,
+                currency: "THB".to_owned(),
+                business_date: "2026-12-16".to_owned(),
+            },
+            Sale {
+                id: "s2".to_owned(),
+                number: "S-2".to_owned(),
+                state: "open".to_owned(),
+                total_minor: 200,
+                currency: "THB".to_owned(),
+                business_date: "2026-12-16".to_owned(),
+            },
+            Sale {
+                id: "s3".to_owned(),
+                number: "S-10".to_owned(),
+                state: "completed".to_owned(),
+                total_minor: 300,
+                currency: "THB".to_owned(),
+                business_date: "2026-12-16".to_owned(),
+            },
+        ],
+        next_cursor: None,
+    };
+    let rows = history_rows(&page);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "S-1");
+    assert_eq!(rows[1].title, "S-10");
+    assert_eq!(history_sale_id(&page, "s3"), Some("s3".to_owned()));
+    assert_eq!(history_sale_id(&page, "s-10"), Some("s3".to_owned()));
+    assert_eq!(history_sale_id(&page, " S-1 "), Some("s1".to_owned()));
+    assert_eq!(history_sale_id(&page, "s2"), None);
+    assert_eq!(history_sale_id(&page, "S-2"), None);
+    assert_eq!(history_sale_id(&page, "S-"), None);
+    assert_eq!(history_sale_id(&page, ""), None);
+    assert_eq!(history_sale_id(&page, "gone"), None);
+}
+
+#[test]
+fn http_transition_kitchen_sends_idempotent_command() {
+    let body = r#"{"data":{"id":"k1","version":3,"state":"preparing"},"context":{}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    run(port.transition_kitchen("k1", 2, "queued")).expect("transition");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/kitchen.start"
+    );
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""id":"k1""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    let key = command_key("pos.kitchen.start", &["k1", "2"]);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let retry_rec = CmdRec::new(200, body);
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port.transition_kitchen("k1", 2, "queued")).expect("retry transition");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    let send_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"k9","version":2,"state":"queued"},"context":{}}"#,
+    );
+    let send_port = cmd_http(send_rec.clone());
+    run(send_port.transition_kitchen("k9", 1, "draft")).expect("send transition");
+    let send_calls = send_rec.calls();
+    assert_eq!(
+        send_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/kitchen.send"
+    );
+    assert_eq!(
+        header(&send_calls[0].2, "idempotency-key"),
+        Some(command_key("pos.kitchen.send", &["k9", "1"]).as_str())
+    );
+}
+
+#[test]
+fn http_transition_kitchen_receipt_and_validation_fail_closed() {
+    for body in [
+        r#"{"data":{"id":"k1","version":3,"state":"ready"},"context":{}}"#,
+        r#"{"data":{"id":"k1","version":9,"state":"preparing"},"context":{}}"#,
+        r#"{"data":{"id":"k2","version":3,"state":"preparing"},"context":{}}"#,
+    ] {
+        let port = cmd_http(CmdRec::new(200, body));
+        assert_eq!(
+            run(port.transition_kitchen("k1", 2, "queued"))
+                .expect_err("mismatched receipt must fail"),
+            PosError::Unavailable("kitchen receipt mismatch".to_owned())
+        );
+    }
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.transition_kitchen("k1", 2, "delivered"))
+            .expect_err("terminal state must fail locally"),
+        PosError::Invalid("Review the kitchen item status.".to_owned())
+    );
+    assert_eq!(
+        run(port.transition_kitchen("", 2, "queued")).expect_err("empty id must fail"),
+        PosError::Invalid("kitchen item id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.transition_kitchen("k1", 0, "queued")).expect_err("version must fail"),
+        PosError::Invalid("kitchen item version is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_cancel_kitchen_validates_and_sends() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.cancel_kitchen("k1", 2, "ab")).expect_err("short reason must fail locally"),
+        PosError::Invalid("Enter a reason between 3 and 500 characters.".to_owned())
+    );
+    let long = "x".repeat(501);
+    assert_eq!(
+        run(port.cancel_kitchen("k1", 2, &long)).expect_err("long reason must fail locally"),
+        PosError::Invalid("Enter a reason between 3 and 500 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let ok_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"k1","version":3,"state":"cancelled"},"context":{}}"#,
+    );
+    let ok_port = cmd_http(ok_rec.clone());
+    run(ok_port.cancel_kitchen("k1", 2, "  Burnt food  ")).expect("cancel");
+    let calls = ok_rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/kitchen.cancel"
+    );
+    assert!(calls[0].0.contains(r#""reason":"Burnt food""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(command_key("pos.kitchen.cancel", &["k1", "2", "Burnt food"]).as_str())
+    );
+    let bad_port = cmd_http(CmdRec::new(
+        200,
+        r#"{"data":{"id":"k1","version":3,"state":"queued"},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(bad_port.cancel_kitchen("k1", 2, "Burnt food"))
+            .expect_err("mismatched cancel receipt must fail"),
+        PosError::Unavailable("kitchen receipt mismatch".to_owned())
+    );
 }

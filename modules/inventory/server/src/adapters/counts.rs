@@ -919,7 +919,7 @@ pub fn plan_count_seed(
         seed_text(proof, key)?;
     }
     let currency = seed_text(proof, "currency")?;
-    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+    if currency.chars().count() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
         return Err(invalid(
             "COUNT_SEED_PROOF_INVALID",
             "Use the captured first-Count source proof.",

@@ -44,6 +44,7 @@
 .pos-timeline{margin:0;padding-left:20px}
 .pos-timeline li{padding:6px 0;border-top:1px solid var(--ui-line,#e6ecf2)}
 .pos-timeline li:first-child{border-top:0}
+.pos-note{white-space:pre-wrap;margin:4px 0 0;font-size:14px}
 .pos-root button:focus-visible,.pos-root input:focus-visible{outline:3px solid var(--ui-focus-ring-color,#2f69f5);outline-offset:2px}
 @media (max-width:640px){.pos-line{align-items:flex-start}.pos-stepper{order:3}.pos-save{order:4}}
 @media (prefers-reduced-motion:reduce){.pos-root *{transition:none!important;animation:none!important}}

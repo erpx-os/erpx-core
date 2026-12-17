@@ -113,7 +113,7 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -121,7 +121,7 @@ pub fn valid_id(value: &str) -> bool {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -135,7 +135,7 @@ fn valid_value(value: &Value) -> bool {
         Value::Number(number) => number.as_i64().is_some(),
         // Values are always bound parameters, never SQL text. A bounded scalar
         // is enough here; identity-shaped values are checked against the header.
-        Value::String(text) => !text.is_empty() && text.len() <= 200,
+        Value::String(text) => !text.is_empty() && text.chars().count() <= 200,
         Value::Array(_) | Value::Object(_) => false,
     }
 }

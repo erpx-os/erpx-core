@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::port::{Line, PosError, PosPort, Refund, Sale, SalePage, Shift, ShiftPage, Ticket};
+use crate::port::{
+    KitchenItem, KitchenPage, Line, PosError, PosPort, Refund, Sale, SalePage, Shift, ShiftPage,
+    Ticket,
+};
 
 const CSS: &str = include_str!("pos.css");
 const SIGN_IN_TEXT: &str =
@@ -125,6 +128,30 @@ pub fn lookup_sale_id(page: &SalePage, query: &str) -> Option<String> {
         return None;
     }
     page.items
+        .iter()
+        .find(|sale| sale.id == query || sale.number.eq_ignore_ascii_case(query))
+        .map(|sale| sale.id.clone())
+}
+
+pub fn history_sales(page: &SalePage) -> Vec<Sale> {
+    page.items
+        .iter()
+        .filter(|sale| sale.state == "completed")
+        .cloned()
+        .collect()
+}
+
+pub fn history_rows(page: &SalePage) -> Vec<Row> {
+    history_sales(page).iter().map(sale_row).collect()
+}
+
+pub fn history_sale_id(page: &SalePage, query: &str) -> Option<String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return None;
+    }
+    let sales = history_sales(page);
+    sales
         .iter()
         .find(|sale| sale.id == query || sale.number.eq_ignore_ascii_case(query))
         .map(|sale| sale.id.clone())
@@ -405,6 +432,163 @@ pub fn timeline(ticket: &Ticket) -> Vec<(String, String)> {
         ));
     }
     out
+}
+
+pub fn kitchen_state_label(state: &str) -> String {
+    match state {
+        "draft" => "Not sent".to_owned(),
+        "queued" => "Kitchen pending".to_owned(),
+        "preparing" => "In progress".to_owned(),
+        "ready" => "Ready to serve".to_owned(),
+        "delivered" => "Delivered".to_owned(),
+        "cancelled" => "Cancelled".to_owned(),
+        "" => "Unknown status".to_owned(),
+        other => other.chars().take(40).collect(),
+    }
+}
+
+pub fn kitchen_action(state: &str) -> Option<(&'static str, &'static str)> {
+    match state {
+        "draft" => Some(("Send to kitchen", "queued")),
+        "queued" => Some(("Start · consume ingredients", "preparing")),
+        "preparing" => Some(("Ready to serve", "ready")),
+        "ready" => Some(("Delivered", "delivered")),
+        _ => None,
+    }
+}
+
+pub fn kitchen_done_text(target: &str) -> &'static str {
+    match target {
+        "queued" => "Item sent to the kitchen.",
+        "preparing" => "Preparation started.",
+        "ready" => "Item ready to serve.",
+        "delivered" => "Item delivered.",
+        "cancelled" => "Item cancelled.",
+        _ => "Kitchen item updated.",
+    }
+}
+
+pub fn kitchen_can_act(page: &KitchenPage, item: &KitchenItem) -> bool {
+    if item.version < 1 {
+        return false;
+    }
+    match item.state.as_str() {
+        "draft" | "ready" => page.can_sell,
+        "queued" | "preparing" => page.can_kitchen,
+        _ => false,
+    }
+}
+
+pub fn kitchen_can_cancel(page: &KitchenPage, item: &KitchenItem) -> bool {
+    page.can_kitchen
+        && page.can_approve
+        && item.version >= 1
+        && matches!(
+            item.state.as_str(),
+            "draft" | "queued" | "preparing" | "ready" | "delivered"
+        )
+}
+
+pub fn kitchen_reason_ok(reason: &str) -> bool {
+    (3..=500).contains(&reason.trim().chars().count())
+}
+
+pub fn kitchen_stations(page: &KitchenPage) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in &page.items {
+        let station = item.station.trim();
+        if !station.is_empty() && !out.iter().any(|seen| seen == station) {
+            out.push(station.to_owned());
+        }
+    }
+    out
+}
+
+pub fn kitchen_items(page: &KitchenPage, station: Option<&str>) -> Vec<KitchenItem> {
+    page.items
+        .iter()
+        .filter(|item| match station {
+            Some(want) => item.station.trim() == want,
+            None => true,
+        })
+        .cloned()
+        .collect()
+}
+
+pub type KitchenAct = (String, i64, String);
+
+pub fn kitchen_adv_landed(page: &KitchenPage, held: &KitchenAct) -> bool {
+    match page.items.iter().find(|item| item.id == held.0) {
+        None => true,
+        Some(item) => item.version > held.1,
+    }
+}
+
+pub fn kitchen_cancel_landed(page: &KitchenPage, held: &(String, i64)) -> bool {
+    match page.items.iter().find(|item| item.id == held.0) {
+        None => true,
+        Some(item) => item.version > held.1,
+    }
+}
+
+fn valid_option_label(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().count() <= 200
+        && text
+            .chars()
+            .all(|ch| !matches!(ch, '\u{0}'..='\u{1f}' | '\u{7f}'))
+}
+
+pub fn option_summary(raw: &str) -> String {
+    let Ok(serde_json::Value::Array(parts)) = serde_json::from_str::<serde_json::Value>(raw)
+    else {
+        return String::new();
+    };
+    if parts.len() > 3000 {
+        return String::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for part in &parts {
+        let valid_id = part
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(valid_option_label);
+        let name = part.get("name").and_then(serde_json::Value::as_str);
+        let price_ok = part
+            .get("priceMinor")
+            .and_then(serde_json::Value::as_i64)
+            .is_some_and(|value| (0..=9_007_199_254_740_991).contains(&value));
+        let Some(name) = name.filter(|name| valid_option_label(name)) else {
+            return String::new();
+        };
+        if !valid_id || !price_ok {
+            return String::new();
+        }
+        let group = part
+            .get("groupName")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if !group.is_empty() && !valid_option_label(group) {
+            return String::new();
+        }
+        let quantity = match part.get("quantity") {
+            None => 1,
+            Some(value) => match value.as_i64() {
+                Some(quantity) if (1..=99).contains(&quantity) => quantity,
+                _ => return String::new(),
+            },
+        };
+        let mut text = if group.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{group}: {name}")
+        };
+        if quantity > 1 {
+            text.push_str(&format!(" × {quantity}"));
+        }
+        out.push(text);
+    }
+    out.join(", ")
 }
 
 pub fn blockers(ticket: &Ticket, dirty: bool) -> Vec<&'static str> {
@@ -1858,6 +2042,515 @@ pub fn ShiftRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> 
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(shift)) => shift_detail(shift),
                     View::Ready(None) => not_found("Shift not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn KitchenList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_kitchen().await }
+    });
+    let mut adv_act = use_signal(|| None::<KitchenAct>);
+    let second = port.clone();
+    let adv = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match adv_act.read().clone() {
+                Some((id, version, state)) => {
+                    p.transition_kitchen(&id, version, &state).await?;
+                    Ok(Some(state))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut cancel_act = use_signal(|| None::<(String, i64, String)>);
+    let third = port.clone();
+    let cancel = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match cancel_act.read().clone() {
+                Some((id, version, reason)) => {
+                    p.cancel_kitchen(&id, version, &reason).await?;
+                    Ok(Some(()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut station = use_signal(|| None::<String>);
+    let mut cancel_ask = use_signal(|| None::<String>);
+    let mut cancel_reason = use_signal(|| String::new());
+    let mut recovered = use_signal(|| None::<String>);
+    let got = list.read();
+    let (page_ready, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), None),
+        View::Fail(error) => (None, Some(error.clone())),
+        View::Wait => (None, None),
+    };
+    let waiting = (*got).is_none();
+    let got_adv = adv.read();
+    let adv_error = match view((*got_adv).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let adv_done = matches!(view((*got_adv).as_ref()), View::Ready(Some(_)));
+    let got_cancel = cancel.read();
+    let cancel_error = match view((*got_cancel).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let cancel_done = matches!(view((*got_cancel).as_ref()), View::Ready(Some(())));
+    let adv_uncertain_now =
+        adv_act.read().is_some() && adv_error.as_ref().is_some_and(uncertain);
+    let cancel_uncertain_now =
+        cancel_act.read().is_some() && cancel_error.as_ref().is_some_and(uncertain);
+    let busy = (adv_act.read().is_some() && (*got_adv).is_none())
+        || (cancel_act.read().is_some() && (*got_cancel).is_none());
+    let adv_held_id = adv_act.read().clone().map(|held| held.0);
+    let cancel_held_id = cancel_act.read().clone().map(|held| held.0);
+    let picked_station = station.read().clone();
+    let stations = page_ready
+        .as_ref()
+        .map(kitchen_stations)
+        .unwrap_or_default();
+    let view_only = page_ready
+        .as_ref()
+        .map(|page| !page.can_kitchen && !page.can_sell)
+        .unwrap_or(false);
+    let page_empty = page_ready
+        .as_ref()
+        .map(|page| page.items.is_empty())
+        .unwrap_or(false);
+    type KitchenRow = (
+        KitchenItem,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        i64,
+        String,
+        bool,
+        bool,
+        bool,
+        bool,
+    );
+    let rows: Vec<KitchenRow> = page_ready
+        .as_ref()
+        .map(|page| {
+            kitchen_items(page, picked_station.as_deref())
+                .iter()
+                .map(|item| {
+                    let label = if item.product_name.trim().is_empty() {
+                        item.id.clone()
+                    } else {
+                        item.product_name.clone()
+                    };
+                    let adv_locked = adv_uncertain_now
+                        && adv_held_id.as_deref() == Some(item.id.as_str());
+                    let cancel_locked = cancel_uncertain_now
+                        && cancel_held_id.as_deref() == Some(item.id.as_str());
+                    (
+                        item.clone(),
+                        label,
+                        join_bits(&[&item.station, &item.sale_numbers, &item.business_date]),
+                        option_summary(&item.modifiers_json),
+                        kitchen_state_label(&item.state),
+                        item.id.clone(),
+                        item.id.clone(),
+                        item.id.clone(),
+                        item.version,
+                        item.state.clone(),
+                        kitchen_can_act(page, item),
+                        kitchen_can_cancel(page, item),
+                        adv_locked,
+                        cancel_locked,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let reason_value = cancel_reason.read().clone();
+    let reason_ok = kitchen_reason_ok(&reason_value);
+    let reason_text = reason_value.trim().to_owned();
+    let recovered_text = recovered.read().clone();
+    let adv_target = adv_act
+        .read()
+        .clone()
+        .map(|held| kitchen_action(&held.2).map(|(_, target)| target).unwrap_or(""))
+        .unwrap_or("");
+    let done_text = if cancel_done {
+        kitchen_done_text("cancelled").to_owned()
+    } else if adv_done {
+        kitchen_done_text(adv_target).to_owned()
+    } else {
+        recovered_text.clone().unwrap_or_default()
+    };
+    let show_done = adv_done || cancel_done || recovered_text.is_some();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_adv = Callback::new(move |_: ()| {
+        let mut r = adv;
+        r.restart();
+    });
+    let retry_cancel = Callback::new(move |_: ()| {
+        let mut r = cancel;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        if !adv_uncertain_now {
+            adv_act.set(None);
+        }
+        if !cancel_uncertain_now {
+            cancel_act.set(None);
+        }
+        recovered.set(None);
+        let mut r = list;
+        r.restart();
+    });
+    use_effect(move || {
+        let fresh = match (*list.read()).as_ref() {
+            Some(Ok(page)) => page.clone(),
+            _ => return,
+        };
+        if let Some(held) = adv_act.read().clone() {
+            if kitchen_adv_landed(&fresh, &held) {
+                let target = kitchen_action(&held.2)
+                    .map(|(_, target)| target)
+                    .unwrap_or("");
+                adv_act.set(None);
+                recovered.set(Some(kitchen_done_text(target).to_owned()));
+            }
+        }
+        if let Some(held) = cancel_act.read().clone() {
+            if kitchen_cancel_landed(&fresh, &(held.0.clone(), held.1)) {
+                cancel_act.set(None);
+                cancel_ask.set(None);
+                cancel_reason.set(String::new());
+                recovered.set(Some(kitchen_done_text("cancelled").to_owned()));
+            }
+        }
+    });
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Kitchen", &holding_slug)}
+            section { class: "pos-card", aria_label: "Kitchen queue",
+                h2 { class: "pos-h2", "Kitchen queue" }
+                if waiting {
+                    p { class: "pos-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if page_ready.is_some() {
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: waiting,
+                        onclick: move |_| refresh.call(()),
+                        "Refresh queue"
+                    }
+                    div { class: "pos-rows", role: "group", aria_label: "Kitchen station",
+                        button {
+                            class: if picked_station.is_none() { "pos-row pos-row-active" } else { "pos-row" },
+                            aria_pressed: if picked_station.is_none() { "true" } else { "false" },
+                            onclick: move |_| station.set(None),
+                            span {
+                                span { class: "pos-row-title", "All stations" }
+                            }
+                        }
+                        for station_name in stations.clone() {
+                            button {
+                                key: "{station_name}",
+                                class: if picked_station.as_ref() == Some(&station_name) { "pos-row pos-row-active" } else { "pos-row" },
+                                aria_pressed: if picked_station.as_ref() == Some(&station_name) { "true" } else { "false" },
+                                onclick: move |_| station.set(Some(station_name.clone())),
+                                span {
+                                    span { class: "pos-row-title", "{station_name}" }
+                                }
+                            }
+                        }
+                    }
+                }
+                if view_only {
+                    p { class: "pos-muted", "Your role can view the queue but cannot update kitchen items." }
+                }
+                if page_ready.is_some() && rows.is_empty() && page_empty {
+                    div { class: "pos-empty",
+                        p { class: "pos-empty-title", "No kitchen items pending" }
+                        p { class: "pos-muted", "New kitchen work will appear here as soon as it arrives." }
+                    }
+                }
+                if page_ready.is_some() && rows.is_empty() && !page_empty {
+                    div { class: "pos-empty",
+                        p { class: "pos-empty-title", "No items at this station" }
+                        p { class: "pos-muted", "Choose another station, or show all stations." }
+                    }
+                }
+                div { class: "pos-lines",
+                    for (item, label, sub, summary, state_text, adv_id, ask_id, confirm_id, adv_version, adv_state, can_act, can_cancel, adv_locked, cancel_locked) in rows.clone() {
+                        article { class: "pos-line", key: "{item.id}",
+                            div { class: "pos-line-main",
+                                span { class: "pos-row-title", "{label} × {qty_text(item.quantity_milli)}" }
+                                span { class: "pos-row-sub", "{sub}" }
+                                span { class: "pos-row-sub", "{state_text}" }
+                                if !item.note.is_empty() {
+                                    p { class: "pos-note", "{item.note}" }
+                                }
+                                if !summary.is_empty() {
+                                    p { class: "pos-row-sub", "{summary}" }
+                                }
+                            }
+                            if let Some((action_label, _target)) = kitchen_action(&item.state) {
+                                if can_act {
+                                    button {
+                                        class: "pos-btn pos-btn-ghost",
+                                        type: "button",
+                                        disabled: busy || adv_locked || cancel_uncertain_now,
+                                        aria_label: "{action_label} for {label}",
+                                        onclick: move |_| {
+                                            recovered.set(None);
+                                            adv_act.set(Some((adv_id.clone(), adv_version, adv_state.clone())));
+                                        },
+                                        "{action_label}"
+                                    }
+                                }
+                            }
+                            if can_cancel {
+                                button {
+                                    class: "pos-btn pos-btn-ghost",
+                                    type: "button",
+                                    disabled: busy || cancel_locked || adv_uncertain_now,
+                                    aria_label: "Cancel {label} and record waste",
+                                    onclick: move |_| {
+                                        if cancel_ask.read().as_ref() == Some(&ask_id) {
+                                            cancel_ask.set(None);
+                                        } else {
+                                            cancel_ask.set(Some(ask_id.clone()));
+                                            cancel_reason.set(String::new());
+                                        }
+                                    },
+                                    if cancel_ask.read().as_ref() == Some(&item.id) { "Close cancellation" } else { "Cancel / record waste" }
+                                }
+                                if cancel_ask.read().as_ref() == Some(&item.id) {
+                                    div { class: "pos-line-main",
+                                        input {
+                                            class: "pos-input",
+                                            type: "text",
+                                            value: "{reason_value}",
+                                            placeholder: "Cancellation reason",
+                                            aria_label: "Cancellation reason for {label}",
+                                            disabled: busy || cancel_locked,
+                                            oninput: move |evt| cancel_reason.set(evt.value()),
+                                        }
+                                        if !reason_ok {
+                                            p { class: "pos-muted", "Enter a reason between 3 and 500 characters." }
+                                        }
+                                        button {
+                                            class: "pos-btn pos-btn-ghost",
+                                            type: "button",
+                                            disabled: !reason_ok || busy || cancel_locked,
+                                            onclick: move |_| {
+                                                recovered.set(None);
+                                                cancel_act.set(Some((confirm_id.clone(), adv_version, reason_text.clone())));
+                                            },
+                                            "Confirm cancellation"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(error) = &adv_error {
+                    {fail_block(error, retry_adv)}
+                }
+                if adv_uncertain_now {
+                    p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same kitchen update once — it will not apply it twice. Refresh the queue to check whether it landed; this item stays locked until the outcome is known." }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        onclick: move |_| refresh.call(()),
+                        "Refresh queue"
+                    }
+                }
+                if let Some(error) = &cancel_error {
+                    {fail_block(error, retry_cancel)}
+                }
+                if cancel_uncertain_now {
+                    p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same cancellation once — it will not cancel the item twice. Refresh the queue to check whether it landed; this item stays locked until the outcome is known." }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        onclick: move |_| refresh.call(()),
+                        "Refresh queue"
+                    }
+                }
+                if show_done {
+                    div { class: "pos-done", role: "status",
+                        p { class: "pos-muted", "{done_text}" }
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            onclick: move |_| refresh.call(()),
+                            "Refresh queue"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn HistoryList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_sales(None).await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut lookup_text = use_signal(|| String::new());
+    let mut lookup_act = use_signal(|| None::<String>);
+    let second = port.clone();
+    let lookup = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match lookup_act.read().clone() {
+                Some(query) => {
+                    let by_id = match p.get_sale(&query).await {
+                        Ok(Some(sale)) if sale.state == "completed" => Some(sale.id),
+                        Ok(_) => None,
+                        Err(PosError::Invalid(_)) => None,
+                        Err(error) => return Err(error),
+                    };
+                    if by_id.is_some() {
+                        return Ok(by_id);
+                    }
+                    let page = p.search_sales(&query).await?;
+                    Ok(history_sale_id(&page, &query))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let (rows, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (history_rows(page), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let got_lookup = lookup.read();
+    let lookup_error = match view((*got_lookup).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let lookup_found = match view((*got_lookup).as_ref()) {
+        View::Ready(Some(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let lookup_missing =
+        matches!(view((*got_lookup).as_ref()), View::Ready(None)) && lookup_act.read().is_some();
+    let lookup_value = lookup_text.read().clone();
+    let want = picked.read().clone().or(lookup_found);
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_lookup = Callback::new(move |_: ()| {
+        let mut r = lookup;
+        r.restart();
+    });
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("History", &holding_slug)}
+            section { class: "pos-card", aria_label: "Sales history",
+                h2 { class: "pos-h2", "Completed sales" }
+                div { class: "pos-lookup",
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{lookup_value}",
+                        placeholder: "Receipt number",
+                        aria_label: "Receipt number",
+                        oninput: move |evt| lookup_text.set(evt.value()),
+                        onkeydown: move |event| {
+                            if event.key() == Key::Named(NamedKey::Enter) {
+                                let query = lookup_text.read().trim().to_owned();
+                                if lookup_ready(&query) {
+                                    picked.set(None);
+                                    lookup_act.set(Some(query));
+                                }
+                            }
+                        },
+                    }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: !lookup_ready(&lookup_value),
+                        onclick: move |_| {
+                            let query = lookup_text.read().trim().to_owned();
+                            if lookup_ready(&query) {
+                                picked.set(None);
+                                lookup_act.set(Some(query));
+                            }
+                        },
+                        "Look up receipt"
+                    }
+                }
+                if let Some(error) = &lookup_error {
+                    {fail_block(error, retry_lookup)}
+                }
+                if lookup_missing {
+                    p { class: "pos-muted", "No completed sale matched that receipt. Check the number and try again." }
+                }
+                if waiting {
+                    p { class: "pos-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "pos-empty",
+                        p { class: "pos-empty-title", "No completed sales yet" }
+                        p { class: "pos-muted", "Completed receipts will appear here as soon as they arrive." }
+                    }
+                }
+                div { class: "pos-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "pos-row pos-row-active" } else { "pos-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| {
+                                picked.set(Some(row.id.clone()));
+                                lookup_act.set(None);
+                            },
+                            span {
+                                span { class: "pos-row-title", "{row.title}" }
+                                span { class: "pos-row-sub", "{row.sub}" }
+                            }
+                            span { class: "pos-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                div { key: "{id}",
+                    CashTicketView { port: TicketPort(port.clone()), id: id.clone() }
                 }
             }
         }

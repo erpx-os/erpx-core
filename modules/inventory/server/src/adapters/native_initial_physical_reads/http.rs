@@ -414,7 +414,7 @@ async fn seed(
         }
         let target = target_for(&state, &headers, &slug)?;
         let key = match unique_header(&headers, KEY_HEADER) {
-            Some(Ok(key)) if !key.is_empty() && key.len() <= 256 => key.to_owned(),
+            Some(Ok(key)) if !key.is_empty() && key.chars().count() <= 256 => key.to_owned(),
             _ => return Err(command_key_required()),
         };
         let body = to_bytes(request.into_body(), BODY_LIMIT)

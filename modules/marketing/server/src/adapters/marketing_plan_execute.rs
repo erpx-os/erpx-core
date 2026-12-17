@@ -2,10 +2,10 @@ use super::native_read_http::{
     MarketingPlanExecuteFuture, MarketingPlanExecutePort, MarketingPlanExecuteRequest,
     NativeReadPlanBackend, NativeReadPlanRequest,
 };
+use super::native_guard;
 use super::native_read_postgres::PgMarketingReadBackend;
-use crate::public::native_read::{invalid, is_owner_read};
+use crate::public::native_read::{invalid, is_owner_lock, is_owner_read};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
 pub struct PgMarketingPlanExecutor {
     backend: PgMarketingReadBackend,
@@ -20,15 +20,10 @@ impl PgMarketingPlanExecutor {
 
     pub fn resolves(kind: &str) -> bool {
         is_owner_read(kind)
+            || is_owner_lock(kind)
+            || native_guard::is_guard(kind)
+            || native_guard::is_statement(kind)
     }
-}
-
-fn unavailable() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "MARKETING_PLAN_UNAVAILABLE",
-        "The Marketing plan execution is unavailable.",
-    )
 }
 
 impl MarketingPlanExecutePort for PgMarketingPlanExecutor {
@@ -37,11 +32,10 @@ impl MarketingPlanExecutePort for PgMarketingPlanExecutor {
         request: MarketingPlanExecuteRequest<'a>,
     ) -> MarketingPlanExecuteFuture<'a> {
         Box::pin(async move {
-            if !is_owner_read(request.kind) {
+            if !Self::resolves(request.kind) {
                 return Err(invalid());
             }
-            let value = self
-                .backend
+            self.backend
                 .execute(NativeReadPlanRequest {
                     host: request.host,
                     holding_slug: request.holding_slug,
@@ -49,8 +43,7 @@ impl MarketingPlanExecutePort for PgMarketingPlanExecutor {
                     kind: request.kind,
                     scope: request.scope,
                 })
-                .await?;
-            value.get("rows").cloned().ok_or_else(unavailable)
+                .await
         })
     }
 }
@@ -62,12 +55,12 @@ mod tests {
     use crate::public::native_read as kinds;
 
     #[test]
-    fn only_owner_read_kinds_resolve_for_execution() {
+    fn reads_locks_guards_and_statements_resolve_for_execution() {
         for kind in kinds::kinds() {
             assert!(PgMarketingPlanExecutor::resolves(kind), "{kind}");
         }
         for kind in kinds::lock_kinds() {
-            assert!(!PgMarketingPlanExecutor::resolves(kind), "{kind}");
+            assert!(PgMarketingPlanExecutor::resolves(kind), "{kind}");
         }
         for kind in [
             native_guard::GUARD_ATTACHMENT_ASSET_VERSION,
@@ -78,10 +71,10 @@ mod tests {
             native_guard::GUARD_FILE_AUTHORITY,
             native_guard::STATEMENT_ATTACHMENT_ASSET_VERSION_STEP,
             native_guard::STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP,
-            "marketing_campaigns_read",
-            "marketing_stmt_6",
-            "bogus.read",
         ] {
+            assert!(PgMarketingPlanExecutor::resolves(kind), "{kind}");
+        }
+        for kind in ["marketing_campaigns_read", "marketing_stmt_6", "bogus.read", ""] {
             assert!(!PgMarketingPlanExecutor::resolves(kind), "{kind}");
         }
     }

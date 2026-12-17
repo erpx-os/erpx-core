@@ -151,6 +151,7 @@ async fn creation_lock_held(c: &mut PgConnection) -> Result<bool, Error> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND relation='operational_assets'::regclass AND mode='ShareRowExclusiveLock' AND granted)")
         .fetch_one(c).await?)
 }
+const MAINTENANCE_ASSET_SQL: &str = "SELECT CASE WHEN char_length(id)<=200 THEN id END id,CASE WHEN char_length(company_id)<=200 THEN company_id END company_id,CASE WHEN char_length(branch_id)<=200 THEN branch_id END branch_id,char_length(department_id)::bigint department_chars,CASE WHEN char_length(department_id)<=200 THEN department_id END department_id,version::bigint version FROM operational_assets WHERE id=$1 AND company_id=$2 FOR UPDATE";
 pub async fn read_current_maintenance_asset(
     c: &mut PgConnection,
     holding: &HoldingId,
@@ -160,11 +161,11 @@ pub async fn read_current_maintenance_asset(
     let transaction = transaction(c).await?;
     // Names, costs, currency, custodians and private profile fields are not
     // needed to prove this relationship and are never transferred here.
-    let row=sqlx::query("SELECT CASE WHEN octet_length(id)<=200 THEN id END id,CASE WHEN octet_length(company_id)<=200 THEN company_id END company_id,CASE WHEN octet_length(branch_id)<=200 THEN branch_id END branch_id,octet_length(department_id)::bigint department_bytes,CASE WHEN octet_length(department_id)<=200 THEN department_id END department_id,version::bigint version FROM operational_assets WHERE id=$1 AND company_id=$2 FOR UPDATE")
+    let row=sqlx::query(MAINTENANCE_ASSET_SQL)
         .bind(asset.as_str()).bind(company.as_str()).fetch_optional(c).await?;
     let Some(row) = row else { return Ok(None) };
     if row
-        .try_get::<Option<i64>, _>("department_bytes")?
+        .try_get::<Option<i64>, _>("department_chars")?
         .is_some_and(|n| n > 200)
     {
         return Err(invalid().into());
@@ -252,4 +253,26 @@ async fn image_digest(
 ) -> Result<Option<String>, Error> {
     Ok(sqlx::query_scalar("SELECT encode(sha256(convert_to(to_jsonb(a)::text,'UTF8')),'hex') FROM operational_assets a WHERE id=$1 AND company_id=$2")
         .bind(f.asset_id.as_str()).bind(f.company_id.as_str()).fetch_optional(c).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maintenance_asset_sql_counts_text_in_scalars() {
+        for fragment in [
+            "char_length(id)<=200",
+            "char_length(company_id)<=200",
+            "char_length(branch_id)<=200",
+            "char_length(department_id)<=200",
+            "char_length(department_id)::bigint department_chars",
+        ] {
+            assert!(MAINTENANCE_ASSET_SQL.contains(fragment), "{fragment}");
+        }
+        assert!(!MAINTENANCE_ASSET_SQL.contains("octet_length"));
+        assert!(!MAINTENANCE_ASSET_SQL.contains("department_bytes"));
+        assert_eq!("\u{00e9}".repeat(200).chars().count(), 200);
+        assert_eq!("\u{00e9}".repeat(200).len(), 400);
+    }
 }

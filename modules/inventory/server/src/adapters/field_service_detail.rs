@@ -120,7 +120,9 @@ async fn capture(
     if ids.len() > 10000
         || ids
             .iter()
-            .try_fold(order.len(), |n, id| n.checked_add(id.len()))
+            .try_fold(order.chars().count(), |n, id| {
+                n.checked_add(id.chars().count())
+            })
             .is_none_or(|n| n > 2097152)
     {
         return Err(limited());
@@ -135,8 +137,8 @@ async fn capture(
         || stock_keys
             .iter()
             .try_fold(0usize, |n, k| {
-                n.checked_add(k.warehouse_id.len())?
-                    .checked_add(k.product_id.len())
+                n.checked_add(k.warehouse_id.chars().count())?
+                    .checked_add(k.product_id.chars().count())
             })
             .is_none_or(|n| n > 2097152)
     {

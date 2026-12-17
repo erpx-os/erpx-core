@@ -246,6 +246,7 @@ impl ExceptionAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServiceError {
     Unauthorized,
+    Forbidden,
     NotFound,
     Conflict(String),
     Unavailable(String),
@@ -256,6 +257,7 @@ impl fmt::Display for ServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ServiceError::Unauthorized => write!(f, "unauthorized"),
+            ServiceError::Forbidden => write!(f, "forbidden"),
             ServiceError::NotFound => write!(f, "not found"),
             ServiceError::Conflict(message) => write!(f, "conflict: {message}"),
             ServiceError::Unavailable(message) => write!(f, "unavailable: {message}"),
@@ -1015,7 +1017,8 @@ impl FetchError {
             FetchError::Http {
                 status, message, ..
             } => match status {
-                401 | 403 => ServiceError::Unauthorized,
+                401 => ServiceError::Unauthorized,
+                403 => ServiceError::Forbidden,
                 404 => ServiceError::NotFound,
                 409 => ServiceError::Conflict(message),
                 400 | 422 => ServiceError::Invalid(message),
@@ -1770,7 +1773,7 @@ mod tests {
             "key-3",
         ))
         .expect_err("denied");
-        assert_eq!(err, ServiceError::Unauthorized);
+        assert_eq!(err, ServiceError::Forbidden);
     }
 
     #[test]
@@ -2402,8 +2405,8 @@ mod tests {
             "No access to plant room",
             "key-exception-3",
         ))
-        .expect_err("unauthorized");
-        assert_eq!(err, ServiceError::Unauthorized);
+        .expect_err("denied");
+        assert_eq!(err, ServiceError::Forbidden);
     }
 
     #[test]

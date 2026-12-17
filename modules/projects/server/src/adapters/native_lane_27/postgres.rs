@@ -426,9 +426,16 @@ impl ProjectActualsRead for PgProjectActualsRead {
         request: &'a ProjectPlanExecuteRequest,
     ) -> ActualsFuture<'a, serde_json::Value> {
         Box::pin(async move {
-            crate::adapters::project_plan_execute::PgProjectsPlanExecutor::new(self.pool.clone())
-                .execute_read_pool(request.kind, request.values)
-                .await
+            let reply =
+                crate::adapters::project_plan_execute::PgProjectsPlanExecutor::new(
+                    self.pool.clone(),
+                )
+                .execute(request.kind, request.values, request.guard, request.write)
+                .await?;
+            Ok(reply
+                .get("rows")
+                .cloned()
+                .unwrap_or(reply))
         })
     }
 

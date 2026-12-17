@@ -344,6 +344,9 @@ fn stamp_formats_schedule() {
 fn error_lines_and_retry_flags() {
     assert!(error_line(&ServiceError::Unauthorized).contains("Sign-in required"));
     assert!(retryable(&ServiceError::Unauthorized));
+    assert!(error_line(&ServiceError::Forbidden).contains("don't have permission"));
+    assert!(!error_line(&ServiceError::Forbidden).contains("Sign-in required"));
+    assert!(retryable(&ServiceError::Forbidden));
     assert_eq!(
         error_line(&ServiceError::NotFound),
         "That record was not found."
@@ -528,7 +531,7 @@ fn http_get_exception_parse_detail() {
 }
 
 #[test]
-fn http_unauthorized_maps_to_error() {
+fn http_unauthenticated_and_forbidden_map_to_errors() {
     let port = http(Rec::new(
         401,
         r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
@@ -539,8 +542,8 @@ fn http_unauthorized_maps_to_error() {
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
-    let err = run(port.get_exception("exc1")).expect_err("must be unauthorized");
-    assert_eq!(err, ServiceError::Unauthorized);
+    let err = run(port.get_exception("exc1")).expect_err("must be forbidden");
+    assert_eq!(err, ServiceError::Forbidden);
 }
 
 #[test]
@@ -615,7 +618,7 @@ fn http_denied_and_invalid_details_stay_errors() {
     ));
     assert_eq!(
         run(port.get_job("job1")).expect_err("denied job must fail"),
-        ServiceError::Unauthorized
+        ServiceError::Forbidden
     );
     let port = http(Rec::new(
         422,
@@ -636,7 +639,7 @@ fn http_denied_and_invalid_details_stay_errors() {
     ));
     assert_eq!(
         run(port.list_jobs()).expect_err("denied list must fail"),
-        ServiceError::Unauthorized
+        ServiceError::Forbidden
     );
 }
 
@@ -1015,7 +1018,7 @@ fn http_detail_reads_map_transport_and_denied_errors() {
     ));
     assert_eq!(
         run(port.get_job_detail("job1")).expect_err("denied detail must fail"),
-        ServiceError::Unauthorized
+        ServiceError::Forbidden
     );
     let port = http(Rec::new(
         503,
@@ -1336,7 +1339,7 @@ fn http_by_id_reads_preserve_not_found_denied_and_transport() {
         let port = http_map(map.clone());
         assert_eq!(
             job_read(&port, detail).expect_err("denied job read must fail"),
-            ServiceError::Unauthorized
+            ServiceError::Forbidden
         );
         assert_eq!(map.calls().len(), 1);
         assert_eq!(map.calls()[0].1, job_url);
@@ -1380,7 +1383,7 @@ fn http_by_id_reads_preserve_not_found_denied_and_transport() {
         let port = http_map(map.clone());
         assert_eq!(
             exc_read(&port, detail).expect_err("denied exception read must fail"),
-            ServiceError::Unauthorized
+            ServiceError::Forbidden
         );
         assert_eq!(map.calls().len(), 1);
         assert_eq!(map.calls()[0].1, exc_url);

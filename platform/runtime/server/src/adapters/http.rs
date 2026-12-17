@@ -316,6 +316,9 @@ pub trait HealthSource: Send + Sync + 'static {
     fn client_schema(&self) -> Pin<Box<dyn Future<Output = ClientSchema> + Send + '_>> {
         Box::pin(async { ClientSchema::unready() })
     }
+    fn api_range(&self) -> (i64, i64) {
+        (1, 1)
+    }
 }
 
 fn now_ms() -> i64 {
@@ -1107,6 +1110,7 @@ async fn health(State(state): State<FoundationState>) -> Response {
         StatusCode::SERVICE_UNAVAILABLE
     };
     let schema = source.client_schema().await;
+    let (api_min, api_max) = source.api_range();
     let writes_allowed = schema.ready && migration.ready && !failed;
     (
         code,
@@ -1114,8 +1118,8 @@ async fn health(State(state): State<FoundationState>) -> Response {
         Json(HealthBody {
             status: if ready { "ok" } else { "degraded" },
             client: ClientBody {
-                api_min: 1,
-                api_max: 1,
+                api_min,
+                api_max,
                 schema_version: schema.schema_version,
                 schema_min: schema.schema_min,
                 schema_max: schema.schema_max,
@@ -1200,6 +1204,7 @@ mod tests {
         heartbeat: Result<Option<JobsHeartbeat>, ()>,
         now: i64,
         schema: ClientSchema,
+        api: (i64, i64),
     }
 
     fn healthy() -> Fixed {
@@ -1238,6 +1243,7 @@ mod tests {
                 schema_max: 3,
                 ready: true,
             },
+            api: (1, 1),
         }
     }
 
@@ -1277,6 +1283,9 @@ mod tests {
         fn client_schema(&self) -> Pin<Box<dyn Future<Output = ClientSchema> + Send + '_>> {
             let schema = self.schema;
             Box::pin(async move { schema })
+        }
+        fn api_range(&self) -> (i64, i64) {
+            self.api
         }
     }
 
@@ -1394,6 +1403,32 @@ mod tests {
             body["client"],
             json!({"apiMin": 1, "apiMax": 1, "schemaVersion": 3, "schemaMin": 3, "schemaMax": 3, "writesAllowed": true})
         );
+    }
+
+    #[tokio::test]
+    async fn second_version_source_emits_api_two_client_object() {
+        let mut source = healthy();
+        source.api = (2, 2);
+        source.schema = ClientSchema {
+            schema_version: 2,
+            schema_min: 2,
+            schema_max: 2,
+            ready: true,
+        };
+        let (status, _, body) = get(source.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["client"],
+            json!({"apiMin": 2, "apiMax": 2, "schemaVersion": 2, "schemaMin": 2, "schemaMax": 2, "writesAllowed": true})
+        );
+        let mut degraded = source;
+        degraded.scanner.ready = false;
+        degraded.scanner.engine = None;
+        degraded.scanner.definition_updated_at = None;
+        degraded.scanner.error = Some("CLAMD_UNAVAILABLE".to_owned());
+        let (status, _, degraded_body) = get(degraded).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(degraded_body["client"], body["client"]);
     }
 
     #[tokio::test]

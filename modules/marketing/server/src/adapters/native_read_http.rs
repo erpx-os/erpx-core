@@ -49,6 +49,7 @@ pub struct NativeReadPlanScope {
     pub from_ms: Option<i64>,
     /// Executive engagement range upper bound (exclusive), epoch milliseconds.
     pub to_ms: Option<i64>,
+    pub now_ms: Option<i64>,
 }
 
 impl NativeReadPlanScope {
@@ -71,6 +72,7 @@ impl NativeReadPlanScope {
             work_ids: self.work_ids.as_deref(),
             from_ms: self.from_ms,
             to_ms: self.to_ms,
+            now_ms: self.now_ms,
         }
     }
 }
@@ -218,9 +220,40 @@ fn bounded_scope(scope: &NativeReadPlanScope) -> Result<(), BusinessError> {
     Ok(())
 }
 
+fn executes(kind: &str) -> bool {
+    is_owner_read(kind)
+        || is_owner_lock(kind)
+        || native_guard::is_guard(kind)
+        || native_guard::is_statement(kind)
+}
+
 /// Plan a closed read kind on the owner registry. The caller receives the exact
 /// static SQL and its ordered binds; the owner never sees a live row.
 pub fn plan(kind: &str, scope: &NativeReadPlanScope) -> Result<serde_json::Value, BusinessError> {
+    if native_guard::is_statement(kind) {
+        let statement = native_guard::statement_plan(kind)?;
+        bounded_scope(scope)?;
+        let values = native_guard::bind_statement(kind, &scope.as_scope())?;
+        return Ok(serde_json::json!({
+            "kind": statement.kind,
+            "caller": "marketing.owner-statement",
+            "sql": statement.sql,
+            "binds": statement.bind_count,
+            "values": values,
+        }));
+    }
+    if native_guard::is_guard(kind) {
+        let guard = native_guard::plan(kind)?;
+        bounded_scope(scope)?;
+        let values = native_guard::bind_guard(kind, &scope.as_scope())?;
+        return Ok(serde_json::json!({
+            "kind": guard.kind,
+            "caller": "marketing.owner-guard",
+            "condition": guard.condition,
+            "binds": guard.bind_count,
+            "values": values,
+        }));
+    }
     if !is_owner_read(kind) && !is_owner_lock(kind) {
         return Err(invalid());
     }
@@ -360,6 +393,29 @@ async fn read_plan(
         if envelope.kind.is_empty() || envelope.kind.chars().count() > 120 {
             return Err(invalid());
         }
+        if let Some(executor) = &state.plan_executor {
+            if executes(&envelope.kind) {
+                let mut planned = plan(&envelope.kind, &envelope.scope)?;
+                let executed = executor
+                    .execute_plan(MarketingPlanExecuteRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: &headers,
+                        kind: &envelope.kind,
+                        scope: &envelope.scope,
+                    })
+                    .await?;
+                if let serde_json::Value::Object(object) = &mut planned {
+                    match executed {
+                        serde_json::Value::Object(values) => object.extend(values),
+                        other => {
+                            object.insert("rows".to_owned(), other);
+                        }
+                    }
+                }
+                return Ok(planned);
+            }
+        }
         if native_guard::is_statement(&envelope.kind) {
             let stmt = native_guard::statement_plan(&envelope.kind)?;
             return Ok(serde_json::json!({
@@ -378,36 +434,19 @@ async fn read_plan(
                 "binds": guard.bind_count,
             }));
         }
-        let backend_request = NativeReadPlanRequest {
-            host: &target.host,
-            holding_slug: &target.holding_slug,
-            headers: &headers,
-            kind: &envelope.kind,
-            scope: &envelope.scope,
-        };
-        if is_owner_lock(&envelope.kind) {
-            return target.backend.plan(backend_request).await;
-        }
-        if !is_owner_read(&envelope.kind) {
+        if !is_owner_read(&envelope.kind) && !is_owner_lock(&envelope.kind) {
             return Err(invalid());
         }
-        if let Some(executor) = &state.plan_executor {
-            let mut planned = plan(&envelope.kind, &envelope.scope)?;
-            let rows = executor
-                .execute_plan(MarketingPlanExecuteRequest {
-                    host: &target.host,
-                    holding_slug: &target.holding_slug,
-                    headers: &headers,
-                    kind: &envelope.kind,
-                    scope: &envelope.scope,
-                })
-                .await?;
-            if let serde_json::Value::Object(object) = &mut planned {
-                object.insert("rows".to_owned(), rows);
-            }
-            return Ok(planned);
-        }
-        target.backend.execute(backend_request).await
+        target
+            .backend
+            .execute(NativeReadPlanRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                kind: &envelope.kind,
+                scope: &envelope.scope,
+            })
+            .await
     }
     .await;
     match result {
@@ -441,6 +480,7 @@ mod tests {
             work_ids: Some("[\"candidate-1\"]".into()),
             from_ms: Some(1_704_067_200_000),
             to_ms: Some(1_735_689_600_000),
+            now_ms: Some(1_700_000_000_000),
         }
     }
 
@@ -524,6 +564,54 @@ mod tests {
         };
         assert_eq!(
             plan(kinds::RD_ASSET_POINT, &long).unwrap_err().code,
+            "MARKETING_READ_PLAN_INVALID"
+        );
+    }
+
+    #[test]
+    fn guard_and_statement_plans_bind_the_full_scope() {
+        let guard = plan(native_guard::GUARD_ATTACHMENT_REVIEWER, &scope()).unwrap();
+        assert_eq!(guard["caller"], serde_json::json!("marketing.owner-guard"));
+        assert_eq!(guard["binds"], serde_json::json!(9));
+        assert_eq!(
+            guard["values"],
+            serde_json::json!([
+                "assignment-1",
+                "user-1",
+                "owner",
+                "assignment-1",
+                "user-1",
+                "owner",
+                "company-1",
+                null,
+                "department-1",
+            ])
+        );
+        let statement = plan(
+            native_guard::STATEMENT_ATTACHMENT_ASSET_VERSION_STEP,
+            &scope(),
+        )
+        .unwrap();
+        assert_eq!(
+            statement["caller"],
+            serde_json::json!("marketing.owner-statement")
+        );
+        assert_eq!(statement["binds"], serde_json::json!(3));
+        assert_eq!(
+            statement["values"],
+            serde_json::json!(["1700000000000", "asset-1", "3"])
+        );
+        assert_eq!(
+            plan(
+                native_guard::GUARD_ATTACHMENT_ASSET_VERSION,
+                &NativeReadPlanScope::default(),
+            )
+            .unwrap_err()
+            .code,
+            "MARKETING_READ_SCOPE_REQUIRED"
+        );
+        assert_eq!(
+            plan("marketing_guard_unknown", &scope()).unwrap_err().code,
             "MARKETING_READ_PLAN_INVALID"
         );
     }
@@ -754,7 +842,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_route_with_executor_executes_owner_reads_and_keeps_other_kinds_planned() {
+    async fn read_route_with_executor_executes_reads_locks_guards_and_statements() {
         let backend_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let plan_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let executor: Arc<dyn MarketingPlanExecutePort> = Arc::new(PlanProbe {
@@ -815,32 +903,64 @@ mod tests {
         .await;
         assert_eq!(locked.0, 200, "{}", locked.1);
         assert!(locked.1["data"]["statement"]["sql"].is_string());
-        assert!(locked.1["data"].get("rows").is_none());
-        let guard_body = r#"{"kind":"marketing_guard_form_content_exists"}"#;
+        assert!(locked.1["data"]["rows"].is_array());
+        assert_eq!(
+            plan_seen.lock().unwrap().as_slice(),
+            &[
+                "acme.example.test|acme|marketing-asset-point".to_owned(),
+                "acme.example.test|acme|marketing-lock-form-versioned".to_owned(),
+            ]
+        );
+        let guard_body =
+            format!(r#"{{"kind":"marketing_guard_form_content_exists","scope":{{{full_scope}}}}}"#);
         let guarded = http(
             addr,
             read_request(
                 "/api/v1/holdings/acme/marketing/read-plan",
                 "https://acme.example.test",
-                guard_body,
+                &guard_body,
             ),
         )
         .await;
         assert_eq!(guarded.0, 200, "{}", guarded.1);
-        assert!(guarded.1["data"]["condition"].is_string());
-        let statement_body = r#"{"kind":"marketing_attachment_campaign_version_step"}"#;
+        assert_eq!(
+            guarded.1["data"]["condition"],
+            serde_json::json!("EXISTS(SELECT 1 FROM marketing_assets WHERE id=? AND company_id=? AND kind='content' AND status='active' AND version=?)")
+        );
+        assert_eq!(guarded.1["data"]["binds"], serde_json::json!(3));
+        assert!(guarded.1["data"]["rows"].is_array());
+        let unscoped_guard = http(
+            addr,
+            read_request(
+                "/api/v1/holdings/acme/marketing/read-plan",
+                "https://acme.example.test",
+                r#"{"kind":"marketing_guard_form_content_exists"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(unscoped_guard.0, 422, "{}", unscoped_guard.1);
+        assert_eq!(
+            unscoped_guard.1["error"]["code"],
+            serde_json::json!("MARKETING_READ_SCOPE_REQUIRED")
+        );
+        assert_eq!(plan_seen.lock().unwrap().len(), 3);
+        let statement_body = format!(r#"{{"kind":"marketing_attachment_asset_version_step","scope":{{{full_scope},"nowMs":1700000000000}}}}"#);
         let stepped = http(
             addr,
             read_request(
                 "/api/v1/holdings/acme/marketing/read-plan",
                 "https://acme.example.test",
-                statement_body,
+                &statement_body,
             ),
         )
         .await;
         assert_eq!(stepped.0, 200, "{}", stepped.1);
-        assert!(stepped.1["data"]["sql"].is_string());
-        assert_eq!(plan_seen.lock().unwrap().len(), 1);
+        assert_eq!(
+            stepped.1["data"]["sql"],
+            serde_json::json!("UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND version=?")
+        );
+        assert!(stepped.1["data"]["rows"].is_array());
+        assert_eq!(plan_seen.lock().unwrap().len(), 4);
         let forbidden = http(
             addr,
             read_request(
@@ -871,7 +991,7 @@ mod tests {
         )
         .await;
         assert_eq!(unknown.0, 422, "{}", unknown.1);
-        assert_eq!(plan_seen.lock().unwrap().len(), 1);
+        assert_eq!(plan_seen.lock().unwrap().len(), 4);
         assert!(backend_seen.lock().unwrap().is_empty());
         let _ = server.abort();
     }

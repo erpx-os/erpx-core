@@ -160,61 +160,107 @@ fn router_from_state(state: LaneState) -> Router {
 
 const PLAN_BODY_LIMIT: usize = 64 * 1024;
 
-fn plan_executable(sql: &str) -> bool {
-    crate::adapters::project_plan_execute::returns_rows(sql)
-        && !crate::adapters::project_plan_execute::is_lock_sql(sql)
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PlanBranch {
+    Read,
+    Guard,
+    Lock,
+    Write,
+    Fragment,
 }
 
-async fn plan_rows(
+fn is_fragment(kind: &str) -> bool {
+    kind.starts_with("projects_rd_fragment_")
+}
+
+fn plan_branch(kind: &str) -> Option<(PlanBranch, &'static str, usize)> {
+    if let Some(guard) = crate::adapters::native_guard_sql::guard_statement(kind) {
+        return Some((PlanBranch::Guard, guard.condition, guard.bind_count));
+    }
+    if let Some(write) = crate::adapters::native_read_sql::write_statement(kind) {
+        return Some((PlanBranch::Write, write.sql, write.bind_count));
+    }
+    if let Some(lock) = crate::adapters::native_lock_sql::lock_statement(kind) {
+        return Some((PlanBranch::Lock, lock.sql, lock.bind_count));
+    }
+    let read = crate::adapters::native_read_sql::read_statement(kind)?;
+    let branch = if is_fragment(kind) {
+        PlanBranch::Fragment
+    } else {
+        PlanBranch::Read
+    };
+    Some((branch, read.sql, read.bind_count))
+}
+
+enum PlanResult {
+    Rows(serde_json::Value),
+    Affected(serde_json::Value),
+}
+
+async fn plan_execute_branch(
     reader: &Arc<dyn ProjectActualsRead>,
     kind: &str,
     values: &[serde_json::Value],
+    branch: PlanBranch,
     sql: &str,
-) -> Result<Option<serde_json::Value>, BusinessError> {
-    if !plan_executable(sql) {
+) -> Result<Option<PlanResult>, BusinessError> {
+    if branch == PlanBranch::Fragment {
         return Ok(None);
     }
-    let rows = reader
-        .plan_execute(&ProjectPlanExecuteRequest { kind, values })
+    let executed = reader
+        .plan_execute(&ProjectPlanExecuteRequest {
+            kind,
+            values,
+            guard: branch == PlanBranch::Guard,
+            write: branch == PlanBranch::Write,
+        })
         .await?;
-    let valid = rows
-        .as_array()
-        .is_some_and(|items| items.len() <= crate::adapters::project_plan_execute::MAX_ROWS && items.iter().all(serde_json::Value::is_object));
+    let table_lock = branch == PlanBranch::Lock
+        && sql
+            .trim_start()
+            .get(..4)
+            .is_some_and(|head| head.eq_ignore_ascii_case("lock"));
+    if branch == PlanBranch::Write || table_lock {
+        let affected = executed
+            .get("affected")
+            .filter(|value| value.as_u64().is_some_and(|count| count <= i64::MAX as u64))
+            .cloned();
+        return match affected {
+            Some(affected) => Ok(Some(PlanResult::Affected(affected))),
+            None => Err(crate::adapters::project_plan_execute::unavailable()),
+        };
+    }
+    let valid = executed.as_array().is_some_and(|items| {
+        items.len() <= crate::adapters::project_plan_execute::MAX_ROWS
+            && items.iter().all(serde_json::Value::is_object)
+    });
     if !valid {
         return Err(crate::adapters::project_plan_execute::unavailable());
     }
-    Ok(Some(rows))
+    Ok(Some(PlanResult::Rows(executed)))
 }
 
-fn with_rows(
+fn with_result(
     mut data: serde_json::Value,
-    rows: Option<serde_json::Value>,
+    result: Option<PlanResult>,
 ) -> serde_json::Value {
-    if let Some(rows) = rows {
+    if let Some(result) = result {
         if let serde_json::Value::Object(object) = &mut data {
-            object.insert("rows".to_owned(), rows);
+            match result {
+                PlanResult::Rows(rows) => {
+                    object.insert("rows".to_owned(), rows);
+                }
+                PlanResult::Affected(affected) => {
+                    object.insert("affected".to_owned(), affected);
+                }
+            }
         }
     }
     data
 }
 
-/// Resolve an allow-listed owner statement. Reads, guard conditions, fixed
-/// caller-unit locks and allow-listed owner writes share the plan route;
-/// fragments and unknown kinds are never resolvable. Discrimination is
-/// exclusive: a write kind resolves only from the writes registry, and the
-/// read/lock/guard resolutions are unchanged.
 fn planned_statement(kind: &str) -> Option<(&'static str, usize)> {
-    if let Some(read) = crate::adapters::native_read_sql::read_statement(kind) {
-        return Some((read.sql, read.bind_count));
-    }
-    if let Some(lock) = crate::adapters::native_lock_sql::lock_statement(kind) {
-        return Some((lock.sql, lock.bind_count));
-    }
-    if let Some(write) = crate::adapters::native_read_sql::write_statement(kind) {
-        return Some((write.sql, write.bind_count));
-    }
-    crate::adapters::native_guard_sql::guard_statement(kind)
-        .map(|guard| (guard.condition, guard.bind_count))
+    plan_branch(kind).map(|(_, sql, binds)| (sql, binds))
 }
 
 async fn plan_read(
@@ -256,24 +302,26 @@ async fn plan_read(
         }
         if native_read_plan::eng_template(kind).is_some() {
             let planned = native_read_plan::plan_eng_read(kind, &values).map_err(|_| invalid())?;
-            let rows = plan_rows(&reader, kind, &values, &planned.sql).await?;
-            return Ok(with_rows(
+            let result =
+                plan_execute_branch(&reader, kind, &values, PlanBranch::Read, &planned.sql)
+                    .await?;
+            return Ok(with_result(
                 serde_json::json!({
                     "statements": [{ "sql": planned.sql, "values": planned.values }]
                 }),
-                rows,
+                result,
             ));
         }
-        let (sql, bind_count) = planned_statement(kind).ok_or_else(invalid)?;
+        let (branch, sql, bind_count) = plan_branch(kind).ok_or_else(invalid)?;
         if values.len() != bind_count {
             return Err(invalid());
         }
-        let rows = plan_rows(&reader, kind, &values, sql).await?;
-        Ok(with_rows(
+        let result = plan_execute_branch(&reader, kind, &values, branch, sql).await?;
+        Ok(with_result(
             serde_json::json!({
                 "statements": [{ "sql": sql, "values": values }]
             }),
-            rows,
+            result,
         ))
     }
     .await;
@@ -635,6 +683,37 @@ mod tests {
 
     #[test]
     fn plan_route_resolves_only_registered_reads_guards_locks_and_writes() {
+        assert_eq!(
+            plan_branch(crate::adapters::native_read_sql::RD_TASK_ALERT_IMAGE)
+                .unwrap()
+                .0,
+            PlanBranch::Read
+        );
+        assert_eq!(
+            plan_branch(crate::adapters::native_guard_sql::GUARD_ATTACHMENT_PROJECT_VERSION)
+                .unwrap()
+                .0,
+            PlanBranch::Guard
+        );
+        assert_eq!(
+            plan_branch(crate::adapters::native_lock_sql::PROJECTS_LOCK_ALERT_SOURCE)
+                .unwrap()
+                .0,
+            PlanBranch::Lock
+        );
+        assert_eq!(
+            plan_branch(crate::adapters::native_read_sql::WRITE_ATTACHMENT_VERSION_STEP)
+                .unwrap()
+                .0,
+            PlanBranch::Write
+        );
+        assert_eq!(
+            plan_branch(crate::adapters::native_read_sql::RD_FRAGMENT_TASK_OWNER_HT)
+                .unwrap()
+                .0,
+            PlanBranch::Fragment
+        );
+        assert!(plan_branch("projects_rd_unknown").is_none());
         let (sql, binds) =
             planned_statement(crate::adapters::native_read_sql::RD_TASK_ALERT_IMAGE).unwrap();
         assert!(sql.starts_with("SELECT "));
@@ -791,6 +870,7 @@ mod tests {
         seen: Arc<std::sync::Mutex<Vec<String>>>,
         rows: Option<serde_json::Value>,
         deny: bool,
+        affected_rows: Option<serde_json::Value>,
     }
 
     impl ProjectActualsRead for PlanProbe {
@@ -846,8 +926,10 @@ mod tests {
         ) -> ActualsFuture<'a, serde_json::Value> {
             Box::pin(async move {
                 self.seen.lock().unwrap().push(format!(
-                    "{}:{}",
+                    "{}:{}:{}:{}",
                     request.kind,
+                    request.guard,
+                    request.write,
                     serde_json::to_string(request.values).unwrap()
                 ));
                 if self.deny {
@@ -856,6 +938,17 @@ mod tests {
                         "PLAN_DENIED",
                         "Denied.",
                     ));
+                }
+                if request.write
+                    || request.kind == "projects_lock_project_members_share"
+                {
+                    if let Some(affected) = &self.affected_rows {
+                        return Ok(affected.clone());
+                    }
+                    return Ok(serde_json::json!({"affected": 1}));
+                }
+                if request.guard {
+                    return Ok(serde_json::json!([{"allowed": true}]));
                 }
                 Ok(self.rows.clone().unwrap_or(serde_json::Value::Null))
             })
@@ -907,6 +1000,7 @@ mod tests {
             seen: seen.clone(),
             rows,
             deny,
+            affected_rows: None,
         });
         (probe, seen)
     }
@@ -932,7 +1026,7 @@ mod tests {
         );
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            [r#"projects_rd_task_alert_image:["task-1","company-1"]"#]
+            [r#"projects_rd_task_alert_image:false:false:["task-1","company-1"]"#]
         );
     }
 
@@ -951,28 +1045,101 @@ mod tests {
         assert_eq!(
             seen.lock().unwrap().as_slice(),
             [format!(
-                "projects_rd_task_alert_image:{}",
+                "projects_rd_task_alert_image:false:false:{}",
                 serde_json::json!(["\u{0e01}task-\u{1f600}", "company-1"])
             )]
         );
     }
 
     #[tokio::test]
-    async fn locks_guards_writes_and_fragments_stay_planned() {
+    async fn guards_locks_and_writes_execute_with_full_payload() {
+        let (probe, seen) = make_probe(Some(serde_json::json!([{"id": "x"}])), false);
+        let state = plan_state(probe);
+        let guard_body =
+            r#"{"kind":"projects_guard_attachment_project_version","values":["project-1","company-1",3]}"#;
+        let (status, payload) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan("acme.jesadakorn.com", guard_body),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["rows"], serde_json::json!([{"allowed": true}]));
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["project-1", "company-1", 3])
+        );
+        let lock_body =
+            r#"{"kind":"projects_lock_project_share","values":["project-1","company-1"]}"#;
+        let (status, payload) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan("acme.jesadakorn.com", lock_body),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["rows"], serde_json::json!([{"id": "x"}]));
+        assert!(
+            payload["data"]["statements"][0]["sql"]
+                .as_str()
+                .unwrap()
+                .ends_with("FOR SHARE")
+        );
+        let table_lock_body =
+            r#"{"kind":"projects_lock_project_members_share","values":[]}"#;
+        let (status, payload) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan("acme.jesadakorn.com", table_lock_body),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["affected"], serde_json::json!(1));
+        assert!(payload["data"].get("rows").is_none());
+        let write_body = serde_json::json!({
+            "kind": "projects_write_attachment_version_step",
+            "values": ["\u{0e01}now-\u{1f600}", "project-1", 1]
+        })
+        .to_string();
+        let (status, payload) =
+            planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", &write_body))
+                .await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["affected"], serde_json::json!(1));
+        assert_eq!(
+            payload["data"]["statements"][0]["sql"],
+            "UPDATE staff_projects SET version=version+1,updated_at=? WHERE id=? AND version=?"
+        );
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [
+                r#"projects_guard_attachment_project_version:true:false:["project-1","company-1",3]"#,
+                r#"projects_lock_project_share:false:false:["project-1","company-1"]"#,
+                r#"projects_lock_project_members_share:false:false:[]"#,
+                format!(
+                    "projects_write_attachment_version_step:false:true:{}",
+                    serde_json::json!(["\u{0e01}now-\u{1f600}", "project-1", 1])
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn fragments_stay_planned_without_execution() {
         let (probe, seen) = make_probe(Some(serde_json::json!([{"id": "x"}])), false);
         let state = plan_state(probe);
         for body in [
-            r#"{"kind":"projects_lock_project_share","values":["project-1","company-1"]}"#,
-            r#"{"kind":"projects_lock_project_members_share","values":[]}"#,
-            r#"{"kind":"projects_guard_attachment_project_version","values":["project-1","company-1",3]}"#,
-            r#"{"kind":"projects_write_attachment_version_step","values":["now","project-1",1]}"#,
             r#"{"kind":"projects_rd_fragment_task_owner_ht","values":[]}"#,
+            r#"{"kind":"projects_rd_fragment_handover_p","values":[]}"#,
+            r#"{"kind":"projects_rd_fragment_audience_tail","values":[]}"#,
+            r#"{"kind":"projects_rd_fragment_task_purchase_head","values":[]}"#,
         ] {
             let (status, payload) =
                 planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", body)).await;
             assert_eq!(status, 200, "{body}");
             assert!(payload["data"]["statements"][0]["sql"].is_string(), "{body}");
             assert!(payload["data"].get("rows").is_none(), "{body}");
+            assert!(payload["data"].get("affected").is_none(), "{body}");
         }
         assert!(seen.lock().unwrap().is_empty());
     }
@@ -992,9 +1159,30 @@ mod tests {
         )
         .await;
         assert_eq!(status, 404);
+        let write_body =
+            r#"{"kind":"projects_write_attachment_version_step","values":["now","project-1",1]}"#;
+        let (status, _) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan("other.jesadakorn.com", write_body),
+        )
+        .await;
+        assert_eq!(status, 404);
+        let guard_body =
+            r#"{"kind":"projects_guard_attachment_project_version","values":["project-1","company-1",3]}"#;
+        let (status, _) = planned_with(
+            state.clone(),
+            "northstar",
+            post_plan("acme.jesadakorn.com", guard_body),
+        )
+        .await;
+        assert_eq!(status, 404);
         for bad in [
             r#"{"kind":"projects_rd_unknown","values":[]}"#,
             r#"{"kind":"projects_rd_task_alert_image","values":["task-1"]}"#,
+            r#"{"kind":"projects_write_attachment_version_step","values":["now","project-1"]}"#,
+            r#"{"kind":"projects_guard_attachment_project_version","values":["project-1","company-1"]}"#,
+            r#"{"kind":"projects_lock_project_share","values":["project-1"]}"#,
             r#"{"kind":"SELECT * FROM staff_projects","values":[]}"#,
         ] {
             let (status, _) =
@@ -1028,6 +1216,35 @@ mod tests {
         let (status, _) =
             planned_with(plan_state(probe), "acme", post_plan("acme.jesadakorn.com", body)).await;
         assert_eq!(status, 503);
+        let write_body =
+            r#"{"kind":"projects_write_attachment_version_step","values":["now","project-1",1]}"#;
+        let (probe, _) = make_probe(None, true);
+        let (status, payload) =
+            planned_with(plan_state(probe), "acme", post_plan("acme.jesadakorn.com", write_body))
+                .await;
+        assert_eq!(status, 403);
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+        assert!(payload["data"].get("affected").is_none());
+        for affected_rows in [
+            serde_json::json!({"affected": "1"}),
+            serde_json::json!({"affected": -1}),
+            serde_json::json!([{"id": "x"}]),
+        ] {
+            let probe: Arc<dyn ProjectActualsRead> = Arc::new(PlanProbe {
+                seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+                rows: None,
+                deny: false,
+                affected_rows: Some(affected_rows),
+            });
+            let (status, payload) = planned_with(
+                plan_state(probe),
+                "acme",
+                post_plan("acme.jesadakorn.com", write_body),
+            )
+            .await;
+            assert_eq!(status, 503);
+            assert_eq!(payload["error"]["code"], "PROJECTS_PLAN_EXECUTE_UNAVAILABLE");
+        }
     }
 
     #[tokio::test]
@@ -1038,6 +1255,30 @@ mod tests {
             planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", body)).await;
         assert_eq!(status, 503);
         assert_eq!(payload["error"]["code"], "PROJECTS_PLAN_EXECUTE_UNAVAILABLE");
+        for write_body in [
+            r#"{"kind":"projects_write_attachment_version_step","values":["now","project-1",1]}"#,
+            r#"{"kind":"projects_guard_attachment_project_version","values":["project-1","company-1",3]}"#,
+            r#"{"kind":"projects_lock_project_share","values":["project-1","company-1"]}"#,
+            r#"{"kind":"projects_lock_project_members_share","values":[]}"#,
+        ] {
+            let (status, _) = planned_with(
+                state.clone(),
+                "acme",
+                post_plan("acme.jesadakorn.com", write_body),
+            )
+            .await;
+            assert_eq!(status, 503, "{write_body}");
+        }
+        let fragment_body = r#"{"kind":"projects_rd_fragment_task_owner_ht","values":[]}"#;
+        let (status, payload) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan("acme.jesadakorn.com", fragment_body),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(payload["data"]["statements"][0]["sql"].is_string());
+        assert!(payload["data"].get("rows").is_none());
         let (missing_status, _) =
             planned_with(state, "acme", post_plan("other.jesadakorn.com", body)).await;
         assert_eq!(missing_status, 404);

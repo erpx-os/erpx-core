@@ -180,7 +180,7 @@ pub async fn read_stock_issue_source(
     order_id: &str,
 ) -> Result<StockIssueSource, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 || order_id.is_empty() || order_id.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 || order_id.is_empty() || order_id.chars().count() > 200 {
         return Err(missing());
     }
     let row: Option<OrderSqlRow> = sqlx::query_as(ORDER)
@@ -689,11 +689,11 @@ pub async fn apply_stock_issue(
     serializable(c).await?;
     validate_stock_issue_plan(plan)?;
     if fulfillment_id.is_empty()
-        || fulfillment_id.len() > 200
+        || fulfillment_id.chars().count() > 200
         || command_key.is_empty()
-        || command_key.len() > 200
+        || command_key.chars().count() > 200
         || actor.is_empty()
-        || actor.len() > 200
+        || actor.chars().count() > 200
         || now < 0
     {
         return Err(BusinessError::new(

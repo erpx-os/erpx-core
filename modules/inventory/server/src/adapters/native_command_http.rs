@@ -60,7 +60,7 @@ pub fn envelope(command: &NativeCommand) -> Result<NativeEnvelope, BusinessError
     let operation = command
         .operation
         .as_deref()
-        .filter(|value| !value.is_empty() && value.len() <= 180)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 180)
         .filter(|value| {
             value
                 .bytes()
@@ -71,19 +71,19 @@ pub fn envelope(command: &NativeCommand) -> Result<NativeEnvelope, BusinessError
     let record_id = command
         .record_id
         .as_deref()
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .filter(|value| !value.bytes().any(|byte| byte.is_ascii_control()))
         .ok_or_else(invalid)?
         .to_owned();
     let request_hash = command
         .request_hash
         .as_deref()
-        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .filter(|value| value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .ok_or_else(invalid)?
         .to_owned();
     let result = command.result.clone().ok_or_else(invalid)?;
     if serde_json::to_string(&result)
-        .map(|text| text.len() > 64 * 1024)
+        .map(|text| text.chars().count() > 64 * 1024)
         .unwrap_or(true)
     {
         return Err(invalid());
@@ -91,7 +91,7 @@ pub fn envelope(command: &NativeCommand) -> Result<NativeEnvelope, BusinessError
     let authority = command.authority.clone().ok_or_else(invalid)?;
     if !authority.is_object()
         || serde_json::to_string(&authority)
-            .map(|text| text.len() > 16 * 1024)
+            .map(|text| text.chars().count() > 16 * 1024)
             .unwrap_or(true)
     {
         return Err(invalid());
@@ -123,9 +123,49 @@ pub struct NativeCommandHttpTarget {
     pub origin: String,
     pub backend: Arc<dyn NativeCommandHttpBackend>,
 }
+pub type InventoryPlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
+pub struct InventoryPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub company_id: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub values: &'a [Value],
+}
+pub trait InventoryPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: InventoryPlanExecuteRequest<'a>,
+    ) -> InventoryPlanExecuteFuture<'a>;
+}
 struct AppState {
     targets: BTreeMap<(String, String), NativeCommandHttpTarget>,
     companies: BTreeMap<String, Arc<dyn NativeCommandHttpBackend>>,
+    plan_executor: Option<Arc<dyn InventoryPlanExecutePort>>,
+}
+fn with_executed(mut data: Value, executed: Value) -> Result<Value, BusinessError> {
+    let Value::Object(values) = executed else {
+        return Err(crate::adapters::inventory_plan_execute::unavailable());
+    };
+    if let Some(rows) = values.get("rows") {
+        let valid = rows.as_array().is_some_and(|items| {
+            items.len() <= crate::adapters::inventory_plan_execute::MAX_ROWS
+                && items.iter().all(Value::is_object)
+        });
+        if !valid {
+            return Err(crate::adapters::inventory_plan_execute::unavailable());
+        }
+    }
+    if let Some(affected) = values.get("affected") {
+        if !affected.is_number() {
+            return Err(crate::adapters::inventory_plan_execute::unavailable());
+        }
+    }
+    if let Value::Object(object) = &mut data {
+        object.extend(values);
+    }
+    Ok(data)
 }
 
 fn invalid() -> BusinessError {
@@ -188,7 +228,7 @@ fn valid_origin(s: &str) -> bool {
 }
 fn valid_slug(s: &str) -> bool {
     !s.is_empty()
-        && s.len() <= 128
+        && s.chars().count() <= 128
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
@@ -216,7 +256,7 @@ fn target<'a>(
 fn decode(raw: Value) -> Result<NativeCommand, BusinessError> {
     let c: NativeCommand = serde_json::from_value(raw).map_err(|_| invalid())?;
     if c.kind.is_empty()
-        || c.kind.len() > 120
+        || c.kind.chars().count() > 120
         || c.values.len() > 64
         || !crate::adapters::native_command_sql::supported(&c.kind)
     {
@@ -301,12 +341,6 @@ async fn company_write(
     }
 }
 
-/// Plan an owner-owned read (or an allow-listed attachment version-step
-/// write, resolved only from the separate writes registry) on the caller's
-/// already-open unit. No SQL is accepted from the wire: the kind is resolved
-/// against the native registries and the exact SQL is returned for the
-/// caller to prepare and run. Reads carry no write ledger and never
-/// execute here; discrimination is exclusive by registry.
 async fn plan_read(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,
@@ -335,9 +369,28 @@ async fn plan_read(
         if command.values.len() != statement.bind_count {
             return Err(invalid());
         }
-        Ok(serde_json::json!({
+        let executor = state
+            .plan_executor
+            .as_ref()
+            .ok_or_else(crate::adapters::inventory_plan_execute::unavailable)?;
+        if !crate::adapters::inventory_plan_execute::executes_plan(&command.kind) {
+            return Err(crate::adapters::inventory_plan_execute::unavailable());
+        }
+        let mut data = serde_json::json!({
             "statements": [{ "sql": statement.sql, "values": command.values }]
-        }))
+        });
+        let executed = executor
+            .execute_plan(InventoryPlanExecuteRequest {
+                host: &t.host,
+                holding_slug: &t.holding_slug,
+                company_id: "",
+                headers: &headers,
+                kind: &command.kind,
+                values: &command.values,
+            })
+            .await?;
+        data = with_executed(data, executed)?;
+        Ok(data)
     }
     .await;
     match result {
@@ -351,6 +404,7 @@ async fn company_plan_read(
     Path(company_id): Path<String>,
     request: Request,
 ) -> Response {
+    let headers = request.headers().clone();
     let result = async {
         if !state.companies.contains_key(&company_id) {
             return Err(missing());
@@ -368,9 +422,28 @@ async fn company_plan_read(
         if command.values.len() != statement.bind_count {
             return Err(invalid());
         }
-        Ok(serde_json::json!({
+        let executor = state
+            .plan_executor
+            .as_ref()
+            .ok_or_else(crate::adapters::inventory_plan_execute::unavailable)?;
+        if !crate::adapters::inventory_plan_execute::executes_plan(&command.kind) {
+            return Err(crate::adapters::inventory_plan_execute::unavailable());
+        }
+        let mut data = serde_json::json!({
             "statements": [{ "sql": statement.sql, "values": command.values }]
-        }))
+        });
+        let executed = executor
+            .execute_plan(InventoryPlanExecuteRequest {
+                host: "",
+                holding_slug: "",
+                company_id: &company_id,
+                headers: &headers,
+                kind: &command.kind,
+                values: &command.values,
+            })
+            .await?;
+        data = with_executed(data, executed)?;
+        Ok(data)
     }
     .await;
     match result {
@@ -379,9 +452,6 @@ async fn company_plan_read(
     }
 }
 
-/// Plan a caller-unit command assertion. The owner returns the fixed
-/// `command_assertions` INSERT for the guard kind and the caller's key/step;
-/// the caller executes it on its already-open unit. No SQL crosses the wire.
 async fn plan_guard(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,
@@ -421,7 +491,7 @@ async fn plan_guard(
         let step = command
             .operation
             .as_deref()
-            .filter(|value| !value.is_empty() && value.len() <= 180)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 180)
             .filter(|value| {
                 value
                     .bytes()
@@ -436,9 +506,25 @@ async fn plan_guard(
         values.push(Value::String(key.as_str().to_owned()));
         values.push(Value::String(step.to_owned()));
         values.extend(command.values.iter().cloned());
-        Ok(serde_json::json!({
+        let executor = state
+            .plan_executor
+            .as_ref()
+            .ok_or_else(crate::adapters::inventory_plan_execute::unavailable)?;
+        let mut data = serde_json::json!({
             "statements": [{ "sql": sql, "values": values }]
-        }))
+        });
+        let executed = executor
+            .execute_plan(InventoryPlanExecuteRequest {
+                host: &t.host,
+                holding_slug: &t.holding_slug,
+                company_id: "",
+                headers: &headers,
+                kind: &command.kind,
+                values: &command.values,
+            })
+            .await?;
+        data = with_executed(data, executed)?;
+        Ok(data)
     }
     .await;
     match result {
@@ -447,9 +533,6 @@ async fn plan_guard(
     }
 }
 
-/// Plan a fixed caller-unit lock. The owner returns the registered statement
-/// and the caller executes it on its already-open unit, preserving the caller's
-/// transaction and lock order.
 async fn plan_lock(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,
@@ -480,9 +563,25 @@ async fn plan_lock(
         if command.values.len() != lock.bind_count {
             return Err(invalid());
         }
-        Ok(serde_json::json!({
+        let executor = state
+            .plan_executor
+            .as_ref()
+            .ok_or_else(crate::adapters::inventory_plan_execute::unavailable)?;
+        let mut data = serde_json::json!({
             "statements": [{ "sql": lock.sql, "values": command.values }]
-        }))
+        });
+        let executed = executor
+            .execute_plan(InventoryPlanExecuteRequest {
+                host: &t.host,
+                holding_slug: &t.holding_slug,
+                company_id: "",
+                headers: &headers,
+                kind: &command.kind,
+                values: &command.values,
+            })
+            .await?;
+        data = with_executed(data, executed)?;
+        Ok(data)
     }
     .await;
     match result {
@@ -494,6 +593,14 @@ async fn plan_lock(
 pub fn native_company_command_router(
     companies: Vec<String>,
     backend: Arc<dyn NativeCommandHttpBackend>,
+) -> Result<Router, BusinessError> {
+    native_company_command_router_with_plan_executor(companies, backend, None)
+}
+
+pub fn native_company_command_router_with_plan_executor(
+    companies: Vec<String>,
+    backend: Arc<dyn NativeCommandHttpBackend>,
+    plan_executor: Option<Arc<dyn InventoryPlanExecutePort>>,
 ) -> Result<Router, BusinessError> {
     let pairs = companies
         .into_iter()
@@ -517,11 +624,19 @@ pub fn native_company_command_router(
         .with_state(Arc::new(AppState {
             targets: BTreeMap::new(),
             companies: pairs,
+            plan_executor,
         })))
 }
 
 pub fn native_command_router(
     targets: Vec<NativeCommandHttpTarget>,
+) -> Result<Router, BusinessError> {
+    native_command_router_with_plan_executor(targets, None)
+}
+
+pub fn native_command_router_with_plan_executor(
+    targets: Vec<NativeCommandHttpTarget>,
+    plan_executor: Option<Arc<dyn InventoryPlanExecutePort>>,
 ) -> Result<Router, BusinessError> {
     let mut cfg = BTreeMap::new();
     for t in targets {
@@ -564,5 +679,423 @@ pub fn native_command_router(
         .with_state(Arc::new(AppState {
             targets: cfg,
             companies: BTreeMap::new(),
+            plan_executor,
         })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    struct ProbeBackend {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl NativeCommandHttpBackend for ProbeBackend {
+        fn execute<'a>(&'a self, request: NativeCommandHttpRequest<'a>) -> NativeCommandHttpFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(request.command.kind.clone());
+                Ok(json!({}))
+            })
+        }
+    }
+
+    struct ProbeExecutor {
+        seen: Arc<Mutex<Vec<String>>>,
+        result: Value,
+        deny: bool,
+    }
+
+    impl InventoryPlanExecutePort for ProbeExecutor {
+        fn execute_plan<'a>(&'a self, request: InventoryPlanExecuteRequest<'a>) -> InventoryPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "{}|{}|{}|{}|{}",
+                    request.host,
+                    request.holding_slug,
+                    request.company_id,
+                    request.kind,
+                    serde_json::to_string(request.values).unwrap_or_default()
+                ));
+                if self.deny {
+                    return Err(BusinessError::new(FailureKind::Forbidden, "PLAN_DENIED", "Denied."));
+                }
+                Ok(self.result.clone())
+            })
+        }
+    }
+
+    fn plan_state(
+        plan_executor: Option<Arc<dyn InventoryPlanExecutePort>>,
+    ) -> (Arc<AppState>, Arc<Mutex<Vec<String>>>) {
+        let backend_seen = Arc::new(Mutex::new(Vec::new()));
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            ("acme.example.test".to_owned(), "acme".to_owned()),
+            NativeCommandHttpTarget {
+                host: "acme.example.test".to_owned(),
+                holding_slug: "acme".to_owned(),
+                origin: "https://acme.example.test".to_owned(),
+                backend: Arc::new(ProbeBackend { seen: backend_seen.clone() }),
+            },
+        );
+        let mut companies = BTreeMap::new();
+        companies.insert(
+            "company-1".to_owned(),
+            Arc::new(ProbeBackend { seen: backend_seen.clone() }) as Arc<dyn NativeCommandHttpBackend>,
+        );
+        (
+            Arc::new(AppState {
+                targets,
+                companies,
+                plan_executor,
+            }),
+            backend_seen,
+        )
+    }
+
+    fn make_executor(
+        result: Value,
+        deny: bool,
+    ) -> (Arc<dyn InventoryPlanExecutePort>, Arc<Mutex<Vec<String>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        (
+            Arc::new(ProbeExecutor {
+                seen: seen.clone(),
+                result,
+                deny,
+            }),
+            seen,
+        )
+    }
+
+    fn post_plan(host: &str, origin: Option<&str>, body: &str, key: Option<&str>) -> Request {
+        use erpx_platform_runtime_server::public::http_support::body::Body;
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/inventory/command-plan")
+            .header(header::HOST, host)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(origin) = origin {
+            builder = builder.header("origin", origin);
+        }
+        if let Some(key) = key {
+            builder = builder.header(KEY_HEADER.clone(), key);
+        }
+        builder.body(Body::from(body.to_owned())).unwrap()
+    }
+
+    async fn planned_with(state: Arc<AppState>, slug: &str, request: Request) -> (u16, Value) {
+        let response = plan_read(State(state), Path(slug.to_owned()), request).await;
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn company_planned_with(state: Arc<AppState>, company_id: &str, request: Request) -> (u16, Value) {
+        let response = company_plan_read(State(state), Path(company_id.to_owned()), request).await;
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn guarded_with(state: Arc<AppState>, slug: &str, request: Request) -> (u16, Value) {
+        let response = plan_guard(State(state), Path(slug.to_owned()), request).await;
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn locked_with(state: Arc<AppState>, slug: &str, request: Request) -> (u16, Value) {
+        let response = plan_lock(State(state), Path(slug.to_owned()), request).await;
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn executed_read_returns_rows_with_full_payload() {
+        let (executor, seen) = make_executor(json!({"rows": [{"status": "draft"}]}), false);
+        let (state, backend_seen) = plan_state(Some(executor));
+        let body = r#"{"kind":"inventory_rd_count_status","values":["count-1","company-1"]}"#;
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), body, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["rows"][0]["status"], "draft");
+        assert_eq!(
+            payload["data"]["statements"][0]["sql"],
+            "SELECT status FROM inventory_counts WHERE id=? AND company_id=?"
+        );
+        assert_eq!(payload["data"]["statements"][0]["values"], json!(["count-1", "company-1"]));
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["acme.example.test|acme||inventory_rd_count_status|[\"count-1\",\"company-1\"]"]
+        );
+        assert!(backend_seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn executed_write_kinds_return_affected_with_full_payload() {
+        let (executor, seen) = make_executor(json!({"affected": 1}), false);
+        let (state, _) = plan_state(Some(executor));
+        let body = r#"{"kind":"inventory_stmt_9","values":[5,10,"warehouse-1","product-1"]}"#;
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), body, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["affected"], 1);
+        assert_eq!(payload["data"]["statements"][0]["values"], json!([5, 10, "warehouse-1", "product-1"]));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let (executor, seen_attach) = make_executor(json!({"affected": 1}), false);
+        let (state, _) = plan_state(Some(executor));
+        let attach_body = r#"{"kind":"inventory_write_attachment_version_counts","values":[1700000000000,"count-1",1]}"#;
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), attach_body, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["affected"], 1);
+        assert_eq!(seen_attach.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn executed_guard_returns_allowed_and_assertion_statement() {
+        let (executor, seen) = make_executor(json!({"rows": [{"allowed": true}]}), false);
+        let (state, _) = plan_state(Some(executor));
+        let body = r#"{"kind":"inventory_guard_no_lot_balance","values":["lot-1","warehouse-1"],"operation":"count.post"}"#;
+        let (status, payload) = guarded_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), body, Some("guard-key-1")),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["rows"][0]["allowed"], true);
+        assert!(payload["data"]["statements"][0]["sql"]
+            .as_str()
+            .unwrap()
+            .starts_with("INSERT INTO command_assertions"));
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            json!(["guard-key-1", "count.post", "lot-1", "warehouse-1"])
+        );
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["acme.example.test|acme||inventory_guard_no_lot_balance|[\"lot-1\",\"warehouse-1\"]"]
+        );
+    }
+
+    #[tokio::test]
+    async fn executed_lock_returns_rows_and_affected_with_full_payload() {
+        let (executor, seen) = make_executor(json!({"rows": [{"id": "count-1"}]}), false);
+        let (state, backend_seen) = plan_state(Some(executor));
+        let body = r#"{"kind":"inventory_lock_count_attachment_count","values":["count-1","company-1"]}"#;
+        let (status, payload) = locked_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), body, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["rows"][0]["id"], "count-1");
+        assert_eq!(
+            payload["data"]["statements"][0]["sql"],
+            "SELECT id FROM inventory_counts WHERE id=? AND company_id=? FOR SHARE"
+        );
+        assert_eq!(payload["data"]["statements"][0]["values"], json!(["count-1", "company-1"]));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(backend_seen.lock().unwrap().is_empty());
+        let (executor, seen_table) = make_executor(json!({"affected": 0}), false);
+        let (state, _) = plan_state(Some(executor));
+        let table_body = r#"{"kind":"inventory_lock_company_package_grants","values":[]}"#;
+        let (status, payload) = locked_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), table_body, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["affected"], 0);
+        assert_eq!(seen_table.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn executed_company_read_carries_company_id() {
+        let (executor, seen) = make_executor(json!({"rows": [{"status": "draft"}]}), false);
+        let (state, _) = plan_state(Some(executor));
+        let body = r#"{"kind":"inventory_rd_count_status","values":["count-1","company-1"]}"#;
+        let (status, payload) = company_planned_with(
+            state,
+            "company-1",
+            post_plan("acme.example.test", None, body, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["rows"][0]["status"], "draft");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["||company-1|inventory_rd_count_status|[\"count-1\",\"company-1\"]"]
+        );
+        let (executor, seen_missing) = make_executor(json!({"rows": []}), false);
+        let (state, _) = plan_state(Some(executor));
+        let (status, _) = company_planned_with(
+            state,
+            "company-unknown",
+            post_plan("acme.example.test", None, body, None),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert!(seen_missing.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_kinds_and_wrong_arity_never_execute() {
+        let (executor, seen) = make_executor(json!({"rows": [{"id": "x"}]}), false);
+        let (state, _) = plan_state(Some(executor));
+        for body in [
+            r#"{"kind":"inventory_rd_not_registered","values":["x"]}"#,
+            r#"{"kind":"inventory_rd_count_status","values":["only"]}"#,
+            r#"{"kind":"inventory_rd_count_status","values":["a","b","c"]}"#,
+            r#"{"kind":"SELECT * FROM inventory_counts","values":["x"]}"#,
+            r#"{"kind":"inventory_guard_no_lot_balance","values":["lot-1","warehouse-1"]}"#,
+            r#"{"kind":"inventory_lock_company_package_grants","values":[]}"#,
+        ] {
+            let (status, _) = planned_with(
+                state.clone(),
+                "acme",
+                post_plan("acme.example.test", Some("https://acme.example.test"), body, Some("guard-key-1")),
+            )
+            .await;
+            assert_eq!(status, 422, "{body}");
+        }
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn authorization_gates_precede_execution() {
+        let (executor, seen) = make_executor(json!({"rows": [{"id": "x"}]}), false);
+        let (state, _) = plan_state(Some(executor));
+        let body = r#"{"kind":"inventory_rd_count_status","values":["count-1","company-1"]}"#;
+        let (status, _) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan("other.example.test", Some("https://acme.example.test"), body, None),
+        )
+        .await;
+        assert_eq!(status, 404);
+        let (status, _) = planned_with(
+            state.clone(),
+            "unknown",
+            post_plan("acme.example.test", Some("https://acme.example.test"), body, None),
+        )
+        .await;
+        assert_eq!(status, 404);
+        let (status, payload) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan("acme.example.test", Some("https://evil.example.test"), body, None),
+        )
+        .await;
+        assert_eq!(status, 403, "{payload}");
+        assert_eq!(payload["error"]["code"], "ORIGIN_FORBIDDEN");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn executor_denial_and_invalid_rows_fail_closed() {
+        let body = r#"{"kind":"inventory_rd_count_status","values":["count-1","company-1"]}"#;
+        let (executor, seen) = make_executor(json!({"rows": [{"status": "draft"}]}), true);
+        let (state, _) = plan_state(Some(executor));
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), body, None),
+        )
+        .await;
+        assert_eq!(status, 403, "{payload}");
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+        assert!(payload["data"].get("rows").is_none());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let (executor, _) = make_executor(json!({"rows": [1, 2]}), false);
+        let (state, _) = plan_state(Some(executor));
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), body, None),
+        )
+        .await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "INVENTORY_PLAN_EXECUTE_UNAVAILABLE");
+        let (executor, _) = make_executor(
+            json!({"rows": [{"id": 1}; crate::adapters::inventory_plan_execute::MAX_ROWS + 1]}),
+            false,
+        );
+        let (state, _) = plan_state(Some(executor));
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), body, None),
+        )
+        .await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "INVENTORY_PLAN_EXECUTE_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn plan_without_executor_fails_closed() {
+        let (state, backend_seen) = plan_state(None);
+        let body = r#"{"kind":"inventory_rd_count_status","values":["count-1","company-1"]}"#;
+        let (status, payload) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), body, None),
+        )
+        .await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "INVENTORY_PLAN_EXECUTE_UNAVAILABLE");
+        assert!(payload.get("data").is_none(), "{payload}");
+        let (status, payload) = company_planned_with(
+            state.clone(),
+            "company-1",
+            post_plan("acme.example.test", None, body, None),
+        )
+        .await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "INVENTORY_PLAN_EXECUTE_UNAVAILABLE");
+        let guard_body = r#"{"kind":"inventory_guard_no_lot_balance","values":["lot-1","warehouse-1"],"operation":"count.post"}"#;
+        let (status, payload) = guarded_with(
+            state.clone(),
+            "acme",
+            post_plan(
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                guard_body,
+                Some("guard-key-1"),
+            ),
+        )
+        .await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "INVENTORY_PLAN_EXECUTE_UNAVAILABLE");
+        let lock_body = r#"{"kind":"inventory_lock_company_package_grants","values":[]}"#;
+        let (status, payload) = locked_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), lock_body, None),
+        )
+        .await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "INVENTORY_PLAN_EXECUTE_UNAVAILABLE");
+        assert!(backend_seen.lock().unwrap().is_empty());
+    }
 }

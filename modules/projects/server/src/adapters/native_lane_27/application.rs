@@ -16,6 +16,8 @@ pub type ActualsFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessEr
 pub struct ProjectPlanExecuteRequest<'a> {
     pub kind: &'a str,
     pub values: &'a [Value],
+    pub guard: bool,
+    pub write: bool,
 }
 
 pub trait ProjectActualsRead: Send + Sync {

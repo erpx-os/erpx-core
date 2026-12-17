@@ -10,6 +10,7 @@ pub(crate) mod initial_count_history_source;
 pub(crate) mod landed_cost_record_purchase;
 pub(crate) mod marked_count_authority;
 pub(crate) mod movement_read;
+pub(crate) mod inventory_plan_execute;
 pub(crate) mod native_command_http;
 pub(crate) mod native_command_postgres;
 pub(crate) mod native_command_sql;

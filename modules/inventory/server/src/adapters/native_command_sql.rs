@@ -4160,6 +4160,7 @@ const STOCK_WRITE_KINDS: &[&str] = &[
     "inventory_stmt_12",
     "inventory_stmt_13",
     "inventory_stmt_14",
+    "inventory_stmt_15",
 ];
 
 /// Resolve an allow-listed owner write kind. Write kinds are never reads.
@@ -5883,6 +5884,7 @@ mod tests {
             ("inventory_stmt_12", 4usize),
             ("inventory_stmt_13", 4usize),
             ("inventory_stmt_14", 3usize),
+            ("inventory_stmt_15", 4usize),
         ] {
             let write = write_statement(kind).expect("stock write kind");
             assert_eq!(write.bind_count, binds, "{kind}");

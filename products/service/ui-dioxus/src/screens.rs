@@ -38,6 +38,7 @@ pub fn view<'a, T>(value: Option<&'a Result<T, ServiceError>>) -> View<'a, T> {
 pub fn error_line(error: &ServiceError) -> String {
     match error {
         ServiceError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        ServiceError::Forbidden => "You don't have permission to do this in this workspace. Ask an administrator if you need access.".to_owned(),
         ServiceError::NotFound => "That record was not found.".to_owned(),
         ServiceError::Conflict(message) => message.clone(),
         ServiceError::Unavailable(message) => message.clone(),
@@ -48,7 +49,7 @@ pub fn error_line(error: &ServiceError) -> String {
 pub fn retryable(error: &ServiceError) -> bool {
     matches!(
         error,
-        ServiceError::Unauthorized | ServiceError::Unavailable(_)
+        ServiceError::Unauthorized | ServiceError::Forbidden | ServiceError::Unavailable(_)
     )
 }
 
@@ -560,7 +561,19 @@ fn head(title: &str, slug: &str) -> Element {
 }
 
 fn fail_block(error: &ServiceError, retry: Callback<()>) -> Element {
-    if *error == ServiceError::Unauthorized {
+    if *error == ServiceError::Forbidden {
+        rsx! {
+            div { class: "svc-signin", role: "alert",
+                p { class: "svc-signin-title", "No permission" }
+                p { class: "svc-muted", "{error_line(error)}" }
+                button {
+                    class: "svc-btn svc-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Try again"
+                }
+            }
+        }
+    } else if *error == ServiceError::Unauthorized {
         rsx! {
             div { class: "svc-signin", role: "alert",
                 p { class: "svc-signin-title", "Sign-in required" }
