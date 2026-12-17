@@ -250,7 +250,7 @@
     {
       "id": "P07-MENU",
       "title": "Build menus and forms with mock data via BYOK, Local AI, and ERPX AI",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p07-menu.md",
       "resources": [
@@ -260,7 +260,12 @@
     {
       "id": "P07-REVIEW",
       "title": "Check the impact of editing menus and menu, item, and field permissions",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "resources": [
+        "modules/agent/server",
+        "modules/agent/ui"
+      ]
     },
     {
       "id": "P07-BILL",
@@ -1152,12 +1157,12 @@
     {
       "id": "P05-EXIT-NEXT-MAP",
       "title": "Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement",
-      "status": "review",
+      "status": "in_progress",
       "worker": "muse-lead",
       "evidence": "delivery/p05-exit-next.md",
       "resources": [
-        "docs/status/foundation/inventory/background-candidates.csv",
-        "scripts/docs/foundation-trace.py",
+        "tests/integration/pos",
+        "tests/catalogue",
         "docs/status/foundation/delivery/p05-exit-next.md"
       ]
     },
