@@ -19,6 +19,7 @@ plus the `reports/crm-marketing` sibling). No Next route was deleted.
 | Pipeline / activities reads | `GET .../crm/leads`, `GET .../crm/activities[/work]` | Covered |
 | `GET .../reports/crm-marketing` (`kind` dispatch) | `GET .../reports/crm-marketing` (`crm_marketing_report_router`, empty targets rejected) | Covered in-crate: `read_crm_marketing_report` executor (CRM via `read_sales_report`, marketing via `PgCrmMarketingReport` over `crm_rd_analytics_*` plans); composition backend binding + mount pending |
 | Reports sibling | `GET .../reports/sales-crm` (`sales_report_http`) | Covered (Rust-only) |
+| `GET .../crm/identities` (owner-local) | `GET .../crm/identities` (`identities_http`); backend `CrmIdentitiesBackend` over `PgCrmIdentities` (`crm_rd_identity_*` + `crm_rd_active_customer_parties` plans) | Covered in-crate: session port + serializable unit of work assembled; composition session binding + mount pending |
 
 Other owner-local GET slices with no separate Next file (consumed through
 the bridges above): `case-events`, `calendar-lead-facts`,
@@ -41,6 +42,21 @@ router (`crm_account_command_http_router`) and the lead-intake router
 (`read_sales_report`, `PgCrmAccountCreate`/`PgCrmIdentityFamily`,
 `PgCrmLeadCommands`) are owner-complete in-crate; only target
 registration and backend assembly remain.
+
+The identities read (`GET .../crm/identities`) is owner-complete in-crate:
+`CrmIdentitiesBackend::new(pool, session)` resolves the exact target
+`(host, holding_slug)` through the `CrmIdentitiesSessionPort`, re-checks
+`require_identities` before opening one serializable `PgUnitOfWork`, and
+runs the existing `crm_identities` use case over `PgCrmIdentities`. Every
+plan binds `company_id` from the session-resolved actor first, so tenant
+isolation is enforced in SQL, not in the handler.
+`CrmIdentitiesBackend::fail_closed()` resolves no session and answers 503.
+Outstanding composition binding (lead): implement
+`CrmIdentitiesSessionPort` from the verified session (actor company,
+branch, department, permissions, modules, purchase and hotel-history
+facts for the exact target), register one `CrmIdentitiesHttpTarget` per
+Holding host/slug with `CrmIdentitiesBackend::new(pool, session)`, and
+mount `crm_identities_http_router`. No SQL or domain change is needed.
 
 The marketing half of the retired `crmAnalytics`/`marketingAnalytics`
 application computation is now native-owned in-crate: the CRM half

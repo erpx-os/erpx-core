@@ -1,3 +1,6 @@
+pub use crate::adapters::identities_backend::{
+    CrmIdentitiesBackend, CrmIdentitiesSessionPort, FailClosedCrmIdentitiesSessionPort,
+};
 pub use crate::adapters::identities_http::{
     CrmIdentitiesHttpBackend, CrmIdentitiesHttpFuture, CrmIdentitiesHttpResponse,
     CrmIdentitiesHttpTarget, CrmIdentitiesReadRequest, crm_identities_http_router,
