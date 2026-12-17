@@ -45,7 +45,7 @@ const COST_ALLOCATIONS: &str = "SELECT a.id,a.project_id,a.journal_line_id,a.amo
 
 /// Byte-identical handoff list statement with the `SELECT *` projection made
 /// explicit so `snapshot_json` is transported as text.
-const HANDOFFS: &str = "SELECT id,company_id,project_id,source_project_version,recipient_id,status,version,snapshot_json::text snapshot_json,snapshot_sha256,evidence,prepared_by,prepared_at,decided_by,decided_at,decision_reason\
+const HANDOFFS: &str = "SELECT id,company_id,project_id,source_project_version,recipient_id,status,version,snapshot_json::text snapshot_json,snapshot_sha256,evidence,prepared_by,prepared_at,decided_by,decided_at,decision_reason \
      FROM staff_project_handoffs WHERE company_id=$1 AND project_id=$2 ORDER BY prepared_at DESC,id";
 
 /// The closed r33 point-read head with `project_id` as its only projection.
@@ -67,9 +67,9 @@ const VISIBLE_PROJECT: &str = "SELECT p.id,p.company_id,p.branch_id,p.department
      FROM staff_projects p WHERE p.id=$1 AND p.company_id=$2 \
        AND (p.owner_user_id=$3 OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=$4))";
 
-const VISIBLE_PROJECTS: &str = "SELECT p.id,p.company_id,p.branch_id,p.department_id,p.title,p.description,p.owner_user_id,p.lifecycle_status,p.version,p.updated_at\
-     FROM staff_projects p WHERE p.company_id=$1\
-       AND (p.owner_user_id=$2 OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=$3))\
+const VISIBLE_PROJECTS: &str = "SELECT p.id,p.company_id,p.branch_id,p.department_id,p.title,p.description,p.owner_user_id,p.lifecycle_status,p.version,p.updated_at \
+     FROM staff_projects p WHERE p.company_id=$1 \
+       AND (p.owner_user_id=$2 OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=$3)) \
      ORDER BY p.updated_at DESC";
 
 /// The narrow routine picker statement: the exact `listProjects`

@@ -18,9 +18,9 @@ const VISIBLE_PROJECT: &str = "SELECT p.id,p.company_id,p.branch_id,p.department
      FROM staff_projects p WHERE p.id=$1 AND p.company_id=$2 \
        AND (p.owner_user_id=$3 OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=$4))";
 
-const VISIBLE_PROJECTS: &str = "SELECT p.id,p.company_id,p.branch_id,p.department_id,p.title,p.description,p.owner_user_id,p.lifecycle_status,p.version,p.updated_at\
-     FROM staff_projects p WHERE p.company_id=$1\
-       AND (p.owner_user_id=$2 OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=$3))\
+const VISIBLE_PROJECTS: &str = "SELECT p.id,p.company_id,p.branch_id,p.department_id,p.title,p.description,p.owner_user_id,p.lifecycle_status,p.version,p.updated_at \
+     FROM staff_projects p WHERE p.company_id=$1 \
+       AND (p.owner_user_id=$2 OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=$3)) \
      ORDER BY p.updated_at DESC";
 
 const MILESTONES: &str = "SELECT m.id,m.company_id,m.project_id,m.parent_milestone_id,\
