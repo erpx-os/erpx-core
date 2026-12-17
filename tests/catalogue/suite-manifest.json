@@ -191906,6 +191906,65 @@
         ],
         "migratedSlots": []
       }
+    },
+    {
+      "id": "manufacturing.rust-manufacturing-exit-read-proof-postgres.integration",
+      "lane": "integration",
+      "owner": "manufacturing",
+      "modules": [
+        "manufacturing"
+      ],
+      "files": [
+        "tests/integration/manufacturing/rust-manufacturing-exit-read-proof-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Manufacturing EXIT step-4 live read proof: BOM specification register, planning workspace and manufacturing work-queue reads return seeded rows for scoped actors, deny foreign-company, empty-permission, wrong-module and expired contexts with the ports' real codes (work queue denies to honest empty), report missing companies honestly empty, and re-read equal after live writes."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-composition",
+        "targets": [
+          "manufacturing_exit_read_proof_postgres"
+        ],
+        "features": [
+          "existing-business"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/composition/Cargo.toml"
+      ],
+      "apps": [
+        "manufacturing"
+      ],
+      "packages": [
+        "@erpx/manufacturing-server",
+        "@erpx/planning-server",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
     }
   ]
 }
