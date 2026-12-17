@@ -33,7 +33,7 @@ impl WarehouseSaveInput {
     pub fn parse(raw: &Value) -> Result<Self, BusinessError> {
         let id = match raw.get("id") {
             None | Some(Value::Null) => None,
-            Some(Value::String(value)) if !value.is_empty() && value.len() <= 200 => {
+            Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 200 => {
                 Some(value.clone())
             }
             _ => return Err(invalid()),
@@ -73,7 +73,7 @@ impl WarehouseSaveInput {
 
 fn text(raw: &Value, field: &str) -> Result<String, BusinessError> {
     match raw.get(field) {
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= 200 => Ok(value.clone()),
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 200 => Ok(value.clone()),
         _ => Err(invalid()),
     }
 }

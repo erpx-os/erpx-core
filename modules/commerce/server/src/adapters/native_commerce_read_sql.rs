@@ -4157,6 +4157,10 @@ pub fn read_statement(kind: &str) -> Option<&'static NativeCommerceReadStatement
         .or_else(|| source_fragment(kind))
 }
 
+pub fn is_guard_kind(kind: &str) -> bool {
+    kind.starts_with("commerce_rd_guard_")
+}
+
 /// Owner-owned caller-unit write plans for Commerce (run-20261209-g5-lead-r2
 /// commerce fix wave). Separate from the read registry above, exactly as the
 /// Projects `projects_write_attachment_version_step` precedent: the mounted
@@ -4716,7 +4720,7 @@ const TEMPLATE_SERVICE_PARTS_POSTING_ENTRY_ENG: &str = r#"WITH entry_scope AS(SE
       AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)) OR (__ENG_IDENTITY__ AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='__ENG_RUN__' AND engineering.source_fingerprint='__ENG_FP__' AND engineering.software_version='__COMMERCE_RELEASE__' AND engineering.release_manifest_sha256='__ENG_MANIFEST__' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT entry_scope.company_id::text company_id) engineering_subject)"#;
 
 fn is_lower_hex(value: &str, len: usize) -> bool {
-    value.len() == len
+    value.chars().count() == len
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -5102,7 +5106,7 @@ pub fn plan_commerce_dynamic(
     let company = values[0].as_str()?;
     let capability = values[1].as_str()?;
     let purpose = values[2].as_str()?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return None;
     }
     let predicate = dynamic_predicate(capability, purpose)?;
@@ -5655,6 +5659,95 @@ mod tests {
             assert_eq!(sql.matches('?').count(), bind_count);
         }
         assert_eq!(STATEMENTS.len(), 245);
+    }
+
+    #[test]
+    fn command_plan_census_partitions_every_kind_exactly() {
+        fn values(count: usize) -> Vec<serde_json::Value> {
+            vec![serde_json::Value::String("x".into()); count]
+        }
+        let guards: Vec<_> = STATEMENTS
+            .iter()
+            .filter(|s| is_guard_kind(s.kind))
+            .collect();
+        let zero: Vec<_> = STATEMENTS.iter().filter(|s| s.bind_count == 0).collect();
+        let exec: Vec<_> = STATEMENTS
+            .iter()
+            .filter(|s| {
+                crate::adapters::native_commerce_read_exec::command_plan_executes(
+                    s.kind,
+                    &values(s.bind_count),
+                )
+            })
+            .collect();
+        assert_eq!(STATEMENTS.len(), 245);
+        assert_eq!(guards.len(), 49);
+        assert_eq!(guards.iter().filter(|s| s.bind_count > 0).count(), 49);
+        assert_eq!(guards.iter().filter(|s| s.bind_count == 0).count(), 0);
+        assert_eq!(zero.len(), 2);
+        assert_eq!(exec.len(), 194);
+        assert_eq!(guards.len() + zero.len() + exec.len(), 245);
+        for statement in &guards {
+            assert!(
+                !crate::adapters::native_commerce_read_exec::command_plan_executes(
+                    statement.kind,
+                    &values(statement.bind_count),
+                ),
+                "{}",
+                statement.kind
+            );
+        }
+        for statement in &zero {
+            assert!(
+                !crate::adapters::native_commerce_read_exec::command_plan_executes(
+                    statement.kind,
+                    &values(statement.bind_count),
+                ),
+                "{}",
+                statement.kind
+            );
+        }
+        assert_eq!(SOURCE_FRAGMENTS.len(), 73);
+        assert_eq!(
+            SOURCE_FRAGMENTS
+                .iter()
+                .filter(|s| s.bind_count == 0)
+                .count(),
+            73
+        );
+        for statement in SOURCE_FRAGMENTS {
+            assert!(
+                !crate::adapters::native_commerce_read_exec::command_plan_executes(
+                    statement.kind,
+                    &values(statement.bind_count),
+                ),
+                "{}",
+                statement.kind
+            );
+        }
+        assert_eq!(WRITES.len(), 4);
+        for write in WRITES {
+            assert!(
+                !crate::adapters::native_commerce_read_exec::command_plan_executes(
+                    write.kind,
+                    &values(write.bind_count),
+                ),
+                "{}",
+                write.kind
+            );
+            assert!(
+                crate::adapters::native_commerce_read_exec::resolve_read(
+                    write.kind,
+                    &values(write.bind_count),
+                )
+                .is_none(),
+                "{}",
+                write.kind
+            );
+        }
+        assert!(is_guard_kind("commerce_rd_guard_order_state"));
+        assert!(!is_guard_kind("commerce_rd_settings_by_company"));
+        assert!(!is_guard_kind("commerce_write_attachment_order_version_step"));
     }
 
     /// The posting and flow replay receipts and the posting-absence guard keep

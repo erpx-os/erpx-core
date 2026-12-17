@@ -750,7 +750,7 @@ fn valid_note(value: &str, limit: usize) -> bool {
 }
 
 fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 pub(crate) fn valid_date(value: &str) -> bool {
@@ -1300,7 +1300,7 @@ pub fn authorize_transition_with_guard_mode(
 }
 
 fn parse_receipt_result(value: &str) -> Result<CommerceOrderReceipt, BusinessError> {
-    if value.len() > RECEIPT_LIMIT {
+    if value.chars().count() > RECEIPT_LIMIT {
         return Err(source_invalid());
     }
     let parsed: Value = serde_json::from_str(value).map_err(|_| source_invalid())?;
@@ -1382,7 +1382,7 @@ pub fn replay(
 }
 
 pub fn validate_hash(value: &str) -> Result<(), BusinessError> {
-    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if value.chars().count() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(source_invalid());
     }
     Ok(())
@@ -1986,7 +1986,7 @@ pub(crate) fn parse_decimal_units(value: &str, scale: u32) -> Result<Option<i64>
     if whole.is_empty() || (dot.is_some() && fraction.is_empty()) {
         return Ok(None);
     }
-    if fraction.len() > scale as usize
+    if fraction.chars().count() > scale as usize
         && fraction[scale as usize..].bytes().any(|byte| byte != b'0')
     {
         return Ok(None);
@@ -2424,7 +2424,7 @@ fn build_save_plan_inner(
 }
 
 fn parse_save_receipt_result(value: &str) -> Result<SaveOrderReceipt, BusinessError> {
-    if value.len() > RECEIPT_LIMIT {
+    if value.chars().count() > RECEIPT_LIMIT {
         return Err(source_invalid());
     }
     let parsed: Value = serde_json::from_str(value).map_err(|_| source_invalid())?;

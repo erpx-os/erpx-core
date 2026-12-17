@@ -54,7 +54,7 @@ pub async fn inspect_quality_receipt_commerce(
     branch: Option<&RecordId>,
     fulfillment_line_id: &str,
 ) -> Result<CurrentQualityReceiptCommerce, Error> {
-    if fulfillment_line_id.is_empty() || fulfillment_line_id.len() > 1024 {
+    if fulfillment_line_id.is_empty() || fulfillment_line_id.chars().count() > 1024 {
         return Err(changed().into());
     }
     let unit = unit(c).await?;

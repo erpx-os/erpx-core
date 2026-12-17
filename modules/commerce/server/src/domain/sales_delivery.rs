@@ -161,7 +161,7 @@ impl SalesDeliveryCommand {
         let mut seen = std::collections::BTreeSet::new();
         for line in &self.lines {
             if line.line_id.is_empty()
-                || line.line_id.len() > 200
+                || line.line_id.chars().count() > 200
                 || !seen.insert(line.line_id.as_str())
                 || !(1..=MAX_SAFE).contains(&line.quantity_milli)
                 || line.allocations.len() > MAX_ALLOCATIONS

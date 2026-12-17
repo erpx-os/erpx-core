@@ -132,9 +132,9 @@ impl SalesServiceProductsActor {
 
 fn valid_actor(actor: &SalesServiceProductsActor) -> bool {
     !actor.user_id.is_empty()
-        && actor.user_id.len() <= 200
+        && actor.user_id.chars().count() <= 200
         && !actor.company_id.is_empty()
-        && actor.company_id.len() <= 200
+        && actor.company_id.chars().count() <= 200
         && !actor.user_id.chars().any(char::is_control)
         && !actor.company_id.chars().any(char::is_control)
 }
@@ -869,7 +869,7 @@ mod tests {
         assert!(view["currency"].is_null());
         assert_eq!(view["canCreate"], false);
         assert_eq!(view["products"][0]["id"], "p1");
-        assert!(view["contextKey"].as_str().is_some_and(|k| k.len() == 64));
+        assert!(view["contextKey"].as_str().is_some_and(|k| k.chars().count() == 64));
     }
 
     #[tokio::test]

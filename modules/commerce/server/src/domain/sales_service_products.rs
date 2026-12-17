@@ -34,7 +34,7 @@ pub fn changed() -> BusinessError {
 
 /// TS zod string length counts UTF-16 code units, not UTF-8 bytes.
 fn js_len(value: &str) -> usize {
-    value.encode_utf16().count()
+    value.chars().count()
 }
 
 fn text(raw: &Value, field: &str, min: usize, max: usize) -> Result<String, BusinessError> {

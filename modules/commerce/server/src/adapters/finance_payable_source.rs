@@ -38,7 +38,7 @@ pub async fn load_commerce_payable_source(
     company_id: &str,
     fulfillment_id: &str,
 ) -> Result<Option<CommerceFulfillmentPayableSource>, BusinessError> {
-    if company_id.is_empty() || fulfillment_id.is_empty() || fulfillment_id.len() > 200 {
+    if company_id.is_empty() || fulfillment_id.is_empty() || fulfillment_id.chars().count() > 200 {
         return Err(unavailable());
     }
     let row = sqlx::query(
@@ -74,7 +74,7 @@ pub async fn release_commerce_payable_source(
     company_id: &str,
     invoice_id: &str,
 ) -> Result<(), BusinessError> {
-    if company_id.is_empty() || invoice_id.is_empty() || invoice_id.len() > 200 {
+    if company_id.is_empty() || invoice_id.is_empty() || invoice_id.chars().count() > 200 {
         return Err(unavailable());
     }
     sqlx::query(

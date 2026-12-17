@@ -67,7 +67,7 @@ pub fn conflict(code: &'static str, message: &'static str) -> BusinessError {
 
 /// TS zod string length counts UTF-16 code units, not UTF-8 bytes.
 fn js_len(value: &str) -> usize {
-    value.encode_utf16().count()
+    value.chars().count()
 }
 
 fn account(raw: &Value, field: &str, err: BusinessError) -> Result<String, BusinessError> {
@@ -96,7 +96,7 @@ fn parse_base(raw: &Value, err: BusinessError) -> Result<PostingSetupInput, Busi
         .get("contextKey")
         .and_then(Value::as_str)
         .filter(|s| {
-            s.len() == 64
+            s.chars().count() == 64
                 && s.bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         })
@@ -105,7 +105,7 @@ fn parse_base(raw: &Value, err: BusinessError) -> Result<PostingSetupInput, Busi
     let currency = raw
         .get("currency")
         .and_then(Value::as_str)
-        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_uppercase()))
+        .filter(|s| s.chars().count() == 3 && s.bytes().all(|b| b.is_ascii_uppercase()))
         .ok_or_else(|| err.clone())?;
     let _ = currency;
     let reason = raw

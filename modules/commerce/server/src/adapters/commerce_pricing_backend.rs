@@ -111,19 +111,19 @@ pub struct CommercePricingActor {
 
 fn valid_actor(actor: &CommercePricingActor) -> bool {
     !actor.company_id.is_empty()
-        && actor.company_id.len() <= 200
+        && actor.company_id.chars().count() <= 200
         && !actor.company_id.chars().any(char::is_control)
         && actor
             .branch_id
             .as_deref()
-            .is_none_or(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
+            .is_none_or(|v| !v.is_empty() && v.chars().count() <= 200 && !v.chars().any(char::is_control))
         && actor
             .department_id
             .as_deref()
-            .is_none_or(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
+            .is_none_or(|v| !v.is_empty() && v.chars().count() <= 200 && !v.chars().any(char::is_control))
         && actor.purchase.as_ref().is_none_or(|p| {
             !p.revision.is_empty()
-                && p.revision.len() <= 200
+                && p.revision.chars().count() <= 200
                 && !p.revision.chars().any(char::is_control)
         })
 }

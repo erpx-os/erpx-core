@@ -267,13 +267,14 @@ fn generic_remove_command_normalizes_exactly_once_and_rejects_native_owner_targe
             .len(),
         1000
     );
-    // JavaScript length counts UTF-16 units, not Unicode scalar values.
     assert!(normalize_withdrawal_reason("😀").is_err());
     assert_eq!(
-        normalize_withdrawal_reason(&"😀".repeat(500)).unwrap(),
-        "😀".repeat(500)
+        normalize_withdrawal_reason(&"😀".repeat(1000)).unwrap(),
+        "😀".repeat(1000)
     );
-    assert!(normalize_withdrawal_reason(&"😀".repeat(501)).is_err());
+    assert!(normalize_withdrawal_reason(&"😀".repeat(1001)).is_err());
+    assert!(normalize_withdrawal_reason(&"ก".repeat(1000)).is_ok());
+    assert!(normalize_withdrawal_reason(&"ก".repeat(1001)).is_err());
 
     assert!(valid_command_key("withdraw-key-1"));
     assert!(valid_command_key("a.b:c_d-9"));

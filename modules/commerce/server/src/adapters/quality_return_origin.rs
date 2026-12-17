@@ -71,7 +71,7 @@ pub async fn inspect_quality_return_commerce(
     let value = match &selector {
         QualityReturnSelector::UntrackedLine(v) | QualityReturnSelector::TrackedAllocation(v) => v,
     };
-    if value.is_empty() || value.len() > 1024 {
+    if value.is_empty() || value.chars().count() > 1024 {
         return Err(changed().into());
     }
     let unit = unit(c).await?;

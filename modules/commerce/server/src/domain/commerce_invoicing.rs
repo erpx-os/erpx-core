@@ -55,7 +55,7 @@ fn positive_int(raw: &Value, field: &str, err: &BusinessError) -> Result<i64, Bu
 fn opt_id(raw: &Value, field: &str, err: &BusinessError) -> Result<Option<String>, BusinessError> {
     match raw.get(field) {
         None => Ok(None),
-        Some(Value::String(s)) if !s.is_empty() && s.len() <= 180 => Ok(Some(s.clone())),
+        Some(Value::String(s)) if !s.is_empty() && s.chars().count() <= 180 => Ok(Some(s.clone())),
         _ => Err(err.clone()),
     }
 }

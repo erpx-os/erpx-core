@@ -83,14 +83,14 @@ pub fn parse_owner_write(raw: &Value) -> Result<OwnerWrite, BusinessError> {
         return Err(invalid());
     }
     let record_id = match raw.get("recordId") {
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= 200 => value.clone(),
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 200 => value.clone(),
         _ => return Err(invalid()),
     };
     let operation = match raw.get("operation") {
         None | Some(Value::Null) => None,
         Some(Value::String(value))
             if !value.is_empty()
-                && value.len() <= 180
+                && value.chars().count() <= 180
                 && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) =>
         {
             Some(value.clone())
@@ -100,7 +100,7 @@ pub fn parse_owner_write(raw: &Value) -> Result<OwnerWrite, BusinessError> {
     let request_hash = match raw.get("requestHash") {
         None | Some(Value::Null) => None,
         Some(Value::String(value))
-            if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            if value.chars().count() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) =>
         {
             Some(value.clone())
         }
@@ -108,12 +108,12 @@ pub fn parse_owner_write(raw: &Value) -> Result<OwnerWrite, BusinessError> {
     };
     let result = match raw.get("result") {
         None | Some(Value::Null) => None,
-        Some(value) if value.to_string().len() <= 64 * 1024 => Some(value.clone()),
+        Some(value) if value.to_string().chars().count() <= 64 * 1024 => Some(value.clone()),
         Some(_) => return Err(invalid()),
     };
     let authority = match raw.get("authority") {
         None | Some(Value::Null) => None,
-        Some(Value::Object(_)) if raw.get("authority").map(|v| v.to_string().len()).unwrap_or(0) <= 16 * 1024 =>
+        Some(Value::Object(_)) if raw.get("authority").map(|v| v.to_string().chars().count()).unwrap_or(0) <= 16 * 1024 =>
         {
             Some(raw.get("authority").cloned().unwrap_or(Value::Null))
         }

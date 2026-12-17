@@ -37,7 +37,7 @@ fn unavailable() -> BusinessError {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -75,6 +75,33 @@ pub fn resolve_read(kind: &str, values: &[Value]) -> Option<(String, Vec<Value>)
         return None;
     }
     Some((plan.sql.to_owned(), values.to_vec()))
+}
+
+pub fn command_plan_executes(kind: &str, values: &[Value]) -> bool {
+    if crate::adapters::native_commerce_read_sql::is_guard_kind(kind) {
+        return false;
+    }
+    if crate::adapters::native_commerce_read_sql::write_statement(kind).is_some() {
+        return false;
+    }
+    if let Some(statement) = read_statement(kind) {
+        return statement.bind_count > 0 && statement.bind_count == values.len();
+    }
+    resolve_read(kind, values).is_some()
+}
+
+pub async fn run_on_pool(
+    pool: &PgPool,
+    kind: &str,
+    values: &[Value],
+) -> Result<Vec<Value>, BusinessError> {
+    let (sql, binds) = resolve_read(kind, values).ok_or_else(invalid)?;
+    let owned = sql_with_dollar_binds(&sql);
+    let rows = bind_values(sqlx::query(AssertSqlSafe(owned.as_str())), &binds)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| unavailable())?;
+    rows.iter().map(row_json).collect()
 }
 
 /// Renumber `?` placeholders to `$n` outside single-quoted and double-quoted
@@ -255,13 +282,7 @@ impl PgCommerceReadPool {
     }
 
     async fn run(&self, kind: &str, values: &[Value]) -> Result<Vec<Value>, BusinessError> {
-        let (sql, binds) = resolve_read(kind, values).ok_or_else(invalid)?;
-        let owned = sql_with_dollar_binds(&sql);
-        let rows = bind_values(sqlx::query(AssertSqlSafe(owned.as_str())), &binds)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|_| unavailable())?;
-        rows.iter().map(row_json).collect()
+        run_on_pool(&self.pool, kind, values).await
     }
 }
 
@@ -499,6 +520,79 @@ mod tests {
             }
         }
         assert!(resolve_read("product.bogus", &[]).is_none());
+    }
+
+    #[test]
+    fn command_plan_executes_bound_reads_only() {
+        use crate::public::native_read as residual;
+        assert_eq!(residual::PLANS.len(), 17);
+        let text = |count: usize| vec![Value::String("x".into()); count];
+        assert!(command_plan_executes(
+            "commerce_rd_settings_by_company",
+            &text(1)
+        ));
+        assert!(!command_plan_executes(
+            "commerce_rd_settings_by_company",
+            &text(0)
+        ));
+        assert!(!command_plan_executes(
+            "commerce_rd_guard_warehouse_product_active",
+            &text(3)
+        ));
+        assert!(!command_plan_executes(
+            "commerce_rd_sales_settlement_lines",
+            &text(0)
+        ));
+        assert!(!command_plan_executes(
+            "commerce_write_attachment_order_version_step",
+            &text(3)
+        ));
+        assert!(!command_plan_executes("commerce_rd_unknown", &text(0)));
+        assert!(command_plan_executes(
+            "purchase.assertion-eval",
+            &[
+                Value::String("company-1".into()),
+                Value::String("support.tickets".into()),
+                Value::String("history".into()),
+            ]
+        ));
+        assert!(!command_plan_executes(
+            "purchase.assertion-eval",
+            &text(2)
+        ));
+        for entry in residual::PLANS {
+            assert!(
+                command_plan_executes(entry.kind, &text(entry.binds.len())),
+                "{}",
+                entry.kind
+            );
+            if !entry.binds.is_empty() {
+                assert!(
+                    !command_plan_executes(entry.kind, &text(entry.binds.len() - 1)),
+                    "{}",
+                    entry.kind
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn run_on_pool_fails_closed_without_a_database() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1:1/erpx")
+            .expect("lazy pool");
+        let error = run_on_pool(
+            &pool,
+            "commerce_rd_settings_by_company",
+            &[Value::String("company-1".into())],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "COMMERCE_READ_UNAVAILABLE");
+        let error = run_on_pool(&pool, "commerce_rd_unknown", &[])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "COMMERCE_READ_INVALID");
     }
 
     #[test]

@@ -4,6 +4,6 @@
 //! and returns typed JSON rows. `PgCommerceRead` serves composition units
 //! that already hold a caller connection.
 pub use crate::adapters::native_commerce_read_exec::{
-    CommerceReadTarget, PgCommerceRead, READ_EXECUTE_PATH, resolve_read, router,
-    router_for_holdings, sql_with_dollar_binds,
+    CommerceReadTarget, PgCommerceRead, READ_EXECUTE_PATH, command_plan_executes, resolve_read,
+    router, router_for_holdings, run_on_pool, sql_with_dollar_binds,
 };

@@ -30,7 +30,7 @@ fn source_unavailable() -> BusinessError {
 /// configuration into the Ecommerce listing command.
 fn configured(row: Option<(String, String)>) -> Option<EcommerceListingCurrency> {
     let (currency, base_currency) = row?;
-    let valid = |value: &str| value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase());
+    let valid = |value: &str| value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase());
     if valid(&currency) && valid(&base_currency) {
         Some(EcommerceListingCurrency {
             currency,

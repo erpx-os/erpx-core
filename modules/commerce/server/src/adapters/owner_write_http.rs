@@ -89,7 +89,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|p| {
-                (1..=5).contains(&p.len())
+                (1..=5).contains(&p.chars().count())
                     && p.bytes().all(|b| b.is_ascii_digit())
                     && p.parse::<u16>().is_ok_and(|v| v > 0)
             })
@@ -97,7 +97,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -249,5 +249,36 @@ mod tests {
         };
         assert!(commerce_owner_write_router(vec![target()]).is_ok());
         assert!(commerce_owner_write_router(vec![target(), target()]).is_err());
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let values = || json!([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        assert!(parse_owner_write(&json!({
+            "kind": "settings.initialize",
+            "recordId": "é".repeat(200),
+            "values": values(),
+        }))
+        .is_ok());
+        assert!(parse_owner_write(&json!({
+            "kind": "settings.initialize",
+            "recordId": "é".repeat(201),
+            "values": values(),
+        }))
+        .is_err());
+        assert!(parse_owner_write(&json!({
+            "kind": "settings.initialize",
+            "recordId": "c",
+            "values": values(),
+            "result": "é".repeat(65_534),
+        }))
+        .is_ok());
+        assert!(parse_owner_write(&json!({
+            "kind": "settings.initialize",
+            "recordId": "c",
+            "values": values(),
+            "result": "é".repeat(65_535),
+        }))
+        .is_err());
     }
 }
