@@ -4463,6 +4463,14 @@ mod tests {
         );
     }
 
+    fn enroll_request<'a>(body: &'a [u8]) -> PortalEnrollRequest<'a> {
+        PortalEnrollRequest {
+            body,
+            public_origin: "https://account.example.test",
+            account_origin: Some("https://account.example.test"),
+        }
+    }
+
     fn enroll_created_account() -> EnrollAccount {
         EnrollAccount {
             outcome: PortalEnrollAccountOutcome::Created {
@@ -4506,11 +4514,6 @@ mod tests {
         let email = EnrollEmail::default();
         let receipt = EnrollReceipt::default();
         let body = enroll_body();
-        let make_request = |body: &[u8]| PortalEnrollRequest {
-            body,
-            public_origin: "https://account.example.test",
-            account_origin: Some("https://account.example.test"),
-        };
         for _ in 0..2 {
             assert_eq!(
                 portal_enroll_with_receipt(
@@ -4520,7 +4523,7 @@ mod tests {
                     &email,
                     &receipt,
                     Some("enroll-key-0001"),
-                    make_request(&body),
+                    enroll_request(&body),
                     10_000_000,
                 )
                 .await
@@ -4552,11 +4555,6 @@ mod tests {
         let account = enroll_created_account();
         let email = EnrollEmail::default();
         let receipt = EnrollReceipt::default();
-        let make_request = |body: &[u8]| PortalEnrollRequest {
-            body,
-            public_origin: "https://account.example.test",
-            account_origin: Some("https://account.example.test"),
-        };
         assert_eq!(
             portal_enroll_with_receipt(
                 &EnrollAccess(enroll_invite(true)),
@@ -4565,7 +4563,7 @@ mod tests {
                 &email,
                 &receipt,
                 Some("enroll-key-0001"),
-                make_request(&enroll_body()),
+                enroll_request(&enroll_body()),
                 10_000_000,
             )
             .await
@@ -4579,7 +4577,7 @@ mod tests {
             &email,
             &receipt,
             Some("enroll-key-0001"),
-            make_request(
+            enroll_request(
                 br#"{"token":"signed.token.value","name":"Invited Reader","password":"correct-password-2"}"#,
             ),
             10_000_001,

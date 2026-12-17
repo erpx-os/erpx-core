@@ -821,7 +821,7 @@ async fn enroll(State(state): State<Arc<EnrollState>>, request: Request) -> Resp
         state.ports.account.as_ref(),
         state.ports.email.as_ref(),
         state.ports.receipt.as_ref(),
-        idempotency_key.as_deref(),
+        idempotency_key.as_ref().map(CommandKey::as_str),
         PortalEnrollRequest {
             body: &bytes,
             public_origin: &state.public_origin,
