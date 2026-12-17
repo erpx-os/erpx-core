@@ -6,11 +6,17 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_learn_product_ui::port::{
     Assignment, AssignmentAction, AssignmentDetail, AssignmentPage, Course, CoursePage,
     EligibilityQuery, ExecutiveMetricKind, ExecutiveMetricQuery, Fut, HttpLearnPort, LearnError,
-    LearnPort, MetricBreakdown, MetricPage, MetricRow,
+    LearnPort, MetricBreakdown, MetricPage, MetricRow, WorkerAccount, WorkerDepartment,
+    WorkerEngagement, WorkerNamed, WorkerPersonOption, WorkerPlacementRequest, WorkerPosition,
+    WorkerPrepare, WorkerPreview, WorkerProfile, WorkerSelection, WorkerView,
 };
 use erpx_learn_product_ui::screens::{
-    actions_for, assignment_rows, course_rows, day_ms, dur_text, effective_pick, error_line,
-    metric_lines, plan_draft, plan_metric, retryable, score_text,
+    WorkerForm, WorkerMode, actions_for, assignment_rows, can_cancel_worker, can_link,
+    can_prepare, can_preview_worker, can_submit_worker, course_rows, day_ms, dur_text,
+    effective_at_ms, effective_pick, error_line, metric_lines, plan_cancel, plan_draft,
+    plan_metric, plan_prepare, plan_submit, readiness_text, retryable, review_selection,
+    same_company, score_text, worker_create_ok, worker_modes_for, worker_placement_request,
+    worker_preview_state, worker_selection_changed, worker_source_of,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -30,6 +36,7 @@ struct Rec {
     log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
     reply: Arc<Result<(u16, String), String>>,
     writes: Arc<Option<Result<(u16, String), String>>>,
+    gets: Arc<Mutex<std::collections::VecDeque<(u16, String)>>>,
 }
 
 impl Rec {
@@ -38,6 +45,7 @@ impl Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Ok((status, body.to_owned()))),
             writes: Arc::new(None),
+            gets: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         }
     }
 
@@ -46,6 +54,16 @@ impl Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Ok((status, body.to_owned()))),
             writes: Arc::new(Some(Ok((status, body.to_owned())))),
+            gets: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+        }
+    }
+
+    fn split(get_status: u16, get_body: &str, post_status: u16, post_body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((get_status, get_body.to_owned()))),
+            writes: Arc::new(Some(Ok((post_status, post_body.to_owned())))),
+            gets: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         }
     }
 
@@ -54,6 +72,7 @@ impl Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Err(message.to_owned())),
             writes: Arc::new(None),
+            gets: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         }
     }
 
@@ -69,6 +88,9 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
+        if let Some((status, body)) = self.gets.lock().expect("gets lock").pop_front() {
+            return Ok(TransportResponse { status, body });
+        }
         match self.reply.as_ref() {
             Ok((status, body)) => Ok(TransportResponse {
                 status: *status,
@@ -1539,5 +1561,854 @@ fn metric_lines_and_mock_default_fail_closed() {
     assert_eq!(
         err,
         LearnError::Invalid("This workspace cannot read learning metrics.".to_owned())
+    );
+}
+
+fn worker_ctx() -> String {
+    "a".repeat(64)
+}
+
+fn worker_view_body(readiness: &str) -> String {
+    format!(
+        r#"{{"data":{{"companyId":"co1","available":true,"schemaAvailable":true,"contextKey":"{}","account":{{"id":"acct-1","name":"Ada","email":"ada@example.com"}},"person":{{"id":"p-1","legalName":"Ada Lovelace","version":2}},"engagement":{{"id":"e-1","version":3,"status":"onboarding","branchId":"br-1","departmentId":null,"positionId":null,"levelId":"lvl-1","managerPersonId":null,"startDate":"2026-01-05","currency":"THB","jobTitle":"Engineer"}},"placement":null,"readiness":"{}","canPrepare":false,"canLink":false,"canPreviewPlacement":true,"canSubmitPlacement":true,"canCancelPlacement":false,"branches":[{{"id":"br-1","name":"Bangkok"}}],"departments":[{{"id":"dep-1","branchId":"br-1","name":"Ops"}}],"levels":[{{"id":"lvl-1","name":"Senior"}}],"positions":[{{"id":"pos-1","title":"Engineer","branchId":"br-1","departmentId":null,"levelId":"lvl-1","isCeo":false}}],"managers":[{{"id":"p-9","name":"Mali"}}]}},"context":{{}}}}"#,
+        worker_ctx(),
+        readiness
+    )
+}
+
+fn worker_view() -> WorkerView {
+    WorkerView {
+        company_id: "co1".to_owned(),
+        available: true,
+        schema_available: true,
+        context_key: Some(worker_ctx()),
+        account: Some(WorkerAccount {
+            id: "acct-1".to_owned(),
+            name: "Ada".to_owned(),
+            email: "ada@example.com".to_owned(),
+        }),
+        person: Some(erpx_learn_product_ui::port::WorkerPersonRef {
+            id: "p-1".to_owned(),
+            legal_name: "Ada Lovelace".to_owned(),
+            version: 2,
+        }),
+        engagement: Some(WorkerEngagement {
+            id: "e-1".to_owned(),
+            version: 3,
+            status: "onboarding".to_owned(),
+            branch_id: Some("br-1".to_owned()),
+            department_id: None,
+            position_id: None,
+            level_id: Some("lvl-1".to_owned()),
+            manager_person_id: None,
+            start_date: "2026-01-05".to_owned(),
+            currency: "THB".to_owned(),
+            job_title: "Engineer".to_owned(),
+        }),
+        placement: None,
+        readiness: "placement-required".to_owned(),
+        can_prepare: false,
+        can_link: false,
+        can_preview_placement: true,
+        can_submit_placement: true,
+        can_cancel_placement: false,
+        branches: vec![WorkerNamed {
+            id: "br-1".to_owned(),
+            name: "Bangkok".to_owned(),
+        }],
+        departments: vec![WorkerDepartment {
+            id: "dep-1".to_owned(),
+            name: "Ops".to_owned(),
+            branch_id: Some("br-1".to_owned()),
+        }],
+        levels: vec![WorkerNamed {
+            id: "lvl-1".to_owned(),
+            name: "Senior".to_owned(),
+        }],
+        positions: vec![WorkerPosition {
+            id: "pos-1".to_owned(),
+            title: "Engineer".to_owned(),
+            branch_id: Some("br-1".to_owned()),
+            department_id: None,
+            level_id: "lvl-1".to_owned(),
+            is_ceo: false,
+        }],
+        managers: vec![WorkerNamed {
+            id: "p-9".to_owned(),
+            name: "Mali".to_owned(),
+        }],
+    }
+}
+
+fn worker_create_form() -> WorkerForm {
+    WorkerForm {
+        legal_name: "Ada Lovelace".to_owned(),
+        preferred_name: "Ada".to_owned(),
+        phone: "0812345678".to_owned(),
+        country_code: "TH".to_owned(),
+        branch_id: "br-1".to_owned(),
+        department_id: "dep-1".to_owned(),
+        job_title: "Engineer".to_owned(),
+        employment_type: "salaried".to_owned(),
+        start_date: "2026-01-05".to_owned(),
+        currency: "THB".to_owned(),
+        level_id: "lvl-1".to_owned(),
+        manager_person_id: "p-9".to_owned(),
+        position_id: "pos-1".to_owned(),
+        effective_at: "1798761600000".to_owned(),
+        timezone: "Asia/Bangkok".to_owned(),
+        reason: "Prepare the learner for training".to_owned(),
+    }
+}
+
+fn worker_profile() -> WorkerProfile {
+    WorkerProfile {
+        legal_name: "Ada Lovelace".to_owned(),
+        preferred_name: "Ada".to_owned(),
+        email: "ada@example.com".to_owned(),
+        phone: "0812345678".to_owned(),
+        country_code: "TH".to_owned(),
+        branch_id: "br-1".to_owned(),
+        department_id: Some("dep-1".to_owned()),
+        job_title: "Engineer".to_owned(),
+        employment_type: "salaried".to_owned(),
+        start_date: "2026-01-05".to_owned(),
+        currency: "THB".to_owned(),
+        manager_person_id: Some("p-9".to_owned()),
+        level_id: Some("lvl-1".to_owned()),
+        reason: "Prepare the learner for training".to_owned(),
+    }
+}
+
+fn worker_placement_request() -> WorkerPlacementRequest {
+    WorkerPlacementRequest {
+        position_id: "pos-1".to_owned(),
+        manager_person_id: Some("p-9".to_owned()),
+        effective_at: 1798761600000,
+        timezone: "Asia/Bangkok".to_owned(),
+        reason: "Prepare the learner for training".to_owned(),
+        context_key: worker_ctx(),
+    }
+}
+
+#[test]
+fn http_get_worker_startup_request_and_parse() {
+    let rec = Rec::new(200, &worker_view_body("placement-required"));
+    let port = http(rec.clone());
+    let view = run(port.get_worker_startup(&WorkerSelection::default()))
+        .expect("worker view");
+    assert_eq!(view.company_id, "co1");
+    assert!(view.available && view.schema_available);
+    assert_eq!(view.context_key, Some(worker_ctx()));
+    assert_eq!(view.account.as_ref().map(|item| item.id.as_str()), Some("acct-1"));
+    assert_eq!(view.person.as_ref().map(|item| item.legal_name.as_str()), Some("Ada Lovelace"));
+    assert_eq!(view.engagement.as_ref().map(|item| item.version), Some(3));
+    assert!(view.can_preview_placement && view.can_submit_placement);
+    assert!(!view.can_prepare && !view.can_link && !view.can_cancel_placement);
+    assert_eq!(view.branches.len(), 1);
+    assert_eq!(view.departments[0].branch_id.as_deref(), Some("br-1"));
+    assert_eq!(view.positions[0].title, "Engineer");
+    assert!(!view.positions[0].is_ceo);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/learning-worker-startup"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_worker_startup_selection_and_mismatch() {
+    let rec = Rec::new(200, &worker_view_body("placement-required"));
+    let port = http(rec.clone());
+    let selection = WorkerSelection {
+        account_id: Some("acct-1".to_owned()),
+        person_id: Some("p-1".to_owned()),
+    };
+    let view = run(port.get_worker_startup(&selection)).expect("selected view");
+    assert_eq!(view.person.as_ref().map(|item| item.id.as_str()), Some("p-1"));
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/learning-worker-startup?accountId=acct-1&personId=p-1"
+    );
+    let wrong_person = WorkerSelection {
+        account_id: None,
+        person_id: Some("p-9".to_owned()),
+    };
+    let port = http(Rec::new(200, &worker_view_body("placement-required")));
+    let err = run(port.get_worker_startup(&wrong_person))
+        .expect_err("person mismatch must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Worker setup did not match this learner. Check again.".to_owned()
+        )
+    );
+    let wrong_account = WorkerSelection {
+        account_id: Some("acct-9".to_owned()),
+        person_id: None,
+    };
+    let port = http(Rec::new(200, &worker_view_body("placement-required")));
+    let err = run(port.get_worker_startup(&wrong_account))
+        .expect_err("account mismatch must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Worker setup did not match this account. Check again.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_get_worker_startup_strictness() {
+    let empty = r#"{"data":{"companyId":"co1","available":false,"schemaAvailable":false,"contextKey":null,"account":null,"person":null,"engagement":null,"placement":null,"readiness":"authority-required","canPrepare":false,"canLink":false,"canPreviewPlacement":false,"canSubmitPlacement":false,"canCancelPlacement":false,"branches":[],"departments":[],"levels":[],"positions":[],"managers":[]},"context":{}}"#;
+    let port = http(Rec::new(200, empty));
+    let view = run(port.get_worker_startup(&WorkerSelection::default()))
+        .expect("unavailable view");
+    assert!(!view.available && view.context_key.is_none() && view.account.is_none());
+    let broken = empty.replace("\"canPrepare\":false", "\"canPrepare\":true");
+    let port = http(Rec::new(200, &broken));
+    let err = run(port.get_worker_startup(&WorkerSelection::default()))
+        .expect_err("broken unavailable invariant must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed worker setup response".to_owned())
+    );
+    let bad_readiness = worker_view_body("mystery-state");
+    let port = http(Rec::new(200, &bad_readiness));
+    let err = run(port.get_worker_startup(&WorkerSelection::default()))
+        .expect_err("unknown readiness must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed worker setup response".to_owned())
+    );
+    let bad_context = worker_view_body("ready").replace(&worker_ctx(), "xyz");
+    let port = http(Rec::new(200, &bad_context));
+    let err = run(port.get_worker_startup(&WorkerSelection::default()))
+        .expect_err("bad context key must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed worker setup response".to_owned())
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_worker_startup(&WorkerSelection::default()))
+        .expect_err("denied view must fail");
+    assert_eq!(err, LearnError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_worker_startup(&WorkerSelection::default()))
+        .expect_err("transport must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_list_worker_accounts_and_people() {
+    let accounts_body = r#"{"data":{"companyId":"co1","accounts":[{"id":"acct-1","name":"Ada","email":"ada@example.com"},{"id":"acct-2","name":"Bo","email":"bo@example.com"}]},"context":{}}"#;
+    let rec = Rec::new(200, accounts_body);
+    let port = http(rec.clone());
+    let page = run(port.list_worker_accounts(" ada ")).expect("accounts page");
+    assert_eq!(page.company_id, "co1");
+    assert_eq!(page.accounts.len(), 2);
+    assert_eq!(page.accounts[1].email, "bo@example.com");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/learning-worker-startup/accounts?query=ada"
+    );
+    let people_body = r#"{"data":{"companyId":"co1","people":[{"id":"p-1","legalName":"Ada Lovelace","version":2,"engagementId":"e-1","engagementVersion":3}]},"context":{}}"#;
+    let rec = Rec::new(200, people_body);
+    let port = http(rec.clone());
+    let page = run(port.list_worker_people("")).expect("people page");
+    assert_eq!(page.people.len(), 1);
+    assert_eq!(page.people[0].engagement_version, 3);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/learning-worker-startup/people"
+    );
+    let malformed = r#"{"data":{"companyId":"co1","accounts":[{"id":"acct-1","name":"Ada"}]},"context":{}}"#;
+    let port = http(Rec::new(200, malformed));
+    let err = run(port.list_worker_accounts("")).expect_err("malformed account must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed worker accounts response".to_owned())
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.list_worker_people("")).expect_err("denied people must fail");
+    assert_eq!(err, LearnError::Unauthorized);
+}
+
+#[test]
+fn http_prepare_worker_create_receipt_and_reread() {
+    let key = "worker-prepare-key-1";
+    let receipt = format!(r#"{{"data":{{"id":"person-{key}","version":1}},"context":{{}}}}"#);
+    let created_view = worker_view_body("link-required")
+        .replace("\"id\":\"p-1\"", "\"id\":\"person-worker-prepare-key-1\"");
+    let rec = Rec::split(200, &created_view, 201, &receipt);
+    let port = http(rec.clone());
+    let request = WorkerPrepare::Create {
+        account_id: "acct-1".to_owned(),
+        context_key: worker_ctx(),
+        profile: worker_profile(),
+    };
+    let outcome = run(port.prepare_worker(&request, key)).expect("prepare outcome");
+    assert_eq!(outcome.receipt.id, format!("person-{key}"));
+    assert_eq!(outcome.receipt.version, Some(1));
+    assert_eq!(
+        outcome.view.person.as_ref().map(|item| item.id.as_str()),
+        Some("person-worker-prepare-key-1")
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.starts_with("POST {\"mode\":\"create\""), "prepare body: {}", calls[0].0);
+    assert!(calls[0].0.contains("\"expectedVersion\":0"), "prepare body: {}", calls[0].0);
+    assert!(calls[0].0.contains("\"workerType\":\"employee\""), "prepare body: {}", calls[0].0);
+    assert!(calls[0].0.contains("\"acceptRecommendedPay\":false"), "prepare body: {}", calls[0].0);
+    assert!(calls[0].0.contains("\"email\":\"ada@example.com\""), "prepare body: {}", calls[0].0);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/learning-worker-startup/prepare"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    assert_eq!(calls[1].0, "GET");
+    assert!(calls[1].1.contains("personId=person-worker-prepare-key-1"), "reread url: {}", calls[1].1);
+    let wrong = r#"{"data":{"id":"person-other","version":1},"context":{}}"#;
+    let port = http(Rec::split(
+        200,
+        &worker_view_body("link-required"),
+        201,
+        wrong,
+    ));
+    let err = run(port.prepare_worker(&request, key))
+        .expect_err("wrong create receipt must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the preparation receipt did not match after saving. Refresh learner setup."
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_prepare_worker_link_receipt_checks() {
+    let key = "worker-link-key-1";
+    let ok = r#"{"data":{"id":"p-1","version":3},"context":{}}"#;
+    let rec = Rec::split(200, &worker_view_body("placement-required"), 201, ok);
+    let port = http(rec.clone());
+    let request = WorkerPrepare::Link {
+        account_id: "acct-1".to_owned(),
+        person_id: "p-1".to_owned(),
+        expected_version: 2,
+        expected_engagement_version: 3,
+        context_key: worker_ctx(),
+        reason: "Link the prepared worker".to_owned(),
+    };
+    let outcome = run(port.prepare_worker(&request, key)).expect("link outcome");
+    assert_eq!(outcome.receipt.version, Some(3));
+    assert_eq!(outcome.view.readiness, "placement-required");
+    let calls = rec.calls();
+    assert!(calls[0].0.contains("\"mode\":\"link\""), "link body: {}", calls[0].0);
+    assert!(calls[0].0.contains("\"expectedEngagementVersion\":3"), "link body: {}", calls[0].0);
+    let stale = r#"{"data":{"id":"p-1","version":2},"context":{}}"#;
+    let port = http(Rec::split(
+        200,
+        &worker_view_body("placement-required"),
+        201,
+        stale,
+    ));
+    let err = run(port.prepare_worker(&request, key))
+        .expect_err("stale link receipt must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the preparation receipt did not match after saving. Refresh learner setup."
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_preview_worker_placement() {
+    let token = "b".repeat(64);
+    let body = format!(
+        r#"{{"data":{{"token":"{token}","ready":true,"blockers":[]}},"context":{{}}}}"#
+    );
+    let rec = Rec::split(200, &body, 200, &body);
+    let port = http(rec.clone());
+    let preview = run(port.preview_worker_placement("p-1", &worker_placement_request()))
+        .expect("preview");
+    assert!(preview.ready);
+    assert_eq!(preview.token, token);
+    assert!(preview.blockers.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/learning-worker-startup/p-1/placement/preview"
+    );
+    assert!(calls[0].0.starts_with("POST {"), "preview body: {}", calls[0].0);
+    assert!(calls[0].0.contains("\"effectiveAt\":1798761600000"), "preview body: {}", calls[0].0);
+    assert!(!calls[0].0.contains("\"token\""), "preview must not send token: {}", calls[0].0);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    let bad = r#"{"data":{"token":"short","ready":true,"blockers":[]},"context":{}}"#;
+    let port = http(Rec::split(200, bad, 200, bad));
+    let err = run(port.preview_worker_placement("p-1", &worker_placement_request()))
+        .expect_err("malformed token must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed placement preview response".to_owned())
+    );
+    let blocked = format!(
+        r#"{{"data":{{"token":"{}","ready":false,"blockers":["Assign an active position."]}},"context":{{}}}}"#,
+        "a".repeat(64)
+    );
+    let blocked = blocked.as_str();
+    let port = http(Rec::split(200, blocked, 200, blocked));
+    let preview = run(port.preview_worker_placement("p-1", &worker_placement_request()))
+        .expect("blocked preview");
+    assert!(!preview.ready);
+    assert_eq!(preview.blockers, vec!["Assign an active position.".to_owned()]);
+}
+
+#[test]
+fn http_submit_and_cancel_worker_placement() {
+    let key = "worker-submit-key-1";
+    let token = "b".repeat(64);
+    let receipt = format!(
+        r#"{{"data":{{"id":"lifecycle-{key}","version":1,"status":"scheduled"}},"context":{{}}}}"#
+    );
+    let pending = worker_view_body("placement-pending");
+    let rec = Rec::split(200, &pending, 201, &receipt);
+    let port = http(rec.clone());
+    let outcome = run(port.submit_worker_placement(
+        "p-1",
+        &worker_placement_request(),
+        &token,
+        key,
+    ))
+    .expect("submit outcome");
+    assert_eq!(outcome.receipt.status.as_deref(), Some("scheduled"));
+    assert_eq!(outcome.view.readiness, "placement-pending");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.contains(&format!("\"token\":\"{token}\"")), "submit body: {}", calls[0].0);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/learning-worker-startup/p-1/placement/submit"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    let wrong = format!(
+        r#"{{"data":{{"id":"lifecycle-{key}","version":1,"status":"completed"}},"context":{{}}}}"#
+    );
+    let port = http(Rec::split(200, &pending, 201, &wrong));
+    let err = run(port.submit_worker_placement(
+        "p-1",
+        &worker_placement_request(),
+        &token,
+        key,
+    ))
+    .expect_err("wrong submit receipt must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Saved, but the placement receipt did not match after saving. Refresh learner setup."
+                .to_owned()
+        )
+    );
+    let cancel_key = "worker-cancel-key-1";
+    let cancel_receipt = r#"{"data":{"id":"case-1","status":"cancelled"},"context":{}}"#;
+    let rec = Rec::split(200, &worker_view_body("placement-required"), 201, cancel_receipt);
+    let port = http(rec.clone());
+    let outcome = run(port.cancel_worker_placement("p-1", "case-1", 2, cancel_key))
+        .expect("cancel outcome");
+    assert_eq!(outcome.receipt.status.as_deref(), Some("cancelled"));
+    assert_eq!(outcome.receipt.version, None);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/learning-worker-startup/p-1/placements/case-1/cancel"
+    );
+    assert!(calls[0].0.contains("\"expectedVersion\":2"), "cancel body: {}", calls[0].0);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(cancel_key));
+}
+
+#[test]
+fn http_worker_validation_stays_local() {
+    let rec = Rec::new(200, &worker_view_body("ready"));
+    let port = http(rec.clone());
+    let bad_create = WorkerPrepare::Create {
+        account_id: "acct-1".to_owned(),
+        context_key: "short".to_owned(),
+        profile: worker_profile(),
+    };
+    let err = run(port.prepare_worker(&bad_create, "worker-prepare-key-9"))
+        .expect_err("bad context key must stay local");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Review the worker preparation before saving.".to_owned())
+    );
+    let mut bad_profile = worker_profile();
+    bad_profile.country_code = "th".to_owned();
+    let bad_create = WorkerPrepare::Create {
+        account_id: "acct-1".to_owned(),
+        context_key: worker_ctx(),
+        profile: bad_profile,
+    };
+    let err = run(port.prepare_worker(&bad_create, "worker-prepare-key-9"))
+        .expect_err("bad country must stay local");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Review the employee profile before saving.".to_owned())
+    );
+    let mut bad_placement = worker_placement_request();
+    bad_placement.effective_at = 0;
+    let err = run(port.preview_worker_placement("p-1", &bad_placement))
+        .expect_err("bad effective time must stay local");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Review the placement before continuing.".to_owned())
+    );
+    let err = run(port.submit_worker_placement(
+        "p-1",
+        &worker_placement_request(),
+        "short-token",
+        "worker-submit-key-9",
+    ))
+    .expect_err("bad token must stay local");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Review the placement before continuing.".to_owned())
+    );
+    let err = run(port.cancel_worker_placement("p-1", "case-1", 0, "worker-cancel-key-9"))
+        .expect_err("bad cancel version must stay local");
+    assert_eq!(
+        err,
+        LearnError::Invalid(
+            "Refresh learner setup before cancelling placement.".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty(), "local validation must not call transport");
+}
+
+#[test]
+fn worker_gates_and_modes() {
+    let mut view = worker_view();
+    assert!(can_preview_worker(&view));
+    assert!(can_submit_worker(&view));
+    assert!(!can_prepare(&view));
+    assert!(!can_link(&view));
+    assert!(!can_cancel_worker(&view));
+    assert_eq!(worker_modes_for(&view), vec![WorkerMode::Placement]);
+    view.can_link = true;
+    view.can_prepare = true;
+    view.person = None;
+    assert!(can_prepare(&view));
+    assert!(!can_link(&view));
+    assert!(!can_preview_worker(&view));
+    assert_eq!(worker_modes_for(&view), vec![WorkerMode::Create]);
+    view.person = Some(erpx_learn_product_ui::port::WorkerPersonRef {
+        id: "p-1".to_owned(),
+        legal_name: "Ada Lovelace".to_owned(),
+        version: 2,
+    });
+    view.placement = Some(erpx_learn_product_ui::port::WorkerPlacement {
+        id: "case-1".to_owned(),
+        status: "scheduled".to_owned(),
+        version: 2,
+        effective_at: 1798761600000,
+    });
+    view.can_cancel_placement = true;
+    assert!(can_link(&view));
+    assert!(can_cancel_worker(&view));
+    assert_eq!(
+        worker_modes_for(&view),
+        vec![
+            WorkerMode::Create,
+            WorkerMode::Link,
+            WorkerMode::Placement,
+            WorkerMode::Cancel
+        ]
+    );
+    let mut unavailable = worker_view();
+    unavailable.available = false;
+    unavailable.can_prepare = true;
+    unavailable.can_link = true;
+    unavailable.can_preview_placement = true;
+    unavailable.can_submit_placement = true;
+    unavailable.can_cancel_placement = true;
+    unavailable.placement = Some(erpx_learn_product_ui::port::WorkerPlacement {
+        id: "case-1".to_owned(),
+        status: "scheduled".to_owned(),
+        version: 2,
+        effective_at: 1798761600000,
+    });
+    assert!(!can_prepare(&unavailable));
+    assert!(!can_submit_worker(&unavailable));
+    assert!(!can_cancel_worker(&unavailable));
+    assert!(worker_modes_for(&unavailable).is_empty());
+    let source = worker_source_of(&worker_view());
+    assert_eq!(source.company_id, "co1");
+    assert_eq!(source.account_id.as_deref(), Some("acct-1"));
+    assert_eq!(source.person_version, Some(2));
+    assert_eq!(source.engagement_version, Some(3));
+    assert_eq!(source.placement_id, None);
+    assert!(same_company(&worker_view(), "co1"));
+    assert!(!same_company(&worker_view(), "co2"));
+    assert!(!same_company(&worker_view(), ""));
+    assert_eq!(
+        readiness_text("authority-required"),
+        "Ask a current Company HR and organization administrator to prepare the worker. An ordinary Learning role cannot edit personnel records."
+    );
+    assert_eq!(readiness_text("ready"), "The worker is ready for Learning.");
+    assert_eq!(readiness_text("mystery"), "mystery");
+}
+
+#[test]
+fn worker_create_ok_and_plan_prepare() {
+    let mut view = worker_view();
+    view.can_prepare = true;
+    view.person = None;
+    view.engagement = None;
+    let form = worker_create_form();
+    assert!(worker_create_ok(&view, &form));
+    let mut bad = form.clone();
+    bad.country_code = "th".to_owned();
+    assert!(!worker_create_ok(&view, &bad));
+    let mut bad = form.clone();
+    bad.branch_id = "br-9".to_owned();
+    assert!(!worker_create_ok(&view, &bad));
+    let mut bad = form.clone();
+    bad.department_id = "dep-9".to_owned();
+    assert!(!worker_create_ok(&view, &bad));
+    let mut bad = form.clone();
+    bad.employment_type = "intern".to_owned();
+    assert!(!worker_create_ok(&view, &bad));
+    let mut bad = form.clone();
+    bad.reason = "no".to_owned();
+    assert!(!worker_create_ok(&view, &bad));
+    let mut bad = form.clone();
+    bad.start_date = "2026-02-30".to_owned();
+    assert!(!worker_create_ok(&view, &bad));
+    let planned = plan_prepare(&None, &view, &form, WorkerMode::Create)
+        .expect("create plan");
+    assert!(!planned.key.is_empty());
+    match &planned.request {
+        WorkerPrepare::Create {
+            account_id,
+            context_key,
+            profile,
+        } => {
+            assert_eq!(account_id, "acct-1");
+            assert_eq!(context_key, &worker_ctx());
+            assert_eq!(profile.email, "ada@example.com");
+            assert_eq!(profile.department_id.as_deref(), Some("dep-1"));
+            assert_eq!(profile.manager_person_id.as_deref(), Some("p-9"));
+        }
+        WorkerPrepare::Link { .. } => panic!("create expected"),
+    }
+    let held = Some(planned.clone());
+    let replayed = plan_prepare(&held, &view, &form, WorkerMode::Create)
+        .expect("held create replays");
+    assert_eq!(replayed.key, planned.key);
+    let mut changed_form = form.clone();
+    changed_form.job_title = "Engineer II".to_owned();
+    let replanned = plan_prepare(&held, &view, &changed_form, WorkerMode::Create)
+        .expect("changed create replans");
+    assert_ne!(replanned.key, planned.key);
+    assert!(plan_prepare(&None, &view, &form, WorkerMode::Placement).is_none());
+    let mut link_view = worker_view();
+    link_view.can_link = true;
+    let link_form = WorkerForm {
+        reason: "Link the prepared worker".to_owned(),
+        ..WorkerForm::default()
+    };
+    let linked = plan_prepare(&None, &link_view, &link_form, WorkerMode::Link)
+        .expect("link plan");
+    match &linked.request {
+        WorkerPrepare::Link {
+            person_id,
+            expected_version,
+            expected_engagement_version,
+            ..
+        } => {
+            assert_eq!(person_id, "p-1");
+            assert_eq!(*expected_version, 2);
+            assert_eq!(*expected_engagement_version, 3);
+        }
+        WorkerPrepare::Create { .. } => panic!("link expected"),
+    }
+}
+
+#[test]
+fn worker_placement_preview_binding_and_plan_submit() {
+    let view = worker_view();
+    let form = worker_create_form();
+    assert_eq!(effective_at_ms("1798761600000"), Some(1798761600000));
+    assert_eq!(effective_at_ms("0"), None);
+    assert_eq!(effective_at_ms("-5"), None);
+    assert_eq!(effective_at_ms(""), None);
+    let request = worker_placement_request(&view, &form, false)
+        .expect("preview request");
+    assert_eq!(request, worker_placement_request());
+    assert!(worker_placement_request(&view, &form, true).is_some());
+    let mut no_submit = worker_view();
+    no_submit.can_submit_placement = false;
+    assert!(worker_placement_request(&no_submit, &form, false).is_some());
+    assert!(worker_placement_request(&no_submit, &form, true).is_none());
+    let preview = WorkerPreview {
+        token: "b".repeat(64),
+        ready: true,
+        blockers: Vec::new(),
+    };
+    let state = worker_preview_state(&view, &form, &preview).expect("preview state");
+    assert!(plan_submit(&None, &view, &form, None).is_none());
+    let planned = plan_submit(&None, &view, &form, Some(&state)).expect("submit plan");
+    assert_eq!(planned.person_id, "p-1");
+    assert_eq!(planned.token, preview.token);
+    assert!(!planned.key.is_empty());
+    let held = Some(planned.clone());
+    let replayed = plan_submit(&held, &view, &form, Some(&state))
+        .expect("held submit replays");
+    assert_eq!(replayed.key, planned.key);
+    let mut edited = form.clone();
+    edited.reason = "Changed reason for placement".to_owned();
+    assert!(plan_submit(&None, &view, &edited, Some(&state)).is_none());
+    let blocked = WorkerPreview {
+        ready: false,
+        blockers: vec!["Assign an active position.".to_owned()],
+        ..preview.clone()
+    };
+    let blocked_state = worker_preview_state(&view, &form, &blocked)
+        .expect("blocked preview state");
+    assert!(plan_submit(&None, &view, &form, Some(&blocked_state)).is_none());
+    let mut other_view = worker_view();
+    other_view.person = Some(erpx_learn_product_ui::port::WorkerPersonRef {
+        id: "p-2".to_owned(),
+        legal_name: "Bo".to_owned(),
+        version: 1,
+    });
+    assert!(plan_submit(&None, &other_view, &form, Some(&state)).is_none());
+}
+
+#[test]
+fn worker_plan_cancel_review_and_selection() {
+    let mut view = worker_view();
+    assert!(plan_cancel(&None, &view).is_none());
+    view.can_cancel_placement = true;
+    view.placement = Some(erpx_learn_product_ui::port::WorkerPlacement {
+        id: "case-1".to_owned(),
+        status: "scheduled".to_owned(),
+        version: 2,
+        effective_at: 1798761600000,
+    });
+    let planned = plan_cancel(&None, &view).expect("cancel plan");
+    assert_eq!(planned.person_id, "p-1");
+    assert_eq!(planned.case_id, "case-1");
+    assert_eq!(planned.expected_version, 2);
+    assert!(!planned.key.is_empty());
+    let held = Some(planned.clone());
+    assert_eq!(plan_cancel(&held, &view).expect("cancel replay").key, planned.key);
+    let accounts = vec![WorkerAccount {
+        id: "acct-2".to_owned(),
+        name: "Bo".to_owned(),
+        email: "bo@example.com".to_owned(),
+    }];
+    let people = vec![WorkerPersonOption {
+        id: "p-2".to_owned(),
+        legal_name: "Bo Worker".to_owned(),
+        version: 1,
+        engagement_id: "e-2".to_owned(),
+        engagement_version: 1,
+    }];
+    let base = worker_view();
+    assert!(review_selection(Some(&base), &accounts, &people, "", "").is_none());
+    assert_eq!(
+        review_selection(Some(&base), &accounts, &people, "acct-2", ""),
+        Some(WorkerSelection {
+            account_id: Some("acct-2".to_owned()),
+            person_id: None
+        })
+    );
+    assert_eq!(
+        review_selection(Some(&base), &accounts, &people, "acct-2", "p-2"),
+        Some(WorkerSelection {
+            account_id: Some("acct-2".to_owned()),
+            person_id: Some("p-2".to_owned())
+        })
+    );
+    assert!(review_selection(Some(&base), &accounts, &people, "acct-9", "").is_none());
+    assert!(review_selection(Some(&base), &accounts, &people, "acct-2", "p-9").is_none());
+    assert_eq!(
+        review_selection(Some(&base), &accounts, &people, "acct-1", "p-1"),
+        Some(WorkerSelection {
+            account_id: Some("acct-1".to_owned()),
+            person_id: Some("p-1".to_owned())
+        })
+    );
+    assert!(!worker_selection_changed(&base, "", ""));
+    assert!(!worker_selection_changed(&base, "acct-1", "p-1"));
+    assert!(worker_selection_changed(&base, "acct-2", ""));
+    assert!(worker_selection_changed(&base, "acct-1", ""));
+    assert!(worker_selection_changed(&base, "", "p-2"));
+}
+
+#[test]
+fn mock_worker_defaults_fail_closed() {
+    let mock = Mock::sample();
+    let selection = WorkerSelection::default();
+    let err = run(mock.get_worker_startup(&selection))
+        .expect_err("worker default must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Learning worker setup is not available in this workspace.".to_owned()
+        )
+    );
+    let err = run(mock.list_worker_accounts("")).expect_err("accounts default must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("Eligible Company accounts are unavailable.".to_owned())
+    );
+    let err = run(mock.list_worker_people("")).expect_err("people default must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("Eligible employee profiles are unavailable.".to_owned())
+    );
+    let request = WorkerPrepare::Link {
+        account_id: "acct-1".to_owned(),
+        person_id: "p-1".to_owned(),
+        expected_version: 2,
+        expected_engagement_version: 3,
+        context_key: worker_ctx(),
+        reason: "Link the prepared worker".to_owned(),
+    };
+    let err = run(mock.prepare_worker(&request, "worker-link-key-1"))
+        .expect_err("prepare default must fail");
+    assert_eq!(
+        err,
+        LearnError::Invalid("This workspace cannot prepare learners.".to_owned())
+    );
+    let err = run(mock.preview_worker_placement("p-1", &worker_placement_request()))
+        .expect_err("preview default must fail");
+    assert_eq!(
+        err,
+        LearnError::Invalid("This workspace cannot preview placement.".to_owned())
+    );
+    let err = run(mock.cancel_worker_placement("p-1", "case-1", 2, "worker-cancel-key-1"))
+        .expect_err("cancel default must fail");
+    assert_eq!(
+        err,
+        LearnError::Invalid("This workspace cannot cancel placement.".to_owned())
     );
 }

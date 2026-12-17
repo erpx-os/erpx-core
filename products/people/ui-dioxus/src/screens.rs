@@ -5,8 +5,9 @@ use dioxus::prelude::*;
 use crate::port::{
     LeaveCancel, LeaveCreate, LeaveDetail, LeaveItem, LeavePreview, LeavePreviewRequest,
     LeaveSummary, OvertimeCommand, OvertimeDetails, OvertimeItem, OvertimePage, OvertimePreview,
-    OvertimePreviewRequest, PeopleError, PeoplePort, Person, PersonPage, PersonProfile,
-    ProfileFields, Run, RunPage, date_span, key_ok, segment_ok, valid_date, valid_local_time,
+    OvertimePreviewRequest, PayslipDetail, PayslipItem, PayslipPage, PeopleError, PeoplePort,
+    Person, PersonPage, PersonProfile, ProfileFields, Run, RunPage, date_span, key_ok, segment_ok,
+    valid_date, valid_local_time,
 };
 
 const CSS: &str = include_str!("people.css");
@@ -3093,6 +3094,592 @@ pub fn OvertimeList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
                     {fail_block(error, retry_create)}
                     if held_now.is_some() {
                         p { class: "ppl-muted", "Retrying sends this same request with the same reference, so it cannot create a duplicate." }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn payslip_row(item: &PayslipItem) -> Row {
+    let title = if item.employee_name.trim().is_empty() {
+        item.pay_date.clone()
+    } else {
+        item.employee_name.clone()
+    };
+    Row {
+        id: item.id.clone(),
+        title,
+        sub: join_bits(&[&item.pay_date, &format!("Revision {}", item.run_revision)]),
+        amount: money(item.net_minor, &item.currency),
+    }
+}
+
+pub fn payslip_rows(page: &PayslipPage) -> Vec<Row> {
+    page.items.iter().map(payslip_row).collect()
+}
+
+pub fn employees_of(page: &PayslipPage) -> Vec<String> {
+    distinct(page.items.iter().map(|item| item.employee_name.clone()))
+}
+
+pub fn filter_payslips(page: &PayslipPage, query: &str, employee: &str) -> Vec<PayslipItem> {
+    let needle = query.trim().to_lowercase();
+    let employee = employee.trim();
+    page.items
+        .iter()
+        .filter(|item| employee.is_empty() || item.employee_name == employee)
+        .filter(|item| {
+            needle.is_empty()
+                || [
+                    item.id.as_str(),
+                    item.run_id.as_str(),
+                    item.pay_date.as_str(),
+                    item.currency.as_str(),
+                    item.employee_name.as_str(),
+                ]
+                .iter()
+                .any(|field| field.to_lowercase().contains(&needle))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn selected_payslip(detail: &PayslipDetail, id: &str) -> bool {
+    detail.id == id
+}
+
+pub fn can_export(detail: &PayslipDetail, asked_id: &str) -> bool {
+    detail.id == asked_id && !detail.checksum.trim().is_empty()
+}
+
+pub fn payslip_period(detail: &PayslipDetail) -> String {
+    if detail.period_end.is_empty() || detail.period_end == detail.period_start {
+        detail.period_start.clone()
+    } else {
+        format!("{} – {}", detail.period_start, detail.period_end)
+    }
+}
+
+pub fn component_rows(detail: &PayslipDetail) -> Vec<(String, String, String)> {
+    detail
+        .components
+        .iter()
+        .map(|component| {
+            (
+                component.label.clone(),
+                component.kind.clone(),
+                money(component.amount_minor, &detail.currency),
+            )
+        })
+        .collect()
+}
+
+pub fn payment_text(detail: &PayslipDetail) -> String {
+    detail
+        .payment_status
+        .clone()
+        .filter(|status| !status.trim().is_empty())
+        .unwrap_or_else(|| "Not prepared".to_owned())
+}
+
+pub fn statutory_text(detail: &PayslipDetail) -> String {
+    if detail.statutory {
+        match &detail.statutory_adapter_id {
+            Some(adapter) if !adapter.trim().is_empty() => format!(
+                "Dated Thai payroll calculation · {adapter}. Reviewed employee evidence and engineering calculation checks; external certification is reported separately."
+            ),
+            _ => "Dated Thai payroll calculation. Reviewed employee evidence and engineering calculation checks; external certification is reported separately.".to_owned(),
+        }
+    } else if detail.run_mode.trim().is_empty() {
+        "Company payroll calculation.".to_owned()
+    } else {
+        format!("Company payroll calculation · {}.", detail.run_mode)
+    }
+}
+
+fn payslip_detail_view(detail: &PayslipDetail) -> Element {
+    let rows = component_rows(detail);
+    rsx! {
+        dl { class: "ppl-fields",
+            div { class: "ppl-field", dt { "Employee" } dd { "{detail.employee_name}" } }
+            if !detail.job_title.trim().is_empty() {
+                div { class: "ppl-field", dt { "Job title" } dd { "{detail.job_title}" } }
+            }
+            div { class: "ppl-field", dt { "Company" } dd { "{detail.company_name}" } }
+            div { class: "ppl-field", dt { "Period" } dd { "{payslip_period(detail)}" } }
+            div { class: "ppl-field", dt { "Pay date" } dd { "{detail.pay_date}" } }
+            div { class: "ppl-field", dt { "Gross pay" } dd { "{money(detail.gross_minor, &detail.currency)}" } }
+            div { class: "ppl-field", dt { "Employee deductions" } dd { "{money(detail.deductions_minor, &detail.currency)}" } }
+            div { class: "ppl-field", dt { "Net payable" } dd { "{money(detail.net_minor, &detail.currency)}" } }
+        }
+        if !rows.is_empty() {
+            p { class: "ppl-label ppl-section-label", "Calculation" }
+            dl { class: "ppl-fields",
+                for (label, kind, amount) in rows.clone() {
+                    div { class: "ppl-field", key: "{label}", dt { "{label} · {kind}" } dd { "{amount}" } }
+                }
+            }
+        }
+        p { class: "ppl-muted", "{statutory_text(detail)}" }
+        dl { class: "ppl-fields",
+            div { class: "ppl-field", dt { "Bank delivery" } dd { "{payment_text(detail)}" } }
+            if let Some(batch) = &detail.payment_batch_status {
+                if !batch.trim().is_empty() {
+                    div { class: "ppl-field", dt { "Batch status" } dd { "{batch}" } }
+                }
+            }
+            if let Some(settled) = &detail.payment_settled_at {
+                if !settled.trim().is_empty() {
+                    div { class: "ppl-field", dt { "Settled at" } dd { "{settled}" } }
+                }
+            }
+            div { class: "ppl-field", dt { "Run revision" } dd { "{detail.run_revision}" } }
+            div { class: "ppl-field", dt { "Source journal" } dd { "{detail.journal_id}" } }
+            if !detail.source_digest.trim().is_empty() {
+                div { class: "ppl-field", dt { "Source digest" } dd { "{detail.source_digest}" } }
+            }
+            if let Some(digest) = &detail.statutory_source_digest {
+                if detail.statutory && !digest.trim().is_empty() {
+                    div { class: "ppl-field", dt { "Thai rule digest" } dd { "{digest}" } }
+                }
+            }
+            div { class: "ppl-field", dt { "Issued copy SHA256" } dd { "{detail.checksum}" } }
+        }
+    }
+}
+
+fn payslip_export_block(
+    asked: &Option<String>,
+    paired: &Option<(String, Result<String, PeopleError>)>,
+    ready: &Option<PayslipDetail>,
+    fetch: Callback<String>,
+    retry: Callback<()>,
+) -> Element {
+    let Some(detail) = ready else {
+        return rsx! {};
+    };
+    let allowed = can_export(detail, &detail.id);
+    match (asked.as_deref(), paired) {
+        (Some(asked_id), Some((eid, Ok(html)))) if asked_id == detail.id && eid.as_str() == detail.id => {
+            let owned = detail.id.clone();
+            let text = format!(
+                "Issued copy fetched ({} bytes). Issued SHA256 {}.",
+                html.len(),
+                detail.checksum
+            );
+            rsx! {
+                p { class: "ppl-muted", aria_live: "polite", "{text}" }
+                div { class: "ppl-form-actions",
+                    button {
+                        class: "ppl-btn ppl-btn-ghost",
+                        disabled: !allowed,
+                        onclick: move |_| fetch.call(owned.clone()),
+                        "Fetch again"
+                    }
+                }
+            }
+        }
+        (Some(asked_id), Some((eid, Err(error)))) if asked_id == detail.id && eid.as_str() == detail.id => {
+            fail_block(error, retry)
+        }
+        (Some(asked_id), None) if asked_id == detail.id => {
+            rsx! { p { class: "ppl-muted", "Loading issued copy…" } }
+        }
+        _ => {
+            let owned = detail.id.clone();
+            rsx! {
+                div { class: "ppl-form-actions",
+                    button {
+                        class: "ppl-btn",
+                        disabled: !allowed,
+                        onclick: move |_| fetch.call(owned.clone()),
+                        "Download issued payslip"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn payslip_browser(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    title: &'static str,
+    run_id: Option<String>,
+) -> Element {
+    let first = port.clone();
+    let run_for_list = run_id.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        let run_for_list = run_for_list.clone();
+        async move {
+            match &run_for_list {
+                Some(id) => p.list_run_payslips(id).await,
+                None => p.list_payslips().await,
+            }
+        }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut query = use_signal(String::new);
+    let mut employee_pick = use_signal(String::new);
+    let mut page_no = use_signal(|| 0usize);
+    let mut export_for = use_signal(|| None::<String>);
+    let second = port.clone();
+    let detail = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match picked.read().clone() {
+                Some(mid) => Some((mid.clone(), p.get_payslip(&mid).await)),
+                None => None,
+            }
+        }
+    });
+    let third = port.clone();
+    let export = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match export_for.read().clone() {
+                Some(mid) => Some((mid.clone(), p.get_payslip_export(&mid).await)),
+                None => None,
+            }
+        }
+    });
+    let got = list.read();
+    let query_text = query.read().clone();
+    let employee_text = employee_pick.read().clone();
+    let filtered_active = !query_text.trim().is_empty() || !employee_text.trim().is_empty();
+    let (page_items, employee_options) = match view((*got).as_ref()) {
+        View::Ready(page) => (
+            filter_payslips(page, &query_text, &employee_text),
+            employees_of(page),
+        ),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let total = match view((*got).as_ref()) {
+        View::Ready(page) => page.items.len(),
+        _ => 0,
+    };
+    let filtered_total = page_items.len();
+    let page_now = clamp_page(filtered_total, *page_no.read());
+    let (rows, list_error) = match view((*got).as_ref()) {
+        View::Ready(_) => (
+            page_slice(&page_items, page_now)
+                .iter()
+                .map(payslip_row)
+                .collect::<Vec<Row>>(),
+            None,
+        ),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_detail = detail.read();
+    let detail_paired = (*got_detail).clone().flatten();
+    let detail_match = match (&detail_paired, &want) {
+        (Some((mid, result)), Some(want_id)) if mid == want_id => Some(result.clone()),
+        _ => None,
+    };
+    let detail_ready = match &detail_match {
+        Some(Ok(found)) if want.as_deref() == Some(found.id.as_str()) => Some(found.clone()),
+        _ => None,
+    };
+    let detail_error = match &detail_match {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let detail_waiting = want.is_some() && (*got_detail).is_none();
+    let export_asked = export_for.read().clone();
+    let got_export = export.read();
+    let export_paired = (*got_export).clone().flatten();
+    let exporting = export_asked.is_some() && export_paired.is_none();
+    let clear_filters = Callback::new(move |_: ()| {
+        query.set(String::new());
+        employee_pick.set(String::new());
+        page_no.set(0);
+    });
+    let prev_page = Callback::new(move |_: ()| {
+        let now = clamp_page(filtered_total, *page_no.read()).saturating_sub(1);
+        page_no.set(now);
+    });
+    let next_page = Callback::new(move |_: ()| {
+        let now = clamp_page(filtered_total, *page_no.read()) + 1;
+        page_no.set(now);
+    });
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut r = detail;
+        r.restart();
+    });
+    let retry_export = Callback::new(move |_: ()| {
+        let mut r = export;
+        r.restart();
+    });
+    let pick_now = {
+        let detail_res = detail;
+        let export_res = export;
+        Callback::new(move |id: String| {
+            picked.set(Some(id));
+            export_for.set(None);
+            let mut e = export_res;
+            e.restart();
+            let mut d = detail_res;
+            d.restart();
+        })
+    };
+    let close_now = {
+        let detail_res = detail;
+        let export_res = export;
+        Callback::new(move |_: ()| {
+            picked.set(None);
+            export_for.set(None);
+            let mut e = export_res;
+            e.restart();
+            let mut d = detail_res;
+            d.restart();
+        })
+    };
+    let fetch_now = {
+        let ready = detail_ready.clone();
+        let want_now = want.clone();
+        let export_res = export;
+        Callback::new(move |id: String| {
+            if exporting {
+                return;
+            }
+            let (Some(found), Some(want_id)) = (&ready, &want_now) else {
+                return;
+            };
+            if !selected_payslip(found, want_id) || !can_export(found, &id) {
+                return;
+            }
+            export_for.set(Some(id));
+            let mut r = export_res;
+            r.restart();
+        })
+    };
+    let (empty_title, empty_text) = if run_id.is_some() {
+        (
+            "No payslips for this run yet",
+            "Issued copies for this run will appear here.",
+        )
+    } else {
+        (
+            "No issued payslips yet",
+            "Issued employee payslips will appear here after a payroll run is posted.",
+        )
+    };
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head(title, &holding_slug)}
+            section { class: "ppl-card", aria_label: "Payslips",
+                h2 { class: "ppl-h2", "{title}" }
+                if waiting {
+                    p { class: "ppl-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && total > 0 {
+                    div { class: "ppl-filters", role: "search",
+                        div { class: "ppl-filter",
+                            label { class: "ppl-label", r#for: "ps-search", "Search payslips" }
+                            input {
+                                id: "ps-search",
+                                class: "ppl-input",
+                                r#type: "search",
+                                placeholder: "Employee, pay date or run",
+                                value: "{query_text}",
+                                oninput: move |event| {
+                                    query.set(event.value());
+                                    page_no.set(0);
+                                },
+                                onkeydown: move |event| {
+                                    if event.key() == Key::Named(NamedKey::Escape) {
+                                        query.set(String::new());
+                                        page_no.set(0);
+                                    }
+                                },
+                            }
+                        }
+                        if employee_options.len() > 1 {
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ps-employee", "Employee" }
+                                select {
+                                    id: "ps-employee",
+                                    class: "ppl-input",
+                                    value: "{employee_text}",
+                                    onchange: move |event| {
+                                        employee_pick.set(event.value());
+                                        page_no.set(0);
+                                    },
+                                    option { value: "", "All employees" }
+                                    for employee in employee_options.clone() {
+                                        option { key: "{employee}", value: "{employee}", "{employee}" }
+                                    }
+                                }
+                            }
+                        }
+                        if filtered_active {
+                            button {
+                                class: "ppl-btn ppl-btn-ghost ppl-filter-clear",
+                                onclick: move |_| clear_filters.call(()),
+                                "Clear search"
+                            }
+                        }
+                    }
+                    p { class: "ppl-muted ppl-count", aria_live: "polite", "{filtered_total} of {total} payslips" }
+                }
+                if !waiting && list_error.is_none() && total == 0 {
+                    div { class: "ppl-empty",
+                        p { class: "ppl-empty-title", "{empty_title}" }
+                        p { class: "ppl-muted", "{empty_text}" }
+                    }
+                }
+                if !waiting && list_error.is_none() && total > 0 && rows.is_empty() {
+                    div { class: "ppl-empty",
+                        p { class: "ppl-empty-title", "No payslips match" }
+                        p { class: "ppl-muted", "Try a different search or clear the filters." }
+                        button {
+                            class: "ppl-btn ppl-btn-ghost",
+                            onclick: move |_| clear_filters.call(()),
+                            "Clear search"
+                        }
+                    }
+                }
+                div { class: "ppl-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "ppl-row ppl-row-active" } else { "ppl-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| pick_now.call(row.id.clone()),
+                            span {
+                                span { class: "ppl-row-title", "{row.title}" }
+                                span { class: "ppl-row-sub", "{row.sub}" }
+                            }
+                            span { class: "ppl-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                if !waiting && list_error.is_none() {
+                    {pager(filtered_total, page_now, prev_page, next_page)}
+                }
+            }
+            if want.is_some() {
+                section { class: "ppl-card ppl-detail", aria_label: "Payslip record",
+                    div { class: "ppl-detail-head",
+                        h2 { class: "ppl-h2", "Issued payslip" }
+                        button {
+                            class: "ppl-btn ppl-btn-ghost",
+                            onclick: move |_| close_now.call(()),
+                            "Close"
+                        }
+                    }
+                    if detail_waiting {
+                        p { class: "ppl-muted", "Loading…" }
+                    }
+                    if let Some(error) = &detail_error {
+                        {fail_block(error, retry_detail)}
+                    }
+                    if let Some(found) = &detail_ready {
+                        {payslip_detail_view(found)}
+                        {payslip_export_block(&export_asked, &export_paired, &detail_ready, fetch_now, retry_export)}
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PayslipList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    payslip_browser(port, holding_slug, "My payslips", None)
+}
+
+#[allow(non_snake_case)]
+pub fn RunPayslipList(port: Arc<dyn PeoplePort>, holding_slug: String, run_id: String) -> Element {
+    payslip_browser(port, holding_slug, "Run payslips", Some(run_id))
+}
+
+#[allow(non_snake_case)]
+pub fn PayslipRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_payslip(&want).await }
+    });
+    let mut export_for = use_signal(|| None::<String>);
+    let second = port.clone();
+    let export = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match export_for.read().clone() {
+                Some(mid) => Some((mid.clone(), p.get_payslip_export(&mid).await)),
+                None => None,
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let retry_export = Callback::new(move |_: ()| {
+        let mut r = export;
+        r.restart();
+    });
+    let ready = match view((*got).as_ref()) {
+        View::Ready(found) if selected_payslip(found, &id) => Some(found.clone()),
+        _ => None,
+    };
+    let asked = export_for.read().clone();
+    let got_export = export.read();
+    let paired = (*got_export).clone().flatten();
+    let exporting = asked.is_some() && paired.is_none();
+    let fetch_now = {
+        let ready_now = ready.clone();
+        let target = id.clone();
+        let export_res = export;
+        Callback::new(move |eid: String| {
+            if exporting {
+                return;
+            }
+            let Some(found) = &ready_now else {
+                return;
+            };
+            if !can_export(found, &target) || eid != target {
+                return;
+            }
+            export_for.set(Some(eid));
+            let mut r = export_res;
+            r.restart();
+        })
+    };
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Issued payslip", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Payslip record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(found) => {
+                        if !selected_payslip(found, &id) {
+                            rsx! { p { class: "ppl-muted", "Loading…" } }
+                        } else {
+                            rsx! {
+                                {payslip_detail_view(found)}
+                                {payslip_export_block(&asked, &paired, &ready, fetch_now, retry_export)}
+                            }
+                        }
                     }
                 }
             }

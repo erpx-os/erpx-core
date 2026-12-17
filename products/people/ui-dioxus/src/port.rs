@@ -294,6 +294,63 @@ pub struct PersonProfile {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayslipItem {
+    pub id: String,
+    pub run_id: String,
+    pub run_revision: i64,
+    pub pay_date: String,
+    pub currency: String,
+    pub gross_minor: i64,
+    pub deductions_minor: i64,
+    pub net_minor: i64,
+    pub source_digest: String,
+    pub checksum: String,
+    pub issued_at: i64,
+    pub employee_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayslipPage {
+    pub items: Vec<PayslipItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayslipComponent {
+    pub label: String,
+    pub kind: String,
+    pub amount_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayslipDetail {
+    pub id: String,
+    pub checksum: String,
+    pub company_name: String,
+    pub employee_name: String,
+    pub job_title: String,
+    pub run_id: String,
+    pub run_revision: i64,
+    pub run_version: i64,
+    pub run_mode: String,
+    pub period_start: String,
+    pub period_end: String,
+    pub pay_date: String,
+    pub currency: String,
+    pub journal_id: String,
+    pub gross_minor: i64,
+    pub deductions_minor: i64,
+    pub net_minor: i64,
+    pub statutory: bool,
+    pub statutory_adapter_id: Option<String>,
+    pub statutory_source_digest: Option<String>,
+    pub source_digest: String,
+    pub components: Vec<PayslipComponent>,
+    pub payment_status: Option<String>,
+    pub payment_settled_at: Option<String>,
+    pub payment_batch_status: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PeopleError {
     Unauthorized,
     NotFound,
@@ -406,6 +463,34 @@ pub trait PeoplePort: Send + Sync {
         Box::pin(async {
             Err(PeopleError::Unavailable(
                 "overtime command is unavailable".into(),
+            ))
+        })
+    }
+    fn list_payslips<'a>(&'a self) -> Fut<'a, PayslipPage> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payslip list is unavailable".into(),
+            ))
+        })
+    }
+    fn list_run_payslips<'a>(&'a self, _run_id: &'a str) -> Fut<'a, PayslipPage> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "run payslip list is unavailable".into(),
+            ))
+        })
+    }
+    fn get_payslip<'a>(&'a self, _id: &'a str) -> Fut<'a, PayslipDetail> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payslip detail is unavailable".into(),
+            ))
+        })
+    }
+    fn get_payslip_export<'a>(&'a self, _id: &'a str) -> Fut<'a, String> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payslip export is unavailable".into(),
             ))
         })
     }
@@ -1449,6 +1534,195 @@ fn check_leave_dates(
     Ok(())
 }
 
+fn payslip_item_of(row: &Value) -> Option<PayslipItem> {
+    let run_id = req_str(row, "runId")?;
+    if run_id.is_empty() {
+        return None;
+    }
+    let run_revision = row.get("runRevision")?.as_i64()?;
+    if run_revision < 1 {
+        return None;
+    }
+    let pay_date = req_str(row, "payDate")?;
+    if !valid_date(&pay_date) {
+        return None;
+    }
+    let currency = req_str(row, "currency")?;
+    if currency.trim().is_empty() {
+        return None;
+    }
+    let gross_minor = row.get("grossMinor")?.as_i64()?;
+    let deductions_minor = row.get("deductionsMinor")?.as_i64()?;
+    let net_minor = row.get("netMinor")?.as_i64()?;
+    if gross_minor.checked_sub(deductions_minor) != Some(net_minor) {
+        return None;
+    }
+    let source_digest = req_str(row, "sourceDigest")?;
+    let checksum = req_str(row, "checksum")?;
+    if source_digest.is_empty() || checksum.is_empty() {
+        return None;
+    }
+    let issued_at = row.get("issuedAt")?.as_i64()?;
+    if issued_at < 0 {
+        return None;
+    }
+    Some(PayslipItem {
+        id: id_of(row)?,
+        run_id,
+        run_revision,
+        pay_date,
+        currency,
+        gross_minor,
+        deductions_minor,
+        net_minor,
+        source_digest,
+        checksum,
+        issued_at,
+        employee_name: req_str(row, "employeeName")?,
+    })
+}
+
+fn payslip_components_of(snapshot: &Value) -> Option<Vec<PayslipComponent>> {
+    let result = snapshot.get("result")?;
+    if !result.is_object() {
+        return None;
+    }
+    let explanation = match result.get("explanation") {
+        None | Some(Value::Null) => return Some(Vec::new()),
+        Some(value) if value.is_object() => value,
+        _ => return None,
+    };
+    let rows = match explanation.get("components") {
+        None | Some(Value::Null) => return Some(Vec::new()),
+        Some(Value::Array(rows)) => rows,
+        _ => return None,
+    };
+    if rows.len() > 1024 {
+        return None;
+    }
+    let mut components = Vec::new();
+    for row in rows {
+        if !row.is_object() {
+            return None;
+        }
+        let included = match row.get("includedInTotals") {
+            None | Some(Value::Null) | Some(Value::Bool(true)) => true,
+            Some(Value::Bool(false)) => false,
+            _ => return None,
+        };
+        if !included {
+            continue;
+        }
+        components.push(PayslipComponent {
+            label: req_str(row, "label")?,
+            kind: req_str(row, "kind")?,
+            amount_minor: row.get("amountMinor")?.as_i64()?,
+        });
+    }
+    Some(components)
+}
+
+fn payslip_detail_of(data: &Value, want_id: &str) -> Option<PayslipDetail> {
+    if id_of(data)? != want_id {
+        return None;
+    }
+    let checksum = req_str(data, "checksum")?;
+    if checksum.is_empty() {
+        return None;
+    }
+    let snapshot = data.get("snapshot")?;
+    if !snapshot.is_object() || req_str(snapshot, "schema")? != "payroll.payslip.v1" {
+        return None;
+    }
+    let company = snapshot.get("company")?;
+    if !company.is_object() {
+        return None;
+    }
+    let employee = snapshot.get("employee")?;
+    if !employee.is_object() {
+        return None;
+    }
+    let run = snapshot.get("run")?;
+    if !run.is_object() {
+        return None;
+    }
+    let run_id = req_str(run, "id")?;
+    let run_revision = run.get("revision")?.as_i64()?;
+    let run_version = run.get("version")?.as_i64()?;
+    if run_id.is_empty() || run_revision < 1 || run_version < 1 {
+        return None;
+    }
+    let period_start = req_str(run, "periodStart")?;
+    let period_end = req_str(run, "periodEnd")?;
+    let pay_date = req_str(run, "payDate")?;
+    if !valid_date(&period_start)
+        || !valid_date(&period_end)
+        || !valid_date(&pay_date)
+        || period_end < period_start
+    {
+        return None;
+    }
+    let currency = req_str(run, "currency")?;
+    let journal_id = req_str(run, "journalId")?;
+    if currency.trim().is_empty() || journal_id.is_empty() {
+        return None;
+    }
+    let gross_minor = snapshot.get("grossMinor")?.as_i64()?;
+    let deductions_minor = snapshot.get("deductionsMinor")?.as_i64()?;
+    let net_minor = snapshot.get("netMinor")?.as_i64()?;
+    if gross_minor.checked_sub(deductions_minor) != Some(net_minor) {
+        return None;
+    }
+    let result = snapshot.get("result")?;
+    if !result.is_object() {
+        return None;
+    }
+    let (statutory_adapter_id, statutory_source_digest) = match result.get("statutory") {
+        None | Some(Value::Null) => (None, None),
+        Some(value) if value.is_object() => (
+            opt_text_of(value, "adapterId")?,
+            opt_text_of(value, "sourceDigest")?,
+        ),
+        _ => return None,
+    };
+    let (payment_status, payment_settled_at, payment_batch_status) = match data.get("payment") {
+        None | Some(Value::Null) => (None, None, None),
+        Some(value) if value.is_object() => (
+            Some(req_str(value, "status")?),
+            opt_text_of(value, "settled_at")?,
+            Some(req_str(value, "batch_status")?),
+        ),
+        _ => return None,
+    };
+    Some(PayslipDetail {
+        id: want_id.to_owned(),
+        checksum,
+        company_name: req_str(company, "name")?,
+        employee_name: req_str(employee, "name")?,
+        job_title: req_str(employee, "jobTitle")?,
+        run_id,
+        run_revision,
+        run_version,
+        run_mode: req_str(run, "mode")?,
+        period_start,
+        period_end,
+        pay_date,
+        currency,
+        journal_id,
+        gross_minor,
+        deductions_minor,
+        net_minor,
+        statutory: snapshot.get("statutory")?.as_bool()?,
+        statutory_adapter_id,
+        statutory_source_digest,
+        source_digest: req_str(snapshot, "sourceDigest")?,
+        components: payslip_components_of(snapshot)?,
+        payment_status,
+        payment_settled_at,
+        payment_batch_status,
+    })
+}
+
 impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
     fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
         Box::pin(async move {
@@ -1820,6 +2094,84 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                 return Err(PeopleError::Unavailable("malformed overtime result".into()));
             }
             Ok(commanded)
+        })
+    }
+
+    fn list_payslips<'a>(&'a self) -> Fut<'a, PayslipPage> {
+        Box::pin(async move {
+            let reply = self.get("/people/payroll/payslips")?;
+            let data = data_of(&reply.body)?;
+            let items = rows_of(&data, "payslips")?
+                .iter()
+                .map(|row| {
+                    payslip_item_of(row)
+                        .ok_or_else(|| PeopleError::Unavailable("malformed payslip row".into()))
+                })
+                .collect::<Result<Vec<PayslipItem>, PeopleError>>()?;
+            Ok(PayslipPage { items })
+        })
+    }
+
+    fn list_run_payslips<'a>(&'a self, run_id: &'a str) -> Fut<'a, PayslipPage> {
+        Box::pin(async move {
+            if !query_id_ok(run_id) {
+                return Err(PeopleError::Invalid("payroll run id is required".into()));
+            }
+            let suffix = format!("/people/payroll/runs/{}/payslips", escape(run_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let items = rows_of(&data, "payslips")?
+                .iter()
+                .map(|row| {
+                    payslip_item_of(row)
+                        .ok_or_else(|| PeopleError::Unavailable("malformed payslip row".into()))
+                })
+                .collect::<Result<Vec<PayslipItem>, PeopleError>>()?;
+            if items.iter().any(|item| item.run_id != run_id) {
+                return Err(PeopleError::Unavailable("malformed payslip row".into()));
+            }
+            Ok(PayslipPage { items })
+        })
+    }
+
+    fn get_payslip<'a>(&'a self, id: &'a str) -> Fut<'a, PayslipDetail> {
+        Box::pin(async move {
+            if !query_id_ok(id) {
+                return Err(PeopleError::Invalid("payslip id is required".into()));
+            }
+            let suffix = format!("/people/payroll/payslips/{}", escape(id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            payslip_detail_of(&data, id)
+                .ok_or_else(|| PeopleError::Unavailable("malformed payslip detail".into()))
+        })
+    }
+
+    fn get_payslip_export<'a>(&'a self, id: &'a str) -> Fut<'a, String> {
+        Box::pin(async move {
+            if !query_id_ok(id) {
+                return Err(PeopleError::Invalid("payslip id is required".into()));
+            }
+            let suffix = format!("/people/payroll/payslips/{}/export", escape(id));
+            let reply = self.get(&suffix)?;
+            if reply.body.len() > 1_000_000 {
+                return Err(PeopleError::Unavailable(
+                    "malformed payslip export".into(),
+                ));
+            }
+            let head: String = reply
+                .body
+                .trim_start()
+                .chars()
+                .take(15)
+                .collect::<String>()
+                .to_lowercase();
+            if !head.starts_with("<!doctype") && !head.starts_with("<html") {
+                return Err(PeopleError::Unavailable(
+                    "malformed payslip export".into(),
+                ));
+            }
+            Ok(reply.body)
         })
     }
 }

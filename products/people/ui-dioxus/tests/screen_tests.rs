@@ -6,13 +6,15 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_people_product_ui::port::{
     Fut, HttpPeoplePort, LeaveCancel, LeaveCreate, LeavePreviewRequest, OvertimeCommand,
-    OvertimeDetails, OvertimePreviewRequest, PeopleError, PeoplePort, Person, PersonPage, Run,
-    RunPage, valid_local_time,
+    OvertimeDetails, OvertimePreviewRequest, PayslipComponent, PayslipDetail, PayslipItem,
+    PayslipPage, PeopleError, PeoplePort, Person, PersonPage, Run, RunPage, valid_local_time,
 };
 use erpx_people_product_ui::screens::{
-    OvertimeForm, can_decide_overtime, can_overtime, error_line, filter_overtime, money, net_text,
-    overtime_row, overtime_rows, person_rows, plan_overtime_command, plan_overtime_create,
-    retryable, run_range, run_rows, run_title,
+    OvertimeForm, can_decide_overtime, can_export, can_overtime, component_rows, employees_of,
+    error_line, filter_overtime, filter_payslips, money, net_text, overtime_row, overtime_rows,
+    payment_text, payslip_period, payslip_row, payslip_rows, person_rows, plan_overtime_command,
+    plan_overtime_create, retryable, run_range, run_rows, run_title, selected_payslip,
+    statutory_text,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -106,7 +108,60 @@ impl Transport for Rec {
 struct Mock {
     people: Vec<Person>,
     runs: Vec<Run>,
+    payslips: Vec<PayslipItem>,
+    details: Vec<PayslipDetail>,
     fail: Option<PeopleError>,
+}
+
+fn sample_payslip(id: &str, run_id: &str, employee: &str, net: i64) -> PayslipItem {
+    PayslipItem {
+        id: id.to_owned(),
+        run_id: run_id.to_owned(),
+        run_revision: 2,
+        pay_date: "2026-01-31".to_owned(),
+        currency: "THB".to_owned(),
+        gross_minor: net + 10_000,
+        deductions_minor: 10_000,
+        net_minor: net,
+        source_digest: "digest-1".to_owned(),
+        checksum: "cafe1234".to_owned(),
+        issued_at: 1769900000000,
+        employee_name: employee.to_owned(),
+    }
+}
+
+fn sample_payslip_detail(item: &PayslipItem) -> PayslipDetail {
+    PayslipDetail {
+        id: item.id.clone(),
+        checksum: item.checksum.clone(),
+        company_name: "Acme Co".to_owned(),
+        employee_name: item.employee_name.clone(),
+        job_title: "Engineer".to_owned(),
+        run_id: item.run_id.clone(),
+        run_revision: item.run_revision,
+        run_version: 3,
+        run_mode: "standard".to_owned(),
+        period_start: "2026-01-01".to_owned(),
+        period_end: "2026-01-31".to_owned(),
+        pay_date: item.pay_date.clone(),
+        currency: item.currency.clone(),
+        journal_id: "journal-1".to_owned(),
+        gross_minor: item.gross_minor,
+        deductions_minor: item.deductions_minor,
+        net_minor: item.net_minor,
+        statutory: true,
+        statutory_adapter_id: Some("thai-payroll-v1".to_owned()),
+        statutory_source_digest: Some("rule-digest-1".to_owned()),
+        source_digest: item.source_digest.clone(),
+        components: vec![PayslipComponent {
+            label: "Base wages".to_owned(),
+            kind: "earning".to_owned(),
+            amount_minor: item.gross_minor,
+        }],
+        payment_status: Some("settled".to_owned()),
+        payment_settled_at: Some("2026-02-01T09:00:00Z".to_owned()),
+        payment_batch_status: Some("confirmed".to_owned()),
+    }
 }
 
 impl Mock {
@@ -139,6 +194,12 @@ impl Mock {
                 state: "posted".to_owned(),
                 net_minor: Some(428_050_000),
             }],
+            payslips: vec![
+                sample_payslip("payslip-1", "run-1", "Ada Lovelace", 90_000),
+                sample_payslip("payslip-2", "run-1", "Grace Hopper", 180_000),
+                sample_payslip("payslip-3", "run-2", "Ada Lovelace", 95_000),
+            ],
+            details: Vec::new(),
             fail: None,
         }
     }
@@ -189,6 +250,75 @@ impl PeoplePort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn list_payslips<'a>(&'a self) -> Fut<'a, PayslipPage> {
+        let page = PayslipPage {
+            items: self.payslips.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn list_run_payslips<'a>(&'a self, run_id: &'a str) -> Fut<'a, PayslipPage> {
+        let page = PayslipPage {
+            items: self
+                .payslips
+                .iter()
+                .filter(|item| item.run_id == run_id)
+                .cloned()
+                .collect(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_payslip<'a>(&'a self, id: &'a str) -> Fut<'a, PayslipDetail> {
+        let found = self
+            .details
+            .iter()
+            .find(|detail| detail.id == id)
+            .cloned()
+            .or_else(|| {
+                self.payslips
+                    .iter()
+                    .find(|item| item.id == id)
+                    .map(sample_payslip_detail)
+            });
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => found.ok_or(PeopleError::NotFound),
+            }
+        })
+    }
+
+    fn get_payslip_export<'a>(&'a self, id: &'a str) -> Fut<'a, String> {
+        let found = self.payslips.iter().any(|item| item.id == id);
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => {
+                    if found {
+                        Ok("<!doctype html><html>payslip</html>".to_owned())
+                    } else {
+                        Err(PeopleError::NotFound)
+                    }
+                }
             }
         })
     }
@@ -1797,3 +1927,294 @@ fn overtime_filter_and_rows() {
     let rows = overtime_rows(&page);
     assert_eq!(rows[0].sub, "draft · 2026-11-28T08:00 – 2026-11-28T10:00 · advance");
 }
+
+const PAYSLIP_ROW: &str = r#"{"id":"payslip-1","runId":"run-1","runRevision":2,"payDate":"2026-01-31","currency":"THB","grossMinor":100000,"deductionsMinor":10000,"netMinor":90000,"sourceDigest":"digest-1","checksum":"cafe1234","issuedAt":1769900000000,"employeeName":"Ada Lovelace"}"#;
+
+const PAYSLIP_DETAIL: &str = r#"{"data":{"id":"payslip-1","checksum":"cafe1234","snapshot":{"schema":"payroll.payslip.v1","company":{"id":"co1","name":"Acme Co"},"employee":{"personId":"person-1","engagementId":"eng-1","name":"Ada Lovelace","jobTitle":"Engineer"},"run":{"id":"run-1","revision":2,"version":3,"mode":"standard","periodStart":"2026-01-01","periodEnd":"2026-01-31","payDate":"2026-01-31","currency":"THB","inputDigest":"in-1","journalId":"journal-1","issuedAt":1769900000000},"grossMinor":100000,"deductionsMinor":10000,"employerCostMinor":105000,"netMinor":90000,"input":{},"result":{"explanation":{"components":[{"label":"Base wages","kind":"earning","amountMinor":100000,"includedInTotals":true},{"label":"Tax","kind":"deduction","amountMinor":-5000,"includedInTotals":true},{"label":"Memo only","kind":"memo","amountMinor":1,"includedInTotals":false}]},"statutory":{"adapterId":"thai-payroll-v1","sourceDigest":"rule-digest-1"}},"statutory":true,"sourceDigest":"digest-1"},"payment":{"status":"settled","settled_at":"2026-02-01T09:00:00Z","batch_status":"confirmed"}},"context":{}}"#;
+
+const PAYSLIP_DETAIL_COMPANY: &str = r#"{"data":{"id":"payslip-1","checksum":"cafe1234","snapshot":{"schema":"payroll.payslip.v1","company":{"id":"co1","name":"Acme Co"},"employee":{"personId":"person-1","engagementId":"eng-1","name":"Ada Lovelace","jobTitle":"Engineer"},"run":{"id":"run-1","revision":2,"version":3,"mode":"standard","periodStart":"2026-01-01","periodEnd":"2026-01-31","payDate":"2026-01-31","currency":"THB","inputDigest":"in-1","journalId":"journal-1","issuedAt":1769900000000},"grossMinor":100000,"deductionsMinor":10000,"employerCostMinor":105000,"netMinor":90000,"input":{},"result":{},"statutory":false,"sourceDigest":"digest-1"},"payment":null},"context":{}}"#;
+
+#[test]
+fn http_list_payslips_parse_and_shape() {
+    let rec = Rec::new(200, &format!(r#"{{"data":[{PAYSLIP_ROW}]}}"#));
+    let port = http(rec.clone());
+    let page = run(port.list_payslips()).expect("page");
+    assert_eq!(page.items.len(), 1);
+    let item = &page.items[0];
+    assert_eq!(item.id, "payslip-1");
+    assert_eq!(item.run_id, "run-1");
+    assert_eq!(item.run_revision, 2);
+    assert_eq!(item.pay_date, "2026-01-31");
+    assert_eq!(item.currency, "THB");
+    assert_eq!(item.net_minor, 90_000);
+    assert_eq!(item.checksum, "cafe1234");
+    assert_eq!(item.employee_name, "Ada Lovelace");
+    let rows = payslip_rows(&page);
+    assert_eq!(rows[0].title, "Ada Lovelace");
+    assert_eq!(rows[0].sub, "2026-01-31 · Revision 2");
+    assert_eq!(rows[0].amount, "900.00 THB");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/payslips"
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_list_run_payslips_parse_and_shape() {
+    let rec = Rec::new(200, &format!(r#"{{"data":[{PAYSLIP_ROW}]}}"#));
+    let port = http(rec.clone());
+    let page = run(port.list_run_payslips("run-1")).expect("page");
+    assert_eq!(page.items.len(), 1);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/runs/run-1/payslips"
+    );
+    let other = PAYSLIP_ROW.replace(r#""runId":"run-1""#, r#""runId":"run-2""#);
+    let port = http(Rec::new(200, &format!(r#"{{"data":[{other}]}}"#)));
+    let err = run(port.list_run_payslips("run-1")).expect_err("foreign run row must fail");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+}
+
+#[test]
+fn http_get_payslip_parse_statutory_detail() {
+    let rec = Rec::new(200, PAYSLIP_DETAIL);
+    let port = http(rec.clone());
+    let detail = run(port.get_payslip("payslip-1")).expect("detail");
+    assert_eq!(detail.id, "payslip-1");
+    assert_eq!(detail.checksum, "cafe1234");
+    assert_eq!(detail.company_name, "Acme Co");
+    assert_eq!(detail.employee_name, "Ada Lovelace");
+    assert_eq!(detail.job_title, "Engineer");
+    assert_eq!(detail.run_id, "run-1");
+    assert_eq!(detail.run_revision, 2);
+    assert_eq!(detail.run_version, 3);
+    assert_eq!(detail.journal_id, "journal-1");
+    assert_eq!(detail.gross_minor, 100_000);
+    assert_eq!(detail.deductions_minor, 10_000);
+    assert_eq!(detail.net_minor, 90_000);
+    assert!(detail.statutory);
+    assert_eq!(detail.statutory_adapter_id.as_deref(), Some("thai-payroll-v1"));
+    assert_eq!(
+        detail.statutory_source_digest.as_deref(),
+        Some("rule-digest-1")
+    );
+    assert_eq!(detail.source_digest, "digest-1");
+    assert_eq!(detail.components.len(), 2);
+    assert_eq!(
+        component_rows(&detail),
+        vec![
+            (
+                "Base wages".to_owned(),
+                "earning".to_owned(),
+                "1,000.00 THB".to_owned()
+            ),
+            ("Tax".to_owned(), "deduction".to_owned(), "-50.00 THB".to_owned()),
+        ]
+    );
+    assert_eq!(detail.payment_status.as_deref(), Some("settled"));
+    assert_eq!(
+        detail.payment_settled_at.as_deref(),
+        Some("2026-02-01T09:00:00Z")
+    );
+    assert_eq!(detail.payment_batch_status.as_deref(), Some("confirmed"));
+    assert_eq!(payment_text(&detail), "settled");
+    assert_eq!(payslip_period(&detail), "2026-01-01 – 2026-01-31");
+    assert!(statutory_text(&detail).contains("thai-payroll-v1"));
+    assert!(selected_payslip(&detail, "payslip-1"));
+    assert!(can_export(&detail, "payslip-1"));
+    assert!(!can_export(&detail, "payslip-2"));
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/payslips/payslip-1"
+    );
+}
+
+#[test]
+fn http_get_payslip_parse_company_detail() {
+    let port = http(Rec::new(200, PAYSLIP_DETAIL_COMPANY));
+    let detail = run(port.get_payslip("payslip-1")).expect("detail");
+    assert!(!detail.statutory);
+    assert_eq!(detail.statutory_adapter_id, None);
+    assert!(detail.components.is_empty());
+    assert_eq!(detail.payment_status, None);
+    assert_eq!(payment_text(&detail), "Not prepared");
+    assert_eq!(statutory_text(&detail), "Company payroll calculation · standard.");
+}
+
+#[test]
+fn http_get_payslip_export_raw_bytes() {
+    let rec = Rec::new(200, "<!doctype html><html>payslip</html>");
+    let port = http(rec.clone());
+    let body = run(port.get_payslip_export("payslip-1")).expect("export");
+    assert_eq!(body, "<!doctype html><html>payslip</html>");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/payslips/payslip-1/export"
+    );
+    for body in ["not html", ""] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_payslip_export("payslip-1")).expect_err("bad export");
+        assert_eq!(err, PeopleError::Unavailable("malformed payslip export".to_owned()));
+    }
+}
+
+#[test]
+fn http_payslip_errors_map_honestly() {
+    let not_found = r#"{"error":{"code":"PAYSLIP_NOT_FOUND","message":"The retained employee payslip was not found."}}"#;
+    let port = http(Rec::new(404, not_found));
+    assert_eq!(
+        run(port.get_payslip("payslip-9")).expect_err("detail missing"),
+        PeopleError::NotFound
+    );
+    let port = http(Rec::new(404, not_found));
+    assert_eq!(
+        run(port.list_payslips()).expect_err("own list denied"),
+        PeopleError::NotFound
+    );
+    let port = http(Rec::new(404, not_found));
+    assert_eq!(
+        run(port.get_payslip_export("payslip-9")).expect_err("export missing"),
+        PeopleError::NotFound
+    );
+    let port = http(Rec::new(
+        409,
+        r#"{"error":{"code":"PAYSLIP_EXPORT_CHECKSUM_INVALID","message":"The retained payslip bytes failed their issued checksum."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_payslip_export("payslip-1")).expect_err("checksum"),
+        PeopleError::Unavailable(
+            "The retained payslip bytes failed their issued checksum.".to_owned()
+        )
+    );
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_payslip("payslip-1")).expect_err("signed out"),
+        PeopleError::Unauthorized
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.list_payslips()).expect_err("transport"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_payslip_malformed_is_unavailable() {
+    let port = http(Rec::new(200, r#"{"data":{}}"#));
+    assert!(matches!(
+        run(port.list_payslips()).expect_err("malformed list"),
+        PeopleError::Unavailable(_)
+    ));
+    let bad_net = PAYSLIP_ROW.replace(r#""netMinor":90000"#, r#""netMinor":90001"#);
+    let port = http(Rec::new(200, &format!(r#"{{"data":[{bad_net}]}}"#)));
+    assert!(matches!(
+        run(port.list_payslips()).expect_err("net mismatch"),
+        PeopleError::Unavailable(_)
+    ));
+    let no_checksum = PAYSLIP_ROW.replace(r#""checksum":"cafe1234","#, "");
+    let port = http(Rec::new(200, &format!(r#"{{"data":[{no_checksum}]}}"#)));
+    assert!(matches!(
+        run(port.list_payslips()).expect_err("missing checksum"),
+        PeopleError::Unavailable(_)
+    ));
+    let bad_date = PAYSLIP_ROW.replace("2026-01-31", "2026-13-31");
+    let port = http(Rec::new(200, &format!(r#"{{"data":[{bad_date}]}}"#)));
+    assert!(matches!(
+        run(port.list_payslips()).expect_err("bad pay date"),
+        PeopleError::Unavailable(_)
+    ));
+    let variants = [
+        PAYSLIP_DETAIL.replace(r#""id":"payslip-1","checksum""#, r#""id":"payslip-9","checksum""#),
+        PAYSLIP_DETAIL.replace(r#""schema":"payroll.payslip.v1""#, r#""schema":"payroll.payslip.v0""#),
+        PAYSLIP_DETAIL.replace(r#""netMinor":90000"#, r#""netMinor":90001"#),
+        PAYSLIP_DETAIL.replace(r#""checksum":"cafe1234","#, ""),
+        PAYSLIP_DETAIL.replace(r#""periodEnd":"2026-01-31""#, r#""periodEnd":"2025-12-31""#),
+        r#"{"data":{"id":"payslip-1","checksum":"cafe1234"}}"#.to_owned(),
+    ];
+    for body in variants {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.get_payslip("payslip-1")).expect_err("malformed detail");
+        assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    }
+}
+
+#[test]
+fn http_payslip_validation_stays_local() {
+    let rec = Rec::new(200, "{}");
+    let port = HttpPeoplePort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    assert_eq!(
+        run(port.list_payslips()).expect_err("empty slug"),
+        PeopleError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(200, "{}"));
+    assert_eq!(
+        run(port.get_payslip("")).expect_err("empty id"),
+        PeopleError::Invalid("payslip id is required".to_owned())
+    );
+    let port = http(Rec::new(200, "{}"));
+    assert_eq!(
+        run(port.get_payslip("bad id!")).expect_err("bad id"),
+        PeopleError::Invalid("payslip id is required".to_owned())
+    );
+    let port = http(Rec::new(200, "{}"));
+    assert_eq!(
+        run(port.list_run_payslips("")).expect_err("empty run"),
+        PeopleError::Invalid("payroll run id is required".to_owned())
+    );
+    let port = http(Rec::new(200, "{}"));
+    assert_eq!(
+        run(port.get_payslip_export("x y")).expect_err("bad export id"),
+        PeopleError::Invalid("payslip id is required".to_owned())
+    );
+}
+
+#[test]
+fn mock_payslip_list_detail_export_and_gates() {
+    let mock = Mock::sample();
+    let page = run(mock.list_payslips()).expect("page");
+    let rows = payslip_rows(&page);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].title, "Ada Lovelace");
+    assert_eq!(rows[0].sub, "2026-01-31 · Revision 2");
+    assert_eq!(rows[0].amount, "900.00 THB");
+    assert_eq!(employees_of(&page), vec!["Ada Lovelace", "Grace Hopper"]);
+    assert_eq!(filter_payslips(&page, "grace", "").len(), 1);
+    assert_eq!(filter_payslips(&page, "", "Ada Lovelace").len(), 2);
+    assert_eq!(filter_payslips(&page, "run-2", "").len(), 1);
+    assert_eq!(filter_payslips(&page, "missing", "").len(), 0);
+    let run_page = run(mock.list_run_payslips("run-1")).expect("run page");
+    assert_eq!(run_page.items.len(), 2);
+    let detail = run(mock.get_payslip("payslip-1")).expect("detail");
+    assert!(selected_payslip(&detail, "payslip-1"));
+    assert!(can_export(&detail, "payslip-1"));
+    assert!(!can_export(&detail, "payslip-2"));
+    let mut blank = detail.clone();
+    blank.checksum = "  ".to_owned();
+    assert!(!can_export(&blank, "payslip-1"));
+    assert_eq!(payment_text(&detail), "settled");
+    assert!(statutory_text(&detail).contains("thai-payroll-v1"));
+    let body = run(mock.get_payslip_export("payslip-1")).expect("export");
+    assert!(body.starts_with("<!doctype html>"));
+    assert_eq!(
+        run(mock.get_payslip("gone")).expect_err("missing detail"),
+        PeopleError::NotFound
+    );
+    assert_eq!(
+        run(mock.get_payslip_export("gone")).expect_err("missing export"),
+        PeopleError::NotFound
+    );
+    let mut item = page.items[0].clone();
+    item.employee_name.clear();
+    assert_eq!(payslip_row(&item).title, "2026-01-31");
+}
+

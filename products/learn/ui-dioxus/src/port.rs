@@ -335,6 +335,181 @@ pub struct WorkspaceAccess {
     pub people: Vec<Person>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerAccount {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerPersonRef {
+    pub id: String,
+    pub legal_name: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerEngagement {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub position_id: Option<String>,
+    pub level_id: Option<String>,
+    pub manager_person_id: Option<String>,
+    pub start_date: String,
+    pub currency: String,
+    pub job_title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerPlacement {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub effective_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerNamed {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerDepartment {
+    pub id: String,
+    pub name: String,
+    pub branch_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerPosition {
+    pub id: String,
+    pub title: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub level_id: String,
+    pub is_ceo: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerView {
+    pub company_id: String,
+    pub available: bool,
+    pub schema_available: bool,
+    pub context_key: Option<String>,
+    pub account: Option<WorkerAccount>,
+    pub person: Option<WorkerPersonRef>,
+    pub engagement: Option<WorkerEngagement>,
+    pub placement: Option<WorkerPlacement>,
+    pub readiness: String,
+    pub can_prepare: bool,
+    pub can_link: bool,
+    pub can_preview_placement: bool,
+    pub can_submit_placement: bool,
+    pub can_cancel_placement: bool,
+    pub branches: Vec<WorkerNamed>,
+    pub departments: Vec<WorkerDepartment>,
+    pub levels: Vec<WorkerNamed>,
+    pub positions: Vec<WorkerPosition>,
+    pub managers: Vec<WorkerNamed>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct WorkerSelection {
+    pub account_id: Option<String>,
+    pub person_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerAccounts {
+    pub company_id: String,
+    pub accounts: Vec<WorkerAccount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerPersonOption {
+    pub id: String,
+    pub legal_name: String,
+    pub version: i64,
+    pub engagement_id: String,
+    pub engagement_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerPeople {
+    pub company_id: String,
+    pub people: Vec<WorkerPersonOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerProfile {
+    pub legal_name: String,
+    pub preferred_name: String,
+    pub email: String,
+    pub phone: String,
+    pub country_code: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub job_title: String,
+    pub employment_type: String,
+    pub start_date: String,
+    pub currency: String,
+    pub manager_person_id: Option<String>,
+    pub level_id: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkerPrepare {
+    Create {
+        account_id: String,
+        context_key: String,
+        profile: WorkerProfile,
+    },
+    Link {
+        account_id: String,
+        person_id: String,
+        expected_version: i64,
+        expected_engagement_version: i64,
+        context_key: String,
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerPlacementRequest {
+    pub position_id: String,
+    pub manager_person_id: Option<String>,
+    pub effective_at: i64,
+    pub timezone: String,
+    pub reason: String,
+    pub context_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerPreview {
+    pub token: String,
+    pub ready: bool,
+    pub blockers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerReceipt {
+    pub id: String,
+    pub version: Option<i64>,
+    pub status: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerOutcome {
+    pub receipt: WorkerReceipt,
+    pub view: WorkerView,
+}
+
 pub fn command_key(id: &str, version: i64, action: AssignmentAction, attempt: u64) -> String {
     let version = version.to_string();
     let attempt = attempt.to_string();
@@ -508,6 +683,85 @@ pub trait LearnPort: Send + Sync {
             ))
         })
     }
+
+    fn get_worker_startup<'a>(
+        &'a self,
+        _selection: &'a WorkerSelection,
+    ) -> Fut<'a, WorkerView> {
+        Box::pin(async move {
+            Err(LearnError::Unavailable(
+                "Learning worker setup is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn list_worker_accounts<'a>(&'a self, _query: &'a str) -> Fut<'a, WorkerAccounts> {
+        Box::pin(async move {
+            Err(LearnError::Unavailable(
+                "Eligible Company accounts are unavailable.".into(),
+            ))
+        })
+    }
+
+    fn list_worker_people<'a>(&'a self, _query: &'a str) -> Fut<'a, WorkerPeople> {
+        Box::pin(async move {
+            Err(LearnError::Unavailable(
+                "Eligible employee profiles are unavailable.".into(),
+            ))
+        })
+    }
+
+    fn prepare_worker<'a>(
+        &'a self,
+        _request: &'a WorkerPrepare,
+        _key: &'a str,
+    ) -> Fut<'a, WorkerOutcome> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot prepare learners.".into(),
+            ))
+        })
+    }
+
+    fn preview_worker_placement<'a>(
+        &'a self,
+        _person_id: &'a str,
+        _request: &'a WorkerPlacementRequest,
+    ) -> Fut<'a, WorkerPreview> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot preview placement.".into(),
+            ))
+        })
+    }
+
+    fn submit_worker_placement<'a>(
+        &'a self,
+        _person_id: &'a str,
+        _request: &'a WorkerPlacementRequest,
+        _token: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, WorkerOutcome> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot submit placement.".into(),
+            ))
+        })
+    }
+
+    fn cancel_worker_placement<'a>(
+        &'a self,
+        _person_id: &'a str,
+        _case_id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, WorkerOutcome> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot cancel placement.".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -595,13 +849,22 @@ impl<T: Transport> HttpLearnPort<T> {
         )
     }
 
-    fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
+    fn worker_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/people/learning-worker-startup{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn send_url(&self, url: &str) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
             return Err(FetchError::Invalid("holding slug is required".into()));
         }
         let reply = self
             .transport
-            .get(&self.url(suffix), &self.send_headers())
+            .get(url, &self.send_headers())
             .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -614,8 +877,18 @@ impl<T: Transport> HttpLearnPort<T> {
         })
     }
 
+    fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
+        let url = self.url(suffix);
+        self.send_url(&url)
+    }
+
     fn get(&self, suffix: &str) -> Result<TransportResponse, LearnError> {
         self.send(suffix).map_err(FetchError::into_error)
+    }
+
+    fn worker_get(&self, suffix: &str) -> Result<TransportResponse, LearnError> {
+        let url = self.worker_url(suffix);
+        self.send_url(&url).map_err(FetchError::into_error)
     }
 
     fn get_opt(
@@ -642,9 +915,38 @@ impl<T: Transport> HttpLearnPort<T> {
         self.send_post(suffix, body, Some(key))
     }
 
+    fn worker_post_read(
+        &self,
+        suffix: &str,
+        body: &str,
+    ) -> Result<TransportResponse, LearnError> {
+        let url = self.worker_url(suffix);
+        self.send_post_url(&url, body, None)
+    }
+
+    fn worker_post(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<TransportResponse, LearnError> {
+        let url = self.worker_url(suffix);
+        self.send_post_url(&url, body, Some(key))
+    }
+
     fn send_post(
         &self,
         suffix: &str,
+        body: &str,
+        key: Option<&str>,
+    ) -> Result<TransportResponse, LearnError> {
+        let url = self.url(suffix);
+        self.send_post_url(&url, body, key)
+    }
+
+    fn send_post_url(
+        &self,
+        url: &str,
         body: &str,
         key: Option<&str>,
     ) -> Result<TransportResponse, LearnError> {
@@ -658,7 +960,7 @@ impl<T: Transport> HttpLearnPort<T> {
         }
         let reply = self
             .transport
-            .post(&self.url(suffix), &headers, body)
+            .post(url, &headers, body)
             .map_err(FetchError::Transport)
             .map_err(FetchError::into_error)?;
         if !(200..300).contains(&reply.status) {
@@ -1347,6 +1649,554 @@ fn certificate_of(row: &Value) -> Option<Certificate> {
     })
 }
 
+fn valid_worker_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 180
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+}
+
+fn valid_context_key(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn worker_reason(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if (3..=1000).contains(&trimmed.chars().count()) && !trimmed.contains('\0') {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn worker_query(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.chars().count() <= 120 && !trimmed.contains('\0') {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn worker_nullable_id(value: &Option<String>) -> Option<Value> {
+    match value {
+        None => Some(Value::Null),
+        Some(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Some(Value::Null)
+            } else if valid_worker_id(trimmed) {
+                Some(serde_json::json!(trimmed))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn worker_selection_suffix(selection: &WorkerSelection) -> Result<String, LearnError> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(account) = selection.account_id.as_deref().map(str::trim) {
+        if !valid_worker_id(account) {
+            return Err(LearnError::Invalid(
+                "Review one exact Company account.".into(),
+            ));
+        }
+        parts.push(format!("accountId={}", escape(account)));
+    }
+    if let Some(person) = selection.person_id.as_deref().map(str::trim) {
+        if !valid_worker_id(person) {
+            return Err(LearnError::Invalid(
+                "Review one exact employee profile.".into(),
+            ));
+        }
+        parts.push(format!("personId={}", escape(person)));
+    }
+    if parts.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(format!("?{}", parts.join("&")))
+    }
+}
+
+fn worker_profile_body(profile: &WorkerProfile) -> Result<Value, LearnError> {
+    let invalid = || LearnError::Invalid("Review the employee profile before saving.".into());
+    let legal = profile.legal_name.trim();
+    if !(2..=200).contains(&legal.chars().count()) || legal.contains('\0') {
+        return Err(invalid());
+    }
+    let preferred = profile.preferred_name.trim();
+    if preferred.chars().count() > 160 || preferred.contains('\0') {
+        return Err(invalid());
+    }
+    let email = profile.email.trim();
+    let mut email_parts = email.split('@');
+    let (local, domain) = (email_parts.next(), email_parts.next());
+    if email_parts.next().is_some()
+        || local.is_none_or(|value| value.is_empty() || value.len() > 64)
+        || domain.is_none_or(|value| {
+            value.is_empty()
+                || value.len() > 253
+                || !value.contains('.')
+                || value.starts_with('.')
+                || value.ends_with('.')
+        })
+        || email.len() > 254
+        || email
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(invalid());
+    }
+    let phone = profile.phone.trim();
+    if phone.chars().count() > 60 || phone.contains('\0') {
+        return Err(invalid());
+    }
+    let country = profile.country_code.trim();
+    if country.len() != 2 || !country.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(invalid());
+    }
+    let branch = profile.branch_id.trim();
+    if !valid_worker_id(branch) {
+        return Err(invalid());
+    }
+    let title = profile.job_title.trim();
+    if !(2..=160).contains(&title.chars().count()) || title.contains('\0') {
+        return Err(invalid());
+    }
+    if !["salaried", "daily", "hourly", "shift", "contractor"]
+        .contains(&profile.employment_type.trim())
+    {
+        return Err(invalid());
+    }
+    if !valid_due(profile.start_date.trim()) {
+        return Err(invalid());
+    }
+    if !["USD", "EUR", "GBP", "THB", "SGD", "CAD"].contains(&profile.currency.trim()) {
+        return Err(invalid());
+    }
+    let Some(reason) = worker_reason(&profile.reason) else {
+        return Err(invalid());
+    };
+    let Some(department) = worker_nullable_id(&profile.department_id) else {
+        return Err(invalid());
+    };
+    let Some(manager) = worker_nullable_id(&profile.manager_person_id) else {
+        return Err(invalid());
+    };
+    let Some(level) = worker_nullable_id(&profile.level_id) else {
+        return Err(invalid());
+    };
+    Ok(serde_json::json!({
+        "legalName": legal,
+        "preferredName": preferred,
+        "email": email,
+        "phone": phone,
+        "countryCode": country,
+        "branchId": branch,
+        "departmentId": department,
+        "jobTitle": title,
+        "workerType": "employee",
+        "employmentType": profile.employment_type.trim(),
+        "startDate": profile.start_date.trim(),
+        "currency": profile.currency.trim(),
+        "managerPersonId": manager,
+        "levelId": level,
+        "acceptRecommendedPay": false,
+        "acceptRecommendedLeave": false,
+        "reason": reason,
+    }))
+}
+
+fn worker_prepare_body(request: &WorkerPrepare) -> Result<String, LearnError> {
+    let invalid = || LearnError::Invalid("Review the worker preparation before saving.".into());
+    match request {
+        WorkerPrepare::Create {
+            account_id,
+            context_key,
+            profile,
+        } => {
+            let account = account_id.trim();
+            if !valid_worker_id(account) || !valid_context_key(context_key.trim()) {
+                return Err(invalid());
+            }
+            Ok(serde_json::json!({
+                "mode": "create",
+                "accountId": account,
+                "expectedVersion": 0,
+                "contextKey": context_key.trim(),
+                "input": worker_profile_body(profile)?,
+            })
+            .to_string())
+        }
+        WorkerPrepare::Link {
+            account_id,
+            person_id,
+            expected_version,
+            expected_engagement_version,
+            context_key,
+            reason,
+        } => {
+            let account = account_id.trim();
+            let person = person_id.trim();
+            let Some(reason) = worker_reason(reason) else {
+                return Err(invalid());
+            };
+            if !valid_worker_id(account)
+                || !valid_worker_id(person)
+                || *expected_version < 1
+                || *expected_engagement_version < 1
+                || !valid_context_key(context_key.trim())
+            {
+                return Err(invalid());
+            }
+            Ok(serde_json::json!({
+                "mode": "link",
+                "accountId": account,
+                "personId": person,
+                "expectedVersion": expected_version,
+                "expectedEngagementVersion": expected_engagement_version,
+                "contextKey": context_key.trim(),
+                "reason": reason,
+            })
+            .to_string())
+        }
+    }
+}
+
+fn worker_placement_body(
+    request: &WorkerPlacementRequest,
+    token: Option<&str>,
+) -> Result<String, LearnError> {
+    let invalid = || LearnError::Invalid("Review the placement before continuing.".into());
+    if !valid_worker_id(request.position_id.trim())
+        || !valid_context_key(request.context_key.trim())
+        || !(1..=9_007_199_254_740_991).contains(&request.effective_at)
+    {
+        return Err(invalid());
+    }
+    let timezone = request.timezone.trim();
+    if timezone.is_empty() || timezone.chars().count() > 80 || timezone.contains('\0') {
+        return Err(invalid());
+    }
+    let Some(manager) = worker_nullable_id(&request.manager_person_id) else {
+        return Err(invalid());
+    };
+    let Some(reason) = worker_reason(&request.reason) else {
+        return Err(invalid());
+    };
+    let mut body = serde_json::json!({
+        "positionId": request.position_id.trim(),
+        "managerPersonId": manager,
+        "effectiveAt": request.effective_at,
+        "timezone": timezone,
+        "reason": reason,
+        "expectedVersion": 0,
+        "contextKey": request.context_key.trim(),
+    });
+    if let Some(token) = token {
+        if !valid_context_key(token.trim()) {
+            return Err(invalid());
+        }
+        body["token"] = serde_json::json!(token.trim());
+    }
+    Ok(body.to_string())
+}
+
+const WORKER_READINESS: [&str; 12] = [
+    "selection-required",
+    "account-required",
+    "schema-required",
+    "person-required",
+    "link-required",
+    "placement-required",
+    "placement-pending",
+    "ready",
+    "ambiguous",
+    "unsupported-person",
+    "authority-required",
+    "purchase-required",
+];
+
+fn worker_bool(row: &Value, key: &str) -> Option<bool> {
+    row.get(key).and_then(Value::as_bool)
+}
+
+fn worker_positive(row: &Value, key: &str) -> Option<i64> {
+    row.get(key)
+        .and_then(Value::as_i64)
+        .filter(|value| *value >= 1 && *value <= 9_007_199_254_740_991)
+}
+
+fn worker_text(row: &Value, key: &str) -> Option<String> {
+    req_text(row, key).filter(|value| !value.is_empty())
+}
+
+fn worker_nullable(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if !text.is_empty() => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn worker_account_of(row: &Value) -> Option<WorkerAccount> {
+    Some(WorkerAccount {
+        id: worker_text(row, "id")?,
+        name: worker_text(row, "name")?,
+        email: worker_text(row, "email")?,
+    })
+}
+
+fn worker_named_rows(data: &Value, key: &str) -> Option<Vec<WorkerNamed>> {
+    let rows = data.get(key).and_then(Value::as_array)?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(WorkerNamed {
+            id: worker_text(row, "id")?,
+            name: worker_text(row, "name")?,
+        });
+    }
+    Some(out)
+}
+
+fn worker_view_of(data: &Value) -> Result<WorkerView, LearnError> {
+    let malformed = || LearnError::Unavailable("malformed worker setup response".into());
+    if !data.is_object() {
+        return Err(malformed());
+    }
+    let company_id = worker_text(data, "companyId").ok_or_else(malformed)?;
+    let available = worker_bool(data, "available").ok_or_else(malformed)?;
+    let schema_available = worker_bool(data, "schemaAvailable").ok_or_else(malformed)?;
+    let context_key = match data.get("contextKey") {
+        Some(Value::Null) => None,
+        Some(Value::String(text)) if valid_context_key(text) => Some(text.clone()),
+        _ => return Err(malformed()),
+    };
+    let readiness = worker_text(data, "readiness").ok_or_else(malformed)?;
+    if !WORKER_READINESS.contains(&readiness.as_str()) {
+        return Err(malformed());
+    }
+    let can_prepare = worker_bool(data, "canPrepare").ok_or_else(malformed)?;
+    let can_link = worker_bool(data, "canLink").ok_or_else(malformed)?;
+    let can_preview = worker_bool(data, "canPreviewPlacement").ok_or_else(malformed)?;
+    let can_submit = worker_bool(data, "canSubmitPlacement").ok_or_else(malformed)?;
+    let can_cancel = worker_bool(data, "canCancelPlacement").ok_or_else(malformed)?;
+    let account = match data.get("account") {
+        Some(Value::Null) => None,
+        Some(row) => Some(worker_account_of(row).ok_or_else(malformed)?),
+        None => return Err(malformed()),
+    };
+    let person = match data.get("person") {
+        Some(Value::Null) => None,
+        Some(row) => Some(WorkerPersonRef {
+            id: worker_text(row, "id").ok_or_else(malformed)?,
+            legal_name: worker_text(row, "legalName").ok_or_else(malformed)?,
+            version: worker_positive(row, "version").ok_or_else(malformed)?,
+        }),
+        None => return Err(malformed()),
+    };
+    let engagement = match data.get("engagement") {
+        Some(Value::Null) => None,
+        Some(row) => Some(WorkerEngagement {
+            id: worker_text(row, "id").ok_or_else(malformed)?,
+            version: worker_positive(row, "version").ok_or_else(malformed)?,
+            status: worker_text(row, "status").ok_or_else(malformed)?,
+            branch_id: worker_nullable(row, "branchId").ok_or_else(malformed)?,
+            department_id: worker_nullable(row, "departmentId").ok_or_else(malformed)?,
+            position_id: worker_nullable(row, "positionId").ok_or_else(malformed)?,
+            level_id: worker_nullable(row, "levelId").ok_or_else(malformed)?,
+            manager_person_id: worker_nullable(row, "managerPersonId").ok_or_else(malformed)?,
+            start_date: worker_text(row, "startDate").ok_or_else(malformed)?,
+            currency: worker_text(row, "currency").ok_or_else(malformed)?,
+            job_title: worker_text(row, "jobTitle").ok_or_else(malformed)?,
+        }),
+        None => return Err(malformed()),
+    };
+    let placement = match data.get("placement") {
+        Some(Value::Null) => None,
+        Some(row) => Some(WorkerPlacement {
+            id: worker_text(row, "id").ok_or_else(malformed)?,
+            status: worker_text(row, "status").ok_or_else(malformed)?,
+            version: worker_positive(row, "version").ok_or_else(malformed)?,
+            effective_at: row
+                .get("effectiveAt")
+                .and_then(Value::as_i64)
+                .filter(|value| (-9_007_199_254_740_991..=9_007_199_254_740_991).contains(value))
+                .ok_or_else(malformed)?,
+        }),
+        None => return Err(malformed()),
+    };
+    let branches = worker_named_rows(data, "branches").ok_or_else(malformed)?;
+    let levels = worker_named_rows(data, "levels").ok_or_else(malformed)?;
+    let managers = worker_named_rows(data, "managers").ok_or_else(malformed)?;
+    let dept_rows = data
+        .get("departments")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let mut departments = Vec::with_capacity(dept_rows.len());
+    for row in dept_rows {
+        departments.push(WorkerDepartment {
+            id: worker_text(row, "id").ok_or_else(malformed)?,
+            name: worker_text(row, "name").ok_or_else(malformed)?,
+            branch_id: worker_nullable(row, "branchId").ok_or_else(malformed)?,
+        });
+    }
+    let pos_rows = data
+        .get("positions")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let mut positions = Vec::with_capacity(pos_rows.len());
+    for row in pos_rows {
+        positions.push(WorkerPosition {
+            id: worker_text(row, "id").ok_or_else(malformed)?,
+            title: worker_text(row, "title").ok_or_else(malformed)?,
+            branch_id: worker_nullable(row, "branchId").ok_or_else(malformed)?,
+            department_id: worker_nullable(row, "departmentId").ok_or_else(malformed)?,
+            level_id: worker_text(row, "levelId").ok_or_else(malformed)?,
+            is_ceo: worker_bool(row, "isCeo").ok_or_else(malformed)?,
+        });
+    }
+    let view = WorkerView {
+        company_id,
+        available,
+        schema_available,
+        context_key,
+        account,
+        person,
+        engagement,
+        placement,
+        readiness,
+        can_prepare,
+        can_link,
+        can_preview_placement: can_preview,
+        can_submit_placement: can_submit,
+        can_cancel_placement: can_cancel,
+        branches,
+        departments,
+        levels,
+        positions,
+        managers,
+    };
+    if !view.available
+        && (view.context_key.is_some()
+            || view.account.is_some()
+            || view.person.is_some()
+            || view.engagement.is_some()
+            || view.placement.is_some()
+            || view.can_prepare
+            || view.can_link
+            || view.can_preview_placement
+            || view.can_submit_placement
+            || view.can_cancel_placement
+            || !view.branches.is_empty()
+            || !view.departments.is_empty()
+            || !view.levels.is_empty()
+            || !view.positions.is_empty()
+            || !view.managers.is_empty())
+    {
+        return Err(malformed());
+    }
+    Ok(view)
+}
+
+fn worker_accounts_of(data: &Value) -> Result<WorkerAccounts, LearnError> {
+    let malformed = || LearnError::Unavailable("malformed worker accounts response".into());
+    let company_id = worker_text(data, "companyId").ok_or_else(malformed)?;
+    let rows = data
+        .get("accounts")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if rows.len() > 50 {
+        return Err(malformed());
+    }
+    let mut accounts = Vec::with_capacity(rows.len());
+    for row in rows {
+        accounts.push(worker_account_of(row).ok_or_else(malformed)?);
+    }
+    Ok(WorkerAccounts {
+        company_id,
+        accounts,
+    })
+}
+
+fn worker_people_of(data: &Value) -> Result<WorkerPeople, LearnError> {
+    let malformed = || LearnError::Unavailable("malformed worker people response".into());
+    let company_id = worker_text(data, "companyId").ok_or_else(malformed)?;
+    let rows = data
+        .get("people")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if rows.len() > 50 {
+        return Err(malformed());
+    }
+    let mut people = Vec::with_capacity(rows.len());
+    for row in rows {
+        people.push(WorkerPersonOption {
+            id: worker_text(row, "id").ok_or_else(malformed)?,
+            legal_name: worker_text(row, "legalName").ok_or_else(malformed)?,
+            version: worker_positive(row, "version").ok_or_else(malformed)?,
+            engagement_id: worker_text(row, "engagementId").ok_or_else(malformed)?,
+            engagement_version: worker_positive(row, "engagementVersion")
+                .ok_or_else(malformed)?,
+        });
+    }
+    Ok(WorkerPeople { company_id, people })
+}
+
+fn worker_preview_of(data: &Value) -> Result<WorkerPreview, LearnError> {
+    let malformed = || LearnError::Unavailable("malformed placement preview response".into());
+    let token = req_text(data, "token")
+        .filter(|value| valid_context_key(value))
+        .ok_or_else(malformed)?;
+    let ready = worker_bool(data, "ready").ok_or_else(malformed)?;
+    let rows = data
+        .get("blockers")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let mut blockers = Vec::with_capacity(rows.len());
+    for row in rows {
+        blockers.push(
+            row.as_str()
+                .map(str::to_owned)
+                .ok_or_else(malformed)?,
+        );
+    }
+    Ok(WorkerPreview {
+        token,
+        ready,
+        blockers,
+    })
+}
+
+fn worker_receipt_of(data: &Value) -> Result<WorkerReceipt, LearnError> {
+    let malformed = || LearnError::Unavailable("missing worker receipt after saving".into());
+    let id = worker_text(data, "id").ok_or_else(malformed)?;
+    let version = match data.get("version") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_i64()
+                .filter(|number| *number >= 1)
+                .ok_or_else(malformed)?,
+        ),
+    };
+    let status = match data.get("status") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => return Err(malformed()),
+    };
+    Ok(WorkerReceipt {
+        id,
+        version,
+        status,
+    })
+}
+
 fn data_of(body: &str) -> Result<Value, LearnError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| LearnError::Unavailable(error.to_string()))?;
@@ -1889,6 +2739,277 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
             Ok(MetricPage {
                 rows: metric_rows(&data)?,
             })
+        })
+    }
+
+    fn get_worker_startup<'a>(
+        &'a self,
+        selection: &'a WorkerSelection,
+    ) -> Fut<'a, WorkerView> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(LearnError::Invalid("holding slug is required".into()));
+            }
+            let suffix = worker_selection_suffix(selection)?;
+            let reply = self.worker_get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let view = worker_view_of(&data)?;
+            if let Some(person) = selection.person_id.as_deref().map(str::trim) {
+                if !view.person.as_ref().is_some_and(|found| found.id == person) {
+                    return Err(LearnError::Unavailable(
+                        "Worker setup did not match this learner. Check again.".into(),
+                    ));
+                }
+            }
+            if let Some(account) = selection.account_id.as_deref().map(str::trim) {
+                if !view.account.as_ref().is_some_and(|found| found.id == account) {
+                    return Err(LearnError::Unavailable(
+                        "Worker setup did not match this account. Check again.".into(),
+                    ));
+                }
+            }
+            Ok(view)
+        })
+    }
+
+    fn list_worker_accounts<'a>(&'a self, query: &'a str) -> Fut<'a, WorkerAccounts> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(LearnError::Invalid("holding slug is required".into()));
+            }
+            let Some(query) = worker_query(query) else {
+                return Err(LearnError::Invalid(
+                    "Use a bounded account search.".into(),
+                ));
+            };
+            let suffix = if query.is_empty() {
+                "/accounts".to_owned()
+            } else {
+                format!("/accounts?query={}", escape(&query))
+            };
+            let reply = self.worker_get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            worker_accounts_of(&data)
+        })
+    }
+
+    fn list_worker_people<'a>(&'a self, query: &'a str) -> Fut<'a, WorkerPeople> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(LearnError::Invalid("holding slug is required".into()));
+            }
+            let Some(query) = worker_query(query) else {
+                return Err(LearnError::Invalid(
+                    "Use a bounded profile search.".into(),
+                ));
+            };
+            let suffix = if query.is_empty() {
+                "/people".to_owned()
+            } else {
+                format!("/people?query={}", escape(&query))
+            };
+            let reply = self.worker_get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            worker_people_of(&data)
+        })
+    }
+
+    fn prepare_worker<'a>(
+        &'a self,
+        request: &'a WorkerPrepare,
+        key: &'a str,
+    ) -> Fut<'a, WorkerOutcome> {
+        Box::pin(async move {
+            let key = key.trim();
+            if !valid_command_key(key) {
+                return Err(LearnError::Invalid(
+                    "Use a valid preparation key. Retry preparing the learner.".into(),
+                ));
+            }
+            let body = worker_prepare_body(request)?;
+            let reply = self.worker_post("/prepare", &body, key)?;
+            let data = data_of(&reply.body)?;
+            let receipt = worker_receipt_of(&data)?;
+            let (person_id, account_id) = match request {
+                WorkerPrepare::Create { account_id, .. } => {
+                    if receipt.id != format!("person-{key}") || receipt.version != Some(1) {
+                        return Err(LearnError::Unavailable(
+                            "Saved, but the preparation receipt did not match after saving. Refresh learner setup."
+                                .into(),
+                        ));
+                    }
+                    (receipt.id.clone(), account_id.trim().to_owned())
+                }
+                WorkerPrepare::Link {
+                    account_id,
+                    person_id,
+                    expected_version,
+                    ..
+                } => {
+                    if receipt.id != person_id.trim()
+                        || receipt.version != Some(expected_version + 1)
+                    {
+                        return Err(LearnError::Unavailable(
+                            "Saved, but the preparation receipt did not match after saving. Refresh learner setup."
+                                .into(),
+                        ));
+                    }
+                    (person_id.trim().to_owned(), account_id.trim().to_owned())
+                }
+            };
+            let view = self
+                .get_worker_startup(&WorkerSelection {
+                    account_id: None,
+                    person_id: Some(person_id.clone()),
+                })
+                .await?;
+            if !view.person.as_ref().is_some_and(|found| found.id == person_id)
+                || !view
+                    .account
+                    .as_ref()
+                    .is_some_and(|found| found.id == account_id)
+            {
+                return Err(LearnError::Unavailable(
+                    "Saved, but the prepared worker is unavailable in the current view. Refresh learner setup."
+                        .into(),
+                ));
+            }
+            Ok(WorkerOutcome { receipt, view })
+        })
+    }
+
+    fn preview_worker_placement<'a>(
+        &'a self,
+        person_id: &'a str,
+        request: &'a WorkerPlacementRequest,
+    ) -> Fut<'a, WorkerPreview> {
+        Box::pin(async move {
+            self.check_record(person_id, "learner id is required")?;
+            if !valid_worker_id(person_id.trim()) {
+                return Err(LearnError::Invalid(
+                    "Review the actual worker before previewing placement.".into(),
+                ));
+            }
+            let body = worker_placement_body(request, None)?;
+            let suffix = format!("/{}/placement/preview", escape(person_id.trim()));
+            let reply = self.worker_post_read(&suffix, &body)?;
+            let data = data_of(&reply.body)?;
+            worker_preview_of(&data)
+        })
+    }
+
+    fn submit_worker_placement<'a>(
+        &'a self,
+        person_id: &'a str,
+        request: &'a WorkerPlacementRequest,
+        token: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, WorkerOutcome> {
+        Box::pin(async move {
+            self.check_record(person_id, "learner id is required")?;
+            if !valid_worker_id(person_id.trim()) {
+                return Err(LearnError::Invalid(
+                    "Review the actual worker before submitting placement.".into(),
+                ));
+            }
+            let key = key.trim();
+            if !valid_command_key(key) {
+                return Err(LearnError::Invalid(
+                    "Use a valid placement key. Retry submitting placement.".into(),
+                ));
+            }
+            let body = worker_placement_body(request, Some(token))?;
+            let suffix = format!("/{}/placement/submit", escape(person_id.trim()));
+            let reply = self.worker_post(&suffix, &body, key)?;
+            let data = data_of(&reply.body)?;
+            let receipt = worker_receipt_of(&data)?;
+            if receipt.id != format!("lifecycle-{key}")
+                || receipt.version != Some(1)
+                || receipt.status.as_deref() != Some("scheduled")
+            {
+                return Err(LearnError::Unavailable(
+                    "Saved, but the placement receipt did not match after saving. Refresh learner setup."
+                        .into(),
+                ));
+            }
+            let view = self
+                .get_worker_startup(&WorkerSelection {
+                    account_id: None,
+                    person_id: Some(person_id.trim().to_owned()),
+                })
+                .await?;
+            if !view
+                .person
+                .as_ref()
+                .is_some_and(|found| found.id == person_id.trim())
+            {
+                return Err(LearnError::Unavailable(
+                    "Saved, but the placed worker is unavailable in the current view. Refresh learner setup."
+                        .into(),
+                ));
+            }
+            Ok(WorkerOutcome { receipt, view })
+        })
+    }
+
+    fn cancel_worker_placement<'a>(
+        &'a self,
+        person_id: &'a str,
+        case_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, WorkerOutcome> {
+        Box::pin(async move {
+            self.check_record(person_id, "learner id is required")?;
+            self.check_record(case_id, "placement id is required")?;
+            if !valid_worker_id(person_id.trim()) || !valid_worker_id(case_id.trim()) {
+                return Err(LearnError::Invalid(
+                    "Review the actual placement before cancelling.".into(),
+                ));
+            }
+            if expected_version < 1 {
+                return Err(LearnError::Invalid(
+                    "Refresh learner setup before cancelling placement.".into(),
+                ));
+            }
+            let key = key.trim();
+            if !valid_command_key(key) {
+                return Err(LearnError::Invalid(
+                    "Use a valid cancellation key. Retry cancelling placement.".into(),
+                ));
+            }
+            let body = serde_json::json!({"expectedVersion": expected_version}).to_string();
+            let suffix = format!(
+                "/{}/placements/{}/cancel",
+                escape(person_id.trim()),
+                escape(case_id.trim())
+            );
+            let reply = self.worker_post(&suffix, &body, key)?;
+            let data = data_of(&reply.body)?;
+            let receipt = worker_receipt_of(&data)?;
+            if receipt.id != case_id.trim() || receipt.status.as_deref() != Some("cancelled") {
+                return Err(LearnError::Unavailable(
+                    "Saved, but the cancellation receipt did not match after saving. Refresh learner setup."
+                        .into(),
+                ));
+            }
+            let view = self
+                .get_worker_startup(&WorkerSelection {
+                    account_id: None,
+                    person_id: Some(person_id.trim().to_owned()),
+                })
+                .await?;
+            if !view
+                .person
+                .as_ref()
+                .is_some_and(|found| found.id == person_id.trim())
+            {
+                return Err(LearnError::Unavailable(
+                    "Saved, but the worker is unavailable in the current view. Refresh learner setup."
+                        .into(),
+                ));
+            }
+            Ok(WorkerOutcome { receipt, view })
         })
     }
 }
