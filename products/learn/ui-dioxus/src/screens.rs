@@ -2011,7 +2011,7 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             let Some(planned) = plan_metric(
                 &plan_for_load.read().clone(),
                 ExecutiveMetricKind::OverdueRequired,
-                MetricBreakdown::Course,
+                MetricBreakdown::Default,
                 "",
                 "",
             ) else {

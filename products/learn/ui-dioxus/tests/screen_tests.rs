@@ -1319,7 +1319,7 @@ fn http_executive_metric_completions_request_and_parse() {
 fn http_executive_metric_overdue_parse_and_empty() {
     let query = ExecutiveMetricQuery {
         kind: ExecutiveMetricKind::OverdueRequired,
-        breakdown: MetricBreakdown::Course,
+        breakdown: MetricBreakdown::Default,
         from_ms: None,
         to_ms: None,
     };
@@ -1332,7 +1332,7 @@ fn http_executive_metric_overdue_parse_and_empty() {
     assert_eq!(page.rows[0].value, "3");
     let calls = rec.calls();
     assert!(calls[0].0.contains(r#""metric":"overdue-required-learning""#));
-    assert!(calls[0].0.contains(r#""breakdown":"course""#));
+    assert!(calls[0].0.contains(r#""breakdown":"default""#));
     assert!(!calls[0].0.contains("from"));
     let port = http(Rec::posting(200, r#"{"data":[],"context":{}}"#));
     let page = run(port.get_executive_metric(&query)).expect("empty metric page");
@@ -1385,7 +1385,7 @@ fn http_executive_metric_validation_stays_local() {
         (
             ExecutiveMetricQuery {
                 kind: ExecutiveMetricKind::OverdueRequired,
-                breakdown: MetricBreakdown::Course,
+                breakdown: MetricBreakdown::Default,
                 from_ms: Some(1_000),
                 to_ms: None,
             },
@@ -1495,7 +1495,7 @@ fn plan_metric_gates_ranges_and_breakdowns() {
     let overdue = plan_metric(
         &None,
         ExecutiveMetricKind::OverdueRequired,
-        MetricBreakdown::Course,
+        MetricBreakdown::Default,
         "",
         "",
     )

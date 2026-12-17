@@ -2849,6 +2849,628 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 }
                             }
                         }
+                        if let Some(message) = &x_problem_now {
+                            p { class: "mfg-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &x_error {
+                            {fail_block(error, retry_x_exec)}
+                        }
+                        if let Some(done) = &x_receipt {
+                            div { class: "mfg-done", role: "status",
+                                p { class: "mfg-empty-title", "{x_receipt_title} recorded" }
+                                p { class: "mfg-muted",
+                                    "Work order is now {done.status} at version {done.version}."
+                                }
+                                if let Some(journal) = &done.journal_id {
+                                    p { class: "mfg-muted", "Journal {journal} was posted." }
+                                }
+                                button {
+                                    class: "mfg-btn mfg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| reload_order.call(()),
+                                    "Reload progress"
+                                }
+                            }
+                        }
+                        if x_receipt.is_none() && current_event.status == "planned" {
+                            div { class: "mfg-review",
+                                label { class: "mfg-label", for: "mfg-order-reserve-minutes",
+                                    "Reservation hold (minutes)"
+                                    input {
+                                        id: "mfg-order-reserve-minutes",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_minutes_now}",
+                                        oninput: move |event| x_minutes.set(event.value()),
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-order-reserve-reason",
+                                    "Reservation reason"
+                                    input {
+                                        id: "mfg-order-reserve-reason",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_r_reserve_now}",
+                                        oninput: move |event| x_r_reserve.set(event.value()),
+                                    }
+                                }
+                                p { class: "mfg-muted",
+                                    "Reserving version {current_event.version} holds materials for this planned order. A write role is required; without it the server refuses and access help is shown here."
+                                }
+                                div { class: "mfg-actions",
+                                    button {
+                                        class: "mfg-btn",
+                                        type: "button",
+                                        disabled: x_busy,
+                                        onclick: move |_| {
+                                            if x_submit_id.is_empty() || o_version_now < 1 {
+                                                return;
+                                            }
+                                            if !reason_ok(&x_r_reserve.read()) {
+                                                x_problem.set(Some(
+                                                    "Give a reservation reason of at least 3 characters.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let minutes: i64 = match x_minutes.read().trim().parse() {
+                                                Ok(value) => value,
+                                                Err(_) => {
+                                                    x_problem.set(Some(
+                                                        "Reservation hold must be a whole number of minutes.".to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            };
+                                            let expires_at = match now_ms().and_then(|now| reserve_expiry(now, minutes)) {
+                                                Some(value) => value,
+                                                None => {
+                                                    x_problem.set(Some(
+                                                        "Reservation hold must be between 1 and 14400 minutes.".to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            };
+                                            x_problem.set(None);
+                                            let prior = x_intent.read().clone();
+                                            let wanted = ExecIntent {
+                                                id: x_submit_id.clone(),
+                                                version: o_version_now,
+                                                reason: x_r_reserve.read().trim().to_owned(),
+                                                kind: ExecKind::Reserve { expires_at },
+                                            };
+                                            if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
+                                                x_problem.set(Some(
+                                                    "Retry the submitted change first, or reload progress to start again.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
+                                            if !held {
+                                                match mint() {
+                                                    Some(fresh) => x_key.set(fresh),
+                                                    None => {
+                                                        x_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                            x_intent.set(Some(wanted));
+                                            if held {
+                                                let mut r = x_done;
+                                                r.restart();
+                                            }
+                                        },
+                                        "Reserve materials"
+                                    }
+                                }
+                            }
+                        }
+                        if x_receipt.is_none() && current_event.status == "reserved" {
+                            div { class: "mfg-review",
+                                label { class: "mfg-label", for: "mfg-order-issue-lots",
+                                    "Material lots (one per line: product id, lot id, quantity, balance version)"
+                                    textarea {
+                                        id: "mfg-order-issue-lots",
+                                        class: "mfg-input",
+                                        rows: "3",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_issue_allocs_now}",
+                                        oninput: move |event| x_issue_allocs.set(event.value()),
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-order-issue-reason",
+                                    "Issue reason"
+                                    input {
+                                        id: "mfg-order-issue-reason",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_r_issue_now}",
+                                        oninput: move |event| x_r_issue.set(event.value()),
+                                    }
+                                }
+                                p { class: "mfg-muted",
+                                    "Issuing version {current_event.version} consumes the reservation and starts production. Lot-tracked materials need their lots listed; leave the lines empty only when every material is untracked. A write role is required."
+                                }
+                                div { class: "mfg-actions",
+                                    button {
+                                        class: "mfg-btn",
+                                        type: "button",
+                                        disabled: x_busy,
+                                        onclick: move |_| {
+                                            if x_submit_id.is_empty() || o_version_now < 1 {
+                                                return;
+                                            }
+                                            if !reason_ok(&x_r_issue.read()) {
+                                                x_problem.set(Some(
+                                                    "Give an issue reason of at least 3 characters.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let allocations = match draft_material_allocations(&x_issue_allocs.read()) {
+                                                Ok(value) => value,
+                                                Err(message) => {
+                                                    x_problem.set(Some(message));
+                                                    return;
+                                                }
+                                            };
+                                            x_problem.set(None);
+                                            let prior = x_intent.read().clone();
+                                            let wanted = ExecIntent {
+                                                id: x_submit_id.clone(),
+                                                version: o_version_now,
+                                                reason: x_r_issue.read().trim().to_owned(),
+                                                kind: ExecKind::Issue { allocations },
+                                            };
+                                            if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
+                                                x_problem.set(Some(
+                                                    "Retry the submitted change first, or reload progress to start again.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
+                                            if !held {
+                                                match mint() {
+                                                    Some(fresh) => x_key.set(fresh),
+                                                    None => {
+                                                        x_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                            x_intent.set(Some(wanted));
+                                            if held {
+                                                let mut r = x_done;
+                                                r.restart();
+                                            }
+                                        },
+                                        "Issue materials"
+                                    }
+                                }
+                            }
+                        }
+                        if x_receipt.is_none() && current_event.status == "in_progress" {
+                            div { class: "mfg-review",
+                                label { class: "mfg-label", for: "mfg-order-op-id",
+                                    "Routing operation id"
+                                    input {
+                                        id: "mfg-order-op-id",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_op_id_now}",
+                                        oninput: move |event| x_op_id.set(event.value()),
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-order-op-labor",
+                                    "Actual labor minutes"
+                                    input {
+                                        id: "mfg-order-op-labor",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_op_labor_now}",
+                                        oninput: move |event| x_op_labor.set(event.value()),
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-order-op-machine",
+                                    "Actual machine minutes"
+                                    input {
+                                        id: "mfg-order-op-machine",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_op_machine_now}",
+                                        oninput: move |event| x_op_machine.set(event.value()),
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-order-complete-reason",
+                                    "Completion evidence"
+                                    input {
+                                        id: "mfg-order-complete-reason",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_r_complete_now}",
+                                        oninput: move |event| x_r_complete.set(event.value()),
+                                    }
+                                }
+                                p { class: "mfg-muted",
+                                    "Recording operation time at version {current_event.version} keeps the run in progress. Give the routing operation id and the actual minutes. A write role is required."
+                                }
+                                div { class: "mfg-actions",
+                                    button {
+                                        class: "mfg-btn mfg-btn-ghost",
+                                        type: "button",
+                                        disabled: x_busy,
+                                        onclick: move |_| {
+                                            if x_submit_id.is_empty() || o_version_now < 1 {
+                                                return;
+                                            }
+                                            if !reason_ok(&x_r_complete.read()) {
+                                                x_problem.set(Some(
+                                                    "Give completion evidence of at least 3 characters.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let operation = match draft_complete(&x_op_id.read(), &x_op_labor.read(), &x_op_machine.read()) {
+                                                Ok(value) => value,
+                                                Err(message) => {
+                                                    x_problem.set(Some(message));
+                                                    return;
+                                                }
+                                            };
+                                            x_problem.set(None);
+                                            let prior = x_intent.read().clone();
+                                            let wanted = ExecIntent {
+                                                id: x_submit_id.clone(),
+                                                version: o_version_now,
+                                                reason: x_r_complete.read().trim().to_owned(),
+                                                kind: ExecKind::Complete { operation },
+                                            };
+                                            if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
+                                                x_problem.set(Some(
+                                                    "Retry the submitted change first, or reload progress to start again.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
+                                            if !held {
+                                                match mint() {
+                                                    Some(fresh) => x_key.set(fresh),
+                                                    None => {
+                                                        x_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                            x_intent.set(Some(wanted));
+                                            if held {
+                                                let mut r = x_done;
+                                                r.restart();
+                                            }
+                                        },
+                                        "Complete operation"
+                                    }
+                                }
+                            }
+                            div { class: "mfg-review",
+                                label { class: "mfg-label", for: "mfg-order-output",
+                                    "Output quantity"
+                                    input {
+                                        id: "mfg-order-output",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_output_now}",
+                                        oninput: move |event| x_output.set(event.value()),
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-order-scrap-qty",
+                                    "Scrap quantity"
+                                    input {
+                                        id: "mfg-order-scrap-qty",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_scrap_now}",
+                                        oninput: move |event| x_scrap.set(event.value()),
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-order-labor-cost",
+                                    "Labor cost"
+                                    input {
+                                        id: "mfg-order-labor-cost",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_labor_now}",
+                                        oninput: move |event| x_labor.set(event.value()),
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-order-overhead-cost",
+                                    "Overhead cost"
+                                    input {
+                                        id: "mfg-order-overhead-cost",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_overhead_now}",
+                                        oninput: move |event| x_overhead.set(event.value()),
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-order-report-reason",
+                                    "Report evidence"
+                                    input {
+                                        id: "mfg-order-report-reason",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_r_report_now}",
+                                        oninput: move |event| x_r_report.set(event.value()),
+                                    }
+                                }
+                                p { class: "mfg-muted",
+                                    "Reporting output at version {current_event.version} sends the run to QC. Scrap and costs may be zero; output must be positive. A write role is required."
+                                }
+                                div { class: "mfg-actions",
+                                    button {
+                                        class: "mfg-btn",
+                                        type: "button",
+                                        disabled: x_busy,
+                                        onclick: move |_| {
+                                            if x_submit_id.is_empty() || o_version_now < 1 {
+                                                return;
+                                            }
+                                            if !reason_ok(&x_r_report.read()) {
+                                                x_problem.set(Some(
+                                                    "Give report evidence of at least 3 characters.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let report = match draft_report(&x_output.read(), &x_scrap.read(), &x_labor.read(), &x_overhead.read()) {
+                                                Ok(value) => value,
+                                                Err(message) => {
+                                                    x_problem.set(Some(message));
+                                                    return;
+                                                }
+                                            };
+                                            x_problem.set(None);
+                                            let prior = x_intent.read().clone();
+                                            let wanted = ExecIntent {
+                                                id: x_submit_id.clone(),
+                                                version: o_version_now,
+                                                reason: x_r_report.read().trim().to_owned(),
+                                                kind: ExecKind::Report { report },
+                                            };
+                                            if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
+                                                x_problem.set(Some(
+                                                    "Retry the submitted change first, or reload progress to start again.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
+                                            if !held {
+                                                match mint() {
+                                                    Some(fresh) => x_key.set(fresh),
+                                                    None => {
+                                                        x_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                            x_intent.set(Some(wanted));
+                                            if held {
+                                                let mut r = x_done;
+                                                r.restart();
+                                            }
+                                        },
+                                        "Report output"
+                                    }
+                                }
+                            }
+                        }
+                        if x_receipt.is_none() && current_event.status == "awaiting_qc" {
+                            div { class: "mfg-review",
+                                label { class: "mfg-label", for: "mfg-order-pass-lots",
+                                    "Finished output (one per line: quantity, lot code, serial number, expiry date)"
+                                    textarea {
+                                        id: "mfg-order-pass-lots",
+                                        class: "mfg-input",
+                                        rows: "3",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_pass_allocs_now}",
+                                        oninput: move |event| x_pass_allocs.set(event.value()),
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-order-pass-reason",
+                                    "QC pass reason"
+                                    input {
+                                        id: "mfg-order-pass-reason",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_r_pass_now}",
+                                        oninput: move |event| x_r_pass.set(event.value()),
+                                    }
+                                }
+                                p { class: "mfg-muted",
+                                    "Passing QC at version {current_event.version} completes the order and capitalizes the output. Independent review is required: the person who reported output cannot pass it. Lot-tracked output needs its lots listed. Without review access the server refuses and access help is shown here."
+                                }
+                                div { class: "mfg-actions",
+                                    button {
+                                        class: "mfg-btn",
+                                        type: "button",
+                                        disabled: x_busy,
+                                        onclick: move |_| {
+                                            if x_submit_id.is_empty() || o_version_now < 1 {
+                                                return;
+                                            }
+                                            if !reason_ok(&x_r_pass.read()) {
+                                                x_problem.set(Some(
+                                                    "Give a QC pass reason of at least 3 characters.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let allocations = match draft_output_allocations(&x_pass_allocs.read()) {
+                                                Ok(value) => value,
+                                                Err(message) => {
+                                                    x_problem.set(Some(message));
+                                                    return;
+                                                }
+                                            };
+                                            x_problem.set(None);
+                                            let prior = x_intent.read().clone();
+                                            let wanted = ExecIntent {
+                                                id: x_submit_id.clone(),
+                                                version: o_version_now,
+                                                reason: x_r_pass.read().trim().to_owned(),
+                                                kind: ExecKind::PassQc { allocations },
+                                            };
+                                            if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
+                                                x_problem.set(Some(
+                                                    "Retry the submitted change first, or reload progress to start again.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
+                                            if !held {
+                                                match mint() {
+                                                    Some(fresh) => x_key.set(fresh),
+                                                    None => {
+                                                        x_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                            x_intent.set(Some(wanted));
+                                            if held {
+                                                let mut r = x_done;
+                                                r.restart();
+                                            }
+                                        },
+                                        "Pass QC"
+                                    }
+                                }
+                            }
+                            div { class: "mfg-review",
+                                label { class: "mfg-label", for: "mfg-order-fail-reason",
+                                    "QC fail reason"
+                                    input {
+                                        id: "mfg-order-fail-reason",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_r_fail_now}",
+                                        oninput: move |event| x_r_fail.set(event.value()),
+                                    }
+                                }
+                                p { class: "mfg-muted",
+                                    "Failing QC at version {current_event.version} sends the output to rework or scrap. Independent review is required: the person who reported output cannot fail it."
+                                }
+                                div { class: "mfg-actions",
+                                    button {
+                                        class: "mfg-btn mfg-btn-ghost",
+                                        type: "button",
+                                        disabled: x_busy,
+                                        onclick: move |_| {
+                                            if x_submit_id.is_empty() || o_version_now < 1 {
+                                                return;
+                                            }
+                                            if !reason_ok(&x_r_fail.read()) {
+                                                x_problem.set(Some(
+                                                    "Give a QC fail reason of at least 3 characters.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            x_problem.set(None);
+                                            let prior = x_intent.read().clone();
+                                            let wanted = ExecIntent {
+                                                id: x_submit_id.clone(),
+                                                version: o_version_now,
+                                                reason: x_r_fail.read().trim().to_owned(),
+                                                kind: ExecKind::FailQc,
+                                            };
+                                            if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
+                                                x_problem.set(Some(
+                                                    "Retry the submitted change first, or reload progress to start again.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
+                                            if !held {
+                                                match mint() {
+                                                    Some(fresh) => x_key.set(fresh),
+                                                    None => {
+                                                        x_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                            x_intent.set(Some(wanted));
+                                            if held {
+                                                let mut r = x_done;
+                                                r.restart();
+                                            }
+                                        },
+                                        "Fail QC"
+                                    }
+                                }
+                            }
+                        }
+                        if x_receipt.is_none() && current_event.status == "qc_failed" {
+                            div { class: "mfg-review",
+                                label { class: "mfg-label", for: "mfg-order-rework-reason",
+                                    "Rework reason"
+                                    input {
+                                        id: "mfg-order-rework-reason",
+                                        class: "mfg-input",
+                                        disabled: x_busy || x_uncertain,
+                                        value: "{x_r_rework_now}",
+                                        oninput: move |event| x_r_rework.set(event.value()),
+                                    }
+                                }
+                                p { class: "mfg-muted",
+                                    "Rework at version {current_event.version} returns QC-failed output to production. A write role is required."
+                                }
+                                div { class: "mfg-actions",
+                                    button {
+                                        class: "mfg-btn",
+                                        type: "button",
+                                        disabled: x_busy,
+                                        onclick: move |_| {
+                                            if x_submit_id.is_empty() || o_version_now < 1 {
+                                                return;
+                                            }
+                                            if !reason_ok(&x_r_rework.read()) {
+                                                x_problem.set(Some(
+                                                    "Give a rework reason of at least 3 characters.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            x_problem.set(None);
+                                            let prior = x_intent.read().clone();
+                                            let wanted = ExecIntent {
+                                                id: x_submit_id.clone(),
+                                                version: o_version_now,
+                                                reason: x_r_rework.read().trim().to_owned(),
+                                                kind: ExecKind::Rework,
+                                            };
+                                            if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
+                                                x_problem.set(Some(
+                                                    "Retry the submitted change first, or reload progress to start again.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
+                                            if !held {
+                                                match mint() {
+                                                    Some(fresh) => x_key.set(fresh),
+                                                    None => {
+                                                        x_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                            x_intent.set(Some(wanted));
+                                            if held {
+                                                let mut r = x_done;
+                                                r.restart();
+                                            }
+                                        },
+                                        "Rework"
+                                    }
+                                }
+                            }
+                        }
                         if can_cancel_order(&current_event.status) {
                             div { class: "mfg-review",
                                 label { class: "mfg-label", for: "mfg-order-cancel-reason",

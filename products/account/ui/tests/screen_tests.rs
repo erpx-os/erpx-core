@@ -759,3 +759,449 @@ fn revoke_visibility_and_notice_follow_server_seed() {
     assert_eq!(key.len(), 72);
     assert!(key.starts_with("erpx-v1-"));
 }
+
+fn workspace_json() -> String {
+    r#"{"key":"https://acme.example.test/launch","label":"Acme · Operations","kind":"work","holding":"Acme","company":"Operations Co","workspace":"Operations","branch":null,"scope":{"kind":"holding","holdingSlug":"acme"},"purchasePurpose":null,"sourceRecord":false,"management":false,"productId":"operations","companyId":"co-1","target":"/launch"}"#.to_owned()
+}
+
+fn switcher_body() -> String {
+    format!(
+        r#"{{"data":{{"user":{{"id":"user-1","name":"Ada","email":"ada@example.test"}},"workspaces":[{}],"workspace":null,"roles":[],"revision":0,"provider":{{"accountKey":"user-1","contextKey":"ctx-1","selectedId":"choice-1","revision":4,"choices":[{{"id":"choice-1","label":"Platform","version":"{}"}}]}}}}}}"#,
+        workspace_json(),
+        "d".repeat(64)
+    )
+}
+
+fn switcher_roles_body() -> String {
+    format!(
+        r#"{{"data":{{"user":{{"id":"user-1","name":"Ada","email":"ada@example.test"}},"workspaces":[{}],"workspace":{},"roles":[{{"id":"as-1","label":"Finance","version":3,"selected":true}},{{"id":"as-2","label":"Platform","version":"{}","selected":false}}],"revision":7,"provider":null}}}}"#,
+        workspace_json(),
+        workspace_json(),
+        "e".repeat(64)
+    )
+}
+
+#[test]
+fn switcher_context_reads_exact_route_and_parses_provider() {
+    let rec = Rec::new(200, &switcher_body());
+    let got = run(port(rec.clone()).get_switcher_context(None)).expect("switcher");
+    assert_eq!(
+        got.user,
+        SwitcherUser {
+            id: "user-1".to_owned(),
+            name: "Ada".to_owned(),
+            email: "ada@example.test".to_owned(),
+        }
+    );
+    assert_eq!(got.workspaces.len(), 1);
+    assert_eq!(got.workspaces[0].key, "https://acme.example.test/launch");
+    assert_eq!(got.workspaces[0].branch, None);
+    assert_eq!(got.workspaces[0].product_id, "operations");
+    assert_eq!(got.workspace, None);
+    assert!(got.roles.is_empty());
+    assert_eq!(got.revision, 0);
+    assert_eq!(
+        got.provider,
+        Some(ProviderContext {
+            account_key: "user-1".to_owned(),
+            context_key: "ctx-1".to_owned(),
+            selected_id: "choice-1".to_owned(),
+            revision: 4,
+            choices: vec![erpx_account_product_ui::port::ProviderChoice {
+                id: "choice-1".to_owned(),
+                label: "Platform".to_owned(),
+                version: "d".repeat(64),
+            }],
+        })
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/switcher-context"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+}
+
+#[test]
+fn switcher_context_with_workspace_escapes_key_and_parses_roles() {
+    let rec = Rec::new(200, &switcher_roles_body());
+    let got = run(
+        port(rec.clone())
+            .get_switcher_context(Some("https://x.test/launch?a=1&b=2")),
+    )
+    .expect("switcher roles");
+    assert_eq!(got.workspace.as_ref().map(|w| w.key.as_str()), Some("https://acme.example.test/launch"));
+    assert_eq!(
+        got.roles,
+        vec![
+            SwitcherRole {
+                id: "as-1".to_owned(),
+                label: "Finance".to_owned(),
+                version: RoleVersion::Number(3),
+                selected: true,
+            },
+            SwitcherRole {
+                id: "as-2".to_owned(),
+                label: "Platform".to_owned(),
+                version: RoleVersion::Text("e".repeat(64)),
+                selected: false,
+            },
+        ]
+    );
+    assert_eq!(got.revision, 7);
+    assert_eq!(got.provider, None);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/switcher-context?workspace=https%3Ax.test%2Flaunch%3Fa%3D1%26b%3D2"
+    );
+}
+
+#[test]
+fn switcher_context_preserves_denied_not_found_and_transport() {
+    for status in [401, 403] {
+        let denied = Rec::new(
+            status,
+            r#"{"error":{"code":"SIGN_IN_REQUIRED","message":"Sign in required."}}"#,
+        );
+        assert_eq!(
+            run(port(denied).get_switcher_context(None)),
+            Err(AccountError::Unauthorized)
+        );
+    }
+    let missing = Rec::new(404, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#);
+    assert_eq!(
+        run(port(missing).get_switcher_context(None)),
+        Err(AccountError::NotFound)
+    );
+    let down = Rec::down("connection refused");
+    assert_eq!(
+        run(port(down).get_switcher_context(None)),
+        Err(AccountError::Unavailable("connection refused".to_owned()))
+    );
+}
+
+#[test]
+fn switcher_context_rejects_malformed_bodies_and_duplicates() {
+    let duplicate_workspace = format!(
+        r#"{{"data":{{"user":{{"id":"u","name":"n","email":"e@x.test"}},"workspaces":[{},{}],"workspace":null,"roles":[],"revision":0,"provider":null}}}}"#,
+        workspace_json(),
+        workspace_json()
+    );
+    let bad_version = switcher_roles_body().replace(r#""version":3"#, r#""version":0"#);
+    let upper_version = switcher_roles_body().replace(&"e".repeat(64), &"E".repeat(64));
+    for body in [
+        "not json".to_owned(),
+        r#"{"data":{"user":{"id":"u","name":"n","email":"e@x.test"}}}"#.to_owned(),
+        r#"{"data":{"user":{"id":"u","name":"n"},"workspaces":[],"workspace":null,"roles":[],"revision":0,"provider":null}}"#.to_owned(),
+        r#"{"data":{"user":{"id":"u","name":"n","email":"e@x.test"},"workspaces":[],"workspace":null,"roles":[],"revision":-1,"provider":null}}"#.to_owned(),
+        r#"{"data":{"user":{"id":"u","name":"n","email":"e@x.test"},"workspaces":[],"workspace":null,"roles":[],"revision":0}}"#.to_owned(),
+        duplicate_workspace,
+        bad_version,
+        upper_version,
+    ] {
+        let rec = Rec::new(200, &body);
+        let got = run(port(rec).get_switcher_context(None));
+        assert!(
+            matches!(got, Err(AccountError::Unavailable(_))),
+            "{body}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn switcher_context_rejects_unusable_workspace_keys_without_transport() {
+    let long = "w".repeat(4097);
+    for key in ["", "bad\nkey", long.as_str()] {
+        let rec = Rec::new(200, &switcher_body());
+        let got = run(port(rec.clone()).get_switcher_context(Some(key)));
+        assert!(
+            matches!(got, Err(AccountError::Invalid(_))),
+            "{key:?}: {got:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "{key:?}");
+    }
+}
+
+fn role_selection() -> RoleSelection {
+    RoleSelection {
+        workspace_key: "https://acme.example.test/launch".to_owned(),
+        assignment_id: "as-1".to_owned(),
+        revision: 7,
+        version: RoleVersion::Number(3),
+        account_key: "user-1".to_owned(),
+        key: "role-test-key-1".to_owned(),
+    }
+}
+
+#[test]
+fn select_role_posts_exact_route_body_and_key() {
+    let rec = Rec::new(200, r#"{"data":{"href":"/operations"}}"#);
+    let got = run(port(rec.clone()).select_role(&role_selection()));
+    assert_eq!(
+        got,
+        Ok(RoleSelected {
+            href: Some("/operations".to_owned())
+        })
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/role-selection"
+    );
+    for fragment in [
+        "\"workspaceKey\":\"https://acme.example.test/launch\"",
+        "\"assignmentId\":\"as-1\"",
+        "\"revision\":7",
+        "\"version\":3",
+        "\"accountKey\":\"user-1\"",
+    ] {
+        assert!(calls[0].0.contains(fragment), "{}: {fragment}", calls[0].0);
+    }
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("role-test-key-1")
+    );
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    let null_href = Rec::new(200, r#"{"data":{"href":null}}"#);
+    assert_eq!(
+        run(port(null_href).select_role(&role_selection())),
+        Ok(RoleSelected { href: None })
+    );
+}
+
+#[test]
+fn select_role_posts_text_version_for_provider_choices() {
+    let rec = Rec::new(200, r#"{"data":{"href":"/provider"}}"#);
+    let mut input = role_selection();
+    input.workspace_key = "provider".to_owned();
+    input.version = RoleVersion::Text("e".repeat(64));
+    let got = run(port(rec.clone()).select_role(&input)).expect("select provider");
+    assert_eq!(got.href.as_deref(), Some("/provider"));
+    let calls = rec.calls();
+    assert!(
+        calls[0]
+            .0
+            .contains(&format!(r#""version":"{}""#, "e".repeat(64))),
+        "{}",
+        calls[0].0
+    );
+}
+
+#[test]
+fn select_role_preserves_conflict_denied_and_malformed() {
+    let conflict = Rec::new(
+        409,
+        r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"Your workspace access changed."}}"#,
+    );
+    assert_eq!(
+        run(port(conflict).select_role(&role_selection())),
+        Err(AccountError::Conflict(
+            "Your workspace access changed.".to_owned()
+        ))
+    );
+    let denied = Rec::new(
+        403,
+        r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Select a role in this application."}}"#,
+    );
+    assert_eq!(
+        run(port(denied).select_role(&role_selection())),
+        Err(AccountError::Unauthorized)
+    );
+    let invalid = Rec::new(
+        422,
+        r#"{"error":{"code":"VALIDATION_FAILED","message":"Select a current assigned role."}}"#,
+    );
+    assert_eq!(
+        run(port(invalid).select_role(&role_selection())),
+        Err(AccountError::Invalid(
+            "Select a current assigned role.".to_owned()
+        ))
+    );
+    for body in [r#"{"data":{}}"#, r#"{"data":{"href":""}}"#, "not json"] {
+        let rec = Rec::new(200, body);
+        assert!(matches!(
+            run(port(rec).select_role(&role_selection())),
+            Err(AccountError::Unavailable(_))
+        ));
+    }
+}
+
+#[test]
+fn select_role_rejects_invalid_inputs_without_a_transport_call() {
+    let mut cases = Vec::new();
+    let mut zero_version = role_selection();
+    zero_version.version = RoleVersion::Number(0);
+    cases.push(zero_version);
+    let mut short_text = role_selection();
+    short_text.version = RoleVersion::Text("e".repeat(63));
+    cases.push(short_text);
+    let mut upper_text = role_selection();
+    upper_text.version = RoleVersion::Text("E".repeat(64));
+    cases.push(upper_text);
+    let mut negative_revision = role_selection();
+    negative_revision.revision = -1;
+    cases.push(negative_revision);
+    let mut empty_workspace = role_selection();
+    empty_workspace.workspace_key = String::new();
+    cases.push(empty_workspace);
+    let mut long_assignment = role_selection();
+    long_assignment.assignment_id = "a".repeat(129);
+    cases.push(long_assignment);
+    let mut dotted_key = role_selection();
+    dotted_key.key = "bad.key-123456".to_owned();
+    cases.push(dotted_key);
+    let mut short_key = role_selection();
+    short_key.key = "short".to_owned();
+    cases.push(short_key);
+    for input in cases {
+        let rec = Rec::new(200, r#"{"data":{"href":"/x"}}"#);
+        let got = run(port(rec.clone()).select_role(&input));
+        assert!(
+            matches!(got, Err(AccountError::Invalid(_))),
+            "{input:?}: {got:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "{input:?}");
+    }
+}
+
+#[test]
+fn first_admin_fails_closed_without_a_transport_call() {
+    let rec = Rec::new(200, r#"{"data":{"activated":true}}"#);
+    let got = run(port(rec.clone()).create_first_administrator(&FirstAdminInput {
+        name: "Ada".to_owned(),
+        email: "ada@example.test".to_owned(),
+        password: "password123456".to_owned(),
+    }));
+    assert_eq!(
+        got,
+        Err(AccountError::Unavailable(
+            "First administrator bootstrap runs from the operator CLI (erpx-server first-admin); no browser command exists."
+                .to_owned()
+        ))
+    );
+    assert_eq!(rec.calls().len(), 0);
+}
+
+#[test]
+fn switcher_and_first_admin_screen_helpers_follow_server_shapes() {
+    let workspace = SwitcherWorkspace {
+        key: "https://acme.example.test/launch".to_owned(),
+        label: "Acme · Operations".to_owned(),
+        kind: "work".to_owned(),
+        holding: "Acme".to_owned(),
+        company: "Operations Co".to_owned(),
+        workspace: "Operations".to_owned(),
+        branch: None,
+        product_id: "operations".to_owned(),
+        company_id: "co-1".to_owned(),
+        target: "/launch".to_owned(),
+    };
+    let row = workspace_row(&workspace);
+    assert_eq!(row.title, "Acme · Operations");
+    assert_eq!(row.sub, "work · Acme · Operations Co · Operations · operations");
+    assert_eq!(row.amount, "/launch");
+    let role = SwitcherRole {
+        id: "as-1".to_owned(),
+        label: "Finance".to_owned(),
+        version: RoleVersion::Number(3),
+        selected: true,
+    };
+    let role_line = role_row(&role);
+    assert_eq!(role_line.sub, "Selected");
+    assert_eq!(role_line.amount, "3");
+    let mut available = role.clone();
+    available.selected = false;
+    available.version = RoleVersion::Text("e".repeat(64));
+    let available_line = role_row(&available);
+    assert_eq!(available_line.sub, "Available");
+    assert_eq!(available_line.amount, "e".repeat(64));
+    assert_eq!(
+        role_selected_line(&RoleSelected {
+            href: Some("/provider".to_owned())
+        }),
+        "Role selected. Continue: /provider"
+    );
+    assert_eq!(
+        role_selected_line(&RoleSelected { href: None }),
+        "Role selected. Return to your workspace to continue."
+    );
+    assert_eq!(
+        first_admin_created_line(&CreatedFirstAdmin {
+            user_id: "usr_first_admin_1".to_owned(),
+            assignment_id: "as-first".to_owned(),
+            created_at: 1_800_000_000_000,
+        }),
+        "First administrator created for assignment as-first."
+    );
+    let _ = SwitcherContext {
+        user: SwitcherUser {
+            id: "user-1".to_owned(),
+            name: "Ada".to_owned(),
+            email: "ada@example.test".to_owned(),
+        },
+        workspaces: vec![workspace],
+        workspace: None,
+        roles: vec![role],
+        revision: 7,
+        provider: None,
+    };
+}
+
+#[test]
+fn first_admin_issue_mirrors_server_name_email_and_password_rules() {
+    let ok_password = "password1234";
+    assert_eq!(
+        first_admin_issue("Ada", "ada@example.test", ok_password, ok_password),
+        None
+    );
+    assert_eq!(
+        first_admin_issue("  Ada  ", " ADA+tag@Sub.Example.Test ", ok_password, ok_password),
+        None
+    );
+    assert_eq!(
+        first_admin_issue("", "ada@example.test", ok_password, ok_password),
+        Some("Enter a name of at most 100 characters.".to_owned())
+    );
+    assert!(first_admin_issue(&"n".repeat(101), "ada@example.test", ok_password, ok_password).is_some());
+    assert!(first_admin_issue("Ada\nLovelace", "ada@example.test", ok_password, ok_password).is_some());
+    for email in [
+        "",
+        "ada",
+        "ada@@example.test",
+        "ada@example",
+        "ada@example.t",
+        "ada@example.12",
+        "ada..x@example.test",
+        ".ada@example.test",
+        "ada.@example.test",
+        "ada@-example.test",
+        "ada@exam ple.test",
+        "ád@example.test",
+    ] {
+        assert_eq!(
+            first_admin_issue("Ada", email, ok_password, ok_password),
+            Some("Enter a valid email address.".to_owned()),
+            "{email}"
+        );
+    }
+    assert_eq!(
+        first_admin_issue("Ada", "ada@example.test", ok_password, "password1235"),
+        Some("Passwords must match.".to_owned())
+    );
+    assert_eq!(
+        first_admin_issue("Ada", "ada@example.test", "short", "short"),
+        Some("Use at least 12 characters.".to_owned())
+    );
+    let emoji = "😀".repeat(6);
+    assert_eq!(first_admin_issue("Ada", "ada@example.test", &emoji, &emoji), None);
+    let long = "p".repeat(129);
+    assert_eq!(
+        first_admin_issue("Ada", "ada@example.test", &long, &long),
+        Some("Use a password of at most 128 characters.".to_owned())
+    );
+    let key = mint_key("account-role-selection", &["w", "a", "u"]).expect("key");
+    assert_eq!(key.len(), 72);
+}
