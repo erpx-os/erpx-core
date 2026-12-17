@@ -1,20 +1,230 @@
+<div align="center">
+
 # ERPX
 
-[Foundation 1.5 handoff](docs/status/foundation/README.md) · [Reviewed tasks and next work](docs/status/foundation/progress.md)
+**The open operations platform for finance, purchasing, inventory, and field service.**
 
-ERPX is an operations platform for organizations that manage finance, purchasing, inventory, field service, and other work across companies and teams.
+Build and run the work of your organization on software you can inspect,
+self-host, and extend — without surrendering your data or your workflows
+to a vendor.
 
-- [Start the Foundation Dev Container](.devcontainer/foundation/README.md#contributor-quickstart) to edit the checkout and run a focused Rust test.
-- [Run the Service Count demo](docs/start-here.md) with fictional data in a local Dev Container.
-- [Find the code for a change](docs/find-the-code.md) and run the test for your first contribution.
-- [Contribute to ERPX](CONTRIBUTING.md) for the PR workflow and review rules.
+[Quick start](#quick-start) · [Why ERPX](#why-erpx) · [Architecture](#architecture) · [Community guidelines](#community-guidelines) · [Contributing](#contributing) · [License](#license)
 
-## Project status
+</div>
 
-ERPX is moving from Next.js and TypeScript to a shared Rust workspace with Dioxus and PostgreSQL. Legacy routes remain during the transition. The [documentation index](docs/TOC.md) links to architecture, current migration status, and verification.
+> **Project status — Foundation 1.5 in progress**
+>
+> ERPX is actively moving from Next.js and TypeScript to a shared Rust
+> workspace with Dioxus and PostgreSQL. Legacy routes remain during the
+> transition, and migration completion and production acceptance are not
+> yet verified. Start from the [Foundation handoff](docs/status/foundation/README.md)
+> and the [live progress register](docs/status/foundation/progress.md)
+> rather than treating this README as a release claim.
 
-For the host development setup, use the [local development guide](docs/development.md). See [licensing](docs/community/LICENSING.md) and [security reporting](.github/SECURITY.md) for project policies.
+## Why ERPX
+
+Most ERP suites ask an organization to adapt to one closed, all-or-nothing
+system. ERPX takes the opposite direction:
+
+- **You own the deployment.** Run standalone, on a local network, or
+  centrally. Products keep working locally under their grants instead of
+  stopping because a central service is unreachable.
+- **Modules are products, not lock-in.** Sales, Commerce, Inventory,
+  Finance, Quality, and People are domain-owned modules behind explicit
+  public contracts. Install a product without rebuilding Core, and keep
+  API compatibility across versions.
+- **Permissions go down to the field.** Access is checked per menu, per
+  item, and per field for read, write, and export. Money fields are never
+  exposed on the strength of screen visibility alone.
+- **AI proposes. Humans decide.** Guarded AI can draft supplementary
+  menus, forms, and field suggestions under your permissions. It cannot
+  approve, post, or pay a transaction in your place. Bring your own key,
+  run locally, or use metered ERPX AI — your choice, with the evidence
+  to reconcile what was spent.
+- **Open core, open governance.** Community code lives in this
+  repository under Apache-2.0. Enterprise offerings stay separate. No
+  copyright assignment, no CLA — contributions carry a Developer
+  Certificate of Origin sign-off.
+
+## What ERPX covers
+
+ERPX is an operations platform for organizations that manage work across
+companies and teams. Its bounded contexts include:
+
+| Area | What it owns |
+| --- | --- |
+| Sales | Customer-facing sales activity and the sales process |
+| Commerce | Order fulfillment, order versions, delivery and purchase receipts |
+| Inventory | Stock movements, lots, reservations, and valuation effects |
+| Finance | Ledger rules, goods valuation, and posted journal entries |
+| Quality | Receipt holds and quality decisions |
+| People and access | Companies, branches, roles, and per-field authorization |
+
+The full ownership map is in [CONTEXT-MAP.md](CONTEXT-MAP.md), and the
+shared business vocabulary is in [CONTEXT.md](CONTEXT.md). Coverage is
+being migrated module by module; the [progress register](docs/status/foundation/progress.md)
+is the live source for what is done, in review, or still planned.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  U["Users<br/>web · macOS · PDA"] --> P["Dioxus products<br/>Tiles + Inbox"]
+  P --> C["Public contracts<br/>ports · commands · queries"]
+  C --> M["Domain modules<br/>Sales · Commerce · Inventory"]
+  M --> F["Finance<br/>ledger · journals"]
+  M --> Q["Quality & Field Service"]
+  M --> DB[("PostgreSQL<br/>jobs · outbox · audit")]
+  AI["Guarded AI<br/>proposals only"] -->|"human approval"| C
+```
+
+Design rules that keep the platform coherent:
+
+- One Rust workspace and lockfile for server, shared crates, and Dioxus,
+  with domain-driven bounded contexts behind ports and adapters.
+- Commands and queries are separate. Queries never change business state.
+- The frontend owns interaction state; business rules and calculations
+  stay in the owning Rust backend.
+- Users choose a role-allowed start page. Tiles and Inbox share one
+  interface across standalone, embedded, and detached windows, with
+  keyboard support and accessible contrast.
+
+The decisions behind this design are recorded as ADRs, starting with
+[ADR-052](docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md)
+and [ADR-059](docs/adr/ADR-059-dioxus-foundation.md). The
+[documentation index](docs/TOC.md) is the map to everything else.
+
+## Quick start
+
+The fastest honest way to see ERPX is the Service Count demo — a
+fictional company, fictional data, and a draft stock count you create
+and reopen yourself. Development runs in the shared Foundation Dev
+Container; use macOS only for tasks that truly need Apple frameworks.
+
+```sh
+# from the root of your checkout
+export ERPX_DEV_WORKSPACE_KEY=my-count-arm64-rust1991
+export ERPX_DEV_SOURCE_REF=$(git rev-parse HEAD)
+scripts/local/dev-container up --app=service
+```
+
+The first run installs locked dependencies and prepares fictional data
+in isolated PostgreSQL databases. Then open
+<https://acme.erpx.localhost:3443>, sign in as **Synthetic Count maker**,
+select Company `acme-co`, and create a draft count under Field Service.
+The full walkthrough, local HTTPS setup, and recovery commands are in
+the [Service Count quickstart](docs/start-here.md).
+
+For a first contribution, [start the Foundation Dev Container](.devcontainer/foundation/README.md#contributor-quickstart),
+then use [Find the code](docs/find-the-code.md) to trace a screen to its
+owner and run its focused test. The [local development guide](docs/development.md)
+covers the host setup, gateway ports, seed data, and every check command.
+
+| I want to… | Start here |
+| --- | --- |
+| Evaluate ERPX with fictional data | [Service Count quickstart](docs/start-here.md) |
+| Run ERPX on my own machine | [Local development guide](docs/development.md) and [local seed guide](docs/local-seed.md) |
+| Understand who owns a business rule | [Context map](CONTEXT-MAP.md) and [owner contracts](docs/contracts/next/README.md) |
+| Contribute code, tests, or docs | [Contributing](#contributing) below and [CONTRIBUTING.md](CONTRIBUTING.md) |
+| Report a vulnerability | [SECURITY.md](.github/SECURITY.md) — privately, never in a public issue |
+| Understand a past decision | [ADR index](docs/adr/README.md) and [recovery guide](docs/recovery.md) |
+
+## Community guidelines
+
+ERPX grows by people running it, breaking it honestly, and improving it
+in the open. These guidelines apply to users, contributors, and
+maintainers alike.
+
+### For everyone using ERPX
+
+- **Start fictional, stay disposable.** Evaluate with demo or synthetic
+  data in disposable databases. Never rehearse with production data,
+  production credentials, or a live provider account.
+- **Keep secrets yours.** Create local configuration from `.env.example`,
+  replace every placeholder with a generated value, and never commit
+  credentials, private manifests, or raw agent logs.
+- **Pick a deployment you can operate.** Standalone, LAN, and central
+  modes trade convenience for control. Inspect existing listeners before
+  starting services — the development gateway uses port `3100` and apps
+  use `3200`–`3299` — and reuse a healthy authorized process instead of
+  starting a duplicate.
+- **Report what you observed.** A useful bug report names the exact
+  steps, the expected and actual behavior, and the commit you ran.
+  Screenshots and fictional-data reproductions help maintainers most.
+
+### For contributors building ERPX
+
+- **Work in the owning context.** Keep business rules in the owning Rust
+  backend, preserve the `domain`, `application`, `adapters`, and
+  `public` boundaries, and depend on public facades and ports — never on
+  another module's implementation.
+- **Write in English, preserve the evidence.** Engineering and community
+  documentation is English. Preserve localized product strings, exact
+  business names, and immutable dated evidence; add new evidence instead
+  of rewriting history.
+- **Explain in docs and tests, not code comments.** Decisions belong in
+  ADRs and owner contracts; behavior belongs in registered tests under
+  `tests/<lane>/<suite-owner>/` with fictional fixtures.
+- **Update the contract, not just the code.** When behavior changes,
+  update the affected owner contract, keep the [production plan](docs/production-plan.md)
+  as the single delivery plan, and link new documentation from the
+  [documentation index](docs/TOC.md).
+- **Sign off and disclose.** Commits use `git commit -s` (Developer
+  Certificate of Origin 1.1). Disclose copied code, generated material,
+  and relevant AI assistance — you remain responsible for understanding
+  and testing what you submit.
+- **Prove it with focused checks.** Run the checks that cover what you
+  changed — for example `bun run test:dev --app=<app-id>`,
+  `bun run structure:check`, `bun run architecture:check`, and
+  `bun run docs:check` where applicable — and report skipped checks
+  honestly instead of claiming a pass you did not run.
+
+### Proposing larger changes
+
+Discuss boundary, public API, schema, authorization, licensing, or
+deployment-topology changes in an issue before implementing them. When
+a decision is hard to reverse and rests on a real tradeoff, record it
+as an ADR. ERPX is maintainer-led for now: the maintainer owns release
+and merge decisions, and the community path to maintaining an area
+opens through sustained, reviewed work in it. Read
+[GOVERNANCE.md](docs/community/GOVERNANCE.md), the
+[CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md), and
+[CODEOWNERS](.github/CODEOWNERS) before your first review.
+
+## Contributing
+
+The short version: start in the Dev Container, make one focused change
+in one owning context, test it with fictional data, and open a pull
+request that states the problem, the resulting behavior, and the
+validation you actually ran. Ordinary pull requests target
+`development`, must pass verification with a read-only token and
+disposable fixtures, and never deploy or publish anything by merging.
+
+The complete rules — local setup, pinned versions, review, and sign-off —
+are in [CONTRIBUTING.md](CONTRIBUTING.md). New to the codebase? The
+[Foundation handoff](docs/status/foundation/README.md) explains where
+the work stands and what to read next.
 
 ## Recovery
 
-The [repository recovery guide](docs/recovery.md) lists the Git commits used to recover earlier implementations and documentation.
+The [repository recovery guide](docs/recovery.md) lists the Git commits
+used to recover earlier implementations and documentation.
+
+## License
+
+ERPX-owned current source code and documentation are available under
+the [Apache License 2.0](LICENSE), with attribution in [NOTICE](NOTICE).
+Third-party code, fonts, and assets keep their own licenses and notices;
+the Apache-2.0 grant is not a claim that every historical snapshot or
+dependency has already been reviewed. See [LICENSING.md](docs/community/LICENSING.md)
+and the [open-source preparation guide](docs/community/open-source.md)
+for the full scope, and [SECURITY.md](.github/SECURITY.md) for private
+vulnerability reporting.
+
+<div align="center">
+
+**Run it. Break it honestly. Build it with us.**
+
+[Documentation index](docs/TOC.md) · [Contributing](CONTRIBUTING.md) · [Governance](docs/community/GOVERNANCE.md) · [License](LICENSE)
+
+</div>
