@@ -3,8 +3,9 @@
 //! registered Holding host + slug, one Company identity, no caller SQL.
 
 use super::application::{
-    ProjectActualsRead, read_cost_allocations, read_handoff_project, read_handoff_work,
-    read_handoffs, read_visible_project_purchased, read_visible_projects_purchased, read_work_logs,
+    ProjectActualsRead, ProjectPlanExecuteRequest, read_cost_allocations, read_handoff_project,
+    read_handoff_work, read_handoffs, read_visible_project_purchased,
+    read_visible_projects_purchased, read_work_logs,
 };
 use super::domain::{
     HandoffScope, LaneTarget, company_scope, handoff_scope, invalid, scope, valid_slug,
@@ -47,7 +48,7 @@ fn configuration_invalid() -> BusinessError {
 fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -159,17 +160,42 @@ fn router_from_state(state: LaneState) -> Router {
 
 const PLAN_BODY_LIMIT: usize = 64 * 1024;
 
-fn plan_target(state: &LaneState, headers: &HeaderMap, slug: &str) -> Result<(), BusinessError> {
-    let host = unique_header(headers, header::HOST)?
-        .filter(|host| !host.is_empty())
-        .ok_or_else(missing)?;
-    if !state
-        .targets
-        .contains_key(&(host.to_owned(), slug.to_owned()))
-    {
-        return Err(missing());
+fn plan_executable(sql: &str) -> bool {
+    crate::adapters::project_plan_execute::returns_rows(sql)
+        && !crate::adapters::project_plan_execute::is_lock_sql(sql)
+}
+
+async fn plan_rows(
+    reader: &Arc<dyn ProjectActualsRead>,
+    kind: &str,
+    values: &[serde_json::Value],
+    sql: &str,
+) -> Result<Option<serde_json::Value>, BusinessError> {
+    if !plan_executable(sql) {
+        return Ok(None);
     }
-    Ok(())
+    let rows = reader
+        .plan_execute(&ProjectPlanExecuteRequest { kind, values })
+        .await?;
+    let valid = rows
+        .as_array()
+        .is_some_and(|items| items.len() <= crate::adapters::project_plan_execute::MAX_ROWS && items.iter().all(serde_json::Value::is_object));
+    if !valid {
+        return Err(crate::adapters::project_plan_execute::unavailable());
+    }
+    Ok(Some(rows))
+}
+
+fn with_rows(
+    mut data: serde_json::Value,
+    rows: Option<serde_json::Value>,
+) -> serde_json::Value {
+    if let Some(rows) = rows {
+        if let serde_json::Value::Object(object) = &mut data {
+            object.insert("rows".to_owned(), rows);
+        }
+    }
+    data
 }
 
 /// Resolve an allow-listed owner statement. Reads, guard conditions, fixed
@@ -191,10 +217,6 @@ fn planned_statement(kind: &str) -> Option<(&'static str, usize)> {
         .map(|guard| (guard.condition, guard.bind_count))
 }
 
-/// Browser-facing caller-unit plan. The kind selects the exact owner SQL; the
-/// caller prepares and executes it on its own already-open unit. No SQL is
-/// accepted from the wire, no write ledger is touched and nothing is executed
-/// here.
 async fn plan_read(
     State(state): State<Arc<LaneState>>,
     Path(slug): Path<String>,
@@ -202,7 +224,7 @@ async fn plan_read(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        plan_target(&state, &headers, &slug)?;
+        let reader = target_reader(&state, &request, &slug)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -222,7 +244,7 @@ async fn plan_read(
         let kind = object
             .get("kind")
             .and_then(|value| value.as_str())
-            .filter(|kind| !kind.is_empty() && kind.len() <= 120)
+            .filter(|kind| !kind.is_empty() && kind.chars().count() <= 120)
             .ok_or_else(invalid)?;
         let values = object
             .get("values")
@@ -234,17 +256,25 @@ async fn plan_read(
         }
         if native_read_plan::eng_template(kind).is_some() {
             let planned = native_read_plan::plan_eng_read(kind, &values).map_err(|_| invalid())?;
-            return Ok(serde_json::json!({
-                "statements": [{ "sql": planned.sql, "values": planned.values }]
-            }));
+            let rows = plan_rows(&reader, kind, &values, &planned.sql).await?;
+            return Ok(with_rows(
+                serde_json::json!({
+                    "statements": [{ "sql": planned.sql, "values": planned.values }]
+                }),
+                rows,
+            ));
         }
         let (sql, bind_count) = planned_statement(kind).ok_or_else(invalid)?;
         if values.len() != bind_count {
             return Err(invalid());
         }
-        Ok(serde_json::json!({
-            "statements": [{ "sql": sql, "values": values }]
-        }))
+        let rows = plan_rows(&reader, kind, &values, sql).await?;
+        Ok(with_rows(
+            serde_json::json!({
+                "statements": [{ "sql": sql, "values": values }]
+            }),
+            rows,
+        ))
     }
     .await;
     match result {
@@ -755,5 +785,261 @@ mod tests {
         let (_, list) = request_company_scope(&state, &request(false), "acme").unwrap();
         assert!(list.project.is_empty());
         assert_eq!(list.company, "company-1");
+    }
+
+    struct PlanProbe {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        rows: Option<serde_json::Value>,
+        deny: bool,
+    }
+
+    impl ProjectActualsRead for PlanProbe {
+        fn work_logs<'a>(&'a self, _: &'a ActualsScope) -> ActualsFuture<'a, Vec<WorkLogRow>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn cost_allocations<'a>(
+            &'a self,
+            _: &'a ActualsScope,
+        ) -> ActualsFuture<'a, Vec<CostAllocationRow>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn handoffs<'a>(
+            &'a self,
+            _: &'a HandoffScope,
+        ) -> ActualsFuture<'a, Vec<HandoffRow>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn handoff_project<'a>(
+            &'a self,
+            _: &'a HandoffScope,
+        ) -> ActualsFuture<'a, Option<HandoffProject>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn handoff_work<'a>(
+            &'a self,
+            _: &'a HandoffScope,
+        ) -> ActualsFuture<'a, Vec<HandoffWorkRow>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn visible_project<'a>(
+            &'a self,
+            _: &'a ActualsScope,
+        ) -> ActualsFuture<'a, Option<ProjectRow>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn visible_projects<'a>(
+            &'a self,
+            _: &'a ActualsScope,
+        ) -> ActualsFuture<'a, Vec<ProjectRow>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn wbs_history_allowed<'a>(
+            &'a self,
+            _: &'a ActualsScope,
+            _: TimestampMillis,
+        ) -> ActualsFuture<'a, bool> {
+            Box::pin(async { Ok(true) })
+        }
+        fn plan_execute<'a>(
+            &'a self,
+            request: &'a ProjectPlanExecuteRequest,
+        ) -> ActualsFuture<'a, serde_json::Value> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "{}:{}",
+                    request.kind,
+                    serde_json::to_string(request.values).unwrap()
+                ));
+                if self.deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                Ok(self.rows.clone().unwrap_or(serde_json::Value::Null))
+            })
+        }
+    }
+
+    fn plan_state(
+        reader: Arc<dyn ProjectActualsRead>,
+    ) -> Arc<LaneState> {
+        Arc::new(
+            state_from_readers(vec![(
+                LaneTarget {
+                    host: "acme.jesadakorn.com".into(),
+                    holding_slug: "acme".into(),
+                    holding_id: HoldingId::new("holding-acme").unwrap(),
+                },
+                reader,
+            )])
+            .unwrap(),
+        )
+    }
+
+    fn post_plan(host: &str, body: &str) -> Request {
+        Request::builder()
+            .method("POST")
+            .header(header::HOST, host)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    }
+
+    async fn planned_with(
+        state: Arc<LaneState>,
+        slug: &str,
+        request: Request,
+    ) -> (u16, serde_json::Value) {
+        let response = plan_read(State(state), Path(slug.to_owned()), request).await;
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn make_probe(
+        rows: Option<serde_json::Value>,
+        deny: bool,
+    ) -> (Arc<dyn ProjectActualsRead>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let probe: Arc<dyn ProjectActualsRead> = Arc::new(PlanProbe {
+            seen: seen.clone(),
+            rows,
+            deny,
+        });
+        (probe, seen)
+    }
+
+    #[tokio::test]
+    async fn executed_read_returns_rows_with_full_payload() {
+        let rows = serde_json::json!([{"id": "task-1", "company_id": "company-1"}]);
+        let (probe, seen) = make_probe(Some(rows.clone()), false);
+        let state = plan_state(probe);
+        let body = r#"{"kind":"projects_rd_task_alert_image","values":["task-1","company-1"]}"#;
+        let (status, payload) = planned_with(state, "acme", post_plan("acme.jesadakorn.com", body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["rows"], rows);
+        assert!(
+            payload["data"]["statements"][0]["sql"]
+                .as_str()
+                .unwrap()
+                .starts_with("SELECT ")
+        );
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["task-1", "company-1"])
+        );
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [r#"projects_rd_task_alert_image:["task-1","company-1"]"#]
+        );
+    }
+
+    #[tokio::test]
+    async fn executed_read_carries_unicode_values_verbatim() {
+        let (probe, seen) = make_probe(Some(serde_json::json!([])), false);
+        let state = plan_state(probe);
+        let body = serde_json::json!({
+            "kind": "projects_rd_task_alert_image",
+            "values": ["\u{0e01}task-\u{1f600}", "company-1"]
+        })
+        .to_string();
+        let (status, payload) = planned_with(state, "acme", post_plan("acme.jesadakorn.com", &body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["rows"], serde_json::json!([]));
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [format!(
+                "projects_rd_task_alert_image:{}",
+                serde_json::json!(["\u{0e01}task-\u{1f600}", "company-1"])
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn locks_guards_writes_and_fragments_stay_planned() {
+        let (probe, seen) = make_probe(Some(serde_json::json!([{"id": "x"}])), false);
+        let state = plan_state(probe);
+        for body in [
+            r#"{"kind":"projects_lock_project_share","values":["project-1","company-1"]}"#,
+            r#"{"kind":"projects_lock_project_members_share","values":[]}"#,
+            r#"{"kind":"projects_guard_attachment_project_version","values":["project-1","company-1",3]}"#,
+            r#"{"kind":"projects_write_attachment_version_step","values":["now","project-1",1]}"#,
+            r#"{"kind":"projects_rd_fragment_task_owner_ht","values":[]}"#,
+        ] {
+            let (status, payload) =
+                planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", body)).await;
+            assert_eq!(status, 200, "{body}");
+            assert!(payload["data"]["statements"][0]["sql"].is_string(), "{body}");
+            assert!(payload["data"].get("rows").is_none(), "{body}");
+        }
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn authorization_gates_precede_execution() {
+        let (probe, seen) = make_probe(Some(serde_json::json!([{"id": "x"}])), false);
+        let state = plan_state(probe);
+        let body = r#"{"kind":"projects_rd_task_alert_image","values":["task-1","company-1"]}"#;
+        let (status, _) =
+            planned_with(state.clone(), "acme", post_plan("other.jesadakorn.com", body)).await;
+        assert_eq!(status, 404);
+        let (status, _) = planned_with(
+            state.clone(),
+            "northstar",
+            post_plan("acme.jesadakorn.com", body),
+        )
+        .await;
+        assert_eq!(status, 404);
+        for bad in [
+            r#"{"kind":"projects_rd_unknown","values":[]}"#,
+            r#"{"kind":"projects_rd_task_alert_image","values":["task-1"]}"#,
+            r#"{"kind":"SELECT * FROM staff_projects","values":[]}"#,
+        ] {
+            let (status, _) =
+                planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", bad)).await;
+            assert_eq!(status, 422, "{bad}");
+        }
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn executor_denial_and_invalid_rows_fail_closed() {
+        let body = r#"{"kind":"projects_rd_task_alert_image","values":["task-1","company-1"]}"#;
+        let (probe, _) = make_probe(None, true);
+        let (status, payload) =
+            planned_with(plan_state(probe), "acme", post_plan("acme.jesadakorn.com", body)).await;
+        assert_eq!(status, 403);
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+        assert!(payload["data"].get("rows").is_none());
+        let (probe, _) = make_probe(Some(serde_json::json!([1, 2])), false);
+        let (status, payload) =
+            planned_with(plan_state(probe), "acme", post_plan("acme.jesadakorn.com", body)).await;
+        assert_eq!(status, 503);
+        assert_eq!(payload["error"]["code"], "PROJECTS_PLAN_EXECUTE_UNAVAILABLE");
+        let oversized = serde_json::Value::Array(
+            vec![
+                serde_json::json!({"id": 1});
+                crate::adapters::project_plan_execute::MAX_ROWS + 1
+            ],
+        );
+        let (probe, _) = make_probe(Some(oversized), false);
+        let (status, _) =
+            planned_with(plan_state(probe), "acme", post_plan("acme.jesadakorn.com", body)).await;
+        assert_eq!(status, 503);
+    }
+
+    #[tokio::test]
+    async fn reader_without_executor_fails_closed_and_preserves_not_found() {
+        let state = plan_state(Arc::new(Empty));
+        let body = r#"{"kind":"projects_rd_task_alert_image","values":["task-1","company-1"]}"#;
+        let (status, payload) =
+            planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", body)).await;
+        assert_eq!(status, 503);
+        assert_eq!(payload["error"]["code"], "PROJECTS_PLAN_EXECUTE_UNAVAILABLE");
+        let (missing_status, _) =
+            planned_with(state, "acme", post_plan("other.jesadakorn.com", body)).await;
+        assert_eq!(missing_status, 404);
     }
 }

@@ -6,12 +6,18 @@ use super::domain::{
     ProjectRow, WorkLogRow,
 };
 use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
+use serde_json::Value;
 use std::{future::Future, pin::Pin};
 
 pub type ActualsFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 /// The Projects owner owns the query, the projection and the response shape.
 /// Composition injects the pg reader; the router only transports the answers.
+pub struct ProjectPlanExecuteRequest<'a> {
+    pub kind: &'a str,
+    pub values: &'a [Value],
+}
+
 pub trait ProjectActualsRead: Send + Sync {
     fn work_logs<'a>(&'a self, scope: &'a ActualsScope) -> ActualsFuture<'a, Vec<WorkLogRow>>;
     fn cost_allocations<'a>(
@@ -53,6 +59,13 @@ pub trait ProjectActualsRead: Send + Sync {
         scope: &'a ActualsScope,
         now: TimestampMillis,
     ) -> ActualsFuture<'a, bool>;
+
+    fn plan_execute<'a>(
+        &'a self,
+        _request: &'a ProjectPlanExecuteRequest,
+    ) -> ActualsFuture<'a, Value> {
+        Box::pin(async move { Err(crate::adapters::project_plan_execute::unavailable()) })
+    }
 }
 
 pub async fn read_work_logs<R: ProjectActualsRead + ?Sized>(

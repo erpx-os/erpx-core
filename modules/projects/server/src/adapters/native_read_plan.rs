@@ -702,7 +702,7 @@ fn validate_roster_identity(identity: &str) -> bool {
 
 
 fn validate_eng_scheduled(scheduled: &str, company_expr: &str, artifact: &str) -> bool {
-    if scheduled.is_empty() || scheduled.len() > 32768 || scheduled.contains('?') {
+    if scheduled.is_empty() || scheduled.chars().count() > 32768 || scheduled.contains('?') {
         return false;
     }
     const FENCE: &str = "/*erpx-native-engineering-fence*/";

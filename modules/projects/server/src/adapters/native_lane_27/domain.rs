@@ -182,7 +182,7 @@ pub(crate) fn unavailable() -> BusinessError {
 /// can reach a query or a route segment.
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && RecordId::new(value).is_ok()
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte)
@@ -191,7 +191,7 @@ pub fn valid_id(value: &str) -> bool {
 
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')

@@ -195,7 +195,7 @@ pub async fn save_milestone<R: ProjectMilestoneCommandRepository>(
         Some(value) => RecordId::new(value)?.as_str().to_owned(),
         None => format!("milestone-{}", key.as_str()),
     };
-    if record_id.len() > 200 {
+    if record_id.chars().count() > 200 {
         return Err(BusinessError::invalid(
             "PROJECT_MILESTONE_INVALID",
             "Use a shorter command key for this milestone.",

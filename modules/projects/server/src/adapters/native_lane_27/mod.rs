@@ -10,8 +10,8 @@ mod http;
 mod postgres;
 
 pub use application::{
-    ProjectActualsRead, read_cost_allocations, read_handoffs, read_visible_project,
-    read_visible_projects, read_work_logs,
+    ProjectActualsRead, ProjectPlanExecuteRequest, read_cost_allocations, read_handoffs,
+    read_visible_project, read_visible_projects, read_work_logs,
 };
 pub use domain::{
     ActualsScope, CostAllocationRow, HandoffScope, HandoffWorkRow, LaneTarget, ProjectRow,

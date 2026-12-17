@@ -181,7 +181,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -190,7 +190,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -353,7 +353,7 @@ async fn create_set(
         let input: ProjectAttachmentSetBody = json_body::<CREATE_LIMIT, _>(request).await?;
         if input.target_type != "project"
             || input.expected_target_version < 1
-            || input.target_id.len() > 180
+            || input.target_id.chars().count() > 180
             || RecordId::new(input.target_id.as_str()).is_err()
             || input
                 .component_ref
@@ -392,7 +392,7 @@ async fn reserve(
     let result = async move {
         reject_query(&request)?;
         let target = target(&state, &headers, &slug)?;
-        if set_id.len() > 180 {
+        if set_id.chars().count() > 180 {
             return Err(request_invalid());
         }
         RecordId::new(set_id.as_str()).map_err(|_| request_invalid())?;
@@ -450,7 +450,7 @@ async fn complete(
     let result = async move {
         reject_query(&request)?;
         let target = target(&state, &headers, &slug)?;
-        if upload_id.len() > 180 {
+        if upload_id.chars().count() > 180 {
             return Err(request_invalid());
         }
         RecordId::new(upload_id.as_str()).map_err(|_| request_invalid())?;
@@ -508,7 +508,7 @@ async fn status(
     let result = async move {
         reject_query(&request)?;
         let target = target(&state, &headers, &slug)?;
-        if upload_id.len() > 180 {
+        if upload_id.chars().count() > 180 {
             return Err(request_invalid());
         }
         RecordId::new(upload_id.as_str()).map_err(|_| request_invalid())?;
