@@ -1328,6 +1328,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             rev_act.set(None);
         }
         rev_ask.set(None);
+        rev_target.set(None);
         rev_reason.set(String::new());
         recovered.set(None);
         rm_ask.set(None);
@@ -1407,6 +1408,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             if refund_review_landed(&fresh, &held) {
                 rev_act.set(None);
                 rev_ask.set(None);
+                rev_target.set(None);
                 rev_reason.set(String::new());
                 recovered.set(Some(refund_review_done_text(held.0)));
             }
@@ -1712,8 +1714,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                                 onclick: move |_| {
                                     if rev_ask.read().as_ref() == Some(review_id_value) {
                                         rev_ask.set(None);
+                                        rev_target.set(None);
                                     } else {
                                         rev_ask.set(Some(review_id_value.clone()));
+                                        rev_target.set(Some((review_id_value.clone(), review_version)));
                                         rev_reason.set(String::new());
                                     }
                                 },
@@ -1742,7 +1746,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                                     aria_label: "Approve this return",
                                     onclick: move |_| {
                                         recovered.set(None);
-                                        rev_act.set(Some((true, review_id_value.clone(), review_version, rev_reason_text.clone())));
+                                        if let Some((refund_id, refund_version)) = rev_target.read().clone() {
+                                            let reason = rev_reason.read().trim().to_owned();
+                                            rev_act.set(Some((true, refund_id, refund_version, reason)));
+                                        }
                                     },
                                     "Approve refund"
                                 }
@@ -1753,7 +1760,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                                     aria_label: "Reject this return",
                                     onclick: move |_| {
                                         recovered.set(None);
-                                        rev_act.set(Some((false, review_id_value.clone(), review_version, rev_reason_text.clone())));
+                                        if let Some((refund_id, refund_version)) = rev_target.read().clone() {
+                                            let reason = rev_reason.read().trim().to_owned();
+                                            rev_act.set(Some((false, refund_id, refund_version, reason)));
+                                        }
                                     },
                                     "Reject refund"
                                 }
@@ -2527,7 +2537,7 @@ pub fn KitchenList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                                             disabled: !reason_ok || busy || cancel_locked,
                                             onclick: move |_| {
                                                 recovered.set(None);
-                                                cancel_act.set(Some((confirm_id.clone(), adv_version, reason_text.clone())));
+                                                cancel_act.set(Some((confirm_id.clone(), adv_version, cancel_reason.read().trim().to_owned())));
                                             },
                                             "Confirm cancellation"
                                         }

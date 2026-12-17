@@ -4,14 +4,17 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_manufacturing_product_ui::port::{
-    CalculateScenario, CreateSpec, Fut, HttpManufacturingPort, ManufacturingError,
-    ManufacturingPort, OrderEvent, OrderEventPage, Recommendation, RecommendationPage, Scenario,
-    ScenarioPage, Spec, SpecLine, SpecOp, SpecPage,
+    CalculateScenario, CompleteOperation, CreateSpec, Fut, HttpManufacturingPort,
+    ManufacturingError, ManufacturingPort, MaterialAllocation, OrderEvent, OrderEventPage,
+    OutputAllocation, Recommendation, RecommendationPage, ReportOrder, Scenario, ScenarioPage,
+    Spec, SpecLine, SpecOp, SpecPage,
 };
 use erpx_manufacturing_product_ui::screens::{
     Pick, approved_specs, can_cancel, can_cancel_order, can_scrap_order, date_ok, draft_calculate,
-    draft_spec, error_line, find_scenario, find_spec, order_current, order_event_rows, pick_scenario,
-    pick_spec, proposed_count, qty, qty_text_ok, reason_ok, rec_review_actions, retryable,
+    draft_complete, draft_material_allocations, draft_output_allocations, draft_report,
+    draft_spec, error_line, find_scenario, find_spec, order_action_label, order_actions,
+    order_current, order_event_rows, order_expected_status, pick_scenario, pick_spec,
+    proposed_count, qty, qty_text_ok, reason_ok, rec_review_actions, reserve_expiry, retryable,
     review_actions, scenario_rows, scenario_totals, spec_rows,
 };
 
@@ -1484,4 +1487,364 @@ fn http_contexts_do_not_leak_between_ports() {
     assert_eq!(header(head_b, "x-erpx-workspace-branch"), Some("sin"));
     assert_eq!(header(head_b, "x-erpx-workspace-department"), Some("fin"));
     assert_eq!(rec_a.calls()[0].1, rec_b.calls()[0].1);
+}
+
+#[test]
+fn http_reserve_and_issue_post_real_commands() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"reserved","version":2,"journalId":null},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.reserve_order(
+        "ord1",
+        1,
+        1_900_000_000_000,
+        "hold materials",
+        None,
+        "key-reserve-001",
+    ))
+    .expect("reserve order");
+    assert_eq!(done.status, "reserved");
+    assert_eq!(done.version, 2);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production"
+    );
+    assert!(calls[0].0.contains(r#""entity":"order""#));
+    assert!(calls[0].0.contains(r#""action":"reserve""#));
+    assert!(calls[0].0.contains(r#""expiresAt":1900000000000"#));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-reserve-001"));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"in_progress","version":3,"journalId":"jr-issue"},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let allocations = vec![MaterialAllocation {
+        product_id: "prod1".to_owned(),
+        lot_id: "lot1".to_owned(),
+        quantity: "2.5".to_owned(),
+        balance_version: 4,
+    }];
+    let done = run(port.issue_order(
+        "ord1",
+        2,
+        "issue materials",
+        Some("2026-12-18"),
+        &allocations,
+        "key-issue-00001",
+    ))
+    .expect("issue order");
+    assert_eq!(done.status, "in_progress");
+    assert_eq!(done.journal_id.as_deref(), Some("jr-issue"));
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/orders/ord1/issue"
+    );
+    assert!(calls[0].0.contains(r#""materialLotAllocations":[{"productId":"prod1","lotId":"lot1","quantity":"2.5","balanceVersion":4}]"#));
+    assert!(calls[0].0.contains(r#""entryDate":"2026-12-18""#));
+}
+
+#[test]
+fn http_report_qc_rework_complete_post_real_commands() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":"jr-report"},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let report = ReportOrder {
+        output_quantity: "12.5".to_owned(),
+        scrap_quantity: "0.25".to_owned(),
+        labor_cost: "30.00".to_owned(),
+        overhead_cost: "5.5".to_owned(),
+    };
+    let done = run(port.report_order("ord1", 3, "run finished", None, &report, "key-report-001"))
+        .expect("report order");
+    assert_eq!(done.status, "awaiting_qc");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production"
+    );
+    assert!(calls[0].0.contains(r#""action":"report""#));
+    assert!(calls[0].0.contains(r#""outputQuantity":"12.5""#));
+    assert!(calls[0].0.contains(r#""laborCost":"30.00""#));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"completed","version":5,"journalId":null},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let allocations = vec![OutputAllocation {
+        quantity: "12.5".to_owned(),
+        lot_code: Some("FG-1".to_owned()),
+        serial_number: None,
+        expiry_date: Some("2027-06-30".to_owned()),
+    }];
+    let done = run(port.pass_qc_order(
+        "ord1",
+        4,
+        "qc passed",
+        None,
+        &allocations,
+        "key-passqc-0001",
+    ))
+    .expect("pass qc");
+    assert_eq!(done.status, "completed");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/orders/ord1/pass-qc"
+    );
+    assert!(calls[0].0.contains(r#""outputLotAllocations":[{"quantity":"12.5","lotCode":"FG-1","expiryDate":"2027-06-30"}]"#));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"qc_failed","version":5,"journalId":null},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.fail_qc_order("ord1", 4, "surface defects", None, "key-failqc-0001"))
+        .expect("fail qc");
+    assert_eq!(done.status, "qc_failed");
+    assert!(rec.calls()[0].0.contains(r#""action":"fail-qc""#));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"in_progress","version":6,"journalId":null},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.rework_order("ord1", 5, "rework defects", None, "key-rework-0001"))
+        .expect("rework order");
+    assert_eq!(done.status, "in_progress");
+    assert!(rec.calls()[0].0.contains(r#""action":"rework""#));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"in_progress","version":4,"journalId":null},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let operation = CompleteOperation {
+        operation_id: "op1".to_owned(),
+        labor_minutes: 45,
+        machine_minutes: 60,
+    };
+    let done = run(port.complete_order_operation(
+        "ord1",
+        3,
+        "mixing done",
+        None,
+        &operation,
+        "key-complete-01",
+    ))
+    .expect("complete operation");
+    assert_eq!(done.status, "in_progress");
+    let calls = rec.calls();
+    assert!(calls[0].0.contains(r#""action":"complete-operation""#));
+    assert!(calls[0].0.contains(r#""operationId":"op1""#));
+    assert!(calls[0].0.contains(r#""laborMinutes":45"#));
+    assert!(calls[0].0.contains(r#""machineMinutes":60"#));
+}
+
+#[test]
+fn http_order_execution_receipts_bind_status_version_and_id() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"reserved","version":3,"journalId":null},"context":{}}"#,
+    );
+    let port = http(rec);
+    let err = run(port.issue_order("ord1", 2, "issue materials", None, &[], "key-issue-00002"))
+        .expect_err("wrong status must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable(
+            "work order command result does not match the submitted change".to_owned()
+        )
+    );
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"other","status":"in_progress","version":3,"journalId":null},"context":{}}"#,
+    );
+    let port = http(rec);
+    let err = run(port.issue_order("ord1", 2, "issue materials", None, &[], "key-issue-00003"))
+        .expect_err("wrong id must fail");
+    assert!(matches!(err, ManufacturingError::Unavailable(_)));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":9,"journalId":null},"context":{}}"#,
+    );
+    let port = http(rec);
+    let report = ReportOrder {
+        output_quantity: "1".to_owned(),
+        scrap_quantity: "0".to_owned(),
+        labor_cost: "0".to_owned(),
+        overhead_cost: "0".to_owned(),
+    };
+    let err = run(port.report_order("ord1", 3, "run finished", None, &report, "key-report-002"))
+        .expect_err("wrong version must fail");
+    assert!(matches!(err, ManufacturingError::Unavailable(_)));
+    let rec = Rec::new(403, r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#);
+    let port = http(rec);
+    let err = run(port.pass_qc_order("ord1", 4, "qc passed", None, &[], "key-passqc-0002"))
+        .expect_err("denied pass must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+}
+
+#[test]
+fn http_order_execution_validation_stays_local() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"reserved","version":2,"journalId":null},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.reserve_order("ord1", 1, 0, "hold materials", None, "key-reserve-002")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.reserve_order("ord1", 0, 1_900_000_000_000, "hold materials", None, "key-reserve-003")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.reserve_order("ord1", 1, 1_900_000_000_000, "no", None, "key-reserve-004")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    let bad_allocations = vec![MaterialAllocation {
+        product_id: "prod1".to_owned(),
+        lot_id: "lot1".to_owned(),
+        quantity: "2.5".to_owned(),
+        balance_version: 0,
+    }];
+    assert!(matches!(
+        run(port.issue_order("ord1", 1, "issue materials", None, &bad_allocations, "key-issue-00004")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    let zero_report = ReportOrder {
+        output_quantity: "0".to_owned(),
+        scrap_quantity: "0".to_owned(),
+        labor_cost: "0".to_owned(),
+        overhead_cost: "0".to_owned(),
+    };
+    assert!(matches!(
+        run(port.report_order("ord1", 1, "run finished", None, &zero_report, "key-report-003")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    let bad_cost = ReportOrder {
+        output_quantity: "1".to_owned(),
+        scrap_quantity: "0".to_owned(),
+        labor_cost: "1.234".to_owned(),
+        overhead_cost: "0".to_owned(),
+    };
+    assert!(matches!(
+        run(port.report_order("ord1", 1, "run finished", None, &bad_cost, "key-report-004")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    let bad_operation = CompleteOperation {
+        operation_id: "op1".to_owned(),
+        labor_minutes: -1,
+        machine_minutes: 0,
+    };
+    assert!(matches!(
+        run(port.complete_order_operation("ord1", 1, "step done", None, &bad_operation, "key-complete-02")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.fail_qc_order("ord1", 1, "qc failed", Some("2026-02-30"), "key-failqc-0002")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn order_actions_labels_and_statuses_match_server() {
+    assert_eq!(order_actions("planned"), vec!["reserve", "cancel"]);
+    assert_eq!(order_actions("reserved"), vec!["issue", "cancel"]);
+    assert_eq!(
+        order_actions("in_progress"),
+        vec!["complete-operation", "report"]
+    );
+    assert_eq!(order_actions("awaiting_qc"), vec!["pass-qc", "fail-qc"]);
+    assert_eq!(order_actions("qc_failed"), vec!["rework", "scrap"]);
+    assert!(order_actions("completed").is_empty());
+    assert!(order_actions("cancelled").is_empty());
+    assert!(order_actions("unknown").is_empty());
+    assert_eq!(order_action_label("reserve"), "Reserve materials");
+    assert_eq!(order_action_label("issue"), "Issue materials");
+    assert_eq!(order_action_label("pass-qc"), "Pass QC");
+    assert_eq!(order_expected_status("reserve"), Some("reserved"));
+    assert_eq!(order_expected_status("issue"), Some("in_progress"));
+    assert_eq!(order_expected_status("report"), Some("awaiting_qc"));
+    assert_eq!(order_expected_status("pass-qc"), Some("completed"));
+    assert_eq!(order_expected_status("fail-qc"), Some("qc_failed"));
+    assert_eq!(order_expected_status("rework"), Some("in_progress"));
+    assert_eq!(
+        order_expected_status("complete-operation"),
+        Some("in_progress")
+    );
+    assert_eq!(order_expected_status("cancel"), Some("cancelled"));
+    assert_eq!(order_expected_status("scrap"), Some("cancelled"));
+    assert_eq!(order_expected_status("bogus"), None);
+    assert!(can_cancel_order("planned"));
+    assert!(!can_cancel_order("in_progress"));
+    assert!(can_scrap_order("qc_failed"));
+    assert!(!can_scrap_order("awaiting_qc"));
+}
+
+#[test]
+fn draft_report_complete_and_allocations_validate() {
+    let report = draft_report("12.5", "0", "30.00", "5.5").expect("valid report");
+    assert_eq!(report.output_quantity, "12.5");
+    assert_eq!(report.scrap_quantity, "0");
+    assert!(draft_report("0", "0", "0", "0").is_err());
+    assert!(draft_report("1.", "0", "0", "0").is_err());
+    assert!(draft_report("1", "1.2345", "0", "0").is_err());
+    assert!(draft_report("1", "0", "1.234", "0").is_err());
+    assert!(draft_report("1", "0", "0", "-1").is_err());
+    let operation = draft_complete("op1", "45", "60").expect("valid operation");
+    assert_eq!(operation.labor_minutes, 45);
+    assert!(draft_complete("", "0", "0").is_err());
+    assert!(draft_complete("op1", "-1", "0").is_err());
+    assert!(draft_complete("op1", "1.5", "0").is_err());
+    let materials = draft_material_allocations("prod1, lot1, 2.5, 4\nprod2,lot2,1,2\n")
+        .expect("valid material lines");
+    assert_eq!(materials.len(), 2);
+    assert_eq!(materials[0].balance_version, 4);
+    assert!(draft_material_allocations("").expect("empty lines").is_empty());
+    assert!(draft_material_allocations("prod1,lot1,2.5").is_err());
+    assert!(draft_material_allocations("prod1,lot1,0,4").is_err());
+    assert!(draft_material_allocations("prod1,lot1,2.5,0").is_err());
+    let outputs = draft_output_allocations("12.5, FG-1, , 2027-06-30\n1, , SN-9, \n")
+        .expect("valid output lines");
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(outputs[0].lot_code.as_deref(), Some("FG-1"));
+    assert_eq!(outputs[0].expiry_date.as_deref(), Some("2027-06-30"));
+    assert_eq!(outputs[1].serial_number.as_deref(), Some("SN-9"));
+    assert_eq!(outputs[1].expiry_date, None);
+    assert!(draft_output_allocations("").expect("empty output").is_empty());
+    assert!(draft_output_allocations("12.5,FG-1,,2027-02-30").is_err());
+    assert!(draft_output_allocations("0,FG-1,,").is_err());
+}
+
+#[test]
+fn reserve_expiry_bounds_hold_minutes() {
+    assert_eq!(reserve_expiry(1_000_000, 60), Some(1_000_000 + 3_600_000));
+    assert_eq!(reserve_expiry(1_000_000, 1), Some(1_060_000));
+    assert_eq!(reserve_expiry(0, 0), None);
+    assert_eq!(reserve_expiry(0, -5), None);
+    assert_eq!(reserve_expiry(0, 14_401), None);
+    assert_eq!(reserve_expiry(i64::MAX, 1), None);
+}
+
+#[test]
+fn mock_default_execution_is_unavailable() {
+    let mock = Mock::sample();
+    let err = run(mock.reserve_order("ord1", 1, 1_900_000_000_000, "hold materials", None, "key-reserve-005"))
+        .expect_err("default reserve must refuse");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("work order reservation is unavailable here".to_owned())
+    );
+    let err = run(mock.issue_order("ord1", 1, "issue materials", None, &[], "key-issue-00005"))
+        .expect_err("default issue must refuse");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("work order issue is unavailable here".to_owned())
+    );
 }
