@@ -156,6 +156,37 @@ pub struct OrderCommand {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialAllocation {
+    pub product_id: String,
+    pub lot_id: String,
+    pub quantity: String,
+    pub balance_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputAllocation {
+    pub quantity: String,
+    pub lot_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub expiry_date: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportOrder {
+    pub output_quantity: String,
+    pub scrap_quantity: String,
+    pub labor_cost: String,
+    pub overhead_cost: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompleteOperation {
+    pub operation_id: String,
+    pub labor_minutes: i64,
+    pub machine_minutes: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ManufacturingError {
     Unauthorized,
     Forbidden,
@@ -311,6 +342,116 @@ pub trait ManufacturingPort: Send + Sync {
         Box::pin(async {
             Err(ManufacturingError::Invalid(
                 "work order scrap is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn reserve_order<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _expires_at: i64,
+        _reason: &'a str,
+        _entry_date: Option<&'a str>,
+        _key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "work order reservation is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn issue_order<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _entry_date: Option<&'a str>,
+        _allocations: &'a [MaterialAllocation],
+        _key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "work order issue is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn report_order<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _entry_date: Option<&'a str>,
+        _report: &'a ReportOrder,
+        _key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "work order output report is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn pass_qc_order<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _entry_date: Option<&'a str>,
+        _allocations: &'a [OutputAllocation],
+        _key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "work order QC pass is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn fail_qc_order<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _entry_date: Option<&'a str>,
+        _key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "work order QC fail is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn rework_order<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _entry_date: Option<&'a str>,
+        _key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "work order rework is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn complete_order_operation<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _entry_date: Option<&'a str>,
+        _operation: &'a CompleteOperation,
+        _key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "work order operation completion is unavailable here".to_owned(),
             ))
         })
     }
@@ -816,15 +957,209 @@ fn bound_order_command(
     expected_version: i64,
     journal_expected: bool,
 ) -> Result<OrderCommand, ManufacturingError> {
-    let command = order_command_of(body)?;
-    let version_ok = expected_version.checked_add(1) == Some(command.version);
+    let command = bound_order_status(body, id, expected_version, "cancelled")?;
     let journal_ok = journal_expected || command.journal_id.is_none();
-    if command.id != id || !version_ok || command.status != "cancelled" || !journal_ok {
+    if !journal_ok {
         return Err(ManufacturingError::Unavailable(
             "work order command result does not match the submitted change".to_owned(),
         ));
     }
     Ok(command)
+}
+
+fn bound_order_status(
+    body: &str,
+    id: &str,
+    expected_version: i64,
+    status: &str,
+) -> Result<OrderCommand, ManufacturingError> {
+    let command = order_command_of(body)?;
+    let version_ok = expected_version.checked_add(1) == Some(command.version);
+    if command.id != id || !version_ok || command.status != status {
+        return Err(ManufacturingError::Unavailable(
+            "work order command result does not match the submitted change".to_owned(),
+        ));
+    }
+    Ok(command)
+}
+
+fn order_common(
+    id: &str,
+    expected_version: i64,
+    reason: &str,
+    entry_date: Option<&str>,
+) -> Result<Option<String>, ManufacturingError> {
+    if id.trim().is_empty() || id.len() > 180 {
+        return Err(ManufacturingError::Invalid(
+            "work order id is required".to_owned(),
+        ));
+    }
+    if expected_version < 1 {
+        return Err(ManufacturingError::Invalid(
+            "reload the work order before continuing".to_owned(),
+        ));
+    }
+    if !reason_ok(reason) {
+        return Err(ManufacturingError::Invalid(
+            "give a reason of at least 3 characters".to_owned(),
+        ));
+    }
+    match entry_date {
+        None => Ok(None),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else if valid_entry_date(trimmed) {
+                Ok(Some(trimmed.to_owned()))
+            } else {
+                Err(ManufacturingError::Invalid(
+                    "use a valid entry date such as 2026-12-31".to_owned(),
+                ))
+            }
+        }
+    }
+}
+
+fn valid_entry_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    let digits = |range: std::ops::Range<usize>| {
+        value[range].bytes().all(|byte| byte.is_ascii_digit())
+    };
+    if !(digits(0..4) && digits(5..7) && digits(8..10)) {
+        return false;
+    }
+    let Ok(year) = value[0..4].parse::<i64>() else {
+        return false;
+    };
+    let Ok(month) = value[5..7].parse::<i64>() else {
+        return false;
+    };
+    let Ok(day) = value[8..10].parse::<i64>() else {
+        return false;
+    };
+    if !(1..=12).contains(&month) {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+    };
+    (1..=days).contains(&day)
+}
+
+fn decimal_ok(text: &str, places: usize, allow_zero: bool) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 30 {
+        return false;
+    }
+    let (whole, fraction) = match trimmed.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (trimmed, ""),
+    };
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || fraction.len() > places
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return false;
+    }
+    allow_zero || trimmed.bytes().any(|byte| (b'1'..=b'9').contains(&byte))
+}
+
+fn clean_alloc_id(text: &str) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 180
+        && trimmed
+            .chars()
+            .all(|ch| !ch.is_control() && !ch.is_whitespace())
+}
+
+fn check_material_allocations(
+    allocations: &[MaterialAllocation],
+) -> Result<(), ManufacturingError> {
+    if allocations.len() > 500 {
+        return Err(ManufacturingError::Invalid(
+            "select at most five hundred material lots".to_owned(),
+        ));
+    }
+    for allocation in allocations {
+        if !clean_alloc_id(&allocation.product_id)
+            || !clean_alloc_id(&allocation.lot_id)
+            || !decimal_ok(&allocation.quantity, 3, false)
+            || allocation.balance_version < 1
+        {
+            return Err(ManufacturingError::Invalid(
+                "give each material lot a product, lot, positive quantity and current balance version"
+                    .to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_output_allocations(
+    allocations: &[OutputAllocation],
+) -> Result<(), ManufacturingError> {
+    if allocations.len() > 500 {
+        return Err(ManufacturingError::Invalid(
+            "select at most five hundred output lots".to_owned(),
+        ));
+    }
+    for allocation in allocations {
+        let identity_ok = [&allocation.lot_code, &allocation.serial_number]
+            .iter()
+            .all(|identity| match identity {
+                None => true,
+                Some(text) => {
+                    let trimmed = text.trim();
+                    (1..=120).contains(&trimmed.chars().count())
+                }
+            });
+        let expiry_ok = match &allocation.expiry_date {
+            None => true,
+            Some(text) => valid_entry_date(text.trim()),
+        };
+        if !decimal_ok(&allocation.quantity, 3, false) || !identity_ok || !expiry_ok {
+            return Err(ManufacturingError::Invalid(
+                "give each output lot a positive quantity and a valid lot identity and expiry"
+                    .to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn production_body(
+    id: &str,
+    action: &str,
+    expected_version: i64,
+    reason: &str,
+    entry_date: Option<String>,
+) -> Value {
+    let mut body = serde_json::json!({
+        "entity": "order",
+        "id": id,
+        "action": action,
+        "expectedVersion": expected_version,
+        "reason": reason.trim(),
+    });
+    if let Some(entry) = entry_date {
+        body["entryDate"] = Value::String(entry);
+    }
+    body
 }
 
 fn reason_ok(reason: &str) -> bool {
@@ -1211,6 +1546,207 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             let suffix = format!("/manufacturing/orders/{}/scrap", escape(id));
             let reply = self.post(&suffix, key, &body)?;
             bound_order_command(&reply.body, id, expected_version, true)
+        })
+    }
+
+    fn reserve_order<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        expires_at: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            let entry = order_common(id, expected_version, reason, entry_date)?;
+            if expires_at < 1 {
+                return Err(ManufacturingError::Invalid(
+                    "give a future reservation expiry".to_owned(),
+                ));
+            }
+            let mut body = production_body(id, "reserve", expected_version, reason, entry);
+            body["expiresAt"] = Value::from(expires_at);
+            let reply = self.post("/production", key, &body)?;
+            bound_order_status(&reply.body, id, expected_version, "reserved")
+        })
+    }
+
+    fn issue_order<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        allocations: &'a [MaterialAllocation],
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            let entry = order_common(id, expected_version, reason, entry_date)?;
+            check_material_allocations(allocations)?;
+            let mut body = serde_json::json!({
+                "expectedVersion": expected_version,
+                "reason": reason.trim(),
+                "materialLotAllocations": allocations
+                    .iter()
+                    .map(|allocation| {
+                        serde_json::json!({
+                            "productId": allocation.product_id.trim(),
+                            "lotId": allocation.lot_id.trim(),
+                            "quantity": allocation.quantity.trim(),
+                            "balanceVersion": allocation.balance_version,
+                        })
+                    })
+                    .collect::<Vec<Value>>(),
+            });
+            if let Some(entry) = entry {
+                body["entryDate"] = Value::String(entry);
+            }
+            let suffix = format!("/manufacturing/orders/{}/issue", escape(id));
+            let reply = self.post(&suffix, key, &body)?;
+            bound_order_status(&reply.body, id, expected_version, "in_progress")
+        })
+    }
+
+    fn report_order<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        report: &'a ReportOrder,
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            let entry = order_common(id, expected_version, reason, entry_date)?;
+            if !decimal_ok(&report.output_quantity, 3, false)
+                || !decimal_ok(&report.scrap_quantity, 3, true)
+                || !decimal_ok(&report.labor_cost, 2, true)
+                || !decimal_ok(&report.overhead_cost, 2, true)
+            {
+                return Err(ManufacturingError::Invalid(
+                    "report a positive output quantity and valid scrap and costs".to_owned(),
+                ));
+            }
+            let mut body = production_body(id, "report", expected_version, reason, entry);
+            body["outputQuantity"] = Value::String(report.output_quantity.trim().to_owned());
+            body["scrapQuantity"] = Value::String(report.scrap_quantity.trim().to_owned());
+            body["laborCost"] = Value::String(report.labor_cost.trim().to_owned());
+            body["overheadCost"] = Value::String(report.overhead_cost.trim().to_owned());
+            let reply = self.post("/production", key, &body)?;
+            bound_order_status(&reply.body, id, expected_version, "awaiting_qc")
+        })
+    }
+
+    fn pass_qc_order<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        allocations: &'a [OutputAllocation],
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            let entry = order_common(id, expected_version, reason, entry_date)?;
+            check_output_allocations(allocations)?;
+            let mut body = serde_json::json!({
+                "expectedVersion": expected_version,
+                "reason": reason.trim(),
+                "outputLotAllocations": allocations
+                    .iter()
+                    .map(|allocation| {
+                        let mut row = serde_json::json!({
+                            "quantity": allocation.quantity.trim(),
+                        });
+                        if let Some(lot_code) = &allocation.lot_code {
+                            row["lotCode"] = Value::String(lot_code.trim().to_owned());
+                        }
+                        if let Some(serial) = &allocation.serial_number {
+                            row["serialNumber"] = Value::String(serial.trim().to_owned());
+                        }
+                        if let Some(expiry) = &allocation.expiry_date {
+                            row["expiryDate"] = Value::String(expiry.trim().to_owned());
+                        }
+                        row
+                    })
+                    .collect::<Vec<Value>>(),
+            });
+            if let Some(entry) = entry {
+                body["entryDate"] = Value::String(entry);
+            }
+            let suffix = format!("/manufacturing/orders/{}/pass-qc", escape(id));
+            let reply = self.post(&suffix, key, &body)?;
+            bound_order_status(&reply.body, id, expected_version, "completed")
+        })
+    }
+
+    fn fail_qc_order<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            let entry = order_common(id, expected_version, reason, entry_date)?;
+            let body = production_body(id, "fail-qc", expected_version, reason, entry);
+            let reply = self.post("/production", key, &body)?;
+            bound_order_status(&reply.body, id, expected_version, "qc_failed")
+        })
+    }
+
+    fn rework_order<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            let entry = order_common(id, expected_version, reason, entry_date)?;
+            let body = production_body(id, "rework", expected_version, reason, entry);
+            let reply = self.post("/production", key, &body)?;
+            bound_order_status(&reply.body, id, expected_version, "in_progress")
+        })
+    }
+
+    fn complete_order_operation<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        operation: &'a CompleteOperation,
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            let entry = order_common(id, expected_version, reason, entry_date)?;
+            if !clean_alloc_id(&operation.operation_id)
+                || operation.labor_minutes < 0
+                || operation.machine_minutes < 0
+            {
+                return Err(ManufacturingError::Invalid(
+                    "give the routing operation and nonnegative labor and machine minutes"
+                        .to_owned(),
+                ));
+            }
+            let mut body =
+                production_body(id, "complete-operation", expected_version, reason, entry);
+            body["operationId"] = Value::String(operation.operation_id.trim().to_owned());
+            body["laborMinutes"] = Value::from(operation.labor_minutes);
+            body["machineMinutes"] = Value::from(operation.machine_minutes);
+            let reply = self.post("/production", key, &body)?;
+            bound_order_status(&reply.body, id, expected_version, "in_progress")
         })
     }
 }

@@ -1124,7 +1124,7 @@ fn offer_body(input: &RfqOfferInput, key: &str) -> Result<String, SupplyError> {
     .to_string())
 }
 
-fn transition_body(input: &RfqTransitionInput, key: &str) -> Result<String, SupplyError> {
+fn rfq_transition_body(input: &RfqTransitionInput, key: &str) -> Result<String, SupplyError> {
     let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
     if !valid_key(key) {
         return Err(invalid("Idempotency key is required."));
@@ -1154,7 +1154,7 @@ fn transition_body(input: &RfqTransitionInput, key: &str) -> Result<String, Supp
 fn act_body(input: &RfqActInput, key: &str) -> Result<String, SupplyError> {
     match input {
         RfqActInput::Offer(offer) => offer_body(offer, key),
-        RfqActInput::Transition(transition) => transition_body(transition, key),
+        RfqActInput::Transition(transition) => rfq_transition_body(transition, key),
     }
 }
 

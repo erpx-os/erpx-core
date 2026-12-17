@@ -106,6 +106,53 @@ pub fn media_url(base_url: &str, holding_slug: &str, media_id: &str) -> String {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryView {
+    Guidance,
+    NotFound,
+}
+
+pub fn entry_view(host_key: Option<&str>) -> EntryView {
+    match host_key {
+        Some("forms") => EntryView::Guidance,
+        _ => EntryView::NotFound,
+    }
+}
+
+pub fn entry_text(view: EntryView) -> Option<(&'static str, &'static str)> {
+    match view {
+        EntryView::Guidance => Some((
+            "Forms",
+            "Use the published form link supplied by the company.",
+        )),
+        EntryView::NotFound => None,
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FormsEntry(host_key: Option<String>) -> Element {
+    match entry_text(entry_view(host_key.as_deref())) {
+        Some((title, message)) => rsx! {
+            div { class: "frm-root",
+                style { "{CSS}" }
+                main { class: "frm-card", aria_label: "Forms",
+                    h1 { class: "frm-title", "{title}" }
+                    p { class: "frm-muted", "{message}" }
+                }
+            }
+        },
+        None => rsx! {
+            div { class: "frm-root",
+                style { "{CSS}" }
+                main { class: "frm-card", aria_label: "Forms", role: "alert",
+                    h1 { class: "frm-title", "Not found" }
+                    p { class: "frm-muted", "This page is not available." }
+                }
+            }
+        },
+    }
+}
+
 pub fn mint_key() -> Option<String> {
     let nonce = erpx_client::new_intent_nonce()?;
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {

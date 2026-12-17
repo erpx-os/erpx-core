@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use erpx_client::{Transport, TransportResponse};
 use erpx_forms_product_ui::port::{Config, Field, FormError, FormPort, HttpFormPort, Submission};
 use erpx_forms_product_ui::screens::{
-    Attempt, Invalid, View, intro_text, invalid_fields, media_url, show_approved, view_for,
+    Attempt, EntryView, Invalid, View, entry_text, entry_view, intro_text, invalid_fields,
+    media_url, show_approved, view_for,
 };
 use serde_json::{Value, json};
 
@@ -557,4 +558,47 @@ fn consent_error_is_associated_with_the_checkbox() {
     assert!(src.contains("aria_invalid: bad.name"));
     assert!(src.contains("aria_invalid: bad.detail"));
     assert!(src.contains("aria_invalid: bad.brief"));
+}
+
+#[test]
+fn entry_guidance_only_for_the_forms_host() {
+    assert_eq!(entry_view(Some("forms")), EntryView::Guidance);
+    assert_eq!(
+        entry_text(EntryView::Guidance),
+        Some((
+            "Forms",
+            "Use the published form link supplied by the company."
+        ))
+    );
+}
+
+#[test]
+fn entry_rejects_unknown_and_other_hosts_without_data() {
+    for host in [
+        None,
+        Some(""),
+        Some("portal"),
+        Some("legal-portal"),
+        Some("booking"),
+        Some("account"),
+        Some("FORMS"),
+        Some("Forms"),
+        Some("forms "),
+        Some("acme"),
+    ] {
+        assert_eq!(entry_view(host), EntryView::NotFound, "{host:?}");
+        assert_eq!(entry_text(entry_view(host)), None, "{host:?}");
+    }
+}
+
+#[test]
+fn entry_screen_renders_from_the_gate_without_a_port() {
+    let src = include_str!("../src/screens.rs");
+    assert!(src.contains("pub fn FormsEntry(host_key: Option<String>)"));
+    assert!(src.contains("entry_text(entry_view(host_key.as_deref()))"));
+    let entry = &src[src.find("pub fn FormsEntry").unwrap()..src.find("pub fn mint_key").unwrap()];
+    assert!(!entry.contains("FormPort"));
+    assert!(!entry.contains("transport"));
+    assert!(!entry.contains("<form"));
+    assert!(!entry.contains("form {"));
 }

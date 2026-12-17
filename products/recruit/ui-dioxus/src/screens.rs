@@ -5,7 +5,8 @@ use dioxus::prelude::*;
 use crate::port::{
     Application, ApplicationAction, ApplicationDetail, ApplicationPage, ApplicationReceipt,
     OfferAction, OfferReceipt, Owner, ProposalAction, ProposalReceipt, Recommendation,
-    RecruitError, RecruitPort, Requisition, RequisitionPage, RequisitionReceipt,
+    RecruitError, RecruitPort, Requisition, RequisitionAction, RequisitionPage,
+    RequisitionReceipt,
 };
 
 const CSS: &str = include_str!("recruit.css");
@@ -307,6 +308,40 @@ pub fn requisition_create_key() -> Option<String> {
     mint_proposal_key("rec-requisition-")
 }
 
+pub fn requisition_change_key() -> Option<String> {
+    mint_proposal_key("rec-requisition-change-")
+}
+
+pub fn requisition_action_label(action: RequisitionAction) -> &'static str {
+    match action {
+        RequisitionAction::Approve => "Approve requisition",
+        RequisitionAction::Reject => "Reject requisition",
+        RequisitionAction::Open => "Open requisition",
+        RequisitionAction::Close => "Close requisition",
+        RequisitionAction::Cancel => "Cancel requisition",
+    }
+}
+
+pub fn legal_requisition_actions(req: &Requisition) -> Vec<RequisitionAction> {
+    let mut actions = Vec::new();
+    if req.state == "draft" && req.can_approve == Some(true) {
+        actions.push(RequisitionAction::Approve);
+    }
+    if req.state == "draft" && req.can_reject == Some(true) {
+        actions.push(RequisitionAction::Reject);
+    }
+    if req.state == "approved" && req.can_open == Some(true) {
+        actions.push(RequisitionAction::Open);
+    }
+    if req.state == "open" && req.can_close == Some(true) {
+        actions.push(RequisitionAction::Close);
+    }
+    if req.state == "draft" && req.can_cancel == Some(true) {
+        actions.push(RequisitionAction::Cancel);
+    }
+    actions
+}
+
 pub fn application_change_key() -> Option<String> {
     mint_proposal_key("rec-application-")
 }
@@ -589,6 +624,23 @@ pub struct RequisitionCreateHandlers {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequisitionChangeDraft {
+    pub id: String,
+    pub action: RequisitionAction,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+pub struct RequisitionChangeHandlers {
+    pub pick: Callback<RequisitionAction>,
+    pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub retry: Callback<()>,
+    pub refresh: Callback<()>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChangeDraft {
     pub id: String,
     pub action: ApplicationAction,
@@ -702,6 +754,9 @@ fn requisition_detail(req: &Requisition) -> Element {
             div { class: "rec-field", dt { "Target start" } dd { "{req.starts}" } }
             div { class: "rec-field", dt { "State" } dd { "{requisition_status_label(&req.state)}" } }
             div { class: "rec-field", dt { "Version" } dd { "{req.version}" } }
+            if let Some(created_by) = &req.created_by {
+                div { class: "rec-field", dt { "Created by" } dd { "{created_by}" } }
+            }
         }
     }
 }
@@ -1437,6 +1492,108 @@ fn offer_change_view(
                         class: "rec-btn rec-btn-ghost",
                         onclick: move |_| h.refresh.call(()),
                         "Refresh application"
+                    }
+                }
+            } else {
+                {fail_block(error, h.retry)}
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn requisition_change_view(
+    req: &Requisition,
+    action: Option<RequisitionAction>,
+    reason: &str,
+    saving: bool,
+    saved: Option<&RequisitionReceipt>,
+    error: Option<&RecruitError>,
+    h: RequisitionChangeHandlers,
+) -> Element {
+    if let Some(receipt) = saved {
+        return rsx! {
+            div { class: "rec-done rec-actions", role: "status",
+                p { class: "rec-done-title", "Requisition change saved" }
+                p { class: "rec-muted", "{requisition_status_label(&receipt.status)} · Version {receipt.version}" }
+                button {
+                    class: "rec-btn rec-btn-ghost",
+                    onclick: move |_| h.refresh.call(()),
+                    "Refresh requisition"
+                }
+            }
+        };
+    }
+    let actions = legal_requisition_actions(req);
+    if actions.is_empty() {
+        let note = match (req.state.as_str(), req.can_approve, req.can_cancel) {
+            ("draft", Some(false), Some(true)) => {
+                "An independent reviewer must approve or reject this requisition."
+            }
+            ("draft", None, None) => "Refresh the requisition before continuing.",
+            _ => "",
+        };
+        if note.is_empty() {
+            return rsx! {};
+        }
+        return rsx! {
+            p { class: "rec-muted rec-actions", "{note}" }
+        };
+    }
+    let ready_ok = action.is_some() && review_ok(reason);
+    rsx! {
+        div { class: "rec-actions",
+            h3 { class: "rec-h3", "Change requisition" }
+            div { class: "rec-stages", role: "group", aria_label: "Requisition change",
+                for act in actions.clone() {
+                    button {
+                        key: "{act.wire()}",
+                        class: if Some(act) == action { "rec-stage rec-stage-active" } else { "rec-stage" },
+                        aria_pressed: if Some(act) == action { "true" } else { "false" },
+                        disabled: saving,
+                        onclick: move |_| h.pick.call(act),
+                        span { class: "rec-stage-label", "{requisition_action_label(act)}" }
+                    }
+                }
+            }
+            div { class: "rec-filter",
+                label { class: "rec-label", r#for: "rec-requisition-change-reason", "Reason" }
+                input {
+                    id: "rec-requisition-change-reason",
+                    class: "rec-input",
+                    r#type: "text",
+                    placeholder: "Why is this requisition changing?",
+                    value: "{reason}",
+                    disabled: saving,
+                    oninput: move |event| h.reason.call(event.value()),
+                }
+            }
+            div { class: "rec-change-actions",
+                button {
+                    class: "rec-btn",
+                    disabled: saving || !ready_ok,
+                    onclick: move |_| h.submit.call(()),
+                    if saving {
+                        "Saving…"
+                    } else if let Some(act) = action {
+                        "{requisition_action_label(act)}"
+                    } else {
+                        "Change requisition"
+                    }
+                }
+                if saving {
+                    span { class: "rec-muted", role: "status", "Saving…" }
+                }
+            }
+        }
+        if let Some(error) = error {
+            if matches!(error, RecruitError::Conflict(_)) {
+                div { class: "rec-load-error",
+                    p { class: "rec-error", role: "alert", "{error_line(error)}" }
+                    button {
+                        class: "rec-btn rec-btn-ghost",
+                        onclick: move |_| h.refresh.call(()),
+                        "Refresh requisition"
                     }
                 }
             } else {

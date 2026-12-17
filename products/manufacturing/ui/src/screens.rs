@@ -3,9 +3,10 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    CalculateScenario, CreateSpec, ManufacturingError, ManufacturingPort, OrderEvent,
-    OrderEventPage, Recommendation, RecommendationCommand, RecommendationPage, Scenario,
-    ScenarioPage, Spec, SpecLine, SpecOp, SpecPage,
+    CalculateScenario, CompleteOperation, CreateSpec, ManufacturingError, ManufacturingPort,
+    MaterialAllocation, OrderEvent, OrderEventPage, OutputAllocation, Recommendation,
+    RecommendationCommand, RecommendationPage, ReportOrder, Scenario, ScenarioPage, Spec,
+    SpecLine, SpecOp, SpecPage,
 };
 
 const CSS: &str = include_str!("manufacturing.css");
@@ -381,6 +382,217 @@ pub fn can_cancel_order(status: &str) -> bool {
 
 pub fn can_scrap_order(status: &str) -> bool {
     status == "qc_failed"
+}
+
+pub fn order_actions(status: &str) -> Vec<&'static str> {
+    match status {
+        "planned" => vec!["reserve", "cancel"],
+        "reserved" => vec!["issue", "cancel"],
+        "in_progress" => vec!["complete-operation", "report"],
+        "awaiting_qc" => vec!["pass-qc", "fail-qc"],
+        "qc_failed" => vec!["rework", "scrap"],
+        _ => Vec::new(),
+    }
+}
+
+pub fn order_action_label(action: &str) -> &'static str {
+    match action {
+        "reserve" => "Reserve materials",
+        "issue" => "Issue materials",
+        "complete-operation" => "Complete operation",
+        "report" => "Report output",
+        "pass-qc" => "Pass QC",
+        "fail-qc" => "Fail QC",
+        "rework" => "Rework",
+        "cancel" => "Cancel work order",
+        "scrap" => "Scrap work order",
+        _ => "Continue work order",
+    }
+}
+
+pub fn order_expected_status(action: &str) -> Option<&'static str> {
+    match action {
+        "reserve" => Some("reserved"),
+        "issue" | "rework" | "complete-operation" => Some("in_progress"),
+        "report" => Some("awaiting_qc"),
+        "pass-qc" => Some("completed"),
+        "fail-qc" => Some("qc_failed"),
+        "cancel" | "scrap" => Some("cancelled"),
+        _ => None,
+    }
+}
+
+pub fn now_ms() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|span| i64::try_from(span.as_millis()).ok())
+}
+
+pub fn reserve_expiry(now: i64, minutes: i64) -> Option<i64> {
+    if !(1..=14_400).contains(&minutes) {
+        return None;
+    }
+    now.checked_add(minutes.checked_mul(60_000)?)
+}
+
+fn decimal_nonneg_ok(text: &str, places: usize) -> bool {
+    let trimmed = text.trim();
+    let dotted = trimmed.contains('.');
+    let (whole, fraction) = match trimmed.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (trimmed, ""),
+    };
+    !whole.is_empty()
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && (!dotted || !fraction.is_empty())
+        && fraction.len() <= places
+        && fraction.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+pub fn draft_report(
+    output: &str,
+    scrap: &str,
+    labor: &str,
+    overhead: &str,
+) -> Result<ReportOrder, String> {
+    if !qty_text_ok(output) {
+        return Err("Output quantity must be a positive amount such as 12.5.".to_owned());
+    }
+    if !decimal_nonneg_ok(scrap, 3) {
+        return Err("Scrap quantity must be zero or more, such as 0 or 1.25.".to_owned());
+    }
+    if !decimal_nonneg_ok(labor, 2) {
+        return Err("Labor cost must be zero or more with at most two decimals.".to_owned());
+    }
+    if !decimal_nonneg_ok(overhead, 2) {
+        return Err("Overhead cost must be zero or more with at most two decimals.".to_owned());
+    }
+    Ok(ReportOrder {
+        output_quantity: output.trim().to_owned(),
+        scrap_quantity: scrap.trim().to_owned(),
+        labor_cost: labor.trim().to_owned(),
+        overhead_cost: overhead.trim().to_owned(),
+    })
+}
+
+pub fn draft_complete(
+    operation_id: &str,
+    labor_minutes: &str,
+    machine_minutes: &str,
+) -> Result<CompleteOperation, String> {
+    let operation_id = clean_id(operation_id)
+        .ok_or_else(|| "Give the routing operation id from the run.".to_owned())?;
+    let labor: i64 = labor_minutes
+        .trim()
+        .parse()
+        .map_err(|_| "Labor minutes must be a whole number, zero or more.".to_owned())?;
+    if labor < 0 {
+        return Err("Labor minutes must be zero or more.".to_owned());
+    }
+    let machine: i64 = machine_minutes
+        .trim()
+        .parse()
+        .map_err(|_| "Machine minutes must be a whole number, zero or more.".to_owned())?;
+    if machine < 0 {
+        return Err("Machine minutes must be zero or more.".to_owned());
+    }
+    Ok(CompleteOperation {
+        operation_id,
+        labor_minutes: labor,
+        machine_minutes: machine,
+    })
+}
+
+pub fn draft_material_allocations(text: &str) -> Result<Vec<MaterialAllocation>, String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        if fields.len() != 4 {
+            return Err(
+                "Each material line needs product id, lot id, quantity and balance version."
+                    .to_owned(),
+            );
+        }
+        let product_id = clean_id(fields[0])
+            .ok_or_else(|| "Give the material product id for each lot line.".to_owned())?;
+        let lot_id = clean_id(fields[1])
+            .ok_or_else(|| "Give the lot id for each material line.".to_owned())?;
+        if !qty_text_ok(fields[2]) {
+            return Err("Material quantity must be a positive amount such as 2.25.".to_owned());
+        }
+        let balance_version: i64 = fields[3].parse().map_err(|_| {
+            "Balance version must be a whole number of at least 1.".to_owned()
+        })?;
+        if balance_version < 1 {
+            return Err("Balance version must be a whole number of at least 1.".to_owned());
+        }
+        out.push(MaterialAllocation {
+            product_id,
+            lot_id,
+            quantity: fields[2].to_owned(),
+            balance_version,
+        });
+        if out.len() > 500 {
+            return Err("Select at most five hundred material lots.".to_owned());
+        }
+    }
+    Ok(out)
+}
+
+pub fn draft_output_allocations(text: &str) -> Result<Vec<OutputAllocation>, String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        if fields.len() > 4 {
+            return Err(
+                "Each output line needs quantity, lot code, serial number and expiry date."
+                    .to_owned(),
+            );
+        }
+        while fields.len() < 4 {
+            fields.push("");
+        }
+        if !qty_text_ok(fields[0]) {
+            return Err("Output quantity must be a positive amount such as 12.5.".to_owned());
+        }
+        let identity = |value: &str| -> Result<Option<String>, String> {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else if trimmed.chars().count() <= 120 {
+                Ok(Some(trimmed.to_owned()))
+            } else {
+                Err("Lot code and serial number must be at most 120 characters.".to_owned())
+            }
+        };
+        let expiry = fields[3].trim();
+        let expiry_date = if expiry.is_empty() {
+            None
+        } else if date_ok(expiry) {
+            Some(expiry.to_owned())
+        } else {
+            return Err("Output expiry must be a date such as 2027-06-30.".to_owned());
+        };
+        out.push(OutputAllocation {
+            quantity: fields[0].to_owned(),
+            lot_code: identity(fields[1])?,
+            serial_number: identity(fields[2])?,
+            expiry_date,
+        });
+        if out.len() > 500 {
+            return Err("Select at most five hundred output lots.".to_owned());
+        }
+    }
+    Ok(out)
 }
 
 pub fn order_event_row(event: &OrderEvent) -> Row {

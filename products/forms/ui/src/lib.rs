@@ -6,6 +6,6 @@ pub use port::{
     valid_id, valid_slug,
 };
 pub use screens::{
-    Attempt, Invalid, PublicForm, View, intro_text, invalid_fields, media_url, mint_key,
-    show_approved, view_for,
+    Attempt, EntryView, FormsEntry, Invalid, PublicForm, View, entry_text, entry_view, intro_text,
+    invalid_fields, media_url, mint_key, show_approved, view_for,
 };

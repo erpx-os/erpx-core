@@ -14,6 +14,12 @@ pub struct Requisition {
     pub starts: String,
     pub state: String,
     pub version: i64,
+    pub created_by: Option<String>,
+    pub can_approve: Option<bool>,
+    pub can_reject: Option<bool>,
+    pub can_open: Option<bool>,
+    pub can_close: Option<bool>,
+    pub can_cancel: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,6 +216,47 @@ pub struct RequisitionReceipt {
     pub version: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequisitionAction {
+    Approve,
+    Reject,
+    Open,
+    Close,
+    Cancel,
+}
+
+impl RequisitionAction {
+    pub fn wire(self) -> &'static str {
+        match self {
+            RequisitionAction::Approve => "approve",
+            RequisitionAction::Reject => "reject",
+            RequisitionAction::Open => "open",
+            RequisitionAction::Close => "close",
+            RequisitionAction::Cancel => "cancel",
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            RequisitionAction::Approve => "approved",
+            RequisitionAction::Reject => "rejected",
+            RequisitionAction::Open => "open",
+            RequisitionAction::Close => "closed",
+            RequisitionAction::Cancel => "cancelled",
+        }
+    }
+
+    pub fn expected_status(self) -> &'static str {
+        match self {
+            RequisitionAction::Approve | RequisitionAction::Reject | RequisitionAction::Cancel => {
+                "draft"
+            }
+            RequisitionAction::Open => "approved",
+            RequisitionAction::Close => "open",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequisitionPage {
     pub items: Vec<Requisition>,
@@ -260,6 +307,20 @@ pub trait RecruitPort: Send + Sync {
         Box::pin(async move {
             Err(RecruitError::Unavailable(
                 "Requisition creation is unavailable here.".into(),
+            ))
+        })
+    }
+    fn change_requisition<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: RequisitionAction,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, RequisitionReceipt> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Requisition changes are unavailable here.".into(),
             ))
         })
     }
@@ -543,6 +604,14 @@ fn req_int(row: &Value, key: &str) -> Option<i64> {
     row.get(key).and_then(Value::as_i64)
 }
 
+fn flag_of(row: &Value, key: &str) -> Option<Option<bool>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Bool(flag)) => Some(Some(*flag)),
+        Some(_) => None,
+    }
+}
+
 fn requisition_of(row: &Value) -> Option<Requisition> {
     let openings = req_int(row, "openings")?;
     let version = req_int(row, "version")?;
@@ -556,6 +625,12 @@ fn requisition_of(row: &Value) -> Option<Requisition> {
         starts: req_text(row, "target_start_date")?,
         state: req_text(row, "status")?,
         version,
+        created_by: opt_text(row, "created_by").ok()?,
+        can_approve: flag_of(row, "canApprove")?,
+        can_reject: flag_of(row, "canReject")?,
+        can_open: flag_of(row, "canOpen")?,
+        can_close: flag_of(row, "canClose")?,
+        can_cancel: flag_of(row, "canCancel")?,
     })
 }
 
@@ -1261,6 +1336,47 @@ fn requisition_create_receipt_of(
     Ok(receipt)
 }
 
+fn requisition_change_body(
+    action: RequisitionAction,
+    expected_version: i64,
+    reason: &str,
+) -> Result<String, RecruitError> {
+    if expected_version < 1 {
+        return Err(RecruitError::Invalid(
+            "Refresh the requisition before continuing.".into(),
+        ));
+    }
+    let reason = reason.trim();
+    if !(3..=3000).contains(&reason.chars().count()) {
+        return Err(RecruitError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    }
+    Ok(serde_json::json!({
+        "action": action.wire(),
+        "expectedVersion": expected_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn requisition_change_receipt_of(
+    data: &Value,
+    id: &str,
+    action: RequisitionAction,
+    expected_version: i64,
+) -> Result<RequisitionReceipt, RecruitError> {
+    let receipt = requisition_receipt_of(data, id)?;
+    if receipt.status != action.status()
+        || receipt.version != expected_version.saturating_add(1)
+    {
+        return Err(RecruitError::Unavailable(
+            "malformed requisition receipt".into(),
+        ));
+    }
+    Ok(receipt)
+}
+
 fn data_of(body: &str) -> Result<Value, RecruitError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| RecruitError::Unavailable(error.to_string()))?;
@@ -1330,6 +1446,29 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
             let reply = self.post("/requisitions", &body, key)?;
             let data = data_of(&reply.body)?;
             requisition_create_receipt_of(&data, key)
+        })
+    }
+
+    fn change_requisition<'a>(
+        &'a self,
+        id: &'a str,
+        action: RequisitionAction,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RequisitionReceipt> {
+        Box::pin(async move {
+            check_id(id, "requisition id is required")?;
+            if !valid_command_key(key) {
+                return Err(RecruitError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = requisition_change_body(action, expected_version, reason)?;
+            let suffix = format!("/requisitions/{}", escape(id));
+            let reply = self.post(&suffix, &body, key)?;
+            let data = data_of(&reply.body)?;
+            requisition_change_receipt_of(&data, id, action, expected_version)
         })
     }
 
@@ -1525,11 +1664,12 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ApplicationAction, OfferAction, ProposalAction, Recommendation, RecruitError, change_body,
-        detail_full, offer_body, offer_change_body, offer_change_receipt_of,
-        offer_create_receipt_of, proposal_body, proposal_change_body, proposal_create_receipt_of,
-        proposal_review_receipt_of, application_change_receipt_of, receipt_of, requisition_body,
-        requisition_create_receipt_of, valid_command_key,
+        ApplicationAction, OfferAction, ProposalAction, Recommendation, RecruitError,
+        RequisitionAction, change_body, detail_full, offer_body, offer_change_body,
+        offer_change_receipt_of, offer_create_receipt_of, proposal_body, proposal_change_body,
+        proposal_create_receipt_of, proposal_review_receipt_of, application_change_receipt_of,
+        receipt_of, requisition_body, requisition_change_body, requisition_change_receipt_of,
+        requisition_create_receipt_of, requisition_of, valid_command_key,
     };
 
     #[test]
@@ -1856,6 +1996,100 @@ mod tests {
         ] {
             let error = requisition_create_receipt_of(&row, "k1").expect_err("bad receipt");
             assert!(matches!(error, RecruitError::Unavailable(_)), "{error}");
+        }
+    }
+
+    #[test]
+    fn requisition_change_body_matches_owner_contract() {
+        for (action, wire) in [
+            (RequisitionAction::Approve, "approve"),
+            (RequisitionAction::Reject, "reject"),
+            (RequisitionAction::Open, "open"),
+            (RequisitionAction::Close, "close"),
+            (RequisitionAction::Cancel, "cancel"),
+        ] {
+            let body: Value = serde_json::from_str(
+                &requisition_change_body(action, 3, "  Independent review complete  ")
+                    .expect("body"),
+            )
+            .expect("json");
+            assert_eq!(body["action"], wire);
+            assert_eq!(body["expectedVersion"], 3);
+            assert_eq!(body["reason"], "Independent review complete");
+        }
+        assert!(requisition_change_body(RequisitionAction::Approve, 0, "Valid reason").is_err());
+        assert!(requisition_change_body(RequisitionAction::Approve, 1, "no").is_err());
+        assert!(requisition_change_body(RequisitionAction::Approve, 1, "   ").is_err());
+    }
+
+    #[test]
+    fn requisition_change_receipt_checks_status_and_version() {
+        let receipt = requisition_change_receipt_of(
+            &json!({"id": "req1", "status": "approved", "version": 3}),
+            "req1",
+            RequisitionAction::Approve,
+            2,
+        )
+        .expect("receipt");
+        assert_eq!(receipt.status, "approved");
+        assert_eq!(receipt.version, 3);
+        for row in [
+            json!({"id": "req2", "status": "approved", "version": 3}),
+            json!({"id": "req1", "status": "open", "version": 3}),
+            json!({"id": "req1", "status": "approved", "version": 2}),
+            json!({"id": "req1", "status": "approved", "version": 4}),
+            json!({"id": "req1", "status": "approved", "version": 0}),
+        ] {
+            let error = requisition_change_receipt_of(&row, "req1", RequisitionAction::Approve, 2)
+                .expect_err("bad receipt");
+            assert!(matches!(error, RecruitError::Unavailable(_)), "{error}");
+        }
+    }
+
+    #[test]
+    fn requisition_row_parses_gate_facts_and_fails_closed() {
+        let row = json!({
+            "id": "req1",
+            "job_title": "Engineer",
+            "openings": 2,
+            "target_start_date": "2027-01-15",
+            "status": "draft",
+            "version": 1,
+            "created_by": "user-1",
+            "canApprove": true,
+            "canReject": true,
+            "canOpen": false,
+            "canClose": false,
+            "canCancel": true
+        });
+        let req = requisition_of(&row).expect("requisition");
+        assert_eq!(req.created_by.as_deref(), Some("user-1"));
+        assert_eq!(req.can_approve, Some(true));
+        assert_eq!(req.can_reject, Some(true));
+        assert_eq!(req.can_open, Some(false));
+        assert_eq!(req.can_close, Some(false));
+        assert_eq!(req.can_cancel, Some(true));
+        let bare = requisition_of(
+            &json!({"id":"req1","job_title":"Engineer","openings":2,"target_start_date":"2027-01-15","status":"draft","version":1}),
+        )
+        .expect("bare requisition");
+        assert_eq!(bare.created_by, None);
+        assert_eq!(bare.can_approve, None);
+        assert_eq!(bare.can_cancel, None);
+        for patch in [
+            json!({"canApprove": "yes"}),
+            json!({"canOpen": 1}),
+            json!({"created_by": 7}),
+        ] {
+            let mut seen = row.clone();
+            seen.as_object_mut().expect("object").extend(
+                patch
+                    .as_object()
+                    .expect("object")
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+            assert!(requisition_of(&seen).is_none(), "row: {seen}");
         }
     }
 

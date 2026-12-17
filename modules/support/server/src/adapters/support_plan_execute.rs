@@ -540,8 +540,7 @@ mod tests {
             )
             .await
             .expect("guard execution failed");
-            eprintln!("DEBUG satisfied={satisfied} wrapped={wrapped}");
-            assert_eq!(satisfied["rows"][0]["?column?"], serde_json::json!(true));
+            assert_eq!(satisfied["rows"][0]["exists"], serde_json::json!(true));
             let denied = execute_plan_statement(
                 &mut connection,
                 &wrapped,
@@ -553,7 +552,7 @@ mod tests {
             )
             .await
             .expect("guard execution failed");
-            assert_eq!(denied["rows"][0]["?column?"], serde_json::json!(false));
+            assert_eq!(denied["rows"][0]["exists"], serde_json::json!(false));
             let authority = crate::adapters::native_support_read_sql::guard_statement(
                 crate::adapters::native_support_read_sql::GD_SERVICE_TEAM_AUTHORITY,
             )
@@ -613,12 +612,12 @@ mod tests {
                 no_transaction.code,
                 "SUPPORT_PLAN_EXECUTE_TRANSACTION_REQUIRED"
             );
-            sqlx::query(sqlx::AssertSqlSafe("BEGIN"))
-                .execute(&mut connection)
+            let mut tx = connection
+                .begin()
                 .await
                 .expect("transaction begin failed");
             let plain = execute_lock_statement(
-                &mut connection,
+                &mut *tx,
                 "SELECT id FROM support_tickets",
                 &[],
             )
@@ -626,7 +625,7 @@ mod tests {
             .expect_err("plain read must not execute as a lock");
             assert_eq!(plain.code, "SUPPORT_PLAN_EXECUTE_INVALID");
             let locked = execute_lock_statement(
-                &mut connection,
+                &mut *tx,
                 row_lock.sql,
                 &[
                     serde_json::json!("ticket-1"),
@@ -638,7 +637,7 @@ mod tests {
             assert_eq!(locked["locked"], serde_json::json!(true));
             assert_eq!(locked["rows"].as_array().unwrap().len(), 1);
             let foreign = execute_lock_statement(
-                &mut connection,
+                &mut *tx,
                 row_lock.sql,
                 &[
                     serde_json::json!("ticket-1"),
@@ -652,7 +651,7 @@ mod tests {
                 crate::adapters::native_support_lock_sql::LOCK_TICKET_PORTAL_UNIT,
             )
             .expect("registered unit lock");
-            let locked = execute_lock_statement(&mut connection, unit_lock.sql, &[])
+            let locked = execute_lock_statement(&mut *tx, unit_lock.sql, &[])
                 .await
                 .expect("table lock execution failed");
             assert_eq!(locked["locked"], serde_json::json!(true));
@@ -661,17 +660,14 @@ mod tests {
             )
             .expect("registered advisory lock");
             let locked = execute_lock_statement(
-                &mut connection,
+                &mut *tx,
                 advisory.sql,
                 &[serde_json::json!("company-1")],
             )
             .await
             .expect("advisory lock execution failed");
             assert_eq!(locked["locked"], serde_json::json!(true));
-            sqlx::query(sqlx::AssertSqlSafe("COMMIT"))
-                .execute(&mut connection)
-                .await
-                .expect("transaction commit failed");
+            tx.commit().await.expect("transaction commit failed");
             drop(connection);
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DROP DATABASE {name} WITH (FORCE)"
