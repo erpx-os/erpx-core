@@ -9318,6 +9318,14 @@ async fn assemble_checked(
             erpx_platform_runtime_server::public::postgres::DatabasePool,
         > = std::collections::BTreeMap::new();
         let mut crm_native_targets = Vec::new();
+        let mut crm_native_holdings: std::collections::BTreeMap<
+            (String, String),
+            erpx_platform_runtime_server::public::postgres::DatabasePool,
+        > = std::collections::BTreeMap::new();
+        let mut crm_native_companies: std::collections::BTreeMap<
+            (String, String, String),
+            erpx_platform_runtime_server::public::postgres::DatabasePool,
+        > = std::collections::BTreeMap::new();
         let mut crm_company_pools: std::collections::BTreeMap<
             String,
             erpx_platform_runtime_server::public::postgres::DatabasePool,
@@ -9732,7 +9740,7 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut marketing_read_targets: Vec<(String, String, String)> = Vec::new();
         #[cfg(feature = "existing-business")]
-        let mut assets_read_targets: Vec<(String, String, String)> = Vec::new();
+        let mut assets_read_targets: Vec<(String, String, String, DatabasePool)> = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut legal_read_targets: Vec<(String, String, String)> = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -11092,6 +11100,21 @@ async fn assemble_checked(
                         )),
                     },
                 );
+                crm_native_holdings.insert(
+                    (
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                    ),
+                    pools[i + 1].clone(),
+                );
+                crm_native_companies.insert(
+                    (
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        company.as_str().to_owned(),
+                    ),
+                    pools[i + 1].clone(),
+                );
                 runtime_native_targets.push(
                     erpx_platform_runtime_server::public::native_command_http::NativeCommandHttpTarget {
                         host: holding.host.clone(),
@@ -11288,6 +11311,7 @@ async fn assemble_checked(
                     holding.host.clone(),
                     holding.registration.slug.clone(),
                     format!("https://{}", holding.host),
+                    pools[i + 1].clone(),
                 ));
                 legal_read_targets.push((
                     holding.host.clone(),
@@ -18238,8 +18262,10 @@ if !finance_payment_export_stub_targets.is_empty() {
         }
         if !crm_native_targets.is_empty() {
             router = router.merge(
-                erpx_crm_server::public::native_command_http::native_command_router(
+                crate::crm_wave2_native::crm_native_execute_router(
                     crm_native_targets,
+                    crm_native_holdings,
+                    crm_native_companies,
                 )
                 .map_err(|_| "PRIVATE_API_CRM_NATIVE_CONFIGURATION_INVALID")?,
             );
@@ -20201,7 +20227,7 @@ if !finance_payment_export_stub_targets.is_empty() {
         #[cfg(feature = "existing-business")]
         if !assets_read_targets.is_empty() {
             router = router.merge(
-                crate::assets_read::assets_read_all_composed_router(assets_read_targets)
+                crate::assets_read::assets_read_execute_all_composed_router(assets_read_targets)
                     .map_err(|_| "PRIVATE_API_ASSETS_READ_CONFIGURATION_INVALID")?,
             );
         }
@@ -32172,5 +32198,113 @@ mod pair_transport_configuration_tests {
             pair_detach_pins_from_json(&format!("[{}]", over_bound.join(","))).err(),
             Some(PAIR_DETACH_PIN_CONFIGURATION_INVALID)
         );
+    }
+}
+
+#[cfg(all(test, feature = "existing-business"))]
+mod assets_read_execute_mount_tests {
+    use crate::assets_read::assets_read_execute_all_composed_router;
+    use erpx_platform_runtime_server::public::http_support::{
+        Body, Request, StatusCode, body::to_bytes,
+    };
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, DatabasePool, PoolLimits, connect_pool_lazy,
+    };
+    use serde_json::Value;
+    use tower::ServiceExt;
+
+    fn pool() -> DatabasePool {
+        connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:5432/postgres")
+                .unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap()
+    }
+
+    fn target() -> (String, String, String, DatabasePool) {
+        (
+            "acme.example.test".to_owned(),
+            "acme".to_owned(),
+            "https://acme.example.test".to_owned(),
+            pool(),
+        )
+    }
+
+    #[test]
+    fn execute_mount_rejects_empty_and_duplicate_targets() {
+        assert_eq!(
+            assets_read_execute_all_composed_router(vec![])
+                .unwrap_err()
+                .code,
+            "ASSETS_READ_ROUTE_CONFIG_INVALID"
+        );
+        let duplicate = target();
+        assert_eq!(
+            assets_read_execute_all_composed_router(vec![duplicate.clone(), duplicate])
+                .unwrap_err()
+                .code,
+            "ASSETS_READ_ROUTE_CONFIG_INVALID"
+        );
+        assert!(assets_read_execute_all_composed_router(vec![target()]).is_ok());
+    }
+
+    async fn post(path: &str, origin: &str, body: &str) -> (StatusCode, Value) {
+        let router = assets_read_execute_all_composed_router(vec![target()]).unwrap();
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("host", "acme.example.test")
+            .header("origin", origin)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn execute_mount_preserves_not_found_origin_and_lock_plan_semantics() {
+        let lock_body = r#"{"kind":"asset-lock-assignment","scope":{"assignmentId":"assignment-1","companyId":"company-1"}}"#;
+        let (status, payload) = post(
+            "/api/v1/holdings/unknown/assets/lock-plan",
+            "https://acme.example.test",
+            lock_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(payload["error"]["code"], "NOT_FOUND");
+        let (status, payload) = post(
+            "/api/v1/holdings/acme/assets/lock-plan",
+            "https://evil.example.test",
+            lock_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(payload["error"]["code"], "ORIGIN_FORBIDDEN");
+        let (status, payload) = post(
+            "/api/v1/holdings/acme/assets/lock-plan",
+            "https://acme.example.test",
+            lock_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            payload["data"]["statement"]["values"],
+            serde_json::json!(["assignment-1", "company-1"])
+        );
+        let (status, payload) = post(
+            "/api/v1/holdings/acme/assets/read-plan",
+            "https://acme.example.test",
+            r#"{"kind":"asset-attachment-descriptor","scope":{}}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(payload["error"]["code"], "ASSETS_READ_SCOPE_REQUIRED");
     }
 }

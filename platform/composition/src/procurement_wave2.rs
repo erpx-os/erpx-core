@@ -327,6 +327,25 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for ProcurementN
             Ok(json!({"data": {"kind": kind_label, "rows": rows}, "context": {"companyId": company_label}}))
         })
     }
+
+    fn read<'a>(&'a self, request: NativeCommandHttpRequest<'a>) -> NativeCommandHttpFuture<'a> {
+        Box::pin(async move {
+            let caller = caller(request.headers)?;
+            let pool = self
+                .companies
+                .get(&caller.company_id)
+                .cloned()
+                .unwrap_or_else(|| self.holding.clone());
+            let rows =
+                erpx_procurement_server::public::native_procurement_read::native_procurement_read(
+                    &pool,
+                    &request.command.kind,
+                    request.command.values.clone(),
+                )
+                .await?;
+            Ok(json!({"rows": rows}))
+        })
+    }
 }
 
 /// Browser/Waiter-facing native command router bound to this backend. Lead mounts the result.
@@ -360,4 +379,113 @@ pub fn procurement_wave2_supplier_promise_router(
     >,
 ) -> Result<Router, BusinessError> {
     erpx_procurement_server::public::supplier_promise_command_http::supplier_promise_command_http_router(targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::HeaderValue;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, PoolLimits, connect_pool_lazy,
+    };
+    use erpx_platform_shared_server::public::TimestampMillis;
+    use std::time::Duration;
+
+    struct FixedClock;
+
+    impl Clock for FixedClock {
+        fn now(&self) -> TimestampMillis {
+            TimestampMillis::new(1)
+        }
+    }
+
+    fn pool() -> DatabasePool {
+        connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:1/postgres").unwrap(),
+            PoolLimits {
+                max_connections: 1,
+                acquire_timeout: Duration::from_secs(1),
+            },
+        )
+        .unwrap()
+    }
+
+    fn backend() -> ProcurementNativeBackend<FixedClock> {
+        ProcurementNativeBackend::new(pool(), Arc::new(FixedClock))
+            .with_companies([("co-1".to_owned(), pool())].into_iter().collect())
+    }
+
+    fn command() -> erpx_procurement_server::public::native_command_http::NativeCommand {
+        erpx_procurement_server::public::native_command_http::NativeCommand {
+            kind: "procurement_rd_invoice_match_finance".to_owned(),
+            values: vec![json!("inv-1"), json!("co-1")],
+            now: 0,
+            operation: None,
+            record_id: None,
+            request_hash: None,
+            result: None,
+            authority: None,
+            statements: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn read_without_company_header_fails_closed_before_pool() {
+        let backend = backend();
+        let headers = HeaderMap::new();
+        let command = command();
+        let error = backend
+            .read(NativeCommandHttpRequest {
+                host: "",
+                holding_slug: "",
+                headers: &headers,
+                command: &command,
+                key: "",
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "PROCUREMENT_NATIVE_COMMAND_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn read_with_duplicate_company_header_is_invalid() {
+        let backend = backend();
+        let mut headers = HeaderMap::new();
+        headers.append(CONTEXT_COMPANY, HeaderValue::from_static("co-1"));
+        headers.append(CONTEXT_COMPANY, HeaderValue::from_static("co-1"));
+        let command = command();
+        let error = backend
+            .read(NativeCommandHttpRequest {
+                host: "",
+                holding_slug: "",
+                headers: &headers,
+                command: &command,
+                key: "",
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "PROCUREMENT_NATIVE_COMMAND_REQUEST_INVALID");
+    }
+
+    #[tokio::test]
+    async fn read_with_company_on_dead_pool_reports_read_unavailable() {
+        let backend = backend();
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTEXT_COMPANY, HeaderValue::from_static("co-1"));
+        let command = command();
+        let error = backend
+            .read(NativeCommandHttpRequest {
+                host: "",
+                holding_slug: "",
+                headers: &headers,
+                command: &command,
+                key: "",
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "PROCUREMENT_NATIVE_READ_UNAVAILABLE");
+    }
 }

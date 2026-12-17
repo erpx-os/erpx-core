@@ -699,7 +699,10 @@ fn context_sends_branch_and_department_on_assignments() {
     assert_eq!(calls.len(), 1);
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
     assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
-    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), Some("ops"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-workspace-department"),
+        Some("ops")
+    );
 }
 
 #[test]
@@ -713,11 +716,17 @@ fn server_only_and_stale_context_headers_are_never_sent() {
         "acme",
         vec![
             ("x-erpx-context-user".to_owned(), "u-9".to_owned()),
-            ("x-erpx-context-permissions".to_owned(), "iam.read".to_owned()),
+            (
+                "x-erpx-context-permissions".to_owned(),
+                "iam.read".to_owned(),
+            ),
             ("x-erpx-context-scope-kind".to_owned(), "holding".to_owned()),
             ("x-erpx-context-scope-node".to_owned(), "node-9".to_owned()),
             ("x-erpx-context-company".to_owned(), "stale".to_owned()),
-            ("x-erpx-workspace-branch".to_owned(), "stale-branch".to_owned()),
+            (
+                "x-erpx-workspace-branch".to_owned(),
+                "stale-branch".to_owned(),
+            ),
         ],
         rec.clone(),
     )

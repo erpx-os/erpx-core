@@ -309,11 +309,6 @@ pub fn bangkok_month_at(secs: i64) -> String {
     format!("{year:04}-{month:02}")
 }
 
-#[cfg(target_arch = "wasm32")]
-fn bangkok_month_now() -> String {
-    String::new()
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 fn bangkok_month_now() -> String {
     let secs = std::time::SystemTime::now()
@@ -321,6 +316,20 @@ fn bangkok_month_now() -> String {
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or(0);
     bangkok_month_at(secs)
+}
+
+async fn bangkok_month() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        match document::eval("Date.now()").join::<f64>().await {
+            Ok(millis) if millis > 0.0 => bangkok_month_at((millis / 1000.0) as i64),
+            _ => String::new(),
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        bangkok_month_now()
+    }
 }
 
 pub fn open_sections(
@@ -1344,17 +1353,16 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         let p = tenth.clone();
         async move { p.get_access_snapshot().await }
     });
-    let usage_month = bangkok_month_now();
     let ninth = port.clone();
-    let month_probe = usage_month.clone();
     let usage = use_resource(move || {
         let p = ninth.clone();
-        let m = month_probe.clone();
         async move {
+            let m = bangkok_month().await;
             if m.is_empty() {
-                Err(ItError::Invalid("month is required".to_owned()))
+                (m, Err(ItError::Invalid("month is required".to_owned())))
             } else {
-                p.get_usage(&m).await
+                let outcome = p.get_usage(&m).await;
+                (m, outcome)
             }
         }
     });
@@ -1434,11 +1442,16 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         _ => ready_caption,
     };
     let got_usage = usage.read();
-    let usage_g = usage_grant((*got_usage).as_ref());
-    let (usage_value, usage_caption) = tile(view((*got_usage).as_ref()), |page: &UsageReport| {
+    let (usage_month, usage_outcome): (String, Option<Result<UsageReport, ItError>>) =
+        match &*got_usage {
+            Some((month, outcome)) => (month.clone(), Some(outcome.clone())),
+            None => (String::new(), None),
+        };
+    let usage_g = usage_grant(usage_outcome.as_ref());
+    let (usage_value, usage_caption) = tile(view(usage_outcome.as_ref()), |page: &UsageReport| {
         (page.items.len(), false)
     });
-    let usage_caption = match &*got_usage {
+    let usage_caption = match &usage_outcome {
         Some(Ok(page)) => {
             if page.measured {
                 "Measured usage".to_owned()
@@ -1519,7 +1532,7 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         Some(Err(error)) if section_retry(ready_g) => Some(error_line(error)),
         _ => None,
     };
-    let usage_retry = match &*got_usage {
+    let usage_retry = match &usage_outcome {
         Some(Err(error)) if !usage_month.is_empty() && section_retry(usage_g) => {
             Some(error_line(error))
         }

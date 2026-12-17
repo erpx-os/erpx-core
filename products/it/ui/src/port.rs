@@ -1036,6 +1036,10 @@ pub fn revoke_key(assignment: &Assignment, reason: &str) -> String {
     command_key("it-revoke", &[&assignment.id, &version, reason.trim()])
 }
 
+pub fn access_preview_key(body: &str) -> String {
+    command_key("it-access-preview", &[body])
+}
+
 const PROTECTED_PERMISSIONS: [&str; 2] = ["company.owner", "iam.recovery"];
 pub const SCOPE_KINDS: [&str; 3] = ["holding", "branch", "department"];
 
@@ -1867,10 +1871,14 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
                 return Err(ItError::Invalid("reviewed change is invalid".into()));
             }
             let body = serde_json::json!({ "change": change }).to_string();
+            let key = access_preview_key(&body);
             let reply = self.post(
                 "/iam/people-access/preview",
                 &body,
-                &[("content-type".to_owned(), "application/json".to_owned())],
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key),
+                ],
             )?;
             let data = data_of(&reply.body)?;
             let token = data
@@ -2936,6 +2944,7 @@ mod agent_tests {
     #[derive(Clone)]
     struct Rec {
         log: Arc<Mutex<Vec<(String, String, String)>>>,
+        post_headers: Arc<Mutex<Vec<Vec<(String, String)>>>>,
         get_body: String,
         post_body: String,
         status: u16,
@@ -2945,6 +2954,7 @@ mod agent_tests {
         fn new(get_body: &str, post_body: &str) -> Self {
             Self {
                 log: Arc::new(Mutex::new(Vec::new())),
+                post_headers: Arc::new(Mutex::new(Vec::new())),
                 get_body: get_body.to_owned(),
                 post_body: post_body.to_owned(),
                 status: 200,
@@ -2975,9 +2985,13 @@ mod agent_tests {
         fn post(
             &self,
             url: &str,
-            _headers: &[(String, String)],
+            headers: &[(String, String)],
             body: &str,
         ) -> Result<TransportResponse, String> {
+            self.post_headers
+                .lock()
+                .expect("log lock")
+                .push(headers.to_vec());
             self.log.lock().expect("log lock").push((
                 "POST".to_owned(),
                 url.to_owned(),
@@ -3246,6 +3260,33 @@ mod agent_tests {
             run(port.get_agent_record(AgentKind::Pool, "pool-1")),
             Err(ItError::Unavailable("duplicate agent record".to_owned()))
         );
+    }
+
+    #[test]
+    fn preview_sends_stable_idempotency_key() {
+        let receipt = r#"{"data":{"token":"123e4567-e89b-42d3-a456-426614174000","summary":"ok","expiresAt":99}}"#;
+        let rec = Rec::new("", receipt);
+        let port = http(rec.clone());
+        let change = serde_json::json!({"operation": "account", "name": "Ada Person", "email": "ada@example.test", "reason": "New starter"});
+        let preview = run(port.preview_access_change(&change)).expect("preview");
+        assert_eq!(preview.token, "123e4567-e89b-42d3-a456-426614174000");
+        let sent = rec.post_headers.lock().expect("log lock").clone();
+        assert_eq!(sent.len(), 1);
+        let key = sent[0]
+            .iter()
+            .find(|(name, _)| name == "idempotency-key")
+            .map(|(_, value)| value.clone())
+            .expect("idempotency-key header");
+        assert!(valid_command_key(&key));
+        let body = serde_json::json!({ "change": change }).to_string();
+        assert_eq!(key, access_preview_key(&body));
+        let other = serde_json::json!({"operation": "account", "name": "Ben Person", "email": "ada@example.test", "reason": "New starter"});
+        let other_body = serde_json::json!({ "change": other }).to_string();
+        assert_ne!(key, access_preview_key(&other_body));
+        run(port.preview_access_change(&change)).expect("preview retry");
+        let all = rec.post_headers.lock().expect("log lock").clone();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], all[1]);
     }
 
     #[test]

@@ -1444,12 +1444,7 @@ fn ExecutiveSuite(
     });
     let submit_create = Callback::new(move |_: ()| {
         let raw = title.read().clone();
-        let chosen = raw.trim();
-        let final_title = if chosen.is_empty() {
-            "Untitled report".to_owned()
-        } else {
-            chosen.to_owned()
-        };
+        let final_title = raw.trim().to_owned();
         if !title_ok(&final_title) {
             let mut err = form_error;
             err.set(Some(
@@ -1561,7 +1556,7 @@ fn ExecutiveSuite(
                         div { class: "it-action-row",
                             button {
                                 class: "it-btn",
-                                disabled: create_busy,
+                                disabled: create_busy || !title_ok(&title_text),
                                 onclick: move |_| submit_create.call(()),
                                 if create_busy { "Creating…" } else { "Create report" }
                             }

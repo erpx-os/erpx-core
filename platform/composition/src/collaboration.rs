@@ -209,8 +209,9 @@ use erpx_collaboration_server::public::notification_statement::{
     workflow_command_assertion_clear_many_statement, workflow_command_assertion_clear_statement,
     workflow_invoicing_notification_statement, workflow_notification_statement,
 };
+use erpx_collaboration_server::public::collaboration_plan_execute::PgCollaborationPlanExecutor;
 use erpx_collaboration_server::public::notification_statement_http::{
-    StatementBackend, StatementFuture, StatementRequest,
+    StatementBackend, StatementExecuteFuture, StatementFuture, StatementRequest,
 };
 use erpx_collaboration_server::public::social::{
     PgSocialUnit, SocialRecordFuture, SocialRecordPort, SocialScope, SocialUploadFilesFuture,
@@ -5481,6 +5482,27 @@ impl StatementBackend for HoldingSystemNotificationBackend {
                 .map_err(business)
         })
     }
+
+    fn execute_plan<'a>(&'a self, request: StatementRequest<'a>) -> StatementExecuteFuture<'a> {
+        Box::pin(async move {
+            if matches!(
+                request.input.kind.as_deref(),
+                Some(
+                    "legal_feature"
+                        | "legal_sla"
+                        | "legal_escalation"
+                        | "legal_deadline"
+                        | "legal_envelope_expire"
+                        | "beta_expire_upload"
+                )
+            ) {
+                return Ok(None);
+            }
+            SystemNotificationBackend::new(self.pool.clone())
+                .execute_plan(request)
+                .await
+        })
+    }
 }
 
 /// System-context statement backend: resolves the Company from the request
@@ -5613,6 +5635,33 @@ impl StatementBackend for SystemNotificationBackend {
             )
         })
     }
+
+    fn execute_plan<'a>(&'a self, request: StatementRequest<'a>) -> StatementExecuteFuture<'a> {
+        Box::pin(async move {
+            if request.input.company_id.is_empty()
+                || matches!(
+                    request.input.kind.as_deref(),
+                    Some(
+                        "workflow_command_assertion_clear"
+                            | "roster_coverage"
+                            | "customer_portal"
+                            | "attachment_access_event"
+                            | "customer_portal_action"
+                            | "workflow_notification"
+                            | "collaboration_org_team"
+                            | "collaboration_org_room"
+                            | "expense_draft_write"
+                            | "organization_change"
+                    )
+                )
+            {
+                return Ok(None);
+            }
+            PgCollaborationPlanExecutor::new(self.pool.clone())
+                .execute_plan(request)
+                .await
+        })
+    }
 }
 
 impl<C: Clock + Send + Sync + 'static> StatementBackend for CollaborationWorkBackend<C> {
@@ -5716,5 +5765,153 @@ mod inbox_write_port_tests {
             }
             other => panic!("expected business error, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod collaboration_plan_executor_tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, PoolLimits, connect_pool_lazy,
+    };
+
+    fn dead_pool() -> DatabasePool {
+        connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:1/postgres")
+                .unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap()
+    }
+
+    fn input(company_id: &str, kind: Option<&str>) -> NotificationStatementInput {
+        NotificationStatementInput {
+            company_id: company_id.to_owned(),
+            user_id: "user-1".to_owned(),
+            record_type: "task".to_owned(),
+            record_id: "record-1".to_owned(),
+            record_version: 1,
+            message: "hello".to_owned(),
+            now: 1,
+            idempotency_key: "key-1".to_owned(),
+            kind: kind.map(str::to_owned),
+            lead_id: None,
+            identifier: None,
+            approver_user_id: None,
+            item_id: None,
+            bill_id: None,
+            rfq_id: None,
+            audience: None,
+            event: None,
+            order_id: None,
+            change: None,
+            timestamp: None,
+            post_id: None,
+            source_hash: None,
+            ai_draft_id: None,
+            document_table: None,
+            recipient_sql: None,
+            node_id: None,
+            scope_node_id: None,
+            runtime_predicate: None,
+            table_name: None,
+            cte_prefix: None,
+            source_access_sql: None,
+            target_kind: None,
+            target_id: None,
+            values_json: None,
+        }
+    }
+
+    fn request<'a>(
+        headers: &'a HeaderMap,
+        input: NotificationStatementInput,
+    ) -> StatementRequest<'a> {
+        StatementRequest {
+            host: "",
+            headers,
+            input,
+        }
+    }
+
+    #[test]
+    fn executor_resolves_only_supported_owner_write_kinds() {
+        assert!(PgCollaborationPlanExecutor::resolves_owner_write(
+            "social_post_version_step"
+        ));
+        assert!(!PgCollaborationPlanExecutor::resolves_owner_write(""));
+        assert!(!PgCollaborationPlanExecutor::resolves_owner_write("bogus"));
+    }
+
+    #[tokio::test]
+    async fn system_execute_plan_falls_back_without_company() {
+        let headers = HeaderMap::new();
+        let backend = SystemNotificationBackend::new(dead_pool());
+        let value = backend
+            .execute_plan(request(&headers, input("", None)))
+            .await
+            .unwrap();
+        assert!(value.is_none());
+    }
+
+    #[tokio::test]
+    async fn system_execute_plan_keeps_dedicated_kinds_planned() {
+        let headers = HeaderMap::new();
+        let backend = SystemNotificationBackend::new(dead_pool());
+        for kind in [
+            "workflow_command_assertion_clear",
+            "roster_coverage",
+            "customer_portal",
+            "attachment_access_event",
+            "customer_portal_action",
+            "workflow_notification",
+            "collaboration_org_team",
+            "collaboration_org_room",
+            "expense_draft_write",
+            "organization_change",
+        ] {
+            let value = backend
+                .execute_plan(request(&headers, input("company-1", Some(kind))))
+                .await
+                .unwrap();
+            assert!(value.is_none(), "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn system_execute_plan_fails_closed_without_database() {
+        let headers = HeaderMap::new();
+        let backend = SystemNotificationBackend::new(dead_pool());
+        let error = backend
+            .execute_plan(request(&headers, input("company-1", None)))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "COLLABORATION_PLAN_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn holding_execute_plan_keeps_holding_kinds_planned() {
+        let headers = HeaderMap::new();
+        let backend = HoldingSystemNotificationBackend::new(dead_pool());
+        for kind in [
+            "legal_feature",
+            "legal_sla",
+            "legal_escalation",
+            "legal_deadline",
+            "legal_envelope_expire",
+            "beta_expire_upload",
+        ] {
+            let value = backend
+                .execute_plan(request(&headers, input("company-1", Some(kind))))
+                .await
+                .unwrap();
+            assert!(value.is_none(), "{kind}");
+        }
+        let value = backend
+            .execute_plan(request(&headers, input("", Some("customer_portal"))))
+            .await
+            .unwrap();
+        assert!(value.is_none());
     }
 }
