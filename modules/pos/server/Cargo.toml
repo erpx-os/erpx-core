@@ -152,3 +152,7 @@ path = "../../../tests/unit/pos/rust-pos-stripe-oauth-http.test.rs"
 [[test]]
 name = "pos_images_pg"
 path = "../../../tests/integration/pos/rust-pos-images-pg.test.rs"
+
+[[test]]
+name = "pos_record_reads"
+path = "tests/record_reads.rs"

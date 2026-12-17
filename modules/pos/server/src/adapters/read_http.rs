@@ -243,7 +243,7 @@ fn decode(value: &str) -> Result<String, BusinessError> {
     String::from_utf8(decoded).map_err(|_| request_invalid())
 }
 
-/// Exact retained query shape: `sale`, `q`, `tab`, `limit`, `cursor` and
+/// Exact retained query shape: `sale`, `shift`, `q`, `tab`, `limit`, `cursor` and
 /// `finance`, each at most once, with the retained bounds. `finance` is
 /// the retained `1`/`0` source-mode flag (as on the backoffice parser);
 /// an empty `cursor` is no cursor, as in the retained paginator. Cursor
@@ -257,7 +257,7 @@ fn parse_query(query: Option<&str>) -> Result<PosWorkspaceQuery, BusinessError> 
     if query.len() > MAX_QUERY_BYTES {
         return Err(request_invalid());
     }
-    let mut seen = [false; 6];
+    let mut seen = [false; 7];
     for pair in query.split('&') {
         if pair.is_empty() {
             continue;
@@ -272,6 +272,7 @@ fn parse_query(query: Option<&str>) -> Result<PosWorkspaceQuery, BusinessError> 
             "limit" => 3,
             "cursor" => 4,
             "finance" => 5,
+            "shift" => 6,
             _ => return Err(request_invalid()),
         };
         if seen[slot] {
@@ -280,6 +281,7 @@ fn parse_query(query: Option<&str>) -> Result<PosWorkspaceQuery, BusinessError> 
         seen[slot] = true;
         match name.as_str() {
             "sale" if !value.is_empty() => parsed.sale_id = Some(value),
+            "shift" if !value.is_empty() => parsed.shift_id = Some(value),
             "q" => parsed.search = value,
             "tab" if !value.is_empty() => {
                 parsed.tab = Some(PosWorkspaceTab::parse(&value).ok_or_else(request_invalid)?);

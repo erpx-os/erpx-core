@@ -325,6 +325,7 @@ impl PosWorkspaceTab {
 pub struct PosWorkspaceQuery {
     pub tab: Option<PosWorkspaceTab>,
     pub sale_id: Option<String>,
+    pub shift_id: Option<String>,
     /// Already bounded search text; the adapter binds `%search%` exactly like
     /// the retained `historyQuery.slice(0, 100)` pattern.
     pub search: String,
@@ -343,6 +344,7 @@ impl Default for PosWorkspaceQuery {
         Self {
             tab: None,
             sale_id: None,
+            shift_id: None,
             search: String::new(),
             limit: MAX_SALES,
             cursor: None,
@@ -357,6 +359,13 @@ impl PosWorkspaceQuery {
             .sale_id
             .as_deref()
             .is_some_and(|sale| RecordId::new(sale).is_err())
+        {
+            return Err(request_invalid());
+        }
+        if self
+            .shift_id
+            .as_deref()
+            .is_some_and(|shift| RecordId::new(shift).is_err())
         {
             return Err(request_invalid());
         }
@@ -1103,9 +1112,22 @@ pub fn assemble(
     }
 
     let mut shift_ids = BTreeSet::new();
-    for shift in &source.shifts {
-        if !valid_shift(shift, actor, &register_ids) || !shift_ids.insert(shift.id.as_str()) {
-            return Err(source_invalid());
+    if let Some(shift_id) = query.shift_id.as_deref() {
+        match source.shifts.as_slice() {
+            [] => return Err(not_found()),
+            [shift] => {
+                if shift.id != shift_id || !valid_shift(shift, actor, &register_ids) {
+                    return Err(not_found());
+                }
+                shift_ids.insert(shift.id.as_str());
+            }
+            _ => return Err(source_invalid()),
+        }
+    } else {
+        for shift in &source.shifts {
+            if !valid_shift(shift, actor, &register_ids) || !shift_ids.insert(shift.id.as_str()) {
+                return Err(source_invalid());
+            }
         }
     }
 
