@@ -965,7 +965,13 @@ fn dyn_cell(row: &PgRow, index: usize, type_name: &str) -> Result<Value, sqlx::E
         "BOOL" => Ok(row
             .try_get::<Option<bool>, _>(index)?
             .map_or(Value::Null, |value| json!(value))),
-        "INT2" | "INT4" | "INT8" | "OID" => Ok(row
+        "INT2" => Ok(row
+            .try_get::<Option<i16>, _>(index)?
+            .map_or(Value::Null, |value| json!(i64::from(value)))),
+        "INT4" => Ok(row
+            .try_get::<Option<i32>, _>(index)?
+            .map_or(Value::Null, |value| json!(i64::from(value)))),
+        "INT8" | "OID" => Ok(row
             .try_get::<Option<i64>, _>(index)?
             .map_or(Value::Null, |value| json!(value))),
         "FLOAT4" | "FLOAT8" | "NUMERIC" => Ok(row
