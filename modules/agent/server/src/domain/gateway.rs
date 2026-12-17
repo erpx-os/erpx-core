@@ -402,4 +402,28 @@ mod tests {
             false
         ));
     }
+
+    #[test]
+    fn local_byok_reservation_allowed_blocks_at_global_limit() {
+        let at_limit = AiPolicyFacts {
+            platform_enabled: true,
+            monthly_request_limit: 10,
+            monthly_spend_cap_satang: 100,
+            reservation_satang: 10,
+            updated_by: "owner".into(),
+            updated_at: 42,
+            monthly_requests: 10,
+            monthly_reserved_or_verified_satang: 0,
+            pending_platform_cost_requests: 0,
+        };
+        for funding in ["local", "byok", "erpx"] {
+            assert!(!reservation_allowed(Some(&at_limit), funding, true, false));
+        }
+        let below = AiPolicyFacts {
+            monthly_requests: 9,
+            ..at_limit
+        };
+        assert!(reservation_allowed(Some(&below), "local", true, false));
+        assert!(reservation_allowed(Some(&below), "byok", true, false));
+    }
 }

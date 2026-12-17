@@ -106,7 +106,7 @@ impl CompanyQuotaPorts for PgCompanyQuota<'_> {
         let inserted = sqlx::query(
             "INSERT INTO ai_gateway_requests(id,usage_id,holding_id,company_id,branch_id,connection_id,funding_source,provider,model,feature,status,reservation_satang,created_at) \
              SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'reserved',$11,$12 \
-             WHERE (SELECT count(*) FROM ai_gateway_requests r WHERE r.company_id=$4 AND r.created_at>=$13 AND r.created_at<$14)<$15 \
+             WHERE NOT $16 OR (SELECT count(*) FROM ai_gateway_requests r WHERE r.company_id=$4 AND r.funding_source=$7 AND r.created_at>=$13 AND r.created_at<$14)<$15 \
              ON CONFLICT(id) DO NOTHING",
         )
         .bind(&reservation.request_id)
@@ -124,6 +124,7 @@ impl CompanyQuotaPorts for PgCompanyQuota<'_> {
         .bind(reservation.window_start)
         .bind(reservation.window_end)
         .bind(reservation.monthly_request_limit)
+        .bind(reservation.funding_source.is_erpx_funded())
         .execute(&mut *self.connection)
         .await
         .map_err(|error| PgTransactionError::Persistence(PersistenceError::from(error)))?;
