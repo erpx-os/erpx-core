@@ -191263,6 +191263,64 @@
         ],
         "migratedSlots": []
       }
+    },
+    {
+      "id": "crm.rust-crm-exit-read-proof-postgres.integration",
+      "lane": "integration",
+      "owner": "crm",
+      "modules": [
+        "crm"
+      ],
+      "files": [
+        "tests/integration/crm/rust-crm-exit-read-proof-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "CRM EXIT step-4 live read proof: pipeline, collaboration-lead and activity workspace reads return seeded rows for scoped actors, deny foreign and unauthenticated contexts with the ports' real codes, report missing records honestly, and re-read equal after live writes; workspace detail is blocked by the live INT4 decode bug recorded in p05-exit-next section 11.4."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-composition",
+        "targets": [
+          "crm_exit_read_proof_postgres"
+        ],
+        "features": [
+          "existing-business"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/composition/Cargo.toml"
+      ],
+      "apps": [
+        "sales"
+      ],
+      "packages": [
+        "@erpx/crm-server",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
     }
   ]
 }
