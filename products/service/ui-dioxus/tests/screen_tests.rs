@@ -131,6 +131,7 @@ impl Mock {
                     version: 1,
                     exception_reason: "late".to_owned(),
                     can_work: false,
+                    can_release_billing: false,
                 },
             ],
             exceptions: vec![Exception {
@@ -471,6 +472,21 @@ fn http_list_jobs_can_work_defaults_fail_closed() {
     assert_eq!(page.items.len(), 2);
     assert!(!page.items[0].can_work);
     assert!(!page.items[1].can_work);
+}
+
+#[test]
+fn http_list_jobs_can_release_billing_defaults_fail_closed() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"orders":[{"id":"job1","version":5,"status":"completed","technician_id":"tech1","issue":"No flag","site":"Plant 2","scheduled_at":null,"exception_reason":null},{"id":"job2","version":5,"status":"completed","technician_id":"tech2","issue":"Zero flag","site":"Depot","scheduled_at":null,"exception_reason":null,"can_release_billing":0},{"id":"job3","version":5,"status":"completed","technician_id":"tech3","issue":"One flag","site":"Yard","scheduled_at":null,"exception_reason":null,"can_release_billing":1},{"id":"job4","version":5,"status":"completed","technician_id":"tech4","issue":"Bool flag","site":"Port","scheduled_at":null,"exception_reason":null,"can_release_billing":true}]},"context":{}}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_jobs()).expect("page");
+    assert_eq!(page.items.len(), 4);
+    assert!(!page.items[0].can_release_billing);
+    assert!(!page.items[1].can_release_billing);
+    assert!(page.items[2].can_release_billing);
+    assert!(page.items[3].can_release_billing);
 }
 
 #[test]
@@ -1819,6 +1835,7 @@ fn job_with_status(status: &str) -> Job {
         version: 1,
         exception_reason: String::new(),
         can_work: true,
+        can_release_billing: false,
     }
 }
 

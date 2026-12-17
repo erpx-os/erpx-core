@@ -320,6 +320,17 @@ pub fn form_totals(lines: &[LineForm]) -> Option<(i64, i64)> {
     Some((debit, credit))
 }
 
+pub fn create_perm_note(access: &Access) -> Option<String> {
+    if access.can_write() {
+        None
+    } else {
+        Some(
+            "Your role can view journals but cannot create them. Creating needs the finance.write permission."
+                .to_owned(),
+        )
+    }
+}
+
 pub fn build_journal_draft(
     chart_id: &str,
     period_id: &str,
@@ -1568,6 +1579,11 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
         let p = first.clone();
         async move { p.list_charts().await }
     });
+    let access_port = port.clone();
+    let access_res = use_resource(move || {
+        let p = access_port.clone();
+        async move { p.access().await }
+    });
     let second = port.clone();
     let periods_res = use_resource(move || {
         let p = second.clone();
@@ -1885,6 +1901,36 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
         receipt.set(None);
     });
     let can_prepare = prepared_now.is_none() && receipt_now.is_none() && !busy;
+    let access_got = access_res.read();
+    match (*access_got).as_ref() {
+        None => {
+            return rsx! {
+                section { class: "fin-card", aria_label: "New manual journal",
+                    h2 { class: "fin-h2", "New manual journal" }
+                    p { class: "fin-muted", "Loading…" }
+                }
+            };
+        }
+        Some(Ok(access)) => {
+            if let Some(note) = create_perm_note(access) {
+                return rsx! {
+                    section { class: "fin-card", aria_label: "New manual journal",
+                        h2 { class: "fin-h2", "New manual journal" }
+                        p { class: "fin-muted", "{note}" }
+                    }
+                };
+            }
+        }
+        Some(Err(_)) => {
+            let note = create_perm_note(&Access::none()).unwrap_or_default();
+            return rsx! {
+                section { class: "fin-card", aria_label: "New manual journal",
+                    h2 { class: "fin-h2", "New manual journal" }
+                    p { class: "fin-muted", "{note}" }
+                }
+            };
+        }
+    }
     rsx! {
         section { class: "fin-card", aria_label: "New manual journal",
             h2 { class: "fin-h2", "New manual journal" }
@@ -3979,6 +4025,7 @@ fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
             return;
         }
         match build_reconcile(
+            &found.access,
             &found.selected,
             &found.payments,
             &candidate_sel.read().clone(),
@@ -4094,7 +4141,8 @@ fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
                         Some(Some(Ok(found))) => {
                             let selected = &found.selected;
                             let wrong = picked_now.as_ref() != Some(&selected.id);
-                            let note = txn_note(selected);
+                            let perm_note = reconcile_perm_note(&found.access);
+                            let note = txn_note(selected).or_else(|| perm_note.clone());
                             let desc = if selected.description.trim().is_empty() {
                                 "—".to_owned()
                             } else {
@@ -4155,7 +4203,7 @@ fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
                                                 key: "{entry.id}",
                                                 class: if candidate_now == entry.id { "fin-row fin-row-active" } else { "fin-row" },
                                                 aria_pressed: if candidate_now == entry.id { "true" } else { "false" },
-                                                disabled: locked,
+                                                disabled: locked || perm_note.is_some(),
                                                 onclick: move |_| {
                                                     if attempt.read().is_some() {
                                                         return;
@@ -4178,7 +4226,7 @@ fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
                                         id: "fin-bank-proof",
                                         class: "fin-input",
                                         value: "{proof_now}",
-                                        disabled: locked,
+                                        disabled: locked || perm_note.is_some(),
                                         oninput: move |event| {
                                             proof_in.set(event.value());
                                             prepared.set(None);
@@ -4200,7 +4248,7 @@ fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
                                         div { class: "fin-void-actions",
                                             button {
                                                 class: "fin-btn",
-                                                disabled: busy || locked,
+                                                disabled: busy || locked || perm_note.is_some(),
                                                 onclick: move |_| prepare_cb.call(()),
                                                 "Prepare match"
                                             }
@@ -4766,6 +4814,25 @@ mod review_tests {
             source_id: None,
             is_opening: None,
             fx_rate_micros: None,
+            access: Access::none(),
+        }
+    }
+
+    fn full_access() -> Access {
+        Access {
+            read: true,
+            write: true,
+            approve: true,
+            role: Some("accountant".to_owned()),
+        }
+    }
+
+    fn viewer_access() -> Access {
+        Access {
+            read: true,
+            write: false,
+            approve: false,
+            role: Some("viewer".to_owned()),
         }
     }
 
@@ -4822,6 +4889,7 @@ mod review_tests {
             version,
             kind: kind.to_owned(),
             source_type: source.to_owned(),
+            access: full_access(),
         }
     }
 
@@ -5126,6 +5194,7 @@ mod review_tests {
             source_id: source_id.map(str::to_owned),
             is_opening: Some(is_opening),
             fx_rate_micros: Some(1_000_000),
+            access: full_access(),
         }
     }
 

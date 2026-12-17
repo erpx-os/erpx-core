@@ -83,6 +83,15 @@ impl Transport for Rec {
         ));
         Err("post is not used by reads".to_owned())
     }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by reads".to_owned())
+    }
 }
 
 #[derive(Clone)]
@@ -151,6 +160,15 @@ impl Transport for Routed {
             headers.to_vec(),
         ));
         Err("post is not used by reads".to_owned())
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by reads".to_owned())
     }
 }
 
@@ -386,6 +404,26 @@ impl Transport for CmdRec {
     ) -> Result<TransportResponse, String> {
         self.log.lock().expect("log lock").push((
             format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
             url.to_owned(),
             headers.to_vec(),
         ));
@@ -1487,7 +1525,7 @@ fn option_summary_parses_snapshot() {
         option_summary(
             r#"[{"id":"m1","name":"Extra spicy","priceMinor":0,"quantity":2,"groupName":"Spice"},{"id":"m2","name":"No cilantro","priceMinor":0}]"#
         ),
-        "Spice: Extra spicy ×2, No cilantro"
+        "Spice: Extra spicy × 2, No cilantro"
     );
     assert_eq!(option_summary("[]"), "");
     assert_eq!(option_summary("not json"), "");

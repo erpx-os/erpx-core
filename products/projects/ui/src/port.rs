@@ -2288,4 +2288,320 @@ mod tests {
         );
         assert!(log.lock().expect("log lock").is_empty());
     }
+
+    const LOG_ROW: &str = r#"{"id":"log-1","project_id":"project-1","user_id":"user-2","work_date":"2026-01-14","minutes":480,"state":"submitted","version":1,"reviewed_by":null,"rejection_reason":"","created_at":1768435200000,"updated_at":1768435200000,"is_actor":false,"can_review":true}"#;
+    const COST_ROW: &str = r#"{"id":"alloc-1","project_id":"project-1","journal_line_id":"line-1","amount_minor":"15000","amount":"150.00","state":"submitted","version":1,"created_by":"user-2","approved_by":null,"rejection_reason":"","created_at":1768435200000,"updated_at":1768435200000,"journal_id":"journal-1","journal_number":"JV-7","entry_date":"2026-01-10","currency":"THB","journal_status":"posted","account_code":"5100","account_name":"Site costs","can_review":true,"is_creator":false}"#;
+
+    #[test]
+    fn list_work_logs_reads_rows_in_wire_order() {
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: format!(r#"{{"data":[{LOG_ROW}]}}"#),
+        };
+        let log = rec.log.clone();
+        let page = run(http(rec).list_work_logs("project-1")).expect("log page");
+        assert_eq!(page.items.len(), 1);
+        let found = &page.items[0];
+        assert_eq!(found.user_id, "user-2");
+        assert_eq!(found.work_date, "2026-01-14");
+        assert_eq!(found.minutes, 480);
+        assert_eq!(found.state, "submitted");
+        assert_eq!(found.reviewed_by, "");
+        assert!(found.can_review);
+        assert!(!found.is_actor);
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/work-logs"]
+        );
+    }
+
+    #[test]
+    fn list_work_logs_rejects_malformed_rows() {
+        let bad = ProjectsError::Unavailable(
+            "malformed work log row in projects response".to_owned(),
+        );
+        for body in [
+            format!(r#"{{"data":[{}]}}"#, LOG_ROW.replace(r#""state":"submitted""#, r#""state":"open""#)),
+            format!(r#"{{"data":[{}]}}"#, LOG_ROW.replace(r#""minutes":480"#, r#""minutes":0"#)),
+            format!(r#"{{"data":[{}]}}"#, LOG_ROW.replace(r#""work_date":"2026-01-14""#, r#""work_date":"2026-02-30""#)),
+            format!(r#"{{"data":[{}]}}"#, LOG_ROW.replace(r#""can_review":true"#, r#""can_review":"yes""#)),
+            format!(r#"{{"data":[{}]}}"#, LOG_ROW.replace(r#""project_id":"project-1""#, r#""project_id":"project-2""#)),
+            format!(r#"{{"data":[{LOG_ROW},{LOG_ROW}]}}"#),
+        ] {
+            let err = run(http(Rec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 200,
+                body: body.clone(),
+            })
+            .list_work_logs("project-1"))
+            .expect_err("must fail");
+            assert_eq!(err, bad, "{body}");
+        }
+        let denied = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 403,
+            body: r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No read"}}"#.to_owned(),
+        })
+        .list_work_logs("project-1"))
+        .expect_err("denied must fail");
+        assert_eq!(denied, ProjectsError::Forbidden("No read".to_owned()));
+    }
+
+    #[test]
+    fn list_cost_allocations_reads_rows_and_denies_without_finance() {
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: format!(r#"{{"data":[{COST_ROW}]}}"#),
+        };
+        let log = rec.log.clone();
+        let page = run(http(rec).list_cost_allocations("project-1")).expect("cost page");
+        assert_eq!(page.items.len(), 1);
+        let found = &page.items[0];
+        assert_eq!(found.amount, "150.00");
+        assert_eq!(found.currency, "THB");
+        assert_eq!(found.account_code, "5100");
+        assert_eq!(found.approved_by, "");
+        assert!(found.can_review);
+        assert!(!found.is_creator);
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/cost-allocations"]
+        );
+        let denied = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 403,
+            body: r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"The finance permission is required for project cost actuals."}}"#.to_owned(),
+        })
+        .list_cost_allocations("project-1"))
+        .expect_err("denied must fail");
+        assert_eq!(
+            denied,
+            ProjectsError::Forbidden(
+                "The finance permission is required for project cost actuals.".to_owned()
+            )
+        );
+        let bad = ProjectsError::Unavailable(
+            "malformed cost allocation row in projects response".to_owned(),
+        );
+        for body in [
+            format!(r#"{{"data":[{}]}}"#, COST_ROW.replace(r#""amount_minor":"15000""#, r#""amount_minor":"soon""#)),
+            format!(r#"{{"data":[{}]}}"#, COST_ROW.replace(r#""state":"submitted""#, r#""state":"open""#)),
+            format!(r#"{{"data":[{}]}}"#, COST_ROW.replace(r#""entry_date":"2026-01-10""#, r#""entry_date":"10/01/2026""#)),
+        ] {
+            let err = run(http(Rec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 200,
+                body: body.clone(),
+            })
+            .list_cost_allocations("project-1"))
+            .expect_err("must fail");
+            assert_eq!(err, bad, "{body}");
+        }
+    }
+
+    fn sample_save_log() -> SaveWorkLog {
+        SaveWorkLog {
+            project_id: "project-1".to_owned(),
+            work_date: "2026-01-14".to_owned(),
+            minutes: 480,
+            expected_version: None,
+            expected_id: None,
+            key: "proj-time-0123456789abcdef0123456789abcdef".to_owned(),
+        }
+    }
+
+    #[test]
+    fn save_work_log_posts_new_entry_and_reads_strict_receipt() {
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: r#"{"data":{"id":"project-time-proj-time-0123456789abcdef0123456789abcdef","version":1,"state":"submitted"}}"#.to_owned(),
+        };
+        let log = rec.log.clone();
+        let receipt = run(http(rec).save_work_log(&sample_save_log())).expect("log receipt");
+        assert_eq!(receipt.version, 1);
+        assert_eq!(receipt.state, "submitted");
+        let seen = log.lock().expect("log lock").clone();
+        assert_eq!(seen.len(), 1);
+        assert!(
+            seen[0].starts_with(
+                "POST http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/work-logs | "
+            ),
+            "{}",
+            seen[0]
+        );
+        for fragment in [r#""workDate":"2026-01-14""#, r#""minutes":480"#] {
+            assert!(seen[0].contains(fragment), "{}", seen[0]);
+        }
+        assert!(!seen[0].contains("expectedVersion"), "{}", seen[0]);
+        for body in [
+            r#"{"data":{"id":"log-other","version":1,"state":"submitted"}}"#,
+            r#"{"data":{"id":"project-time-proj-time-0123456789abcdef0123456789abcdef","version":2,"state":"submitted"}}"#,
+            r#"{"data":{"id":"project-time-proj-time-0123456789abcdef0123456789abcdef","version":1,"state":"approved"}}"#,
+        ] {
+            let err = run(http(Rec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 200,
+                body: body.to_owned(),
+            })
+            .save_work_log(&sample_save_log()))
+            .expect_err("malformed must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Unavailable(
+                    "malformed work log save row in projects response".to_owned()
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn save_work_log_revise_posts_expected_version() {
+        let mut input = sample_save_log();
+        input.expected_id = Some("log-9".to_owned());
+        input.expected_version = Some(2);
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: r#"{"data":{"id":"log-9","version":3,"state":"submitted"}}"#.to_owned(),
+        };
+        let log = rec.log.clone();
+        let receipt = run(http(rec).save_work_log(&input)).expect("revise receipt");
+        assert_eq!(receipt.id, "log-9");
+        assert_eq!(receipt.version, 3);
+        let seen = log.lock().expect("log lock").clone();
+        assert!(seen[0].contains(r#""expectedVersion":2"#), "{}", seen[0]);
+    }
+
+    #[test]
+    fn save_work_log_validates_before_any_request() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut bad = sample_save_log();
+        bad.minutes = 0;
+        let err = run(http(Rec {
+            log: log.clone(),
+            status: 200,
+            body: "{}".to_owned(),
+        })
+        .save_work_log(&bad))
+        .expect_err("bad minutes must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Enter minutes between 1 and 1440.".to_owned())
+        );
+        let mut bad = sample_save_log();
+        bad.expected_id = Some("log-9".to_owned());
+        let err = run(http(Rec {
+            log: log.clone(),
+            status: 200,
+            body: "{}".to_owned(),
+        })
+        .save_work_log(&bad))
+        .expect_err("half revision must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Reload the time entry and try again.".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    fn sample_decide_log() -> DecideWorkLog {
+        DecideWorkLog {
+            project_id: "project-1".to_owned(),
+            log_id: "log-1".to_owned(),
+            action: "approve".to_owned(),
+            expected_version: 1,
+            reason: "  Reviewed against site diary  ".to_owned(),
+            key: "proj-time-decide-0123456789abcdef0123456789abcdef-v1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn decide_work_log_posts_and_reads_receipt() {
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: r#"{"data":{"id":"log-1","version":2,"state":"approved"}}"#.to_owned(),
+        };
+        let log = rec.log.clone();
+        let receipt = run(http(rec).decide_work_log(&sample_decide_log())).expect("decision");
+        assert_eq!(
+            receipt,
+            DecideReceipt {
+                id: "log-1".to_owned(),
+                version: 2,
+                state: "approved".to_owned(),
+            }
+        );
+        let seen = log.lock().expect("log lock").clone();
+        assert!(
+            seen[0].starts_with(
+                "POST http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/work-logs/log-1/decision | "
+            ),
+            "{}",
+            seen[0]
+        );
+        for fragment in [
+            r#""action":"approve""#,
+            r#""expectedVersion":1"#,
+            r#""reason":"Reviewed against site diary""#,
+        ] {
+            assert!(seen[0].contains(fragment), "{}", seen[0]);
+        }
+        for body in [
+            r#"{"data":{"id":"log-1","version":2,"state":"rejected"}}"#,
+            r#"{"data":{"id":"log-2","version":2,"state":"approved"}}"#,
+            r#"{"data":{"id":"log-1","version":3,"state":"approved"}}"#,
+        ] {
+            let err = run(http(Rec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 200,
+                body: body.to_owned(),
+            })
+            .decide_work_log(&sample_decide_log()))
+            .expect_err("malformed must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Unavailable(
+                    "malformed work log decision row in projects response".to_owned()
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn decide_work_log_validates_before_any_request() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut bad = sample_decide_log();
+        bad.reason = " no ".to_owned();
+        let err = run(http(Rec {
+            log: log.clone(),
+            status: 200,
+            body: "{}".to_owned(),
+        })
+        .decide_work_log(&bad))
+        .expect_err("short reason must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Enter a reason of 3 to 2000 characters.".to_owned())
+        );
+        let mut bad = sample_decide_log();
+        bad.action = "cancel".to_owned();
+        let err = run(http(Rec {
+            log: log.clone(),
+            status: 200,
+            body: "{}".to_owned(),
+        })
+        .decide_work_log(&bad))
+        .expect_err("bad action must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Choose approve or reject.".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
 }

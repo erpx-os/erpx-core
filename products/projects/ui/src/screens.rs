@@ -3,8 +3,10 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    CreateMilestone, MemberPage, Milestone, MilestonePage, Project, ProjectMember, ProjectPage,
-    ProjectsError, ProjectsPort, ReviseMilestone, SaveProject, TransitionMilestone, Wbs, js_trim,
+    CostAllocation, CostAllocationPage, CreateMilestone, DecideWorkLog, MemberPage, Milestone,
+    MilestonePage, Project, ProjectMember, ProjectPage, ProjectsError, ProjectsPort,
+    ReviseMilestone, SaveProject, SaveWorkLog, TransitionMilestone, Wbs, WorkLog, WorkLogPage,
+    js_trim,
 };
 
 const CSS: &str = include_str!("projects.css");
@@ -169,6 +171,196 @@ pub fn pick_member(page: &MemberPage, id: &str) -> Pick {
     }
 }
 
+pub fn work_log_row(log: &WorkLog) -> Row {
+    Row {
+        id: log.id.clone(),
+        title: log.work_date.clone(),
+        sub: join_bits(&[
+            &log.state,
+            &log.user_id,
+            &format!("{} min", log.minutes),
+        ]),
+    }
+}
+
+pub fn cost_row(alloc: &CostAllocation) -> Row {
+    let amount = join_bits(&[&alloc.amount, &alloc.currency]);
+    Row {
+        id: alloc.id.clone(),
+        title: if amount.is_empty() {
+            alloc.journal_number.clone()
+        } else {
+            amount
+        },
+        sub: join_bits(&[
+            &alloc.state,
+            &alloc.journal_number,
+            &alloc.entry_date,
+        ]),
+    }
+}
+
+pub fn work_log_rows(page: &WorkLogPage) -> Vec<Row> {
+    page.items.iter().map(work_log_row).collect()
+}
+
+pub fn cost_rows(page: &CostAllocationPage) -> Vec<Row> {
+    page.items.iter().map(cost_row).collect()
+}
+
+pub fn find_work_log<'a>(page: &'a WorkLogPage, id: &str) -> Option<&'a WorkLog> {
+    page.items.iter().find(|log| log.id == id)
+}
+
+pub fn find_cost<'a>(page: &'a CostAllocationPage, id: &str) -> Option<&'a CostAllocation> {
+    page.items.iter().find(|alloc| alloc.id == id)
+}
+
+pub fn pick_work_log(page: &WorkLogPage, id: &str) -> Pick {
+    match find_work_log(page, id) {
+        Some(log) => Pick::Show(log.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn pick_cost(page: &CostAllocationPage, id: &str) -> Pick {
+    match find_cost(page, id) {
+        Some(alloc) => Pick::Show(alloc.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn log_actions(log: &WorkLog) -> Vec<&'static str> {
+    if log.can_review && log.state == "submitted" {
+        vec!["approve", "reject"]
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn log_revisable(log: &WorkLog) -> bool {
+    log.is_actor && log.state == "rejected" && log.version >= 1
+}
+
+fn minutes_of(text: &str) -> Result<i64, String> {
+    let found = js_trim(text);
+    let minutes = found
+        .parse::<i64>()
+        .map_err(|_| "Enter minutes between 1 and 1440.".to_owned())?;
+    if !(1..=1440).contains(&minutes) {
+        return Err("Enter minutes between 1 and 1440.".to_owned());
+    }
+    Ok(minutes)
+}
+
+fn work_day(date: &str) -> Option<String> {
+    due_iso(date).map(|_| date.to_owned())
+}
+
+pub fn work_log_key(nonce: &str) -> String {
+    format!("proj-time-{nonce}")
+}
+
+pub fn save_work_log_draft(
+    project_id: &str,
+    work_date: &str,
+    minutes_text: &str,
+    key: &str,
+) -> Result<SaveWorkLog, String> {
+    if project_id.is_empty() {
+        return Err("Reload the project and try again.".to_owned());
+    }
+    let Some(work_date) = work_day(work_date) else {
+        return Err("Enter a valid work date.".to_owned());
+    };
+    let minutes = minutes_of(minutes_text)?;
+    let key_len = key.chars().count();
+    if !(8..=180).contains(&key_len)
+        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+    {
+        return Err("Reload the time entries and try again.".to_owned());
+    }
+    Ok(SaveWorkLog {
+        project_id: project_id.to_owned(),
+        work_date,
+        minutes,
+        expected_version: None,
+        expected_id: None,
+        key: key.to_owned(),
+    })
+}
+
+pub fn revise_work_log_draft(
+    project_id: &str,
+    log: &WorkLog,
+    minutes_text: &str,
+    key: &str,
+) -> Result<SaveWorkLog, String> {
+    if project_id.is_empty() || !log_revisable(log) {
+        return Err("Reload the time entry and try again.".to_owned());
+    }
+    let minutes = minutes_of(minutes_text)?;
+    let key_len = key.chars().count();
+    if !(8..=180).contains(&key_len)
+        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+    {
+        return Err("Reload the time entries and try again.".to_owned());
+    }
+    Ok(SaveWorkLog {
+        project_id: project_id.to_owned(),
+        work_date: log.work_date.clone(),
+        minutes,
+        expected_version: Some(log.version),
+        expected_id: Some(log.id.clone()),
+        key: key.to_owned(),
+    })
+}
+
+pub fn decide_key(nonce: &str, expected_version: i64) -> String {
+    format!("proj-time-decide-{nonce}-v{expected_version}")
+}
+
+pub fn decide_label(action: &str) -> &'static str {
+    match action {
+        "approve" => "Approve",
+        "reject" => "Reject",
+        _ => "Decide",
+    }
+}
+
+pub fn decide_draft(
+    project_id: &str,
+    log: &WorkLog,
+    action: &str,
+    reason: &str,
+    key: &str,
+) -> Result<DecideWorkLog, String> {
+    if project_id.is_empty() || log.version < 1 {
+        return Err("Reload the time entry and try again.".to_owned());
+    }
+    if !log_actions(log).iter().any(|seen| *seen == action) {
+        return Err("Choose an action available for this time entry.".to_owned());
+    }
+    let reason_len = js_trim(reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err("Enter a reason of 3 to 2000 characters.".to_owned());
+    }
+    let key_len = key.chars().count();
+    if !(8..=180).contains(&key_len)
+        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+    {
+        return Err("Reload the time entries and try again.".to_owned());
+    }
+    Ok(DecideWorkLog {
+        project_id: project_id.to_owned(),
+        log_id: log.id.clone(),
+        action: action.to_owned(),
+        expected_version: log.version,
+        reason: reason.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
 pub fn member_role(member: &ProjectMember, owner_id: Option<&str>) -> Option<&'static str> {
     match owner_id {
         Some(owner) if owner == member.user_id => Some("Project owner"),
@@ -279,12 +471,13 @@ pub fn tab_label(tab: &str) -> &'static str {
     match tab {
         "details" => "Details",
         "milestones" => "Milestones",
+        "actuals" => "Actuals",
         _ => "Members",
     }
 }
 
 pub fn step_tab(current: &str, forward: bool) -> Option<&'static str> {
-    let tabs = ["details", "milestones", "members"];
+    let tabs = ["details", "milestones", "members", "actuals"];
     let at = tabs.iter().position(|tab| *tab == current).unwrap_or(0);
     let next = if forward {
         (at + 1) % tabs.len()
@@ -646,6 +839,38 @@ fn milestone_detail(milestone: &Milestone) -> Element {
             div { class: "proj-field", dt { "Owner" } dd { "{milestone.owner}" } }
             div { class: "proj-field", dt { "Depends on" } dd { "{depends}" } }
             div { class: "proj-field", dt { "Blocked by" } dd { "{blocked}" } }
+        }
+    }
+}
+
+fn work_log_detail(log: &WorkLog) -> Element {
+    rsx! {
+        dl { class: "proj-fields",
+            div { class: "proj-field", dt { "Work date" } dd { "{log.work_date}" } }
+            div { class: "proj-field", dt { "User" } dd { "{log.user_id}" } }
+            div { class: "proj-field", dt { "Minutes" } dd { "{log.minutes}" } }
+            div { class: "proj-field", dt { "State" } dd { "{log.state}" } }
+            div { class: "proj-field", dt { "Version" } dd { "{log.version}" } }
+            div { class: "proj-field", dt { "Reviewed by" } dd { "{log.reviewed_by}" } }
+            div { class: "proj-field", dt { "Rejection reason" } dd { "{log.rejection_reason}" } }
+            div { class: "proj-field", dt { "Updated" } dd { "{day_text(log.updated_at)}" } }
+        }
+    }
+}
+
+fn cost_allocation_detail(alloc: &CostAllocation) -> Element {
+    let amount = join_bits(&[&alloc.amount, &alloc.currency]);
+    rsx! {
+        dl { class: "proj-fields",
+            div { class: "proj-field", dt { "Amount" } dd { "{amount}" } }
+            div { class: "proj-field", dt { "State" } dd { "{alloc.state}" } }
+            div { class: "proj-field", dt { "Version" } dd { "{alloc.version}" } }
+            div { class: "proj-field", dt { "Created by" } dd { "{alloc.created_by}" } }
+            div { class: "proj-field", dt { "Approved by" } dd { "{alloc.approved_by}" } }
+            div { class: "proj-field", dt { "Rejection reason" } dd { "{alloc.rejection_reason}" } }
+            div { class: "proj-field", dt { "Journal" } dd { "{alloc.journal_number}" } }
+            div { class: "proj-field", dt { "Entry date" } dd { "{alloc.entry_date}" } }
+            div { class: "proj-field", dt { "Account" } dd { "{join_bits(&[&alloc.account_code, &alloc.account_name])}" } }
         }
     }
 }

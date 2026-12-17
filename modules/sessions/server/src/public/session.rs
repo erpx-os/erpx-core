@@ -2,9 +2,6 @@ pub use crate::adapters::memory::MemorySessions;
 pub use crate::adapters::postgres::{
     COLUMNS, PgSessions, SCHEMA_SQL, SQL_INSERT, SQL_LIST, SQL_LOAD, SQL_RENEW, SQL_REVOKE,
 };
-pub use erpx_platform_runtime_server::public::postgres::{
-    DatabaseConfig, DatabasePool, PoolLimits, connect_pool_lazy,
-};
 pub use crate::application::session::{
     SessionFuture, SessionRepository, list_sessions, renew_session_if_due, revoke_other_sessions,
     revoke_session,
@@ -15,4 +12,7 @@ pub use crate::domain::session::{
     plan_renewal, plan_revoke, plan_revoke_others, project, renewal_due, renewed_expiry,
     session_changed, session_invalid, session_not_found, source_invalid, status, validate_actor,
     validate_row, view,
+};
+pub use erpx_platform_runtime_server::public::postgres::{
+    DatabaseConfig, DatabasePool, PoolLimits, connect_pool_lazy,
 };

@@ -9,7 +9,8 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::Row;
 
-pub const COLUMNS: &str = "id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent";
+pub const COLUMNS: &str =
+    "id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent";
 pub const SCHEMA_SQL: &str = "\
 CREATE TABLE IF NOT EXISTS sessions (\
 id TEXT PRIMARY KEY CHECK(id<>'' AND char_length(id)<=200 AND id~'^[A-Za-z0-9._:-]+$'),\
