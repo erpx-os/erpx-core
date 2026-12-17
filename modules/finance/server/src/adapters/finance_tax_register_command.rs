@@ -3144,7 +3144,7 @@ mod tests {
     fn filing_timestamp_is_bangkok_midnight() {
         // 2026-09-30T00:00:00+07:00 == 2026-09-29T17:00:00Z.
         let days = days_from_civil(2026, 9, 30);
-        assert_eq!(days * 86_400_000 - 7 * 3_600_000, 1_791_202_800_000);
+        assert_eq!(days * 86_400_000 - 7 * 3_600_000, 1_790_701_200_000);
     }
 
     #[test]

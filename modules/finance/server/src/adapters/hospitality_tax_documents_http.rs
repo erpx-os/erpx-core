@@ -5,7 +5,7 @@
 //! exact TS route facts (`holdings/[holdingSlug]/hospitality-tax-documents`
 //! + `taxDocumentRequest`). Account session resolution (`requireWorkContext`),
 use crate::domain::hospitality_tax_documents::{
-    TaxDocumentCommand, TaxDocumentResult, TaxDocumentView, invalid_command, invalid_id,
+    TaxDocumentCommand, TaxDocumentResult, TaxDocumentView, invalid_command, invalid_id, valid_uuid,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -289,6 +289,9 @@ impl HospitalityTaxDocumentsHttpState {
     ) -> Result<TaxDocumentView, BusinessError> {
         let target = self.target(headers, holding_slug)?;
         let invoice_id = invoice_id_from_query(query_raw)?;
+        if !valid_uuid(&invoice_id) {
+            return Err(invalid_id());
+        }
         target
             .target
             .backend

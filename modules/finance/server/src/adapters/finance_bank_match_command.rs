@@ -2172,13 +2172,13 @@ mod tests {
         let mut ccy = valid_mapping();
         ccy.columns.currency = Some("Ccy".to_owned());
         let ccy = validate_mapping_input(&ccy).unwrap();
-        let records = finance_csv_rows("Ref,Date,Amount,Ccy\nM1,2026-01-15,60.00,TH").unwrap();
+        let records = finance_csv_rows("Ref,Date,Amount,Memo,Ccy\nM1,2026-01-15,60.00,Fee,TH").unwrap();
         assert_eq!(
             code(&map_csv_rows(&records, &ccy, "THB").unwrap_err()).0,
             "VALIDATION_FAILED"
         );
         // Row currency is uppercased before the length check/import.
-        let records = finance_csv_rows("Ref,Date,Amount,Ccy\nM1,2026-01-15,60.00,thb").unwrap();
+        let records = finance_csv_rows("Ref,Date,Amount,Memo,Ccy\nM1,2026-01-15,60.00,Fee,thb").unwrap();
         assert_eq!(
             map_csv_rows(&records, &ccy, "THB").unwrap()[0].currency,
             "THB"

@@ -1125,7 +1125,7 @@ mod tests {
         TaxIdentityInput {
             party_id: Some("party-1".to_owned()),
             legal_name: " Acme Co ".to_owned(),
-            tax_id: "0107555000001".to_owned(),
+            tax_id: "0107555000007".to_owned(),
             address: " 123 Road, Bangkok 10110 ".to_owned(),
             branch_code: "00000".to_owned(),
             entity_kind: "domestic_company".to_owned(),
@@ -1144,8 +1144,8 @@ mod tests {
 
     #[test]
     fn thai_tax_id_check_digit_matches_retained_rule() {
-        // 010755500000 + check digit 1
-        assert!(valid_thai_tax_id("0107555000001"));
+        // 010755500000 + check digit 7
+        assert!(valid_thai_tax_id("0107555000007"));
         assert!(!valid_thai_tax_id("0107555000002"));
         assert!(!valid_thai_tax_id("0000000000000"));
         assert!(!valid_thai_tax_id("010755500001"));

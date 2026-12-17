@@ -1461,7 +1461,7 @@ mod tests {
             },
             CollectionDecisionInput {
                 expected_version: 1,
-                reason: "short".to_owned(),
+                reason: "ab".to_owned(),
             },
         ] {
             assert_eq!(

@@ -717,7 +717,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert!(body.windows(13).any(|w| w == b"\"prerequisites\""));
+        assert!(body.windows(15).any(|w| w == b"\"prerequisites\""));
 
         let (status, body) = http_raw(
             addr,

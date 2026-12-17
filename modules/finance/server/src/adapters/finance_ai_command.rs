@@ -1993,7 +1993,7 @@ mod tests {
     #[test]
     fn month_of_epoch() {
         assert_eq!(month_of(0), "1970-01");
-        assert_eq!(month_of(1_791_202_800_000), "2026-09");
+        assert_eq!(month_of(1_790_701_200_000), "2026-09");
     }
 
     #[test]

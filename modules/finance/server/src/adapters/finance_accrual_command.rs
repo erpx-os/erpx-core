@@ -1409,7 +1409,6 @@ mod tests {
             "{\"description\":\"Monthly rent accrual\",\"debitAccountId\":\"acct-debit\",\
              \"creditAccountId\":\"acct-credit\",\"currency\":\"THB\",\"total\":\"1200.5\",\
              \"startDate\":\"2025-01-01\",\"endDate\":\"2025-12-01\",\"frequency\":\"monthly\"}"
-                .replace(" ", "")
         );
     }
 

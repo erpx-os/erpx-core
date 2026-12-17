@@ -1087,6 +1087,7 @@ mod tests {
         let full = ProfileCommandFacts {
             has_write_permission: true,
             has_approve_permission: true,
+            purchased: true,
             ..Default::default()
         };
         assert!(authorize_decide(&full).is_ok());

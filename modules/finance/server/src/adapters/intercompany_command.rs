@@ -1943,7 +1943,7 @@ mod tests {
         reject(&|input| input.target_company_id = "x".repeat(161));
         reject(&|input| input.reference = "x".to_owned());
         reject(&|input| input.reference = "x".repeat(121));
-        reject(&|input| input.currency = " TH".to_owned());
+        reject(&|input| input.currency = "TH".to_owned());
         reject(&|input| input.amount = "12.3456789".to_owned());
         reject(&|input| input.amount = "-1.00".to_owned());
         reject(&|input| input.amount = "1,000.00".to_owned());
@@ -2168,7 +2168,7 @@ mod tests {
 
     #[test]
     fn commit_values_match_the_collab_binds() {
-        let key = CommandKey::new("key-1").unwrap();
+        let key = CommandKey::new("command-key-1").unwrap();
         let group = validate_group_entity_input(&valid_group_entity()).unwrap();
         let created_entity = group_entity_values(&group, &actor(), "group-entity-key-1", 42);
         assert_eq!(created_entity.len(), 8);
@@ -2186,7 +2186,7 @@ mod tests {
             intercompany_create_values(&create, &actor(), "intercompany-key-1", &key, 125_050, 42);
         assert_eq!(created.len(), 22);
         assert_eq!(created[6], json!(125_050));
-        assert_eq!(created[11], json!("intercompany-event-key-1"));
+        assert_eq!(created[11], json!("intercompany-event-command-key-1"));
         assert_eq!(created[14], json!("created"));
         assert_eq!(created[15], Value::Null);
         assert_eq!(

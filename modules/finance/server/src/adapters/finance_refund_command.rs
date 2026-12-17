@@ -3511,7 +3511,6 @@ mod tests {
             approval_input_json(&approval),
             "{\"expectedVersion\":1,\"reason\":\"Confirmed with beneficiary\",\
              \"beneficiaryName\":\"Somsri\",\"beneficiaryAccount\":\"123-456\"}"
-                .replace(" ", "")
         );
         assert!(
             validate_approval_input(&RefundApprovalInput {

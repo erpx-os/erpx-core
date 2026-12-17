@@ -154,7 +154,7 @@ fn bank_match_decide_layout(values: &[Value]) -> Result<BankMatchDecideLayout, B
         .and_then(Value::as_str)
         .ok_or_else(unavailable)?
         .to_owned();
-    if !matches!(action.as_str(), "confirm" | "reverse" | "reject") || values.len() < 11 {
+    if !matches!(action.as_str(), "confirm" | "reverse" | "reject") || values.len() < 10 {
         return Err(unavailable());
     }
     let banks = values[1].as_u64().ok_or_else(unavailable)? as usize;
