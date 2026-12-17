@@ -137,7 +137,7 @@ Registered development Holding hosts and routing are defined in [ops/macos/holdi
 
 ### Dated snapshot — 2026-12-17 (rehearsal, not a cutover)
 
-An isolated rehearsal copied the ten development databases into a network-isolated destination with no published ports, and the active host remains authoritative: gateway `3100`, private API `3197`, jobs, and the host database are unchanged and healthy. The dedicated Docker scanner in the isolated demo remains healthy and separate. No live cutover has happened, no consumer was pointed at the rehearsal destination, and remote DNS deletion remains unverified.
+An isolated rehearsal copied the ten development databases into a network-isolated destination with no published ports; gateway `3100`, private API `3197`, jobs, and the host database remain unchanged, healthy, and authoritative. The healthy Docker scanner runs in the isolated ERPX local runtime preparation project, separate from the Service Count demo and the Foundation workspace. No live cutover has happened, no consumer points at the rehearsal destination, and remote DNS deletion remains unverified.
 
 ## Troubleshooting
 
