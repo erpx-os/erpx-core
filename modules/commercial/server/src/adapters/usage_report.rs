@@ -1693,6 +1693,7 @@ pub fn holding_report_value(
             None
         };
         let cost_status = if funding == "byok"
+            || funding == "local"
             || funding == "simulation"
             || row.gateway_status.as_deref() == Some("failed")
         {
@@ -1733,6 +1734,7 @@ pub fn holding_report_value(
             ),
             "pricingStatus": match funding {
                 "byok" => "byok",
+                "local" => "local",
                 "simulation" => "simulation",
                 _ => "unpriced",
             },
