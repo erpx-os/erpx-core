@@ -612,6 +612,34 @@ impl<T: Transport> HttpFinancePort<T> {
         let data = data_of(&reply.body)?;
         bank_match_of(&data, id)
     }
+
+    fn invoice_by_id(&self, id: &str) -> Result<Option<InvoiceDetail>, FinanceError> {
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("invoice id is required".into()));
+        }
+        let suffix = format!("/invoices/{}/workspace", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["INVOICE_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        let raw = data
+            .get("invoice")
+            .filter(|value| !value.is_null())
+            .ok_or_else(|| FinanceError::Unavailable("malformed invoice row".into()))?;
+        Ok(Some(invoice_detail_of(raw, id)?))
+    }
+
+    fn journal_by_id(&self, id: &str) -> Result<Option<JournalDetail>, FinanceError> {
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("journal id is required".into()));
+        }
+        let suffix = format!("/journals/{}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["JOURNAL_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        Ok(Some(journal_detail_of(&data, id)?))
+    }
 }
 
 enum FetchError {
@@ -694,18 +722,6 @@ fn cursor_of(data: &Value, label: &str) -> Result<Option<String>, FinanceError> 
             "malformed {label} cursor"
         ))),
     }
-}
-
-fn journal_total(lines: &[Value]) -> Result<i64, FinanceError> {
-    let mut total = 0i64;
-    for line in lines {
-        let debit = req_minor(line, "debit_minor")
-            .ok_or_else(|| FinanceError::Unavailable("malformed journal line".into()))?;
-        total = total
-            .checked_add(debit)
-            .ok_or_else(|| FinanceError::Unavailable("malformed journal line".into()))?;
-    }
-    Ok(total)
 }
 
 fn opt_minor(row: &Value, key: &str) -> Result<i64, FinanceError> {
@@ -811,9 +827,12 @@ fn journal_detail_of(data: &Value, id: &str) -> Result<JournalDetail, FinanceErr
     })
 }
 
-fn invoice_detail_of(row: &Value) -> Result<InvoiceDetail, FinanceError> {
+fn invoice_detail_of(row: &Value, id: &str) -> Result<InvoiceDetail, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed invoice row".into());
     let invoice = invoice_of(row).ok_or_else(malformed)?;
+    if invoice.id != id {
+        return Err(malformed());
+    }
     let version = req_minor(row, "version")
         .filter(|value| *value >= 1)
         .ok_or_else(malformed)?;
@@ -1525,58 +1544,11 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
     }
 
     fn get_invoice<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Invoice>> {
-        Box::pin(async move {
-            if id.is_empty() {
-                return Err(FinanceError::Invalid("invoice id is required".into()));
-            }
-            let mut seen: Vec<String> = Vec::new();
-            let mut cursor: Option<String> = None;
-            loop {
-                let page = self.invoice_page(cursor.as_deref())?;
-                if let Some(found) = page.items.iter().find(|inv| inv.id == id).cloned() {
-                    return Ok(Some(found));
-                }
-                let Some(next) = page.next_cursor else {
-                    return Ok(None);
-                };
-                if seen.contains(&next) {
-                    return Err(FinanceError::Unavailable(
-                        "invoice list pagination loop".into(),
-                    ));
-                }
-                seen.push(next.clone());
-                cursor = Some(next);
-            }
-        })
+        Box::pin(async move { Ok(self.invoice_by_id(id)?.map(|detail| detail.invoice)) })
     }
 
     fn get_invoice_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<InvoiceDetail>> {
-        Box::pin(async move {
-            if id.is_empty() {
-                return Err(FinanceError::Invalid("invoice id is required".into()));
-            }
-            let mut seen: Vec<String> = Vec::new();
-            let mut cursor: Option<String> = None;
-            loop {
-                let (rows, next) = self.invoice_rows(cursor.as_deref())?;
-                if let Some(found) = rows
-                    .iter()
-                    .find(|row| req_text(row, "id").as_deref() == Some(id))
-                {
-                    return Ok(Some(invoice_detail_of(found)?));
-                }
-                let Some(next_cursor) = next else {
-                    return Ok(None);
-                };
-                if seen.contains(&next_cursor) {
-                    return Err(FinanceError::Unavailable(
-                        "invoice list pagination loop".into(),
-                    ));
-                }
-                seen.push(next_cursor.clone());
-                cursor = Some(next_cursor);
-            }
-        })
+        Box::pin(async move { self.invoice_by_id(id) })
     }
 
     fn void_invoice<'a>(
@@ -1613,44 +1585,11 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
     }
 
     fn get_journal<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Journal>> {
-        Box::pin(async move {
-            if id.is_empty() {
-                return Err(FinanceError::Invalid("journal id is required".into()));
-            }
-            let suffix = format!("/journals/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix, &["JOURNAL_NOT_FOUND"])? else {
-                return Ok(None);
-            };
-            let data = data_of(&reply.body)?;
-            let raw = data
-                .get("journal")
-                .ok_or_else(|| FinanceError::Unavailable("missing journal".into()))?;
-            let lines = data
-                .get("lines")
-                .and_then(Value::as_array)
-                .ok_or_else(|| FinanceError::Unavailable("missing journal lines".into()))?;
-            let total = journal_total(lines)?;
-            let journal = journal_of(raw, total)
-                .ok_or_else(|| FinanceError::Unavailable("malformed journal".into()))?;
-            if journal.id != id {
-                return Err(FinanceError::Unavailable("journal id mismatch".into()));
-            }
-            Ok(Some(journal))
-        })
+        Box::pin(async move { Ok(self.journal_by_id(id)?.map(|detail| detail.journal)) })
     }
 
     fn get_journal_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<JournalDetail>> {
-        Box::pin(async move {
-            if id.is_empty() {
-                return Err(FinanceError::Invalid("journal id is required".into()));
-            }
-            let suffix = format!("/journals/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix, &["JOURNAL_NOT_FOUND"])? else {
-                return Ok(None);
-            };
-            let data = data_of(&reply.body)?;
-            Ok(Some(journal_detail_of(&data, id)?))
-        })
+        Box::pin(async move { self.journal_by_id(id) })
     }
     fn list_charts<'a>(&'a self) -> Fut<'a, Vec<ChartRef>> {
         Box::pin(async move {
@@ -1907,7 +1846,7 @@ mod detail_tests {
     fn parses_invoice_detail_row() {
         let body = r#"{"id":"inv1","invoice_number":"INV-1","party_name":"Acme","total_minor":500,"currency":"THB","status":"draft","version":3,"kind":"receivable","source_type":"standalone"}"#;
         let row: Value = serde_json::from_str(body).expect("row");
-        let detail = invoice_detail_of(&row).expect("detail");
+        let detail = invoice_detail_of(&row, "inv1").expect("detail");
         assert_eq!(detail.invoice.id, "inv1");
         assert_eq!(detail.version, 3);
         assert_eq!(detail.kind, "receivable");
@@ -1918,7 +1857,8 @@ mod detail_tests {
     fn invoice_detail_without_version_is_malformed() {
         let body = r#"{"id":"inv1","invoice_number":"INV-1","party_name":"Acme","total_minor":500,"currency":"THB","status":"draft","kind":"receivable"}"#;
         let row: Value = serde_json::from_str(body).expect("row");
-        assert!(invoice_detail_of(&row).is_err());
+        assert!(invoice_detail_of(&row, "inv1").is_err());
+        assert!(invoice_detail_of(&row, "other").is_err());
     }
 
     #[test]
@@ -2975,8 +2915,8 @@ mod detail_tests {
         })
     }
 
-    fn invoice_page_body(rows: Vec<Value>, next: Option<&str>) -> String {
-        serde_json::json!({"data": {"items": rows, "nextCursor": next}, "context": {}}).to_string()
+    fn invoice_workspace_body(row: Value) -> String {
+        serde_json::json!({"data": {"invoice": row}, "context": {}}).to_string()
     }
 
     struct SummaryOnly;
@@ -3033,10 +2973,7 @@ mod detail_tests {
 
     #[test]
     fn invoice_detail_derives_version_kind_and_source_from_row() {
-        let (port, seen) = get_port(vec![
-            reply(&invoice_page_body(vec![invoice_row("other")], Some("cur1"))),
-            reply(&invoice_page_body(vec![invoice_row("inv1")], None)),
-        ]);
+        let (port, seen) = get_port(vec![reply(&invoice_workspace_body(invoice_row("inv1")))]);
         let detail = run(port.get_invoice_detail("inv1"))
             .expect("detail")
             .expect("found");
@@ -3045,17 +2982,30 @@ mod detail_tests {
         assert_eq!(detail.kind, "receivable");
         assert_eq!(detail.source_type, "standalone");
         let calls = seen.lock().expect("lock");
-        assert_eq!(calls.len(), 2);
-        assert!(calls[0].ends_with("/finance/invoices"));
-        assert!(calls[1].ends_with("/finance/invoices?cursor=cur1"));
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].ends_with("/finance/invoices/inv1/workspace"));
     }
 
     #[test]
-    fn invoice_detail_not_found_after_last_page() {
-        let (port, seen) = get_port(vec![reply(&invoice_page_body(
-            vec![invoice_row("other")],
-            None,
-        ))]);
+    fn invoice_summary_uses_by_id_detail() {
+        let (port, seen) = get_port(vec![reply(&invoice_workspace_body(invoice_row("inv1")))]);
+        let invoice = run(port.get_invoice("inv1"))
+            .expect("summary")
+            .expect("found");
+        assert_eq!(invoice.id, "inv1");
+        assert_eq!(invoice.number, "INV-inv1");
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].ends_with("/finance/invoices/inv1/workspace"));
+    }
+
+    #[test]
+    fn invoice_detail_not_found_code_is_none() {
+        let (port, seen) = get_port(vec![err_reply(
+            404,
+            "INVOICE_NOT_FOUND",
+            "Invoice not found in this company.",
+        )]);
         let detail = run(port.get_invoice_detail("inv1")).expect("read");
         assert_eq!(detail, None);
         assert_eq!(seen.lock().expect("lock").len(), 1);
@@ -3079,13 +3029,9 @@ mod detail_tests {
     }
 
     #[test]
-    fn invoice_detail_list_not_found_is_not_missing_invoice() {
-        let (port, _seen) = get_port(vec![err_reply(
-            404,
-            "INVOICE_NOT_FOUND",
-            "Invoice not found.",
-        )]);
-        let error = run(port.get_invoice_detail("inv1")).expect_err("missing list");
+    fn invoice_detail_generic_404_is_error_not_missing_invoice() {
+        let (port, _seen) = get_port(vec![err_reply(404, "NOT_FOUND", "Not found.")]);
+        let error = run(port.get_invoice_detail("inv1")).expect_err("generic 404");
         assert_eq!(error, FinanceError::NotFound);
     }
 
@@ -3093,7 +3039,7 @@ mod detail_tests {
     fn invoice_detail_malformed_row_is_unavailable() {
         let mut row = invoice_row("inv1");
         row.as_object_mut().expect("object").remove("version");
-        let (port, _seen) = get_port(vec![reply(&invoice_page_body(vec![row], None))]);
+        let (port, _seen) = get_port(vec![reply(&invoice_workspace_body(row))]);
         let error = run(port.get_invoice_detail("inv1")).expect_err("malformed");
         assert_eq!(
             error,
@@ -3102,20 +3048,14 @@ mod detail_tests {
     }
 
     #[test]
-    fn invoice_detail_pagination_loop_is_unavailable() {
-        let (port, seen) = get_port(vec![
-            reply(&invoice_page_body(vec![invoice_row("other")], Some("cur1"))),
-            reply(&invoice_page_body(
-                vec![invoice_row("other2")],
-                Some("cur1"),
-            )),
-        ]);
-        let error = run(port.get_invoice_detail("inv1")).expect_err("loop");
+    fn invoice_detail_id_mismatch_is_unavailable() {
+        let (port, seen) = get_port(vec![reply(&invoice_workspace_body(invoice_row("other")))]);
+        let error = run(port.get_invoice_detail("inv1")).expect_err("mismatch");
         assert_eq!(
             error,
-            FinanceError::Unavailable("invoice list pagination loop".to_owned())
+            FinanceError::Unavailable("malformed invoice row".to_owned())
         );
-        assert_eq!(seen.lock().expect("lock").len(), 2);
+        assert_eq!(seen.lock().expect("lock").len(), 1);
     }
 
     #[test]

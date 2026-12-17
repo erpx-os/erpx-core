@@ -114,34 +114,6 @@ pub fn journal_rows(page: &JournalPage) -> Vec<Row> {
     page.items.iter().map(journal_row).collect()
 }
 
-pub fn find_invoice<'a>(page: &'a InvoicePage, id: &str) -> Option<&'a Invoice> {
-    page.items.iter().find(|invoice| invoice.id == id)
-}
-
-pub fn find_journal<'a>(page: &'a JournalPage, id: &str) -> Option<&'a Journal> {
-    page.items.iter().find(|journal| journal.id == id)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Show(String),
-    Missing(String),
-}
-
-pub fn pick_invoice(page: &InvoicePage, id: &str) -> Pick {
-    match find_invoice(page, id) {
-        Some(invoice) => Pick::Show(invoice.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
-pub fn pick_journal(page: &JournalPage, id: &str) -> Pick {
-    match find_journal(page, id) {
-        Some(journal) => Pick::Show(journal.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
@@ -4640,7 +4612,7 @@ mod review_tests {
         assert_eq!(review_line(1, 2, true), "1 of 2 lines reviewed");
         assert!(review_line(2, 2, true).contains("stay on this device"));
         let open = detail(vec![line("1000", "Cash", 100, 0)]);
-        assert_eq!(balance_line(&open), "Out of balance by 100.00 THB");
+        assert_eq!(balance_line(&open), "Out of balance by 1.00 THB");
         assert_eq!(
             review_line(1, 1, false),
             "All lines reviewed, but totals do not balance yet."

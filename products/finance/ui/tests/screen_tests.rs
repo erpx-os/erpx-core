@@ -7,8 +7,7 @@ use erpx_finance_product_ui::port::{
     FinanceError, FinancePort, Fut, HttpFinancePort, Invoice, InvoicePage, Journal, JournalPage,
 };
 use erpx_finance_product_ui::screens::{
-    Pick, error_line, find_invoice, find_journal, invoice_rows, journal_rows, money, pick_invoice,
-    pick_journal, retryable,
+    error_line, invoice_rows, journal_rows, money, retryable,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -234,16 +233,10 @@ fn mock_list_then_record_selection() {
     assert_eq!(rows[0].title, "INV-1");
     assert_eq!(rows[0].sub, "Acme · paid");
     assert_eq!(rows[0].amount, "1,864.00 THB");
-    assert_eq!(pick_invoice(&page, "inv2"), Pick::Show("inv2".to_owned()));
-    assert_eq!(
-        pick_invoice(&page, "gone"),
-        Pick::Missing("gone".to_owned())
-    );
     let found = run(mock.get_invoice("inv2")).expect("invoice read");
     assert_eq!(found.map(|inv| inv.number), Some("INV-2".to_owned()));
     let absent = run(mock.get_invoice("gone")).expect("missing read");
     assert_eq!(absent, None);
-    assert!(find_invoice(&page, "inv1").is_some());
 }
 
 #[test]
@@ -255,9 +248,6 @@ fn mock_journal_list_then_record_selection() {
     assert_eq!(rows[0].title, "JV-1");
     assert_eq!(rows[0].sub, "Opening · posted");
     assert_eq!(rows[0].amount, "123.45 THB");
-    assert_eq!(pick_journal(&page, "j1"), Pick::Show("j1".to_owned()));
-    assert_eq!(pick_journal(&page, "nope"), Pick::Missing("nope".to_owned()));
-    assert!(find_journal(&page, "j1").is_some());
     let found = run(mock.get_journal("j1")).expect("journal read");
     assert_eq!(found.map(|jou| jou.memo), Some("Opening".to_owned()));
 }
@@ -274,8 +264,6 @@ fn empty_pages_have_no_rows() {
     };
     assert!(invoice_rows(&invoices).is_empty());
     assert!(journal_rows(&journals).is_empty());
-    assert_eq!(pick_invoice(&invoices, "x"), Pick::Missing("x".to_owned()));
-    assert_eq!(pick_journal(&journals, "x"), Pick::Missing("x".to_owned()));
 }
 
 #[test]
@@ -423,10 +411,10 @@ fn http_list_journals_parse_page() {
 }
 
 #[test]
-fn http_get_invoice_found_in_list() {
+fn http_get_invoice_found_by_id_workspace() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"items":[{"id":"inv1","invoice_number":"INV-1","status":"paid","total_minor":186400,"currency":"THB","party_name":"Acme"}],"nextCursor":null,"previousCursor":null,"hasMore":false},"context":{}}"#,
+        r#"{"data":{"invoice":{"id":"inv1","invoice_number":"INV-1","status":"paid","total_minor":186400,"currency":"THB","party_name":"Acme","version":2,"kind":"receivable","source_type":"standalone"}},"context":{}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_invoice("inv1")).expect("invoice");
@@ -435,9 +423,10 @@ fn http_get_invoice_found_in_list() {
     assert_eq!(inv.counterparty, "Acme");
     assert_eq!(inv.total_minor, 186_400);
     let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/invoices"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/invoices/inv1/workspace"
     );
 }
 
@@ -472,8 +461,8 @@ fn http_unauthorized_maps_to_error() {
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
-    let err = run(port.get_journal("j1")).expect_err("must be unauthorized");
-    assert_eq!(err, FinanceError::Unauthorized);
+    let err = run(port.get_journal("j1")).expect_err("must be forbidden");
+    assert_eq!(err, FinanceError::Forbidden("No access".to_owned()));
 }
 
 #[test]
@@ -502,16 +491,21 @@ fn http_get_journal_generic_404_is_error() {
 }
 
 #[test]
-fn http_get_invoice_absent_page_is_none() {
-    let port = http(Rec::new(
-        200,
-        r#"{"data":{"items":[{"id":"inv1","invoice_number":"INV-1","status":"paid","total_minor":100,"currency":"THB","party_name":"Acme"}],"nextCursor":null,"previousCursor":null,"hasMore":false},"context":{}}"#,
-    ));
+fn http_get_invoice_not_found_code_is_none() {
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"INVOICE_NOT_FOUND","message":"Invoice not found in this company."}}"#,
+    );
+    let port = http(rec.clone());
     assert_eq!(run(port.get_invoice("inv9")).expect("read"), None);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/invoices/inv9/workspace"
+    );
 }
 
 #[test]
-fn http_get_invoice_list_404_is_error() {
+fn http_get_invoice_generic_404_is_error() {
     let port = http(Rec::new(
         404,
         r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
@@ -619,61 +613,52 @@ fn http_list_journals_malformed_bodies_fail_unavailable() {
 }
 
 #[test]
-fn http_get_invoice_walks_pages_to_find() {
-    let seq = Seq::new(vec![
-        (
-            200,
-            r#"{"data":{"items":[{"id":"inv0","invoice_number":"INV-0","status":"draft","total_minor":1,"currency":"THB","party_name":"Beta"}],"nextCursor":"cur/1","previousCursor":null,"hasMore":true},"context":{}}"#,
-        ),
-        (
-            200,
-            r#"{"data":{"items":[{"id":"inv1","invoice_number":"INV-1","status":"paid","total_minor":186400,"currency":"THB","party_name":"Acme"}],"nextCursor":null,"previousCursor":"cur/1","hasMore":false},"context":{}}"#,
-        ),
-    ]);
+fn http_get_invoice_detail_by_id_workspace() {
+    let seq = Seq::new(vec![(
+        200,
+        r#"{"data":{"invoice":{"id":"inv1","invoice_number":"INV-1","status":"paid","total_minor":186400,"currency":"THB","party_name":"Acme","version":2,"kind":"receivable","source_type":"standalone"}},"context":{}}"#,
+    )]);
     let port = http_seq(seq.clone());
-    let got = run(port.get_invoice("inv1")).expect("invoice");
-    let inv = got.expect("some invoice");
-    assert_eq!(inv.id, "inv1");
-    assert_eq!(inv.number, "INV-1");
+    let detail = run(port.get_invoice_detail("inv1"))
+        .expect("detail")
+        .expect("some invoice");
+    assert_eq!(detail.invoice.id, "inv1");
+    assert_eq!(detail.invoice.number, "INV-1");
+    assert_eq!(detail.version, 2);
+    assert_eq!(detail.kind, "receivable");
+    assert_eq!(detail.source_type, "standalone");
     let calls = seq.calls();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/invoices"
-    );
-    assert_eq!(
-        calls[1].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/invoices?cursor=cur%2F1"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/invoices/inv1/workspace"
     );
 }
 
 #[test]
-fn http_get_invoice_absent_after_all_pages() {
-    let seq = Seq::new(vec![
-        (
-            200,
-            r#"{"data":{"items":[{"id":"inv0","invoice_number":"INV-0","status":"draft","total_minor":1,"currency":"THB","party_name":"Beta"}],"nextCursor":"c1","previousCursor":null,"hasMore":true},"context":{}}"#,
-        ),
-        (
-            200,
-            r#"{"data":{"items":[{"id":"inv2","invoice_number":"INV-2","status":"paid","total_minor":2,"currency":"THB","party_name":"Gamma"}],"nextCursor":null,"previousCursor":"c1","hasMore":false},"context":{}}"#,
-        ),
-    ]);
+fn http_get_invoice_detail_not_found_code_is_none() {
+    let seq = Seq::new(vec![(
+        404,
+        r#"{"error":{"code":"INVOICE_NOT_FOUND","message":"Invoice not found in this company."}}"#,
+    )]);
     let port = http_seq(seq.clone());
-    assert_eq!(run(port.get_invoice("inv9")).expect("read"), None);
-    assert_eq!(seq.calls().len(), 2);
+    assert_eq!(run(port.get_invoice_detail("inv9")).expect("read"), None);
+    assert_eq!(seq.calls().len(), 1);
 }
 
 #[test]
-fn http_get_invoice_pagination_loop_fails_unavailable() {
-    let page = r#"{"data":{"items":[{"id":"inv0","invoice_number":"INV-0","status":"draft","total_minor":1,"currency":"THB","party_name":"Beta"}],"nextCursor":"c1","previousCursor":null,"hasMore":true},"context":{}}"#;
-    let seq = Seq::new(vec![(200, page), (200, page)]);
-    let port = http_seq(seq);
-    let err = run(port.get_invoice("inv9")).expect_err("loop must fail");
+fn http_get_invoice_detail_id_mismatch_fails_unavailable() {
+    let seq = Seq::new(vec![(
+        200,
+        r#"{"data":{"invoice":{"id":"other","invoice_number":"INV-1","status":"paid","total_minor":186400,"currency":"THB","party_name":"Acme","version":2,"kind":"receivable","source_type":"standalone"}},"context":{}}"#,
+    )]);
+    let port = http_seq(seq.clone());
+    let err = run(port.get_invoice_detail("inv1")).expect_err("mismatch must fail");
     assert_eq!(
         err,
-        FinanceError::Unavailable("invoice list pagination loop".to_owned())
+        FinanceError::Unavailable("malformed invoice row".to_owned())
     );
+    assert_eq!(seq.calls().len(), 1);
 }
 
 #[test]
@@ -683,7 +668,7 @@ fn http_get_invoice_denied_and_transport_fail() {
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.get_invoice("inv1")).expect_err("denied must fail");
-    assert_eq!(err, FinanceError::Unauthorized);
+    assert_eq!(err, FinanceError::Forbidden("No access".to_owned()));
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_invoice("inv1")).expect_err("transport must fail");
     assert_eq!(
@@ -727,9 +712,51 @@ fn http_list_journals_denied_and_journal_transport_fail() {
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.list_journals(None)).expect_err("denied must fail");
-    assert_eq!(err, FinanceError::Unauthorized);
+    assert_eq!(err, FinanceError::Forbidden("No access".to_owned()));
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_journal("j1")).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        FinanceError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_get_bank_match_by_id() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"selectedTransaction":{"id":"bt1","external_id":"EXT-9","description":"Refund","transaction_date":"2026-01-15","amount_minor":-5000,"currency":"THB","match_status":"unmatched","matched_type":null,"matched_id":null,"version":2,"bank_account":"bank-1","statement_number":"S-1"},"payments":[{"id":"pay1","payment_number":"P-1","kind":"receipt","status":"settled","payment_date":"2026-01-14","amount_minor":5000,"withheld_minor":0,"currency":"THB","bank_account":"bank-1"}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let found = run(port.get_bank_match("bt1")).expect("match");
+    assert_eq!(found.selected.id, "bt1");
+    assert_eq!(found.selected.version, 2);
+    assert_eq!(found.payments.len(), 1);
+    assert_eq!(found.payments[0].id, "pay1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/bank?match=bt1"
+    );
+}
+
+#[test]
+fn http_get_bank_match_not_found_and_denied_fail() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"BANK_TRANSACTION_NOT_FOUND","message":"Bank movement not found in this Company."}}"#,
+    ));
+    let err = run(port.get_bank_match("bt9")).expect_err("missing must fail");
+    assert_eq!(err, FinanceError::NotFound);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_bank_match("bt1")).expect_err("denied must fail");
+    assert_eq!(err, FinanceError::Forbidden("No access".to_owned()));
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_bank_match("bt1")).expect_err("transport must fail");
     assert_eq!(
         err,
         FinanceError::Unavailable("connection refused".to_owned())
