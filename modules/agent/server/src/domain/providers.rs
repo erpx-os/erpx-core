@@ -683,10 +683,20 @@ impl AiSelectionInput {
     }
 }
 
+fn custom_preset() -> ProviderPreset {
+    ProviderPreset::Custom
+}
+
+fn is_custom_preset(preset: &ProviderPreset) -> bool {
+    *preset == ProviderPreset::Custom
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiDiscoveryInput {
     pub base_url: String,
+    #[serde(default = "custom_preset", skip_serializing_if = "is_custom_preset")]
+    pub provider_preset: ProviderPreset,
     pub auth_mode: AuthMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -698,11 +708,35 @@ pub struct AiDiscoveryInput {
 impl AiDiscoveryInput {
     pub fn parse(value: &Value) -> Result<Self, BusinessError> {
         let root = object(value, "AI_REQUEST_INVALID", "Provide a provider URL.")?;
-        let base_url = ai_base_url(text(
+        let provider_preset = match root.get("providerPreset") {
+            None | Some(Value::Null) => ProviderPreset::Custom,
+            Some(Value::String(value)) => ProviderPreset::parse(value).ok_or_else(|| {
+                validation(
+                    "AI_REQUEST_INVALID",
+                    "Choose a supported AI provider preset.",
+                )
+            })?,
+            _ => {
+                return Err(validation(
+                    "AI_REQUEST_INVALID",
+                    "Choose a supported AI provider preset.",
+                ));
+            }
+        };
+        let base_url_text = text(
             root.get("baseUrl"),
             "AI_REQUEST_INVALID",
-            "Enter the provider's HTTPS base URL.",
-        )?)?;
+            if provider_preset == ProviderPreset::Local {
+                "Enter the local provider's HTTP loopback base URL."
+            } else {
+                "Enter the provider's HTTPS base URL."
+            },
+        )?;
+        let base_url = if provider_preset == ProviderPreset::Local {
+            local_base_url(base_url_text)?
+        } else {
+            ai_base_url(base_url_text)?
+        };
         let auth_mode = match root.get("authMode") {
             None | Some(Value::Null) => AuthMode::Bearer,
             Some(Value::String(value)) if value == "bearer" => AuthMode::Bearer,
@@ -744,6 +778,7 @@ impl AiDiscoveryInput {
         };
         Ok(Self {
             base_url,
+            provider_preset,
             auth_mode,
             api_key,
             connection_id,
@@ -983,5 +1018,35 @@ mod tests {
             }))),
             "AI_URL_INVALID"
         );
+    }
+
+    #[test]
+    fn discovery_parse_routes_local_preset_to_loopback_validator() {
+        let local = AiDiscoveryInput::parse(&json!({
+            "baseUrl": "http://127.0.0.1:11434/v1",
+            "providerPreset": "local",
+            "authMode": "none",
+        }))
+        .unwrap();
+        assert_eq!(local.provider_preset, ProviderPreset::Local);
+        assert_eq!(local.base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(
+            code(AiDiscoveryInput::parse(&json!({
+                "baseUrl": "https://api.example.com/v1",
+                "providerPreset": "local",
+            }))),
+            "AI_URL_INVALID"
+        );
+        assert_eq!(
+            code(AiDiscoveryInput::parse(&json!({
+                "baseUrl": "http://127.0.0.1:11434/v1",
+            }))),
+            "AI_URL_INVALID"
+        );
+        let remote = AiDiscoveryInput::parse(&json!({
+            "baseUrl": "https://api.example.com/v1",
+        }))
+        .unwrap();
+        assert_eq!(remote.provider_preset, ProviderPreset::Custom);
     }
 }

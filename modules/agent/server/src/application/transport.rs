@@ -16,7 +16,8 @@ use crate::domain::quota::QuotaOutcome;
 use crate::domain::transport::{
     AiEndpoint, AiGatewayScope, AiMessage, WirePath, base_url, billable_units, build_body,
     connection_failed, extract_generated, gateway_required, headers_for, host_of, host_unavailable,
-    parse_result, private_endpoint, provider_error, public_address, timeout_for,
+    loopback_base_url, loopback_literal_of, parse_result, private_endpoint, provider_error,
+    public_address, timeout_for,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
@@ -93,6 +94,18 @@ pub struct GeneratedJson {
     pub output_tokens: i64,
 }
 
+fn endpoint_base<P: AiTransportPorts>(
+    endpoint: &AiEndpoint,
+) -> Result<(String, Option<&'static str>), P::Error> {
+    match loopback_base_url(&endpoint.base_url) {
+        Ok(base) => match loopback_literal_of(&base) {
+            Some(literal) => Ok((base, Some(literal))),
+            None => Err(connection_failed().into()),
+        },
+        Err(_) => Ok((base_url(&endpoint.base_url).map_err(P::Error::from)?, None)),
+    }
+}
+
 async fn resolve_public_host<P: AiTransportPorts>(
     ports: &mut P,
     host: &str,
@@ -149,9 +162,12 @@ pub async fn provider_request<P: AiTransportPorts>(
     if endpoint.gateway.is_some() && !endpoint.gateway_approved {
         return Err(gateway_required().into());
     }
-    let base = base_url(&endpoint.base_url).map_err(P::Error::from)?;
+    let (base, literal) = endpoint_base::<P>(endpoint)?;
     let host = host_of(&base).to_owned();
-    let addresses = resolve_public_host(ports, &host).await?;
+    let addresses = match literal {
+        Some(literal) => vec![literal.to_owned()],
+        None => resolve_public_host(ports, &host).await?,
+    };
     let next_id = ports.next_id();
     let headers = headers_for(endpoint, path, &next_id);
     let url = format!("{base}/{}", path.as_str());
@@ -214,7 +230,7 @@ pub async fn generate_provider_json<P: AiTransportPorts>(
             output_tokens: core.output_tokens,
         });
     };
-    let base = base_url(&endpoint.base_url).map_err(P::Error::from)?;
+    let (base, _) = endpoint_base::<P>(endpoint)?;
     let provider = host_of(&base).to_owned();
     ports.reserve(&scope, &provider, &endpoint.model).await?;
     match generate_core(ports, endpoint, messages, max_tokens).await {
@@ -241,5 +257,159 @@ pub async fn generate_provider_json<P: AiTransportPorts>(
                 .await;
             Err(error)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::providers::AiProtocol;
+
+    #[derive(Default)]
+    struct Fake {
+        dns_calls: usize,
+        requested: Vec<(String, Vec<String>)>,
+    }
+
+    impl AiTransportPorts for Fake {
+        type Error = BusinessError;
+
+        fn next_id(&mut self) -> String {
+            "test-request".to_owned()
+        }
+
+        async fn dns(
+            &mut self,
+            _host: &str,
+            kind: DnsKind,
+        ) -> Result<DnsAnswer, BusinessError> {
+            self.dns_calls += 1;
+            Ok(DnsAnswer {
+                status: Some(0),
+                answers: match kind {
+                    DnsKind::A => vec![(1, "93.184.216.34".to_owned())],
+                    DnsKind::Aaaa => Vec::new(),
+                },
+            })
+        }
+
+        async fn request(
+            &mut self,
+            url: &str,
+            addresses: &[String],
+            _headers: &[(String, String)],
+            _body: Option<&Value>,
+            _timeout_ms: i64,
+        ) -> Result<WireResponse, BusinessError> {
+            self.requested
+                .push((url.to_owned(), addresses.to_vec()));
+            Ok(WireResponse {
+                status: 200,
+                json: Some(serde_json::json!({"ok": true})),
+            })
+        }
+
+        async fn reserve(
+            &mut self,
+            _scope: &AiGatewayScope,
+            _provider: &str,
+            _model: &str,
+        ) -> Result<(), BusinessError> {
+            Ok(())
+        }
+
+        async fn finish(
+            &mut self,
+            _scope: &AiGatewayScope,
+            _outcome: QuotaOutcome,
+            _input_tokens: i64,
+            _output_tokens: i64,
+            _units: &BTreeMap<String, i64>,
+        ) -> Result<(), BusinessError> {
+            Ok(())
+        }
+    }
+
+    fn endpoint(base_url: &str) -> AiEndpoint {
+        AiEndpoint {
+            base_url: base_url.to_owned(),
+            api_key: None,
+            model: "local-model".to_owned(),
+            protocol: AiProtocol::ChatCompletions,
+            timeout_ms: None,
+            session_id: None,
+            gateway: None,
+            gateway_approved: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn loopback_endpoint_skips_dns_and_pins_literal() {
+        let mut fake = Fake::default();
+        let out = provider_request(
+            &mut fake,
+            &endpoint("http://localhost:11434/v1"),
+            WirePath::ChatCompletions,
+            None,
+            1_000,
+        )
+        .await
+        .expect("loopback request");
+        assert_eq!(out, serde_json::json!({"ok": true}));
+        assert_eq!(fake.dns_calls, 0);
+        assert_eq!(
+            fake.requested,
+            vec![(
+                "http://localhost:11434/v1/chat/completions".to_owned(),
+                vec!["127.0.0.1".to_owned()]
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn loopback_ip_endpoint_skips_dns_and_pins_literal() {
+        let mut fake = Fake::default();
+        provider_request(
+            &mut fake,
+            &endpoint("http://127.0.0.1:8080"),
+            WirePath::Models,
+            None,
+            1_000,
+        )
+        .await
+        .expect("loopback request");
+        assert_eq!(fake.dns_calls, 0);
+        assert_eq!(fake.requested[0].1, vec!["127.0.0.1".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn public_https_endpoint_still_resolves_publicly() {
+        let mut fake = Fake::default();
+        provider_request(
+            &mut fake,
+            &endpoint("https://api.example.com/v1"),
+            WirePath::Models,
+            None,
+            1_000,
+        )
+        .await
+        .expect("public request");
+        assert_eq!(fake.dns_calls, 2);
+        assert_eq!(fake.requested[0].1, vec!["93.184.216.34".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn lan_http_endpoint_is_rejected_before_any_request() {
+        let mut fake = Fake::default();
+        let result = provider_request(
+            &mut fake,
+            &endpoint("http://192.168.1.5:11434"),
+            WirePath::Models,
+            None,
+            1_000,
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(fake.requested.is_empty());
     }
 }
