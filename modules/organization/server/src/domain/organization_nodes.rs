@@ -306,7 +306,7 @@ impl NodeChangeInput {
         let preview_snapshot = match object.get("previewSnapshot") {
             None | Some(Value::Null) => None,
             Some(Value::String(value))
-                if value.len() == 64
+                if value.chars().count() == 64
                     && value
                         .bytes()
                         .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) =>
@@ -1193,7 +1193,7 @@ fn trimmed(
 }
 
 fn valid_slug(value: &str) -> bool {
-    if value.len() > 80 || value.starts_with('-') || value.ends_with('-') || value.contains("--") {
+    if value.chars().count() > 80 || value.starts_with('-') || value.ends_with('-') || value.contains("--") {
         return false;
     }
     value

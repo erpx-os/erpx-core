@@ -62,8 +62,8 @@ pub async fn handle<S: DefaultPayStore + ?Sized>(
     input: &DefaultPayInput,
     key: &str,
 ) -> Result<DefaultPayEnvelope, BusinessError> {
-    if key.len() < 8
-        || key.len() > 180
+    if key.chars().count() < 8
+        || key.chars().count() > 180
         || !key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))

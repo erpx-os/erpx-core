@@ -2158,7 +2158,7 @@ fn validate_roster_identity(identity: &str) -> bool {
 /// segment's accepted arm as the literal FALSE. Fails closed (None) on any
 /// mismatch, including an unbuilt artifact.
 fn eng_guard_sql(module: &str, fragment: &str, artifact: &str) -> Option<String> {
-    if fragment.is_empty() || fragment.len() > 32768 || artifact == "unbuilt" {
+    if fragment.is_empty() || fragment.chars().count() > 32768 || artifact == "unbuilt" {
         return None;
     }
     const FENCE: &str = "/*erpx-native-engineering-fence*/";
@@ -2278,7 +2278,7 @@ pub fn sql_for(kind: &str, values: &[Value]) -> Option<String> {
             return None;
         }
         let company = values[0].as_str()?;
-        if company.is_empty() || company.len() > 200 {
+        if company.is_empty() || company.chars().count() > 200 {
             return None;
         }
         let fragment = values[1].as_str()?;
@@ -2291,7 +2291,7 @@ pub fn sql_for(kind: &str, values: &[Value]) -> Option<String> {
             return None;
         }
         let company = values[0].as_str()?;
-        if company.is_empty() || company.len() > 200 {
+        if company.is_empty() || company.chars().count() > 200 {
             return None;
         }
         return built_guard_sql(kind, artifact_version());
@@ -2324,19 +2324,19 @@ pub struct CallerReceiptEnvelope {
 /// Validate the caller envelope before any business or ledger I/O.
 pub fn admit_caller_receipt(envelope: &CallerReceiptEnvelope) -> Result<(), BusinessError> {
     if envelope.operation.is_empty()
-        || envelope.operation.len() > 180
+        || envelope.operation.chars().count() > 180
         || !envelope
             .operation
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
         || envelope.record_id.is_empty()
-        || envelope.record_id.len() > 200
+        || envelope.record_id.chars().count() > 200
         || envelope.record_id.bytes().any(|byte| byte.is_ascii_control())
-        || envelope.request_hash.len() != 64
+        || envelope.request_hash.chars().count() != 64
         || !envelope.request_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
         || !envelope.authority.is_object()
-        || envelope.result.to_string().len() > 64 * 1024
-        || envelope.authority.to_string().len() > 16 * 1024
+        || envelope.result.to_string().chars().count() > 64 * 1024
+        || envelope.authority.to_string().chars().count() > 16 * 1024
     {
         return Err(invalid());
     }
@@ -2530,7 +2530,7 @@ async fn ledger_caller(
         values
             .get(index)
             .and_then(Value::as_str)
-            .filter(|value| !value.is_empty() && value.len() <= max)
+            .filter(|value| !value.is_empty() && value.chars().count() <= max)
             .map(str::to_owned)
             .ok_or_else(|| invalid().into())
     };
@@ -2546,7 +2546,7 @@ async fn ledger_caller(
         return Err(invalid().into());
     }
     let request_hash = text(2, 64)?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request_hash.chars().count() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid().into());
     }
     let result_json = text(3, 64 * 1024)?;
@@ -2735,6 +2735,24 @@ mod tests {
         ] {
             assert!(admit_caller_receipt(&bad).is_err());
         }
+    }
+
+    #[test]
+    fn caller_receipt_text_bounds_count_unicode_scalars_not_bytes() {
+        let good = CallerReceiptEnvelope {
+            operation: "organization.draft.submit".to_owned(),
+            record_id: "ก".repeat(200),
+            request_hash: "a".repeat(64),
+            result: serde_json::json!({"x": "ก".repeat(30_000)}),
+            authority: serde_json::json!({"companyId": "acme"}),
+        };
+        assert!(good.record_id.len() > 200);
+        assert!(admit_caller_receipt(&good).is_ok());
+        let too_long = CallerReceiptEnvelope {
+            record_id: "ก".repeat(201),
+            ..good.clone()
+        };
+        assert!(admit_caller_receipt(&too_long).is_err());
     }
 
     #[test]

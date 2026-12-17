@@ -6,9 +6,11 @@
 //! actor; composition resolves the current session/authority and runs the
 //! owner executor on one serializable unit with receipt/audit/outbox.
 use crate::adapters::organization_owner_write::{
-    admit_caller_receipt, owner_statement, statement_supported, supported,
-    unbound_statement_supported, CallerReceiptEnvelope, OwnerWriteResult, COMMAND_RECEIPT,
+    admit_caller_receipt, lock_supported, owner_statement, statement_supported, supported,
+    unbound_read_supported, unbound_statement_supported, CallerReceiptEnvelope, OwnerWriteResult,
+    COMMAND_RECEIPT,
 };
+use crate::adapters::organization_plan_execute::returns_rows;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
@@ -85,6 +87,24 @@ pub trait OrganizationOwnerWriteBackend: Send + Sync {
     fn write<'a>(&'a self, request: OwnerWriteRequest<'a>) -> OwnerWriteFuture<'a>;
 }
 
+pub type OrganizationPlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
+
+pub struct OrganizationPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub values: &'a [serde_json::Value],
+}
+
+pub trait OrganizationPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: OrganizationPlanExecuteRequest<'a>,
+    ) -> OrganizationPlanExecuteFuture<'a>;
+}
+
 pub struct OrganizationOwnerWriteTarget {
     pub host: String,
     pub holding_slug: String,
@@ -99,6 +119,7 @@ struct AppState {
     /// Test/worker fallback for a Company created after server start. The
     /// owner SQL still checks the Company and authority facts.
     default_company: Option<Arc<dyn OrganizationOwnerWriteBackend>>,
+    plan_executor: Option<Arc<dyn OrganizationPlanExecutePort>>,
 }
 
 fn missing() -> BusinessError {
@@ -158,7 +179,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -285,6 +306,13 @@ async fn bounded_body(request: Request) -> Result<serde_json::Value, BusinessErr
 pub fn organization_owner_write_router(
     targets: Vec<OrganizationOwnerWriteTarget>,
 ) -> Result<Router, BusinessError> {
+    organization_owner_write_router_with_plan_executor(targets, None)
+}
+
+pub fn organization_owner_write_router_with_plan_executor(
+    targets: Vec<OrganizationOwnerWriteTarget>,
+    plan_executor: Option<Arc<dyn OrganizationPlanExecutePort>>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -309,6 +337,7 @@ pub fn organization_owner_write_router(
             targets: configured,
             company_targets: BTreeMap::new(),
             default_company: None,
+            plan_executor,
         })))
 }
 
@@ -324,9 +353,17 @@ pub fn organization_owner_write_company_router_with_default(
     pairs: Vec<(String, Arc<dyn OrganizationOwnerWriteBackend>)>,
     default_company: Option<Arc<dyn OrganizationOwnerWriteBackend>>,
 ) -> Result<Router, BusinessError> {
+    organization_owner_write_company_router_with_plan_executor(pairs, default_company, None)
+}
+
+pub fn organization_owner_write_company_router_with_plan_executor(
+    pairs: Vec<(String, Arc<dyn OrganizationOwnerWriteBackend>)>,
+    default_company: Option<Arc<dyn OrganizationOwnerWriteBackend>>,
+    plan_executor: Option<Arc<dyn OrganizationPlanExecutePort>>,
+) -> Result<Router, BusinessError> {
     let mut company_targets = BTreeMap::new();
     for (company, backend) in pairs {
-        if company.is_empty() || company.len() > 200 || company_targets.insert(company, backend).is_some() {
+        if company.is_empty() || company.chars().count() > 200 || company_targets.insert(company, backend).is_some() {
             return Err(configuration_invalid());
         }
     }
@@ -346,6 +383,7 @@ pub fn organization_owner_write_company_router_with_default(
             targets: BTreeMap::new(),
             company_targets,
             default_company,
+            plan_executor,
         })))
 }
 
@@ -368,7 +406,7 @@ async fn write_company(
         let headers = headers;
         let key = mutation_key(&headers)?;
         let command = decode(bounded_body(request).await?)?;
-        backend
+        let result = backend
             .write(OwnerWriteRequest {
                 host: "",
                 holding_slug: "",
@@ -376,23 +414,77 @@ async fn write_company(
                 command: &command,
                 key: &key,
             })
-            .await
+            .await?;
+        data_with_statement_rows(&state, "", "", &headers, result).await
     }
     .await;
     match result {
-        Ok(result) => bounded(serde_json::json!({"data": result})),
+        Ok(data) => bounded(serde_json::json!({"data": data})),
         Err(error) => error_response(error),
     }
+}
+
+async fn data_with_statement_rows(
+    state: &AppState,
+    host: &str,
+    holding_slug: &str,
+    headers: &HeaderMap,
+    result: OwnerWriteResult,
+) -> Result<serde_json::Value, BusinessError> {
+    let mut data = serde_json::to_value(&result).map_err(|_| malformed())?;
+    let Some(executor) = &state.plan_executor else {
+        return Ok(data);
+    };
+    let Some(sql) = result.sql.as_deref() else {
+        return Ok(data);
+    };
+    if lock_supported(&result.kind) || !returns_rows(sql) {
+        return Ok(data);
+    }
+    let rows = executor
+        .execute_plan(OrganizationPlanExecuteRequest {
+            host,
+            holding_slug,
+            headers,
+            kind: &result.kind,
+            values: &result.values,
+        })
+        .await?;
+    if let serde_json::Value::Object(object) = &mut data {
+        object.insert("statementRows".to_owned(), rows);
+    }
+    Ok(data)
 }
 
 /// Plan one allow-listed unbound statement without a Company context. The
 /// route is mounted on the private company router; it returns only owner SQL
 /// and positional values and never touches a database.
-async fn plan_unbound_statement(request: Request) -> Response {
+async fn plan_unbound_statement(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+) -> Response {
     let result = async {
+        let headers = request.headers().clone();
         let command = decode_unbound(bounded_body(request).await?)?;
-        owner_statement(&command.kind, &command.values)
-            .map(|(sql, values)| serde_json::json!({"sql": sql, "values": values}))
+        let (sql, values) = owner_statement(&command.kind, &command.values)?;
+        let rows = match &state.plan_executor {
+            Some(executor) if unbound_read_supported(&command.kind) => Some(
+                executor
+                    .execute_plan(OrganizationPlanExecuteRequest {
+                        host: "",
+                        holding_slug: "",
+                        headers: &headers,
+                        kind: &command.kind,
+                        values: &values,
+                    })
+                    .await?,
+            ),
+            _ => None,
+        };
+        Ok(match rows {
+            Some(rows) => serde_json::json!({"sql": sql, "values": values, "rows": rows}),
+            None => serde_json::json!({"sql": sql, "values": values}),
+        })
     }
     .await;
     match result {
@@ -416,7 +508,7 @@ async fn write(
         let headers = request.headers().clone();
         let key = mutation_key(&headers)?;
         let command = decode(bounded_body(request).await?)?;
-        target
+        let result = target
             .backend
             .write(OwnerWriteRequest {
                 host: &target.host,
@@ -425,11 +517,13 @@ async fn write(
                 command: &command,
                 key: &key,
             })
+            .await?;
+        data_with_statement_rows(&state, &target.host, &target.holding_slug, &headers, result)
             .await
     }
     .await;
     match result {
-        Ok(result) => bounded(serde_json::json!({"data": result})),
+        Ok(data) => bounded(serde_json::json!({"data": data})),
         Err(error) => error_response(error),
     }
 }
@@ -524,6 +618,8 @@ mod tests {
 
     struct Probe {
         seen: Arc<Mutex<Vec<String>>>,
+        sql: Option<String>,
+        values: Vec<serde_json::Value>,
     }
     impl OrganizationOwnerWriteBackend for Probe {
         fn write<'a>(&'a self, request: OwnerWriteRequest<'a>) -> OwnerWriteFuture<'a> {
@@ -537,9 +633,35 @@ mod tests {
                     kind: request.command.kind.clone(),
                     rows: 1,
                     version: 1,
-                    sql: None,
-                    values: Vec::new(),
+                    sql: self.sql.clone(),
+                    values: self.values.clone(),
                 })
+            })
+        }
+    }
+
+    struct PlanProbe {
+        seen: Arc<Mutex<Vec<String>>>,
+        deny: bool,
+    }
+    impl OrganizationPlanExecutePort for PlanProbe {
+        fn execute_plan<'a>(
+            &'a self,
+            request: OrganizationPlanExecuteRequest<'a>,
+        ) -> OrganizationPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}:{}", request.kind, request.values.len()));
+                if self.deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                Ok(serde_json::json!([{"company_id": "company-1"}]))
             })
         }
     }
@@ -571,7 +693,11 @@ mod tests {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
-            backend: Arc::new(Probe { seen: seen.clone() }),
+            backend: Arc::new(Probe {
+                seen: seen.clone(),
+                sql: None,
+                values: Vec::new(),
+            }),
         }])
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -604,5 +730,311 @@ mod tests {
         .await;
         assert_eq!(forbidden.0, 403);
         let _ = server.abort();
+    }
+
+    async fn serve(router: Router) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        (addr, server)
+    }
+
+    fn post(path: &str, host: &str, body: &str, extra: &str) -> String {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn plan_route_executes_unbound_reads_and_keeps_locks_planned() {
+        let backend_seen = Arc::new(Mutex::new(Vec::new()));
+        let plan_seen = Arc::new(Mutex::new(Vec::new()));
+        let backend: Arc<dyn OrganizationOwnerWriteBackend> = Arc::new(Probe {
+            seen: backend_seen.clone(),
+            sql: None,
+            values: Vec::new(),
+        });
+        let executor: Arc<dyn OrganizationPlanExecutePort> = Arc::new(PlanProbe {
+            seen: plan_seen.clone(),
+            deny: false,
+        });
+        let router = organization_owner_write_company_router_with_plan_executor(
+            vec![("acme".to_owned(), backend)],
+            None,
+            Some(executor),
+        )
+        .unwrap();
+        let (addr, server) = serve(router).await;
+        let body = r#"{"kind":"org_read_system_commercial_companies","values":[]}"#;
+        let (status, payload) = http(
+            addr,
+            post(
+                "/api/v1/organization/owner-write-plan",
+                "acme.example.test",
+                body,
+                "Idempotency-Key: plan-key-1\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            payload["data"]["rows"],
+            serde_json::json!([{"company_id": "company-1"}])
+        );
+        assert!(payload["data"]["sql"]
+            .as_str()
+            .unwrap()
+            .starts_with("SELECT id,slug,display_name AS name FROM organization_nodes"));
+        assert_eq!(
+            plan_seen.lock().unwrap().as_slice(),
+            &["org_read_system_commercial_companies:0".to_owned()]
+        );
+        let lock_body = r#"{"kind":"org_lock_legacy_authority","values":[]}"#;
+        let (status, payload) = http(
+            addr,
+            post(
+                "/api/v1/organization/owner-write-plan",
+                "acme.example.test",
+                lock_body,
+                "Idempotency-Key: plan-key-2\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(payload["data"]["sql"].is_string());
+        assert!(payload["data"].get("rows").is_none());
+        let bad_body = r#"{"kind":"org_read_company_display_name","values":["company"]}"#;
+        let (status, _) = http(
+            addr,
+            post(
+                "/api/v1/organization/owner-write-plan",
+                "acme.example.test",
+                bad_body,
+                "Idempotency-Key: plan-key-3\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(plan_seen.lock().unwrap().len(), 1);
+        let _ = server.abort();
+    }
+
+    #[tokio::test]
+    async fn plan_route_without_executor_stays_plan_only() {
+        let backend_seen = Arc::new(Mutex::new(Vec::new()));
+        let backend: Arc<dyn OrganizationOwnerWriteBackend> = Arc::new(Probe {
+            seen: backend_seen,
+            sql: None,
+            values: Vec::new(),
+        });
+        let router = organization_owner_write_company_router_with_default(
+            vec![("acme".to_owned(), backend)],
+            None,
+        )
+        .unwrap();
+        let (addr, server) = serve(router).await;
+        let body = r#"{"kind":"org_read_system_commercial_companies","values":[]}"#;
+        let (status, payload) = http(
+            addr,
+            post(
+                "/api/v1/organization/owner-write-plan",
+                "acme.example.test",
+                body,
+                "Idempotency-Key: plan-key-1\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(payload["data"]["sql"].is_string());
+        assert!(payload["data"].get("rows").is_none());
+        let _ = server.abort();
+    }
+
+    #[tokio::test]
+    async fn statement_mode_reads_execute_writes_stay_planned() {
+        let plan_seen = Arc::new(Mutex::new(Vec::new()));
+        let executor: Arc<dyn OrganizationPlanExecutePort> = Arc::new(PlanProbe {
+            seen: plan_seen.clone(),
+            deny: false,
+        });
+        let read_backend: Arc<dyn OrganizationOwnerWriteBackend> = Arc::new(Probe {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            sql: Some(
+                "SELECT company_id FROM organization_nodes WHERE id=? AND kind='branch' AND status='active'"
+                    .to_owned(),
+            ),
+            values: vec![serde_json::json!("branch-1")],
+        });
+        let router = organization_owner_write_company_router_with_plan_executor(
+            vec![("acme".to_owned(), read_backend)],
+            None,
+            Some(executor),
+        )
+        .unwrap();
+        let (addr, server) = serve(router).await;
+        let body = r#"{"kind":"org_read_system_branch_company","values":["branch-1"],"mode":"statement","now":1}"#;
+        let (status, payload) = http(
+            addr,
+            post(
+                "/api/v1/companies/acme/organization/owner-write",
+                "acme.example.test",
+                body,
+                "Idempotency-Key: statement-key-1\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(payload["data"]["sql"].is_string());
+        assert_eq!(
+            payload["data"]["statementRows"],
+            serde_json::json!([{"company_id": "company-1"}])
+        );
+        assert_eq!(
+            plan_seen.lock().unwrap().as_slice(),
+            &["org_read_system_branch_company:1".to_owned()]
+        );
+        let _ = server.abort();
+
+        let write_seen = Arc::new(Mutex::new(Vec::new()));
+        let write_backend: Arc<dyn OrganizationOwnerWriteBackend> = Arc::new(Probe {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            sql: Some("UPDATE organization_nodes SET display_name=? WHERE id=?".to_owned()),
+            values: vec![serde_json::json!("Name"), serde_json::json!("node-1")],
+        });
+        let router = organization_owner_write_company_router_with_plan_executor(
+            vec![("acme".to_owned(), write_backend)],
+            None,
+            Some(Arc::new(PlanProbe {
+                seen: write_seen.clone(),
+                deny: false,
+            })),
+        )
+        .unwrap();
+        let (addr, server) = serve(router).await;
+        let write_body =
+            r#"{"kind":"node_archive","values":["node-1","acme"],"mode":"statement","now":1}"#;
+        let (status, payload) = http(
+            addr,
+            post(
+                "/api/v1/companies/acme/organization/owner-write",
+                "acme.example.test",
+                write_body,
+                "Idempotency-Key: statement-key-2\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(payload["data"]["sql"].is_string());
+        assert!(payload["data"].get("statementRows").is_none());
+        assert!(write_seen.lock().unwrap().is_empty());
+        let _ = server.abort();
+    }
+
+    #[tokio::test]
+    async fn plan_execution_preserves_origin_and_not_found_gates() {
+        let plan_seen = Arc::new(Mutex::new(Vec::new()));
+        let executor: Arc<dyn OrganizationPlanExecutePort> = Arc::new(PlanProbe {
+            seen: plan_seen.clone(),
+            deny: false,
+        });
+        let backend: Arc<dyn OrganizationOwnerWriteBackend> = Arc::new(Probe {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            sql: Some("SELECT company_id FROM organization_nodes WHERE id=?".to_owned()),
+            values: vec![serde_json::json!("branch-1")],
+        });
+        let router = organization_owner_write_router_with_plan_executor(
+            vec![OrganizationOwnerWriteTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend,
+            }],
+            Some(executor),
+        )
+        .unwrap();
+        let (addr, server) = serve(router).await;
+        let body = r#"{"kind":"org_read_system_branch_company","values":["branch-1"],"mode":"statement","now":1}"#;
+        let (status, _) = http(
+            addr,
+            post(
+                "/api/v1/holdings/acme/organization/owner-write",
+                "acme.example.test",
+                body,
+                "Origin: https://other.example.test\r\nIdempotency-Key: gate-key-1\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 403);
+        let (status, _) = http(
+            addr,
+            post(
+                "/api/v1/holdings/missing/organization/owner-write",
+                "acme.example.test",
+                body,
+                "Origin: https://acme.example.test\r\nIdempotency-Key: gate-key-2\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert!(plan_seen.lock().unwrap().is_empty());
+        let _ = server.abort();
+    }
+
+    #[tokio::test]
+    async fn plan_executor_denial_fails_closed_without_rows() {
+        let backend: Arc<dyn OrganizationOwnerWriteBackend> = Arc::new(Probe {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            sql: None,
+            values: Vec::new(),
+        });
+        let executor: Arc<dyn OrganizationPlanExecutePort> = Arc::new(PlanProbe {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            deny: true,
+        });
+        let router = organization_owner_write_company_router_with_plan_executor(
+            vec![("acme".to_owned(), backend)],
+            None,
+            Some(executor),
+        )
+        .unwrap();
+        let (addr, server) = serve(router).await;
+        let body = r#"{"kind":"org_read_system_commercial_companies","values":[]}"#;
+        let (status, payload) = http(
+            addr,
+            post(
+                "/api/v1/organization/owner-write-plan",
+                "acme.example.test",
+                body,
+                "Idempotency-Key: plan-key-1\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+        let _ = server.abort();
+    }
+
+    #[test]
+    fn company_configuration_counts_unicode_scalars_not_bytes() {
+        let backend: Arc<dyn OrganizationOwnerWriteBackend> = Arc::new(Probe {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            sql: None,
+            values: Vec::new(),
+        });
+        let thai = "ก".repeat(200);
+        assert!(thai.len() > 200);
+        assert!(organization_owner_write_company_router(vec![(
+            thai.clone(),
+            backend.clone()
+        )])
+        .is_ok());
+        assert!(organization_owner_write_company_router(vec![(
+            "ก".repeat(201),
+            backend
+        )])
+        .is_err());
     }
 }

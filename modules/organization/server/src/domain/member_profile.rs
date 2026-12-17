@@ -146,7 +146,7 @@ pub fn require_current(
     if actor.user_id.is_empty()
         || actor.company_id.as_str().is_empty()
         || actor.assignment_id.is_empty()
-        || actor.work_context.len() != 64
+        || actor.work_context.chars().count() != 64
         || !actor
             .work_context
             .bytes()

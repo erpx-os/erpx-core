@@ -101,12 +101,12 @@ fn valid_timezone(value: &str) -> bool {
     if value == "UTC" {
         return true;
     }
-    if value.is_empty() || value.len() > 80 {
+    if value.is_empty() || value.chars().count() > 80 {
         return false;
     }
     value.split('/').all(|part| {
         !part.is_empty()
-            && part.len() <= 64
+            && part.chars().count() <= 64
             && part
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'+' | b'-'))

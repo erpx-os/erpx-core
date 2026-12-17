@@ -562,7 +562,7 @@ pub trait AuthorityWriteStore: Send + Sync {
 }
 
 fn valid_key(key: &str) -> Result<(), BusinessError> {
-    let ok = (8..=180).contains(&key.len())
+    let ok = (8..=180).contains(&key.chars().count())
         && key
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '-'));
