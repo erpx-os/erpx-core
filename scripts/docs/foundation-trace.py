@@ -171,8 +171,30 @@ def evidence_crates(r, maps, by_folder):
         ("admin", "/admin/launch"): "identity-access",
         ("admin", "/account/continue"): "work-projection",
         ("portal", "/customer-portal/[holdingSlug]/tickets"): "support",
+        ("admin", "/admin/choose-work-role"): "identity-access",
+        ("admin", "/provider"): "identity-access",
+        ("admin", "/holdings/[holdingSlug]/administration/ai"): "agent",
+        ("admin", "/holdings/[holdingSlug]/administration/notifications"): "collaboration",
+        ("admin", "/holdings/[holdingSlug]/administration/pilot-features"): "pms",
+        ("admin", "/holdings/[holdingSlug]/administration/stripe"): "pos",
+        ("admin", "/holdings/[holdingSlug]/administration/usage"): "commercial",
+        ("admin", "/holdings/[holdingSlug]/erpx-management"): "platform-administration",
+        ("admin", "/holdings/[holdingSlug]/erpx-management/executive"): "platform-administration",
+        ("admin", "/holdings/[holdingSlug]/erpx-management/usage"): "commercial",
+        (
+            "admin",
+            "/holdings/[holdingSlug]/erpx-management/usage/records/usage_group/[id]/[recordSection]",
+        ): "commercial",
+        (
+            "admin",
+            "/holdings/[holdingSlug]/erpx-management/usage/records/usage_item/[id]/[recordSection]",
+        ): "commercial",
+        (
+            "admin",
+            "/holdings/[holdingSlug]/erpx-management/records/platform_provision/[id]/[recordSection]",
+        ): "platform-administration",
     }
-    if (r["legacy_app"], url) in entry:
+    if r["file_kind"] != "layout.tsx" and (r["legacy_app"], url) in entry:
         return crates_for({entry[(r["legacy_app"], url)]}, by_folder)
     best = 0
     for vs, _ in by_app.get(r["legacy_app"], []):
@@ -421,6 +443,10 @@ def build():
             crates = ";".join(owner_crates(r["owner"], by_folder))
         elif owner in by_folder:
             crates = by_folder[owner]["rust_crate"]
+        elif r["source_path"].startswith("platform/composition/src/"):
+            crates = "erpx-platform-composition"
+        elif r["source_path"].startswith("platform/runtime/server/"):
+            crates = by_folder["platform-runtime"]["rust_crate"]
         else:
             crates = "unassigned_pending_review"
         allow, deny, fail = expected(action, "background")
