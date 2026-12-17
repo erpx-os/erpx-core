@@ -59,6 +59,14 @@ pub enum SupportNotificationEffect {
     TicketClockAttached,
 }
 
+impl std::str::FromStr for SupportNotificationEffect {
+    type Err = BusinessError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value)
+    }
+}
+
 impl SupportNotificationEffect {
     pub const ALL: [Self; 11] = [
         Self::IncidentUpdated,
@@ -334,6 +342,7 @@ use serde::Serialize;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     #[test]
     fn support_notification_all_eleven_effects_have_closed_contract() {

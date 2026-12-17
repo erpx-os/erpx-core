@@ -379,19 +379,7 @@ pub async fn read_feed(
     Ok(read_feed_page(c, actor, filter, cursor, limit).await?.0)
 }
 
-/// Feed rows plus the exact `has_more` signal needed by the HTTP cursor.
-pub async fn read_feed_page(
-    c: &mut PgConnection,
-    actor: &SocialActor,
-    filter: FeedFilter,
-    cursor: Option<&FeedCursor>,
-    limit: usize,
-) -> Result<(Vec<FeedPost>, bool), Error> {
-    let limit = limit.clamp(1, 100);
-    let following = filter == FeedFilter::Following;
-    let records = filter == FeedFilter::Records;
-    let rows = sqlx::query(
-        "SELECT p.id,p.kind,p.author_id,p.author_name,p.body,p.branch_id,p.linked_module,p.linked_record_id,p.linked_record_label,p.version,p.created_at,
+const FEED_PAGE_SQL: &str = "SELECT p.id,p.kind,p.author_id,p.author_name,p.body,p.branch_id,p.linked_module,p.linked_record_id,p.linked_record_label,p.version,p.created_at,
            (SELECT count(*) FROM social_reactions r WHERE r.post_id=p.id AND r.kind='appreciate') appreciation_count,
            (SELECT count(*) FROM social_comments c WHERE c.post_id=p.id AND c.state='published') comment_count,
            EXISTS(SELECT 1 FROM social_reactions r WHERE r.post_id=p.id AND r.principal_id=$2 AND r.kind='appreciate') appreciated,
@@ -403,8 +391,32 @@ pub async fn read_feed_page(
            AND (NOT $5 OR EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=$2 AND f.target_type='post' AND f.target_id=p.id))
            AND (NOT $6 OR p.linked_record_id IS NOT NULL)
            AND ($7::bigint IS NULL OR (p.created_at,p.id)<($7,$8))
-         ORDER BY p.created_at DESC,p.id DESC LIMIT $9",
-    )
+           AND ($10::text IS NULL OR p.id=$10)
+         ORDER BY p.created_at DESC,p.id DESC LIMIT $9";
+
+/// Feed rows plus the exact `has_more` signal needed by the HTTP cursor.
+pub async fn read_feed_page(
+    c: &mut PgConnection,
+    actor: &SocialActor,
+    filter: FeedFilter,
+    cursor: Option<&FeedCursor>,
+    limit: usize,
+) -> Result<(Vec<FeedPost>, bool), Error> {
+    read_feed_page_inner(c, actor, filter, cursor, limit, None).await
+}
+
+async fn read_feed_page_inner(
+    c: &mut PgConnection,
+    actor: &SocialActor,
+    filter: FeedFilter,
+    cursor: Option<&FeedCursor>,
+    limit: usize,
+    only_id: Option<&str>,
+) -> Result<(Vec<FeedPost>, bool), Error> {
+    let limit = limit.clamp(1, 100);
+    let following = filter == FeedFilter::Following;
+    let records = filter == FeedFilter::Records;
+    let rows = sqlx::query(FEED_PAGE_SQL)
     .bind(&actor.company_id)
     .bind(&actor.user_id)
     .bind(actor.branch_id.as_deref())
@@ -414,6 +426,7 @@ pub async fn read_feed_page(
     .bind(cursor.map(|value| value.at))
     .bind(cursor.map(|value| value.id.as_str()))
     .bind((limit + 1) as i64)
+    .bind(only_id)
     .fetch_all(&mut *c)
     .await?;
     let mut posts = Vec::with_capacity(rows.len().min(limit));
@@ -463,11 +476,11 @@ pub async fn read_thread(
     actor: &SocialActor,
     post_id: &str,
 ) -> Result<Vec<FeedPost>, Error> {
-    let posts = read_feed(c, actor, FeedFilter::All, None, 100).await?;
-    Ok(posts
-        .into_iter()
-        .filter(|post| post.id == post_id)
-        .collect())
+    Ok(
+        read_feed_page_inner(c, actor, FeedFilter::All, None, 1, Some(post_id))
+            .await?
+            .0,
+    )
 }
 
 pub async fn read_comments(
@@ -1734,6 +1747,17 @@ mod tests {
         let rows = mention_rows(r#"[{"kind":"person","targetId":"user","label":"User"}]"#).unwrap();
         assert_eq!(rows[0].kind, MentionKind::Person);
         assert_eq!(rows[0].label, "User");
+    }
+
+    #[test]
+    fn thread_read_binds_post_id_instead_of_filtering_a_feed_page() {
+        assert!(FEED_PAGE_SQL.contains("p.company_id=$1"));
+        assert!(FEED_PAGE_SQL.contains("AND ($10::text IS NULL OR p.id=$10)"));
+        assert!(FEED_PAGE_SQL.contains("ORDER BY p.created_at DESC,p.id DESC LIMIT $9"));
+        assert!(FEED_PAGE_SQL.starts_with("SELECT "));
+        for write in ["INSERT", "UPDATE", "DELETE"] {
+            assert!(!FEED_PAGE_SQL.contains(write), "{write}");
+        }
     }
 
     #[test]
