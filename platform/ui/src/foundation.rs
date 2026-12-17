@@ -35,6 +35,7 @@ struct Row {
     done: bool,
     pending: bool,
     href: Option<String>,
+    source_id: Option<String>,
 }
 
 fn safe_link(href: &str) -> Option<&str> {
@@ -74,6 +75,7 @@ fn row_of(item: &erpx_client::Item, pending: &[u64], wire: String) -> Row {
         done: item.done,
         pending: pending.contains(&item.id),
         href: item.href.as_deref().and_then(safe_link).map(str::to_owned),
+        source_id: item.source_id.clone(),
     }
 }
 
@@ -585,8 +587,39 @@ fn in_area(row: &Row, area: &str) -> bool {
     if terms.is_empty() {
         return true;
     }
-    let hay = toks(&format!("{} {}", row.title, row.context));
+    let dest = format!(
+        "{} {}",
+        row.context,
+        row.href.as_deref().unwrap_or_default()
+    );
+    let mut hay = toks(&dest);
+    if hay.is_empty() {
+        hay = toks(&format!("{} {}", row.title, row.context));
+    }
     terms.iter().any(|term| hay.contains(term))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FinanceRecord {
+    Invoice(String),
+    Journal(String),
+}
+
+fn finance_record(row: &Row) -> Option<FinanceRecord> {
+    let href = row.href.as_deref()?;
+    let parts: Vec<&str> = href.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.len() != 3 || parts[0] != "finance" {
+        return None;
+    }
+    let id = parts[2];
+    if row.source_id.as_deref().is_some_and(|source| source != id) {
+        return None;
+    }
+    match parts[1] {
+        "invoices" => Some(FinanceRecord::Invoice(id.to_owned())),
+        "journals" => Some(FinanceRecord::Journal(id.to_owned())),
+        _ => None,
+    }
 }
 
 fn area_rows(rows: &[Row], area: Option<&str>) -> Vec<Row> {
@@ -2796,13 +2829,18 @@ fn live_finance_port() -> FinPort {
 }
 
 #[component]
-fn FinancePanel(port: FinPort, slug: String) -> Element {
+fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> Element {
     let port = port.0.clone();
     rsx! {
         section { class: "fx-card", aria_label: "Finance",
             { erpx_finance_product_ui::FinanceHome(port.clone(), slug.clone()) }
             { erpx_finance_product_ui::InvoiceList(port.clone(), slug.clone()) }
             { erpx_finance_product_ui::JournalList(port.clone(), slug.clone()) }
+            match &record {
+                Some(FinanceRecord::Invoice(id)) => rsx! { { erpx_finance_product_ui::InvoiceRecord(port.clone(), slug.clone(), id.clone()) } },
+                Some(FinanceRecord::Journal(id)) => rsx! { { erpx_finance_product_ui::JournalRecord(port.clone(), slug.clone(), id.clone()) } },
+                None => rsx! {},
+            }
         }
     }
 }
@@ -4210,6 +4248,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let active_title = active.map(|row| row.title.clone()).unwrap_or_default();
     let active_context = active.map(|row| row.context.clone()).unwrap_or_default();
     let active_href = active.and_then(|row| row.href.clone());
+    let active_record = active.and_then(finance_record);
     let active_done = active.is_none_or(|row| row.done);
     let active_pending = active.is_some_and(|row| row.pending);
     let retry_target = if active_pending && !active_done {
@@ -4491,7 +4530,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             }
             main { class: "fx-main",
                 if fin_on {
-                    FinancePanel { port: finance.clone(), slug: panel_slug.clone() }
+                    FinancePanel { port: finance.clone(), slug: panel_slug.clone(), record: active_record.clone() }
                 }
                 if sales_on {
                     SalesPanel { port: sales.clone(), slug: panel_slug.clone() }
@@ -5832,6 +5871,132 @@ mod tests {
         };
         assert_eq!(area_term(&tile), "finance");
         assert_eq!(ids(&area_rows(&rows, Some(&area_term(&tile)))), vec![3]);
+    }
+
+    fn fin_item(
+        id: u64,
+        title: &str,
+        context: &str,
+        href: Option<&str>,
+        source_id: Option<&str>,
+    ) -> erpx_client::Item {
+        erpx_client::Item {
+            id,
+            title: title.to_owned(),
+            context: context.to_owned(),
+            done: false,
+            href: href.map(str::to_owned),
+            source_id: source_id.map(str::to_owned),
+            created_at: None,
+        }
+    }
+
+    #[test]
+    fn row_carries_source_id_from_the_item_read() {
+        let rows = snapshot(&[fin_item(
+            7,
+            "Issue INV-1",
+            "finance · invoice",
+            Some("/finance/invoices/inv-1"),
+            Some("inv-1"),
+        )]);
+        assert_eq!(rows[0].source_id.as_deref(), Some("inv-1"));
+    }
+
+    #[test]
+    fn finance_area_reads_destination_not_title_text() {
+        let rows = snapshot(&[
+            fin_item(
+                1,
+                "Finance payroll approval",
+                "work · payroll_run",
+                None,
+                Some("pr-1"),
+            ),
+            fin_item(
+                2,
+                "Issue INV-1",
+                "finance · invoice",
+                Some("/finance/invoices/inv-1"),
+                Some("inv-1"),
+            ),
+            fin_item(3, "Finance bulletin", "", None, None),
+        ]);
+        assert_eq!(ids(&area_rows(&rows, Some("finance"))), vec![2, 3]);
+        assert_eq!(ids(&area_rows(&rows, Some("payroll"))), vec![1]);
+    }
+
+    #[test]
+    fn finance_record_reads_href_destination_only() {
+        let rows = snapshot(&[
+            fin_item(
+                1,
+                "Invoice",
+                "finance · invoice",
+                Some("/finance/invoices/inv-1"),
+                Some("inv-1"),
+            ),
+            fin_item(
+                2,
+                "Journal",
+                "finance · journal",
+                Some("/finance/journals/jv-1"),
+                Some("jv-1"),
+            ),
+            fin_item(3, "No href", "finance · invoice", None, Some("inv-2")),
+            fin_item(
+                4,
+                "Other href",
+                "finance · invoice",
+                Some("/x"),
+                Some("inv-1"),
+            ),
+            fin_item(
+                5,
+                "Mismatch",
+                "finance · invoice",
+                Some("/finance/invoices/inv-9"),
+                Some("inv-1"),
+            ),
+            fin_item(
+                6,
+                "List href",
+                "finance · invoice",
+                Some("/finance/invoices"),
+                Some("inv-1"),
+            ),
+            fin_item(
+                7,
+                "Empty id",
+                "finance · invoice",
+                Some("/finance/invoices/"),
+                Some("inv-1"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&rows[0]),
+            Some(FinanceRecord::Invoice("inv-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[1]),
+            Some(FinanceRecord::Journal("jv-1".to_owned()))
+        );
+        assert_eq!(finance_record(&rows[2]), None);
+        assert_eq!(finance_record(&rows[3]), None);
+        assert_eq!(finance_record(&rows[4]), None);
+        assert_eq!(finance_record(&rows[5]), None);
+        assert_eq!(finance_record(&rows[6]), None);
+        let bare = snapshot(&[fin_item(
+            8,
+            "Journal no source",
+            "finance · journal",
+            Some("/finance/journals/jv-2"),
+            None,
+        )]);
+        assert_eq!(
+            finance_record(&bare[0]),
+            Some(FinanceRecord::Journal("jv-2".to_owned()))
+        );
     }
 
     #[test]
