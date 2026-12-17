@@ -150,7 +150,9 @@ impl CustomerAddress {
         self.region = optional_bounded(self.region, MAX_REGION)?;
         self.postal_code = bounded(&self.postal_code, 1, MAX_POSTAL_CODE)?;
         let country = self.country_code.trim().to_ascii_uppercase();
-        if country.len() != 2 || !country.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        if country.chars().count() != 2
+            || !country.bytes().all(|byte| byte.is_ascii_alphabetic())
+        {
             return Err(request_invalid());
         }
         self.country_code = country;

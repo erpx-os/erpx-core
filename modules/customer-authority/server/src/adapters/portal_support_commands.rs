@@ -232,7 +232,7 @@ impl<'c> PgPortalSupportCommands<'c> {
         format!("{:x}", Sha256::digest(value.as_bytes()))
     }
     fn valid_hash(hash: &str) -> bool {
-        hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        hash.chars().count() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
     }
     async fn ledger(
         &mut self,

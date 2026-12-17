@@ -195,7 +195,7 @@ pub async fn request_duplicate_review<R: DuplicateReviewCommandRepository>(
     let id = request_id(key.as_str());
     let identity = request_identity(actor, key.as_str(), &id, &input);
     let hash = repository.digest(&identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     if let Some(prior) = receipt_value(
@@ -240,7 +240,7 @@ pub async fn change_duplicate_review<R: DuplicateReviewCommandRepository>(
     let operation = input.action.operation();
     let identity = change_identity(actor, key.as_str(), id, &input);
     let hash = repository.digest(&identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     if let Some(prior) = receipt_value(

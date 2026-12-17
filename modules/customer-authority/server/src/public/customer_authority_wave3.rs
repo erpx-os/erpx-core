@@ -1,6 +1,7 @@
 //! Public re-exports for the native Customer Authority wf3a13 write slice.
 pub use crate::adapters::customer_authority_wave3_http::{
-    CustomerAuthorityWave3Backend, CustomerAuthorityWave3CommandBody, CustomerAuthorityWave3Future,
+    CustomerAuthorityWave3Backend, CustomerAuthorityWave3CommandBody,
+    CustomerAuthorityWave3ExecuteFuture, CustomerAuthorityWave3Future,
     CustomerAuthorityWave3Request, CustomerAuthorityWave3Target,
     customer_authority_wave3_browser_router, customer_authority_wave3_company_router,
 };
