@@ -2,9 +2,11 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
+use erpx_client::wire::escape;
+
 use crate::port::{
-    BookingError, BookingPort, DocumentEntry, GuestDocument, Hotel, HotelRecord, ManagedBooking,
-    ManagedRoom, PaymentStatus, Quote, SearchInput,
+    BookingError, BookingPort, DocumentEntry, DocumentRow, GuestDocument, Hotel, HotelRecord,
+    ManagedBooking, ManagedRoom, PaymentStatus, Purchases, Quote, SearchInput, validate_search,
 };
 
 const CSS: &str = include_str!("booking.css");
@@ -147,6 +149,56 @@ pub fn pick_hotel(hotels: &[Hotel], id: &str) -> Pick {
     }
 }
 
+pub fn purchase_label(purchases: &Purchases) -> Option<&'static str> {
+    if purchases.new_work {
+        None
+    } else if purchases.settle_existing {
+        Some(
+            "Existing bookings remain available. You can shorten or cancel eligible stays; contact the hotel for other changes.",
+        )
+    } else {
+        Some(
+            "Your booking history and documents are available. Contact the hotel for further changes.",
+        )
+    }
+}
+
+pub fn manage_href(slug: &str, token: &str) -> String {
+    format!("/book/{}/manage#token={}", escape(slug), escape(token))
+}
+
+pub fn child_ages_of(text: &str) -> Option<Vec<i64>> {
+    text.split(|ch: char| ch.is_whitespace() || ch == ',')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse::<i64>().ok())
+        .collect()
+}
+
+pub fn search_of(
+    arrival: &str,
+    departure: &str,
+    adults: &str,
+    children: &str,
+    quantity: &str,
+) -> Result<SearchInput, BookingError> {
+    let whole = |text: &str, message: &str| {
+        text.trim()
+            .parse::<i64>()
+            .map_err(|_| BookingError::Invalid(message.to_owned()))
+    };
+    let input = SearchInput {
+        arrival: arrival.trim().to_owned(),
+        departure: departure.trim().to_owned(),
+        adults: whole(adults, "Adults per room must be a whole number.")?,
+        child_ages: child_ages_of(children).ok_or_else(|| {
+            BookingError::Invalid("Child ages must be whole years from 0 to 17.".to_owned())
+        })?,
+        quantity: whole(quantity, "Rooms per selection must be a whole number.")?,
+    };
+    validate_search(&input)?;
+    Ok(input)
+}
+
 fn head(title: &str, slug: &str) -> Element {
     rsx! {
         div { class: "bk-head",
@@ -244,7 +296,7 @@ fn offer_row_view(quote: &Quote) -> Element {
     }
 }
 
-fn payment_view(status: &PaymentStatus) -> Element {
+fn payment_view(status: &PaymentStatus, slug: &str) -> Element {
     rsx! {
         dl { class: "bk-fields",
             div { class: "bk-field", dt { "Booking" } dd { "{status.number}" } }
@@ -256,24 +308,65 @@ fn payment_view(status: &PaymentStatus) -> Element {
             if let Some(url) = &status.checkout_url {
                 div { class: "bk-field", dt { "Checkout" } dd { a { href: "{url}", "Continue to payment" } } }
             }
+            if let Some(token) = &status.management_token {
+                if !token.is_empty() {
+                    div { class: "bk-field", dt { "Manage" } dd { a { href: "{manage_href(slug, token)}", "Manage booking" } } }
+                }
+            }
         }
     }
 }
 
-fn managed_view(booking: &ManagedBooking) -> Element {
+fn managed_view(booking: &ManagedBooking, open_doc: Callback<String>) -> Element {
     rsx! {
         div {
             h2 { class: "bk-h2", "{booking.number} · {booking.hotel_name}" }
             p { class: "bk-muted", "{join_bits(&[&booking.state, &booking.payment_state])}" }
+            if let Some(label) = purchase_label(&booking.purchases) {
+                p { class: "bk-notice", "{label}" }
+            }
+            if booking.pending_change.is_some() {
+                p { class: "bk-notice", "A booking change is awaiting confirmation." }
+            }
             dl { class: "bk-fields",
                 div { class: "bk-field", dt { "Guest" } dd { "{booking.guest_name}" } }
+                div { class: "bk-field", dt { "Email" } dd { "{booking.guest_email}" } }
                 div { class: "bk-field", dt { "Total" } dd { "{money(booking.total, &booking.currency)}" } }
                 div { class: "bk-field", dt { "Due at hotel" } dd { "{money(booking.due_at_hotel, &booking.currency)}" } }
+                if let Some(refund) = &booking.refund_state {
+                    div { class: "bk-field", dt { "Refund" } dd { "{refund}" } }
+                }
             }
             h3 { class: "bk-h3", "Rooms" }
             div { class: "bk-rows",
                 for room in &booking.rooms {
                     {room_row_view(room)}
+                }
+            }
+            if !booking.editable_rates.is_empty() {
+                h3 { class: "bk-h3", "Editable rates" }
+                div { class: "bk-rows",
+                    for rate in &booking.editable_rates {
+                        div { class: "bk-row-static",
+                            div {
+                                div { class: "bk-row-title", "{rate.name}" }
+                                div { class: "bk-row-sub", "{rate.room_name}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if !booking.refunds.is_empty() {
+                h3 { class: "bk-h3", "Refunds" }
+                div { class: "bk-rows",
+                    for refund in &booking.refunds {
+                        div { class: "bk-row-static",
+                            div {
+                                div { class: "bk-row-title", "{money(refund.amount_minor, &booking.currency)}" }
+                                div { class: "bk-row-sub", "{refund.state} · {refund.reason}" }
+                            }
+                        }
+                    }
                 }
             }
             h3 { class: "bk-h3", "Documents" }
@@ -282,14 +375,23 @@ fn managed_view(booking: &ManagedBooking) -> Element {
             } else {
                 div { class: "bk-rows",
                     for document in &booking.documents {
-                        div { class: "bk-row-static",
-                            div {
-                                div { class: "bk-row-title", "{document.kind}" }
-                                div { class: "bk-row-sub", "{document.id}" }
-                            }
-                        }
+                        {document_row_view(document, open_doc)}
                     }
                 }
+            }
+        }
+    }
+}
+
+fn document_row_view(document: &DocumentRow, open_doc: Callback<String>) -> Element {
+    let id = document.id.clone();
+    rsx! {
+        button {
+            class: "bk-row",
+            onclick: move |_| open_doc.call(id.clone()),
+            div {
+                div { class: "bk-row-title", "{document.kind}" }
+                div { class: "bk-row-sub", "{document.id}" }
             }
         }
     }
@@ -366,7 +468,7 @@ pub fn HotelRecord(
             {head("Hotel", &holding_slug)}
             section { class: "bk-card", aria_label: "Hotel record",
                 match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "bk-muted", "Loading…" } },
+                    View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(record)) => hotel_record_view(record),
                     View::Ready(None) => not_found("Hotel not found"),
@@ -384,14 +486,27 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
         async move { p.catalog().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut applied = use_signal(|| search.clone());
+    let mut arrival = use_signal(|| search.arrival.clone());
+    let mut departure = use_signal(|| search.departure.clone());
+    let mut adults = use_signal(|| search.adults.to_string());
+    let mut children = use_signal(|| {
+        search
+            .child_ages
+            .iter()
+            .map(|age| age.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
+    let mut quantity = use_signal(|| search.quantity.to_string());
+    let mut search_error = use_signal(|| None::<String>);
     let second = port.clone();
-    let record_search = search.clone();
     let record = use_resource(move || {
         let p = second.clone();
-        let search = record_search.clone();
         async move {
+            let wanted = applied.read().clone();
             match picked.read().clone() {
-                Some(id) => p.get_hotel(&search, &id).await,
+                Some(id) => p.get_hotel(&wanted, &id).await,
                 None => Ok(None),
             }
         }
@@ -413,13 +528,151 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
         let mut r = record;
         r.restart();
     });
+    let apply = Callback::new(move |_: ()| {
+        match search_of(
+            &arrival.read(),
+            &departure.read(),
+            &adults.read(),
+            &children.read(),
+            &quantity.read(),
+        ) {
+            Ok(input) => {
+                applied.set(input);
+                search_error.set(None);
+            }
+            Err(error) => search_error.set(Some(error_line(&error))),
+        }
+    });
+    let arrival_now = arrival.read().clone();
+    let departure_now = departure.read().clone();
+    let adults_now = adults.read().clone();
+    let children_now = children.read().clone();
+    let quantity_now = quantity.read().clone();
+    let error_now = search_error.read().clone();
     rsx! {
         div { class: "bk-root",
             style { "{CSS}" }
             {head("Hotels", &holding_slug)}
+            section { class: "bk-card", aria_label: "Search availability",
+                div { class: "bk-form",
+                    div {
+                        label { class: "bk-label", r#for: "bk-arrival", "Check-in" }
+                        input {
+                            id: "bk-arrival",
+                            class: "bk-input",
+                            r#type: "date",
+                            required: true,
+                            value: "{arrival_now}",
+                            oninput: move |event| {
+                                arrival.set(event.value());
+                                search_error.set(None);
+                            },
+                            onkeydown: move |event| {
+                                if event.key() == Key::Named(NamedKey::Enter) {
+                                    event.prevent_default();
+                                    apply.call(());
+                                }
+                            },
+                        }
+                    }
+                    div {
+                        label { class: "bk-label", r#for: "bk-departure", "Check-out" }
+                        input {
+                            id: "bk-departure",
+                            class: "bk-input",
+                            r#type: "date",
+                            required: true,
+                            value: "{departure_now}",
+                            oninput: move |event| {
+                                departure.set(event.value());
+                                search_error.set(None);
+                            },
+                            onkeydown: move |event| {
+                                if event.key() == Key::Named(NamedKey::Enter) {
+                                    event.prevent_default();
+                                    apply.call(());
+                                }
+                            },
+                        }
+                    }
+                    div {
+                        label { class: "bk-label", r#for: "bk-adults", "Adults per room" }
+                        input {
+                            id: "bk-adults",
+                            class: "bk-input",
+                            r#type: "number",
+                            min: "1",
+                            max: "50",
+                            required: true,
+                            value: "{adults_now}",
+                            oninput: move |event| {
+                                adults.set(event.value());
+                                search_error.set(None);
+                            },
+                            onkeydown: move |event| {
+                                if event.key() == Key::Named(NamedKey::Enter) {
+                                    event.prevent_default();
+                                    apply.call(());
+                                }
+                            },
+                        }
+                    }
+                    div {
+                        label { class: "bk-label", r#for: "bk-children", "Child ages per room" }
+                        input {
+                            id: "bk-children",
+                            class: "bk-input",
+                            placeholder: "e.g. 4, 9",
+                            aria_describedby: "bk-children-help",
+                            value: "{children_now}",
+                            oninput: move |event| {
+                                children.set(event.value());
+                                search_error.set(None);
+                            },
+                            onkeydown: move |event| {
+                                if event.key() == Key::Named(NamedKey::Enter) {
+                                    event.prevent_default();
+                                    apply.call(());
+                                }
+                            },
+                        }
+                        p { id: "bk-children-help", class: "bk-muted", "Leave child ages blank for adults only. Every guest counts toward room capacity." }
+                    }
+                    div {
+                        label { class: "bk-label", r#for: "bk-quantity", "Rooms per selection" }
+                        input {
+                            id: "bk-quantity",
+                            class: "bk-input",
+                            r#type: "number",
+                            min: "1",
+                            max: "20",
+                            required: true,
+                            value: "{quantity_now}",
+                            oninput: move |event| {
+                                quantity.set(event.value());
+                                search_error.set(None);
+                            },
+                            onkeydown: move |event| {
+                                if event.key() == Key::Named(NamedKey::Enter) {
+                                    event.prevent_default();
+                                    apply.call(());
+                                }
+                            },
+                        }
+                    }
+                }
+                if let Some(message) = &error_now {
+                    p { class: "bk-error", role: "alert", "{message}" }
+                }
+                button {
+                    class: "bk-btn",
+                    onclick: move |_| apply.call(()),
+                    "Search availability"
+                }
+            }
             section { class: "bk-card", aria_label: "Hotels",
                 if waiting {
-                    p { class: "bk-muted", "Loading…" }
+                    p { class: "bk-muted", role: "status", "Loading…" }
                 } else if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 } else if rows.is_empty() {
@@ -429,6 +682,7 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                         for row in rows.iter().cloned() {
                             button {
                                 class: if want.as_deref() == Some(row.id.as_str()) { "bk-row bk-row-active" } else { "bk-row" },
+                                aria_pressed: if want.as_deref() == Some(row.id.as_str()) { "true" } else { "false" },
                                 onclick: move |_| picked.set(Some(row.id.clone())),
                                 div {
                                     div { class: "bk-row-title", "{row.title}" }
@@ -442,7 +696,7 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
             if want.is_some() {
                 section { class: "bk-card", aria_label: "Hotel record",
                     match view((*got_record).as_ref()) {
-                        View::Wait => rsx! { p { class: "bk-muted", "Loading…" } },
+                        View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(record)) => hotel_record_view(record),
                         View::Ready(None) => not_found("Hotel not found"),
@@ -480,9 +734,9 @@ pub fn PaymentRecord(
             {head("Booking payment", &holding_slug)}
             section { class: "bk-card", aria_label: "Booking payment",
                 match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "bk-muted", "Loading…" } },
+                    View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(status)) => payment_view(status),
+                    View::Ready(Some(status)) => payment_view(status, &holding_slug),
                     View::Ready(None) => not_found("Booking payment not found"),
                 }
             }
@@ -499,20 +753,52 @@ pub fn ManageRecord(port: Arc<dyn BookingPort>, holding_slug: String, token: Str
         let want = want.clone();
         async move { p.manage(&want).await }
     });
+    let mut opened = use_signal(|| None::<String>);
+    let second = port.clone();
+    let doc_token = token.clone();
+    let document = use_resource(move || {
+        let p = second.clone();
+        let doc_token = doc_token.clone();
+        async move {
+            match opened.read().clone() {
+                Some(id) => p.document(&doc_token, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
     let got = record.read();
+    let got_document = document.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
+    let retry_document = Callback::new(move |_: ()| {
+        let mut r = document;
+        r.restart();
+    });
+    let open_doc = Callback::new(move |id: String| {
+        opened.set(Some(id));
+    });
+    let want_document = opened.read().clone();
     rsx! {
         div { class: "bk-root",
             style { "{CSS}" }
             {head("Your stay", &holding_slug)}
             section { class: "bk-card", aria_label: "Your booking",
                 match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "bk-muted", "Loading…" } },
+                    View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(booking) => managed_view(booking),
+                    View::Ready(booking) => managed_view(booking, open_doc),
+                }
+            }
+            if want_document.is_some() {
+                section { class: "bk-card", aria_label: "Booking document",
+                    match view((*got_document).as_ref()) {
+                        View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_document),
+                        View::Ready(Some(document)) => document_view(document),
+                        View::Ready(None) => not_found("Document not found"),
+                    }
                 }
             }
         }
@@ -546,7 +832,7 @@ pub fn DocumentRecord(
             {head("Booking document", &holding_slug)}
             section { class: "bk-card", aria_label: "Booking document",
                 match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "bk-muted", "Loading…" } },
+                    View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(document)) => document_view(document),
                     View::Ready(None) => not_found("Document not found"),

@@ -57,6 +57,7 @@ fn grouped(value: u64) -> String {
 pub fn error_line(error: &PosError) -> String {
     match error {
         PosError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        PosError::Forbidden => "You don't have permission to do this in this workspace. Ask an administrator if you need access.".to_owned(),
         PosError::NotFound => "That record was not found.".to_owned(),
         PosError::Unavailable(message) => message.clone(),
         PosError::Invalid(message) => message.clone(),
@@ -66,7 +67,7 @@ pub fn error_line(error: &PosError) -> String {
 pub fn retryable(error: &PosError) -> bool {
     matches!(
         error,
-        PosError::Unauthorized | PosError::Unavailable(_)
+        PosError::Unauthorized | PosError::Forbidden | PosError::Unavailable(_)
     )
 }
 
@@ -111,6 +112,11 @@ pub fn sale_rows(page: &SalePage) -> Vec<Row> {
 
 pub fn shift_rows(page: &ShiftPage) -> Vec<Row> {
     page.items.iter().map(shift_row).collect()
+}
+
+pub fn lookup_ready(query: &str) -> bool {
+    let query = query.trim();
+    !query.is_empty() && query.chars().count() <= 100
 }
 
 pub fn lookup_sale_id(page: &SalePage, query: &str) -> Option<String> {
@@ -184,6 +190,17 @@ pub fn valid_return_lines(
         }
     }
     out
+}
+
+pub fn return_reason_ok(reason: &str) -> bool {
+    (3..=1000).contains(&reason.trim().chars().count())
+}
+
+pub fn line_editable(ticket: &Ticket, line: &Line) -> bool {
+    ticket.can_sell
+        && ticket.version >= 1
+        && matches!(ticket.sale.state.as_str(), "open" | "held")
+        && line.fulfillment_state == "draft"
 }
 
 pub fn line_removable(ticket: &Ticket, line_id: &str) -> bool {
@@ -455,7 +472,19 @@ fn head(title: &str, slug: &str) -> Element {
 }
 
 fn fail_block(error: &PosError, retry: Callback<()>) -> Element {
-    if *error == PosError::Unauthorized {
+    if *error == PosError::Forbidden {
+        rsx! {
+            div { class: "pos-signin", role: "alert",
+                p { class: "pos-signin-title", "No permission" }
+                p { class: "pos-muted", "{error_line(error)}" }
+                button {
+                    class: "pos-btn pos-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Try again"
+                }
+            }
+        }
+    } else if *error == PosError::Unauthorized {
         rsx! {
             div { class: "pos-signin", role: "alert",
                 p { class: "pos-signin-title", "Sign-in required" }
@@ -819,10 +848,6 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         .as_ref()
         .map(|found| blockers(found, dirty))
         .unwrap_or_default();
-    let can_edit = ready
-        .as_ref()
-        .map(|found| found.can_sell && found.version >= 1)
-        .unwrap_or(false);
     let paid = ready.as_ref().map(|found| paid_minor(found)).unwrap_or(0);
     let version = ready.as_ref().map(|found| found.version).unwrap_or(0);
     let due = ready.as_ref().map(due_minor).unwrap_or(0);
@@ -881,7 +906,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         .unwrap_or_default();
     let ret_reason_value = ret_reason.read().clone();
     let ret_reason_text = ret_reason_value.trim().to_owned();
-    let reason_ok = (3..=1000).contains(&ret_reason_text.chars().count());
+    let reason_ok = return_reason_ok(&ret_reason_text);
     let payout_shifted = ret_shift.read().clone();
     let payout_ok = !cash_payout || payout_shifted.is_some();
     let ret_editable = ready
@@ -1168,7 +1193,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                                     class: "pos-step",
                                     type: "button",
                                     aria_label: "Decrease quantity for {label}",
-                                    disabled: !can_edit || busy || qty_locked || cur <= 1000,
+                                    disabled: !line_editable(found, &line) || busy || qty_locked || cur <= 1000,
                                     onclick: move |_| {
                                         rm_ask.set(None);
                                         let next = (cur - 1000).max(1000);
@@ -1185,7 +1210,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                                     class: "pos-step",
                                     type: "button",
                                     aria_label: "Increase quantity for {label}",
-                                    disabled: !can_edit || busy || qty_locked || cur >= 999_999_999,
+                                    disabled: !line_editable(found, &line) || busy || qty_locked || cur >= 999_999_999,
                                     onclick: move |_| {
                                         rm_ask.set(None);
                                         let next = (cur + 1000).min(999_999_999);
@@ -1203,7 +1228,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                                 button {
                                     class: "pos-btn pos-btn-ghost pos-save",
                                     type: "button",
-                                    disabled: !can_edit || busy || qty_locked,
+                                    disabled: !line_editable(found, &line) || busy || qty_locked,
                                     onclick: move |_| {
                                         rm_ask.set(None);
                                         recovered.set(None);
@@ -1480,6 +1505,9 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                                 },
                             }
                         }
+                        if !reason_ok {
+                            p { class: "pos-muted", "Enter a reason between 3 and 1000 characters." }
+                        }
                         if cash_payout {
                             h3 { class: "pos-h3", "Cash payout session" }
                             if open_shifts.is_empty() {
@@ -1638,14 +1666,23 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                         placeholder: "Receipt number",
                         aria_label: "Receipt number",
                         oninput: move |evt| lookup_text.set(evt.value()),
+                        onkeydown: move |event| {
+                            if event.key() == Key::Named(NamedKey::Enter) {
+                                let query = lookup_text.read().trim().to_owned();
+                                if lookup_ready(&query) {
+                                    picked.set(None);
+                                    lookup_act.set(Some(query));
+                                }
+                            }
+                        },
                     }
                     button {
                         class: "pos-btn pos-btn-ghost",
                         type: "button",
-                        disabled: lookup_value.trim().is_empty(),
+                        disabled: !lookup_ready(&lookup_value),
                         onclick: move |_| {
                             let query = lookup_text.read().trim().to_owned();
-                            if !query.is_empty() {
+                            if lookup_ready(&query) {
                                 picked.set(None);
                                 lookup_act.set(Some(query));
                             }

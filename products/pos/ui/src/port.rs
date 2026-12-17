@@ -86,6 +86,7 @@ pub struct ShiftPage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PosError {
     Unauthorized,
+    Forbidden,
     NotFound,
     Unavailable(String),
     Invalid(String),
@@ -95,6 +96,7 @@ impl fmt::Display for PosError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PosError::Unauthorized => write!(f, "unauthorized"),
+            PosError::Forbidden => write!(f, "forbidden"),
             PosError::NotFound => write!(f, "not found"),
             PosError::Unavailable(message) => write!(f, "unavailable: {message}"),
             PosError::Invalid(message) => write!(f, "invalid request: {message}"),
@@ -406,7 +408,8 @@ impl<T: Transport> HttpPosPort<T> {
 fn map_status(status: u16, body: &str) -> PosError {
     let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
     match status {
-        401 | 403 => PosError::Unauthorized,
+        401 => PosError::Unauthorized,
+        403 => PosError::Forbidden,
         404 => PosError::NotFound,
         400 | 422 => PosError::Invalid(message),
         _ => PosError::Unavailable(message),

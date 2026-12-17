@@ -2,7 +2,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::wire::{error_fields, escape};
+use erpx_client::wire::{command_key, error_fields, escape};
 use erpx_client::{Transport, TransportResponse};
 use serde_json::Value;
 
@@ -73,6 +73,26 @@ pub struct Quote {
     pub policy_text: Option<String>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct QuoteGrant {
+    pub token: String,
+    pub quote: Quote,
+}
+
+impl fmt::Debug for QuoteGrant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shown = if self.token.is_empty() {
+            ""
+        } else {
+            "***"
+        };
+        f.debug_struct("QuoteGrant")
+            .field("token", &shown)
+            .field("quote", &self.quote)
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HotelRecord {
     pub hotel: Hotel,
@@ -81,6 +101,24 @@ pub struct HotelRecord {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchInput {
+    pub arrival: String,
+    pub departure: String,
+    pub adults: i64,
+    pub child_ages: Vec<i64>,
+    pub quantity: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Guest {
+    pub name: String,
+    pub email: String,
+    pub phone: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomChoice {
+    pub type_id: String,
+    pub rate_id: String,
     pub arrival: String,
     pub departure: String,
     pub adults: i64,
@@ -221,6 +259,60 @@ pub struct GuestDocument {
     pub amount: i64,
     pub due_at_issue: i64,
     pub entries: Vec<DocumentEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReserveIn {
+    pub property_id: String,
+    pub guest: Guest,
+    pub notes: String,
+    pub quote_token: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Receipt {
+    pub id: String,
+    pub number: String,
+    pub version: i64,
+    pub state: String,
+    pub hotel_id: String,
+    pub hotel_name: String,
+    pub guest_name: String,
+    pub guest_email: String,
+    pub currency: String,
+    pub total: i64,
+    pub payment_state: String,
+    pub management_token: String,
+    pub attempt_token: Option<String>,
+    pub checkout_url: Option<String>,
+    pub expires_at: Option<i64>,
+    pub refund_state: Option<String>,
+}
+
+impl fmt::Debug for Receipt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Receipt")
+            .field("id", &self.id)
+            .field("number", &self.number)
+            .field("version", &self.version)
+            .field("state", &self.state)
+            .field("hotel_id", &self.hotel_id)
+            .field("hotel_name", &self.hotel_name)
+            .field("guest_name", &self.guest_name)
+            .field("guest_email", &self.guest_email)
+            .field("currency", &self.currency)
+            .field("total", &self.total)
+            .field("payment_state", &self.payment_state)
+            .field("management_token", &"***")
+            .field(
+                "attempt_token",
+                &self.attempt_token.as_ref().map(|_| "***"),
+            )
+            .field("checkout_url", &self.checkout_url)
+            .field("expires_at", &self.expires_at)
+            .field("refund_state", &self.refund_state)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -365,6 +457,119 @@ pub fn validate_search(search: &SearchInput) -> Result<(), BookingError> {
         return Err(invalid("Rooms per selection must be between 1 and 20."));
     }
     Ok(())
+}
+
+pub fn valid_checkout_url(url: &str) -> bool {
+    if url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    &rest[..end] == "checkout.stripe.com"
+}
+
+fn valid_email(email: &str) -> bool {
+    if email.is_empty() || email.chars().count() > 254 {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    if domain.contains('@')
+        || !(1..=64).contains(&local.chars().count())
+        || local
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        || domain.is_empty()
+        || domain.chars().count() > 253
+        || !domain.contains('.')
+    {
+        return false;
+    }
+    domain.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+    })
+}
+
+fn trimmed(text: &str) -> String {
+    text.trim().to_owned()
+}
+
+pub fn validate_guest(guest: &Guest) -> Result<Guest, BookingError> {
+    let guest = Guest {
+        name: trimmed(&guest.name),
+        email: trimmed(&guest.email),
+        phone: trimmed(&guest.phone),
+    };
+    if guest.name.is_empty() || guest.name.chars().count() > 200 {
+        return Err(invalid("Enter the guest full name."));
+    }
+    if !valid_email(&guest.email) {
+        return Err(invalid("Enter a valid guest email."));
+    }
+    if guest.phone.is_empty() || guest.phone.chars().count() > 80 {
+        return Err(invalid("Enter a valid guest phone."));
+    }
+    Ok(guest)
+}
+
+pub fn check_room(room: &RoomChoice) -> Result<(), BookingError> {
+    if !valid_property_id(&room.type_id) || !valid_property_id(&room.rate_id) {
+        return Err(invalid("Choose a room and rate from the offers."));
+    }
+    let arrival =
+        date_days(&room.arrival).ok_or_else(|| invalid("Choose a valid check-in date."))?;
+    let departure =
+        date_days(&room.departure).ok_or_else(|| invalid("Choose a valid check-out date."))?;
+    if !(1..=365).contains(&(departure - arrival)) {
+        return Err(invalid("Choose a stay between 1 and 365 nights."));
+    }
+    if !(1..=50).contains(&room.adults) {
+        return Err(invalid("Adults per room must be between 1 and 50."));
+    }
+    if room.child_ages.len() > 20
+        || room.child_ages.iter().any(|age| !(0..=17).contains(age))
+    {
+        return Err(invalid("Child ages must be whole years from 0 to 17."));
+    }
+    if !(1..=200).contains(&room.quantity) {
+        return Err(invalid("Rooms per selection must be between 1 and 200."));
+    }
+    Ok(())
+}
+
+fn validate_reserve(input: &ReserveIn) -> Result<Guest, BookingError> {
+    if !valid_property_id(&input.property_id) {
+        return Err(invalid("property id is required"));
+    }
+    let guest = validate_guest(&input.guest)?;
+    if input.notes.trim().chars().count() > 2000 {
+        return Err(invalid("Special requests must be 2000 characters or less."));
+    }
+    if input.quote_token.is_empty()
+        || input.quote_token.chars().count() > 100_000
+        || input
+            .quote_token
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(invalid("Review the original quote and guest details."));
+    }
+    Ok(guest)
+}
+
+pub fn reserve_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(command_key("booking-reservation-create", &[nonce]))
 }
 
 fn text_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -533,13 +738,20 @@ fn payment_of(
     if attempt_token != attempt {
         return Err(bad());
     }
+    let checkout_url = opt_text_of(data, "checkoutUrl")?;
+    if checkout_url
+        .as_deref()
+        .is_some_and(|url| !valid_checkout_url(url))
+    {
+        return Err(bad());
+    }
     Ok(Some(PaymentStatus {
         number: text_of(data, "number").ok_or_else(bad)?.to_owned(),
         state: text_of(data, "state").ok_or_else(bad)?.to_owned(),
         payment_state: text_of(data, "paymentState").ok_or_else(bad)?.to_owned(),
         hotel_id: hotel_id.to_owned(),
         hotel_name: text_of(hotel, "name").ok_or_else(bad)?.to_owned(),
-        checkout_url: opt_text_of(data, "checkoutUrl")?,
+        checkout_url,
         management_token: opt_text_of(data, "managementToken")?,
         refund_state: opt_text_of(data, "refundState")?,
         attempt_token: attempt_token.to_owned(),
@@ -675,6 +887,102 @@ fn document_of(data: &Value) -> Result<GuestDocument, BookingError> {
     })
 }
 
+fn quote_grant_of(data: &Value, property_id: &str) -> Result<QuoteGrant, BookingError> {
+    let token = text_of(data, "token")
+        .filter(|token| !token.is_empty())
+        .ok_or_else(bad)?;
+    let quote = quote_of(data.get("quote").ok_or_else(bad)?).ok_or_else(bad)?;
+    if quote.property_id != property_id {
+        return Err(bad());
+    }
+    Ok(QuoteGrant {
+        token: token.to_owned(),
+        quote,
+    })
+}
+
+fn receipt_of(
+    data: &Value,
+    property_id: &str,
+    guest: &Guest,
+) -> Result<Receipt, BookingError> {
+    let hotel = data.get("hotel").ok_or_else(bad)?;
+    let receipt_guest = data.get("guest").ok_or_else(bad)?;
+    let _hotel_address = text_of(hotel, "address").ok_or_else(bad)?;
+    let _hotel_email = text_of(hotel, "contactEmail").ok_or_else(bad)?;
+    let _hotel_phone = text_of(hotel, "contactPhone").ok_or_else(bad)?;
+    if text_of(hotel, "id").ok_or_else(bad)? != property_id
+        || text_of(receipt_guest, "name").ok_or_else(bad)? != guest.name
+        || text_of(receipt_guest, "email").ok_or_else(bad)? != guest.email
+    {
+        return Err(bad());
+    }
+    let id = text_of(data, "id")
+        .filter(|text| !text.is_empty())
+        .ok_or_else(bad)?;
+    let number = text_of(data, "number")
+        .filter(|text| !text.is_empty())
+        .ok_or_else(bad)?;
+    let version = amount_of(data, "version").filter(|value| *value >= 1).ok_or_else(bad)?;
+    let state = text_of(data, "state").ok_or_else(bad)?;
+    if !matches!(
+        state,
+        "confirmed" | "payment_pending" | "expired" | "refund_review" | "cancelled"
+    ) {
+        return Err(bad());
+    }
+    let currency = text_of(data, "currency").ok_or_else(bad)?;
+    if currency != "THB" {
+        return Err(bad());
+    }
+    let total = amount_of(data, "total").filter(|value| *value >= 0).ok_or_else(bad)?;
+    let payment_state = text_of(data, "paymentState").ok_or_else(bad)?;
+    if !matches!(payment_state, "received" | "pay_at_hotel") {
+        return Err(bad());
+    }
+    let management_token = text_of(data, "managementToken")
+        .filter(|text| !text.is_empty())
+        .ok_or_else(bad)?;
+    let checkout_url = opt_text_of(data, "checkoutUrl")?;
+    if checkout_url
+        .as_deref()
+        .is_some_and(|url| !valid_checkout_url(url))
+    {
+        return Err(bad());
+    }
+    let (attempt_token, expires_at) = match data.get("attemptToken") {
+        None | Some(Value::Null) => (None, None),
+        Some(Value::String(token)) if !token.is_empty() => {
+            let expires = amount_of(data, "expiresAt")
+                .filter(|value| *value > 0)
+                .ok_or_else(bad)?;
+            (Some(token.clone()), Some(expires))
+        }
+        _ => return Err(bad()),
+    };
+    if state == "payment_pending" && (attempt_token.is_none() || checkout_url.is_none()) {
+        return Err(bad());
+    }
+    Ok(Receipt {
+        id: id.to_owned(),
+        number: number.to_owned(),
+        version,
+        state: state.to_owned(),
+        hotel_id: property_id.to_owned(),
+        hotel_name: text_of(hotel, "name").ok_or_else(bad)?.to_owned(),
+        guest_name: guest.name.clone(),
+        guest_email: guest.email.clone(),
+        currency: currency.to_owned(),
+        total,
+        payment_state: payment_state.to_owned(),
+        management_token: management_token.to_owned(),
+        attempt_token,
+        checkout_url,
+        expires_at,
+        refund_state: opt_text_of(data, "refundState")?,
+    })
+}
+
 pub trait BookingPort: Send + Sync {
     fn catalog<'a>(&'a self) -> Fut<'a, Vec<Hotel>>;
     fn get_hotel<'a>(
@@ -693,6 +1001,12 @@ pub trait BookingPort: Send + Sync {
         token: &'a str,
         document_id: &'a str,
     ) -> Fut<'a, Option<GuestDocument>>;
+    fn quote<'a>(
+        &'a self,
+        property_id: &'a str,
+        rooms: &'a [RoomChoice],
+    ) -> Fut<'a, QuoteGrant>;
+    fn reserve<'a>(&'a self, input: &'a ReserveIn, key: &'a str) -> Fut<'a, Receipt>;
 }
 
 const BLOCKED_HEADERS: [&str; 11] = [
@@ -840,11 +1154,15 @@ impl<T: Transport> HttpBookingPort<T> {
         action: &str,
         body: &str,
         token: Option<&str>,
+        key: Option<&str>,
         not_found_code: Option<&str>,
     ) -> Result<Option<TransportResponse>, BookingError> {
         let mut headers = self.public_headers();
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
         headers.push(("origin".to_owned(), self.origin.clone()));
+        if let Some(key) = key {
+            headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        }
         if let Some(token) = token {
             headers.push(("authorization".to_owned(), format!("Bearer {token}")));
         }
@@ -899,7 +1217,7 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
                 "propertyId": property_id
             });
             let reply = self
-                .post("availability", &body.to_string(), None, None)?
+                .post("availability", &body.to_string(), None, None, None)?
                 .ok_or_else(bad)?;
             hotel_record_of(&data_of(&reply.body)?, property_id)
         })
@@ -933,7 +1251,7 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
                 return Err(invalid("Enter the private booking link token."));
             }
             let reply = self
-                .post("manage", "{}", Some(token), None)?
+                .post("manage", "{}", Some(token), None, None)?
                 .ok_or_else(bad)?;
             managed_of(&data_of(&reply.body)?)
         })
@@ -956,12 +1274,75 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
                 "document",
                 &body.to_string(),
                 Some(token),
+                None,
                 Some("PMS_DOCUMENT_NOT_FOUND"),
             )?
             else {
                 return Ok(None);
             };
             Ok(Some(document_of(&data_of(&reply.body)?)?))
+        })
+    }
+
+    fn quote<'a>(
+        &'a self,
+        property_id: &'a str,
+        rooms: &'a [RoomChoice],
+    ) -> Fut<'a, QuoteGrant> {
+        Box::pin(async move {
+            if !valid_property_id(property_id) {
+                return Err(invalid("property id is required"));
+            }
+            if !(1..=10).contains(&rooms.len()) {
+                return Err(invalid("Choose between 1 and 10 room selections."));
+            }
+            for room in rooms {
+                check_room(room)?;
+            }
+            let body = serde_json::json!({
+                "propertyId": property_id,
+                "rooms": rooms.iter().map(|room| serde_json::json!({
+                    "typeId": room.type_id,
+                    "rateId": room.rate_id,
+                    "arrival": room.arrival,
+                    "departure": room.departure,
+                    "adults": room.adults,
+                    "childAges": room.child_ages,
+                    "quantity": room.quantity
+                })).collect::<Vec<_>>()
+            });
+            let reply = self
+                .post("quote", &body.to_string(), None, None, None)?
+                .ok_or_else(bad)?;
+            quote_grant_of(&data_of(&reply.body)?, property_id)
+        })
+    }
+
+    fn reserve<'a>(&'a self, input: &'a ReserveIn, key: &'a str) -> Fut<'a, Receipt> {
+        Box::pin(async move {
+            let guest = validate_reserve(input)?;
+            if key.is_empty()
+                || key.len() > 200
+                || key
+                    .chars()
+                    .any(|ch| ch.is_whitespace() || ch.is_control())
+            {
+                return Err(invalid("a valid reservation key is required"));
+            }
+            let body = serde_json::json!({
+                "propertyId": input.property_id,
+                "guest": {
+                    "name": guest.name,
+                    "email": guest.email,
+                    "phone": guest.phone
+                },
+                "notes": input.notes,
+                "quoteToken": input.quote_token
+            });
+            let reply = self
+                .post("reservations", &body.to_string(), None, Some(key), None)?
+                .ok_or_else(bad)?;
+            receipt_of(&data_of(&reply.body)?, &input.property_id, &guest)
         })
     }
 }

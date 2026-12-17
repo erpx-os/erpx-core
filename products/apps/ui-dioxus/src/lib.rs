@@ -24,6 +24,7 @@ pub use screens::{
     comment_rows, comments_cursor, discover, field_errors, field_flag, field_text, filter_rows,
     finds, held_uncertain, join_choice_pages, join_comments, join_posts, kind_hint, latch_after,
     menu_choice, menu_choice_row, menu_entry, menu_hits, menu_row, menu_stamp, parse_field,
-    posts_cursor, restore_entry, revision_of, same_comment_intent, same_menu_intent,
+    posts_cursor, reply_escape_clears, restore_entry, revision_of, same_comment_intent,
+    same_menu_intent,
     scoped_choices, scoped_menus, seen_menus, showing_line, without_choice, without_menu,
 };

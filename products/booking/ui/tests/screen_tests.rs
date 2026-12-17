@@ -3,13 +3,14 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_booking_product_ui::port::{
-    BookingError, BookingPort, DocumentEntry, DocumentRow, Fut, GuestDocument, Hotel, HotelImage,
-    HotelRecord, HttpBookingPort, ManageRate, ManagedBooking, ManagedRoom, Night, PaymentStatus,
-    Purchases, Quote, QuoteLine, RefundRow, RoomContent, SearchInput,
+    BookingError, BookingPort, DocumentEntry, DocumentRow, Fut, Guest, GuestDocument, Hotel,
+    HotelImage, HotelRecord, HttpBookingPort, ManageRate, ManagedBooking, ManagedRoom, Night,
+    PaymentStatus, Purchases, Quote, QuoteGrant, QuoteLine, Receipt, RefundRow, ReserveIn, RoomChoice,
+    RoomContent, SearchInput, reserve_key, valid_checkout_url,
 };
 use erpx_booking_product_ui::screens::{
-    Pick, entry_row, error_line, find_hotel, hotel_rows, money, offer_row, pick_hotel, retryable,
-    room_row,
+    Pick, child_ages_of, entry_row, error_line, find_hotel, hotel_rows, manage_href, money,
+    offer_row, pick_hotel, purchase_label, retryable, room_row, search_of,
 };
 use erpx_client::{Transport, TransportResponse};
 use serde_json::{Value, json};
@@ -415,7 +416,10 @@ fn http_payment_status_by_attempt_request_and_parse() {
 
 #[test]
 fn http_payment_checkout_url_and_refund_state_parse() {
-    let mut data = payment_json(json!("https://pay.example/checkout"), Value::Null);
+    let mut data = payment_json(
+        json!("https://checkout.stripe.com/c/pay/cs_1"),
+        Value::Null,
+    );
     data.as_object_mut()
         .expect("object")
         .insert("refundState".to_owned(), json!("requested"));
@@ -425,7 +429,7 @@ fn http_payment_checkout_url_and_refund_state_parse() {
         .expect("payment record");
     assert_eq!(
         found.checkout_url.as_deref(),
-        Some("https://pay.example/checkout")
+        Some("https://checkout.stripe.com/c/pay/cs_1")
     );
     assert_eq!(found.management_token, None);
     assert_eq!(found.refund_state.as_deref(), Some("requested"));
@@ -949,6 +953,54 @@ impl BookingPort for Mock {
             }
         })
     }
+
+    fn quote<'a>(
+        &'a self,
+        property_id: &'a str,
+        _rooms: &'a [RoomChoice],
+    ) -> Fut<'a, QuoteGrant> {
+        let grant = (self.record.hotel.id == property_id).then(|| {
+            QuoteGrant {
+                token: "quote-1.sig".to_owned(),
+                quote: sample_quote(),
+            }
+        });
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => grant.ok_or_else(|| BookingError::NotFound),
+            }
+        })
+    }
+
+    fn reserve<'a>(&'a self, input: &'a ReserveIn, _key: &'a str) -> Fut<'a, Receipt> {
+        let receipt = Receipt {
+            id: "res-1".to_owned(),
+            number: "BKG-1".to_owned(),
+            version: 1,
+            state: "confirmed".to_owned(),
+            hotel_id: input.property_id.clone(),
+            hotel_name: "Hotel One".to_owned(),
+            guest_name: input.guest.name.clone(),
+            guest_email: input.guest.email.clone(),
+            currency: "THB".to_owned(),
+            total: 300000,
+            payment_state: "received".to_owned(),
+            management_token: "mgmt-1".to_owned(),
+            attempt_token: None,
+            checkout_url: None,
+            expires_at: None,
+            refund_state: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
 }
 
 #[test]
@@ -1049,4 +1101,383 @@ fn money_formats_minor_units() {
     assert_eq!(money(5, ""), "0.05");
     assert_eq!(money(-5000, "THB"), "-50.00 THB");
     assert_eq!(money(0, "THB"), "0.00 THB");
+}
+
+fn room_choice() -> RoomChoice {
+    RoomChoice {
+        type_id: "deluxe".to_owned(),
+        rate_id: "flex".to_owned(),
+        arrival: "2026-11-01".to_owned(),
+        departure: "2026-11-03".to_owned(),
+        adults: 2,
+        child_ages: vec![7],
+        quantity: 1,
+    }
+}
+
+fn reserve_in() -> ReserveIn {
+    ReserveIn {
+        property_id: "hotel-1".to_owned(),
+        guest: Guest {
+            name: " Ada ".to_owned(),
+            email: " ada@example.com ".to_owned(),
+            phone: " +66 1 000 ".to_owned(),
+        },
+        notes: "Late arrival".to_owned(),
+        quote_token: "quote-1.sig".to_owned(),
+    }
+}
+
+fn receipt_json() -> Value {
+    json!({
+        "id": "res-1",
+        "number": "BKG-1",
+        "version": 1,
+        "state": "payment_pending",
+        "hotel": {"id": "hotel-1", "name": "Hotel One", "address": "1 Beach Road", "contactEmail": "stay@hotel.example", "contactPhone": "+66 2 000 0000"},
+        "guest": {"name": "Ada", "email": "ada@example.com"},
+        "currency": "THB",
+        "total": 300000,
+        "paymentState": "pay_at_hotel",
+        "managementToken": "mgmt-1",
+        "attemptToken": "pay-1.sig",
+        "expiresAt": 1793400000,
+        "checkoutUrl": "https://checkout.stripe.com/c/pay/cs_1",
+        "refundState": null
+    })
+}
+
+#[test]
+fn http_quote_request_shape_and_parse() {
+    let body = data_body(json!({"token": "quote-1.sig", "quote": quote_json("hotel-1")}));
+    let rec = Rec::new(200, &body);
+    let grant = run(port(rec.clone()).quote("hotel-1", &[room_choice()])).expect("quote read");
+    assert_eq!(grant.token, "quote-1.sig");
+    assert_eq!(grant.quote.total, 300000);
+    assert_eq!(grant.quote.property_id, "hotel-1");
+    assert!(!format!("{grant:?}").contains("quote-1.sig"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "https://acme.example/api/public/booking/acme/quote"
+    );
+    let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+    assert_eq!(
+        sent,
+        json!({
+            "propertyId": "hotel-1",
+            "rooms": [{
+                "typeId": "deluxe", "rateId": "flex",
+                "arrival": "2026-11-01", "departure": "2026-11-03",
+                "adults": 2, "childAges": [7], "quantity": 1
+            }]
+        })
+    );
+    assert_public_headers(&calls[0].2);
+    assert_eq!(header(&calls[0].2, "origin"), Some("https://acme.example"));
+    assert_eq!(header(&calls[0].2, "authorization"), None);
+}
+
+#[test]
+fn http_quote_mismatch_and_empty_token_are_unavailable() {
+    let wrong = data_body(json!({"token": "quote-1.sig", "quote": quote_json("hotel-2")}));
+    let rec = Rec::new(200, &wrong);
+    assert_eq!(
+        run(port(rec).quote("hotel-1", &[room_choice()])),
+        Err(BookingError::Unavailable(
+            "invalid booking response".to_owned()
+        ))
+    );
+    let empty = data_body(json!({"token": "", "quote": quote_json("hotel-1")}));
+    let rec = Rec::new(200, &empty);
+    assert_eq!(
+        run(port(rec).quote("hotel-1", &[room_choice()])),
+        Err(BookingError::Unavailable(
+            "invalid booking response".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn http_quote_validation_stays_local() {
+    let rec = Rec::new(200, &data_body(json!({})));
+    let p = port(rec.clone());
+    assert!(matches!(
+        run(p.quote("hotel-1", &[])),
+        Err(BookingError::Invalid(_))
+    ));
+    let many: Vec<RoomChoice> = (0..11).map(|_| room_choice()).collect();
+    assert!(matches!(
+        run(p.quote("hotel-1", &many)),
+        Err(BookingError::Invalid(_))
+    ));
+    let mut bad = room_choice();
+    bad.adults = 0;
+    assert!(matches!(
+        run(p.quote("hotel-1", &[bad.clone()])),
+        Err(BookingError::Invalid(_))
+    ));
+    bad = room_choice();
+    bad.child_ages = vec![18];
+    assert!(matches!(
+        run(p.quote("hotel-1", &[bad.clone()])),
+        Err(BookingError::Invalid(_))
+    ));
+    bad = room_choice();
+    bad.quantity = 201;
+    assert!(matches!(
+        run(p.quote("hotel-1", &[bad.clone()])),
+        Err(BookingError::Invalid(_))
+    ));
+    bad = room_choice();
+    bad.departure = "2026-11-01".to_owned();
+    assert!(matches!(
+        run(p.quote("hotel-1", &[bad])),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(p.quote("", &[room_choice()])),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_reserve_request_shape_and_receipt_parse() {
+    let rec = Rec::new(200, &data_body(receipt_json()));
+    let key = reserve_key("0123456789abcdef0123456789abcdef").expect("key");
+    let receipt = run(port(rec.clone()).reserve(&reserve_in(), &key)).expect("reserve");
+    assert_eq!(receipt.number, "BKG-1");
+    assert_eq!(receipt.state, "payment_pending");
+    assert_eq!(receipt.version, 1);
+    assert_eq!(receipt.hotel_name, "Hotel One");
+    assert_eq!(receipt.guest_name, "Ada");
+    assert_eq!(receipt.guest_email, "ada@example.com");
+    assert_eq!(
+        receipt.checkout_url.as_deref(),
+        Some("https://checkout.stripe.com/c/pay/cs_1")
+    );
+    assert_eq!(receipt.expires_at, Some(1793400000));
+    let shown = format!("{receipt:?}");
+    assert!(!shown.contains("mgmt-1"));
+    assert!(!shown.contains("pay-1.sig"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "https://acme.example/api/public/booking/acme/reservations"
+    );
+    let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+    assert_eq!(
+        sent,
+        json!({
+            "propertyId": "hotel-1",
+            "guest": {"name": "Ada", "email": "ada@example.com", "phone": "+66 1 000"},
+            "notes": "Late arrival",
+            "quoteToken": "quote-1.sig"
+        })
+    );
+    assert_public_headers(&calls[0].2);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(header(&calls[0].2, "origin"), Some("https://acme.example"));
+    assert_eq!(header(&calls[0].2, "authorization"), None);
+}
+
+#[test]
+fn http_reserve_receipt_rejections_are_unavailable() {
+    let mutations: Vec<Box<dyn Fn(&mut Value)>> = vec![
+        Box::new(|data| {
+            data["hotel"]["id"] = json!("hotel-2");
+        }),
+        Box::new(|data| {
+            data["currency"] = json!("USD");
+        }),
+        Box::new(|data| {
+            data["guest"]["email"] = json!("other@example.com");
+        }),
+        Box::new(|data| {
+            data["state"] = json!("weird");
+        }),
+        Box::new(|data| {
+            data["version"] = json!(0);
+        }),
+        Box::new(|data| {
+            data["checkoutUrl"] = json!("https://pay.example/checkout");
+        }),
+        Box::new(|data| {
+            data["checkoutUrl"] = Value::Null;
+        }),
+        Box::new(|data| {
+            data["paymentState"] = json!("unknown");
+        }),
+    ];
+    for mutate in mutations {
+        let mut data = receipt_json();
+        mutate(&mut data);
+        let rec = Rec::new(200, &data_body(data));
+        assert_eq!(
+            run(port(rec).reserve(&reserve_in(), "res-key-1")),
+            Err(BookingError::Unavailable(
+                "invalid booking response".to_owned()
+            ))
+        );
+    }
+}
+
+#[test]
+fn http_reserve_local_validation_stays_local() {
+    let rec = Rec::new(200, &data_body(receipt_json()));
+    let p = port(rec.clone());
+    for email in ["", "ada.example.com", "ada@@example.com", "ada@example", "a da@example.com"] {
+        let mut input = reserve_in();
+        input.guest.email = email.to_owned();
+        assert!(
+            matches!(run(p.reserve(&input, "res-key-1")), Err(BookingError::Invalid(_))),
+            "email {email:?}"
+        );
+    }
+    let mut input = reserve_in();
+    input.guest.name = "  ".to_owned();
+    assert!(matches!(
+        run(p.reserve(&input, "res-key-1")),
+        Err(BookingError::Invalid(_))
+    ));
+    let mut input = reserve_in();
+    input.guest.phone = String::new();
+    assert!(matches!(
+        run(p.reserve(&input, "res-key-1")),
+        Err(BookingError::Invalid(_))
+    ));
+    let mut input = reserve_in();
+    input.notes = "x".repeat(2001);
+    assert!(matches!(
+        run(p.reserve(&input, "res-key-1")),
+        Err(BookingError::Invalid(_))
+    ));
+    let mut input = reserve_in();
+    input.quote_token = String::new();
+    assert!(matches!(
+        run(p.reserve(&input, "res-key-1")),
+        Err(BookingError::Invalid(_))
+    ));
+    let long_key = "k".repeat(201);
+    for key in ["", "has space", long_key.as_str()] {
+        assert!(matches!(
+            run(p.reserve(&reserve_in(), key)),
+            Err(BookingError::Invalid(_))
+        ));
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_payment_non_stripe_checkout_is_unavailable() {
+    for url in [
+        "https://pay.example/checkout",
+        "https://checkout.stripe.com.evil.example/x",
+        "https://user@checkout.stripe.com/x",
+        "https://checkout.stripe.com:8443/x",
+        "http://checkout.stripe.com/x",
+        "javascript:alert(1)",
+    ] {
+        assert!(!valid_checkout_url(url), "{url}");
+        let rec = Rec::new(200, &data_body(payment_json(json!(url), Value::Null)));
+        assert_eq!(
+            run(port(rec).payment_status("pay-1.sig", None)),
+            Err(BookingError::Unavailable(
+                "invalid booking response".to_owned()
+            )),
+            "{url}"
+        );
+    }
+    assert!(valid_checkout_url("https://checkout.stripe.com"));
+    assert!(valid_checkout_url(
+        "https://checkout.stripe.com/c/pay/cs_1?x=1"
+    ));
+}
+
+#[test]
+fn reserve_key_rules() {
+    let key = reserve_key("0123456789abcdef0123456789abcdef").expect("key");
+    assert!(key.starts_with("erpx-v1-"));
+    assert_eq!(key.len(), 72);
+    assert_eq!(
+        reserve_key("0123456789abcdef0123456789abcdef"),
+        Some(key.clone())
+    );
+    assert_eq!(
+        reserve_key("0123456789abcdef0123456789abcdeg"),
+        None
+    );
+    assert_eq!(reserve_key("short"), None);
+}
+
+#[test]
+fn search_form_helpers_validate_like_the_server() {
+    let found = search_of("2026-11-01", "2026-11-03", "2", "4, 9", "1").expect("search");
+    assert_eq!(found.adults, 2);
+    assert_eq!(found.child_ages, vec![4, 9]);
+    assert_eq!(found.quantity, 1);
+    let adults_only = search_of("2026-11-01", "2026-11-03", "2", "", "1").expect("search");
+    assert!(adults_only.child_ages.is_empty());
+    assert_eq!(child_ages_of("4 9"), Some(vec![4, 9]));
+    assert_eq!(child_ages_of("x"), None);
+    for (arrival, departure, adults, children, quantity) in [
+        ("2026-11-01", "2026-11-01", "2", "", "1"),
+        ("2026-11-01", "2026-11-03", "x", "", "1"),
+        ("2026-11-01", "2026-11-03", "0", "", "1"),
+        ("2026-11-01", "2026-11-03", "2", "18", "1"),
+        ("2026-11-01", "2026-11-03", "2", "", "21"),
+        ("not-a-date", "2026-11-03", "2", "", "1"),
+    ] {
+        assert!(
+            matches!(
+                search_of(arrival, departure, adults, children, quantity),
+                Err(BookingError::Invalid(_))
+            ),
+            "{arrival} {departure} {adults} {children} {quantity}"
+        );
+    }
+}
+
+#[test]
+fn purchase_label_and_manage_href_follow_server_flags() {
+    let flags = |new_work: bool, settle_existing: bool, history: bool| Purchases {
+        new_work,
+        settle_existing,
+        history,
+    };
+    assert_eq!(purchase_label(&flags(true, false, true)), None);
+    assert!(
+        purchase_label(&flags(false, true, true))
+            .expect("label")
+            .contains("shorten or cancel")
+    );
+    assert!(
+        purchase_label(&flags(false, false, true))
+            .expect("label")
+            .contains("history and documents")
+    );
+    let href = manage_href("acme", "tok.en+1");
+    assert!(href.starts_with("/book/acme/manage#token="));
+    assert!(!href.contains(' '));
+    assert!(href.contains("tok.en"));
+}
+
+#[test]
+fn mock_quote_and_reserve_records() {
+    let mock = Mock::sample();
+    let grant = run(mock.quote("hotel-1", &[room_choice()])).expect("quote");
+    assert_eq!(grant.token, "quote-1.sig");
+    assert_eq!(grant.quote.total, 300000);
+    assert!(matches!(
+        run(mock.quote("hotel-2", &[room_choice()])),
+        Err(BookingError::NotFound)
+    ));
+    let receipt = run(mock.reserve(&reserve_in(), "res-key-1")).expect("reserve");
+    assert_eq!(receipt.number, "BKG-1");
+    assert_eq!(receipt.guest_name, " Ada ");
 }

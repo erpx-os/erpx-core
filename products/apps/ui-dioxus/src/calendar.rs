@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::port::AppsError;
 
-const CSS: &str = ".cal-root{font-family:system-ui,sans-serif;color:#17202b;max-width:1100px;margin:0 auto;padding:24px 16px 48px}.cal-muted{color:#62748a;font-size:14px}.cal-card{background:#fff;border:1px solid #d8e0ea;border-radius:12px;padding:16px;margin:16px 0}.cal-h2{font-size:20px;margin:0 0 4px}.cal-nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}.cal-month{font-size:16px;font-weight:650;min-width:150px;text-align:center}.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}.cal-wd{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#62748a;text-align:center;padding:4px 0}.cal-cell{min-height:64px;border:1px solid #e6ecf2;border-radius:8px;background:#fff;padding:6px;text-align:left;cursor:pointer}.cal-cell:disabled{cursor:default;color:#62748a;background:#f7f9fb}.cal-cell-on{border-color:#1d5fb8;background:#eef4fc}.cal-day{display:block;font-weight:650}.cal-count{display:inline-block;font-size:12px;font-weight:600;color:#1d5fb8;background:#eef4fc;border-radius:999px;padding:1px 8px;margin-top:4px}.cal-list{display:flex;flex-direction:column}.cal-row{border-top:1px solid #e6ecf2;padding:12px 8px}.cal-row-title{display:block;font-weight:600}.cal-row-sub{display:block;font-size:13px;color:#62748a}.cal-btn{background:#1d5fb8;color:#fff;border:0;border-radius:8px;padding:10px 16px;cursor:pointer;font-size:14px}.cal-btn-ghost{background:none;color:#1d5fb8;border:1px solid #b9cbdf}.cal-btn:disabled{opacity:.65;cursor:wait}.cal-input{flex:1 1 220px;min-width:0;border:1px solid #b9cbdf;border-radius:8px;padding:10px 12px;font-size:14px;color:#17202b}.cal-search{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.cal-error{color:#b3261e;font-size:14px}.cal-root :focus-visible{outline:3px solid #1d5fb8;outline-offset:2px}.cal-view{display:flex;margin:12px 0}.cal-seg{flex:1 1 0;min-height:44px;padding:10px 16px;border:1px solid #b9cbdf;background:#fff;color:#1d5fb8;cursor:pointer;font-size:14px}.cal-seg:first-child{border-radius:8px 0 0 8px}.cal-seg:last-child{border-radius:0 8px 8px 0}.cal-seg-on{background:#1d5fb8;color:#fff;border-color:#1d5fb8}@media (max-width:560px){.cal-root{padding:16px 12px 40px}.cal-card{padding:12px}.cal-nav{gap:6px}.cal-nav .cal-btn{flex:0 0 auto;padding:10px 12px}.cal-month{min-width:0;flex:1 1 auto;font-size:15px}.cal-grid{gap:4px}.cal-cell{min-height:52px;padding:4px}.cal-wd{padding:4px 0}}";
+const CSS: &str = ".cal-root{font-family:var(--ui-font-sans,system-ui,sans-serif);color:var(--ui-ink-strong,#17202b);max-width:1100px;margin:0 auto;padding:24px 16px 48px}.cal-muted{color:var(--ui-muted,#62748a);font-size:14px}.cal-card{background:var(--ui-card,#fff);border:1px solid var(--ui-line,#d8e0ea);border-radius:12px;padding:16px;margin:16px 0}.cal-h2{font-size:20px;margin:0 0 4px}.cal-nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}.cal-month{font-size:16px;font-weight:650;min-width:150px;text-align:center}.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}.cal-wd{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ui-muted,#62748a);text-align:center;padding:4px 0}.cal-cell{min-height:64px;border:1px solid var(--ui-line,#e6ecf2);border-radius:8px;background:var(--ui-card,#fff);padding:6px;text-align:left;cursor:pointer}.cal-cell:disabled{cursor:default;color:var(--ui-muted,#62748a);background:var(--ui-paper,#f7f9fb)}.cal-cell-on{border-color:var(--ui-brand,#1d5fb8);background:var(--ui-brand-soft,#eef4fc)}.cal-day{display:block;font-weight:650}.cal-count{display:inline-block;font-size:12px;font-weight:600;color:var(--ui-brand,#1d5fb8);background:var(--ui-brand-soft,#eef4fc);border-radius:999px;padding:1px 8px;margin-top:4px}.cal-list{display:flex;flex-direction:column}.cal-row{border-top:1px solid var(--ui-line,#e6ecf2);padding:12px 8px}.cal-row-title{display:block;font-weight:600}.cal-row-sub{display:block;font-size:13px;color:var(--ui-muted,#62748a)}.cal-btn{min-height:44px;background:var(--ui-brand,#1d5fb8);color:var(--ui-on-brand,#fff);border:0;border-radius:8px;padding:10px 16px;cursor:pointer;font-size:14px}.cal-btn-ghost{background:none;color:var(--ui-brand,#1d5fb8);border:1px solid var(--ui-line-strong,#b9cbdf)}.cal-btn:disabled{opacity:.65;cursor:wait}.cal-input{min-height:44px;flex:1 1 220px;min-width:0;border:1px solid var(--ui-line-strong,#b9cbdf);border-radius:8px;padding:10px 12px;font-size:14px;color:var(--ui-ink-strong,#17202b)}.cal-search{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.cal-error{color:var(--ui-red,#b3261e);font-size:14px}.cal-root :focus-visible{outline:3px solid var(--ui-brand,#1d5fb8);outline-offset:2px}.cal-view{display:flex;margin:12px 0}.cal-seg{flex:1 1 0;min-height:44px;padding:10px 16px;border:1px solid var(--ui-line-strong,#b9cbdf);background:var(--ui-card,#fff);color:var(--ui-brand,#1d5fb8);cursor:pointer;font-size:14px}.cal-seg:first-child{border-radius:8px 0 0 8px}.cal-seg:last-child{border-radius:0 8px 8px 0}.cal-seg-on{background:var(--ui-brand,#1d5fb8);color:var(--ui-on-brand,#fff);border-color:var(--ui-brand,#1d5fb8)}@media (max-width:560px){.cal-root{padding:16px 12px 40px}.cal-card{padding:12px}.cal-nav{gap:6px}.cal-nav .cal-btn{flex:0 0 auto;padding:10px 12px}.cal-month{min-width:0;flex:1 1 auto;font-size:15px}.cal-grid{gap:4px}.cal-cell{min-height:52px;padding:4px}.cal-wd{padding:4px 0}}@media (prefers-reduced-motion:reduce){.cal-root,.cal-root *{transition:none!important;animation:none!important;scroll-behavior:auto!important}}";
 
 const CTX_HEADERS: [&str; 6] = [
     "x-erpx-context-company",
@@ -904,7 +904,7 @@ pub fn CalendarViewAt(milestones: Vec<Milestone>, offset_min: i32) -> Element {
                             }
                         }
                     }
-                    div { class: "cal-grid", role: "grid", aria_label: "Milestone days",
+                    div { class: "cal-grid", role: "group", aria_label: "Milestone days",
                         for name in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
                             span { key: "wd-{name}", class: "cal-wd", "{name}" }
                         }
@@ -1111,6 +1111,25 @@ mod tests {
     fn page_body() -> String {
         r#"{"data":{"milestones":[{"id":"m2","kind":"system","author_name":"Ada","body":"Ship it","audienceLabel":"Everyone in the company","commentCount":2,"created_at":1704153600000},{"id":"m1","kind":"system","author_name":"Bo","body":"Plan","created_at":1704067200000},{"id":"m2","kind":"system","author_name":"Ada","body":"Duplicate","created_at":1704153600000}],"sourceOnly":false}}"#
             .to_owned()
+    }
+
+    #[test]
+    fn stylesheet_uses_ui_tokens_reduced_motion_and_44px_targets() {
+        assert!(CSS.matches("var(--ui-").count() >= 10);
+        assert!(CSS.contains("prefers-reduced-motion:reduce"));
+        assert!(CSS.contains("min-height:44px"));
+        assert!(CSS.contains(":focus-visible"));
+        for hex in [
+            "#17202b", "#62748a", "#1d5fb8", "#d8e0ea", "#e6ecf2", "#b9cbdf", "#b3261e",
+            "#eef4fc", "#f7f9fb",
+        ] {
+            assert_eq!(
+                CSS.matches(hex).count(),
+                CSS.matches(&format!(",{hex})")).count(),
+                "raw hex {hex} outside a token fallback"
+            );
+        }
+        assert_eq!(CSS.matches("#fff").count(), CSS.matches(",#fff)").count());
     }
 
     #[test]

@@ -4,10 +4,11 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pos_product_ui::port::{
-    Fut, HttpPosPort, PosError, PosPort, Sale, SalePage, Shift, ShiftPage,
+    Fut, HttpPosPort, Line, PosError, PosPort, Sale, SalePage, Shift, ShiftPage, Ticket,
 };
 use erpx_pos_product_ui::screens::{
-    error_line, lookup_sale_id, money, retryable, sale_rows, shift_rows,
+    error_line, line_editable, lookup_ready, lookup_sale_id, money, retryable, return_reason_ok,
+    sale_rows, shift_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -317,6 +318,11 @@ fn money_formats_minor_units() {
 fn error_lines_and_retry_flags() {
     assert!(error_line(&PosError::Unauthorized).contains("Sign-in required"));
     assert!(retryable(&PosError::Unauthorized));
+    assert!(
+        error_line(&PosError::Forbidden).contains("permission")
+    );
+    assert!(!error_line(&PosError::Forbidden).contains("Sign-in"));
+    assert!(retryable(&PosError::Forbidden));
     assert_eq!(
         error_line(&PosError::NotFound),
         "That record was not found."
@@ -546,8 +552,8 @@ fn http_unauthorized_maps_to_error() {
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
-    let err = run(port.get_sale("s1")).expect_err("must be unauthorized");
-    assert_eq!(err, PosError::Unauthorized);
+    let err = run(port.get_sale("s1")).expect_err("must be forbidden");
+    assert_eq!(err, PosError::Forbidden);
 }
 
 #[test]
@@ -737,7 +743,7 @@ fn http_record_reads_propagate_transport_and_denied() {
     ));
     assert_eq!(
         run(port.get_shift("sh1")).expect_err("denied must fail"),
-        PosError::Unauthorized
+        PosError::Forbidden
     );
     let port = http(Rec::new(
         403,
@@ -745,7 +751,7 @@ fn http_record_reads_propagate_transport_and_denied() {
     ));
     assert_eq!(
         run(port.list_shifts()).expect_err("denied list must fail"),
-        PosError::Unauthorized
+        PosError::Forbidden
     );
 }
 
@@ -912,7 +918,7 @@ fn http_get_ticket_not_found_denied_transport_and_empty() {
     ));
     assert_eq!(
         run(port.get_ticket("s1")).expect_err("denied must fail"),
-        PosError::Unauthorized
+        PosError::Forbidden
     );
     let port = http(Rec::down("connection refused"));
     assert_eq!(
@@ -985,4 +991,135 @@ fn http_search_sales_server_query_shape() {
         PosError::Invalid("Review the receipt number.".into())
     );
     assert!(rec.calls().is_empty());
+}
+
+fn make_ticket(state: &str, fulfillment: &str, can_sell: bool, version: i64) -> (Ticket, Line) {
+    let line = Line {
+        id: "l1".to_owned(),
+        fulfillment_state: fulfillment.to_owned(),
+        name: "Rice".to_owned(),
+        quantity_milli: 2000,
+        returned_milli: 0,
+        price_minor: 5000,
+        discount_minor: 0,
+        subtotal_minor: 10000,
+    };
+    let ticket = Ticket {
+        sale: Sale {
+            id: "s1".to_owned(),
+            number: "S-1".to_owned(),
+            state: state.to_owned(),
+            total_minor: 10000,
+            currency: "THB".to_owned(),
+            business_date: "2026-12-16".to_owned(),
+        },
+        lines: vec![line.clone()],
+        payments: Vec::new(),
+        shifts: Vec::new(),
+        version,
+        can_sell,
+        refunds: Vec::new(),
+        refunds_known: true,
+    };
+    (ticket, line)
+}
+
+#[test]
+fn line_editable_matches_server_states() {
+    let (ticket, line) = make_ticket("open", "draft", true, 1);
+    assert!(line_editable(&ticket, &line));
+    let (ticket, line) = make_ticket("held", "draft", true, 1);
+    assert!(line_editable(&ticket, &line));
+    let (ticket, line) = make_ticket("completed", "draft", true, 1);
+    assert!(!line_editable(&ticket, &line));
+    let (ticket, line) = make_ticket("payment_pending", "draft", true, 1);
+    assert!(!line_editable(&ticket, &line));
+    let (ticket, line) = make_ticket("open", "delivered", true, 1);
+    assert!(!line_editable(&ticket, &line));
+    let (ticket, line) = make_ticket("open", "draft", false, 1);
+    assert!(!line_editable(&ticket, &line));
+    let (ticket, line) = make_ticket("open", "draft", true, 0);
+    assert!(!line_editable(&ticket, &line));
+}
+
+#[test]
+fn lookup_ready_bounds_match_port() {
+    assert!(!lookup_ready(""));
+    assert!(!lookup_ready("   "));
+    assert!(lookup_ready("S-1"));
+    assert!(lookup_ready(&"x".repeat(100)));
+    assert!(!lookup_ready(&"x".repeat(101)));
+}
+
+#[test]
+fn return_reason_ok_bounds_match_port() {
+    assert!(!return_reason_ok(""));
+    assert!(!return_reason_ok("ab"));
+    assert!(!return_reason_ok("  ab  "));
+    assert!(return_reason_ok("abc"));
+    assert!(return_reason_ok(&"x".repeat(1000)));
+    assert!(!return_reason_ok(&"x".repeat(1001)));
+}
+
+#[test]
+fn css_uses_horizon_pulse_tokens() {
+    let css = include_str!("../src/pos.css");
+    for token in [
+        "--ui-font-sans",
+        "--ui-ink-strong",
+        "--ui-muted",
+        "--ui-card",
+        "--ui-line",
+        "--ui-line-strong",
+        "--ui-brand",
+        "--ui-brand-soft",
+        "--ui-on-brand",
+        "--ui-red",
+        "--ui-green",
+        "--ui-amber",
+        "--ui-focus-ring-color",
+        "--ui-radius-lg",
+        "--ui-radius-md",
+        "--ui-control-height",
+        "--ui-motion-fast",
+        "--ui-ease-standard",
+    ] {
+        assert!(css.contains(token), "missing token {token}");
+    }
+    for hex in [
+        "#17202b",
+        "#62748a",
+        "#d8e0ea",
+        "#e6ecf2",
+        "#eef4fc",
+        "#1d5fb8",
+        "#b9cbdf",
+        "#b3261e",
+        "#137333",
+        "#8a5a00",
+        "#2f69f5",
+    ] {
+        assert!(!css.contains(&format!(":{hex}")), "bare hex {hex} after colon");
+        assert!(!css.contains(&format!(" {hex}")), "bare hex {hex} after space");
+    }
+}
+
+#[test]
+fn css_keyboard_focus_and_reduced_motion_hold() {
+    let css = include_str!("../src/pos.css");
+    assert!(css.contains(".pos-root button:focus-visible"));
+    assert!(css.contains(".pos-root input:focus-visible"));
+    assert!(css.contains("@media (prefers-reduced-motion:reduce)"));
+    assert!(css.contains("transition:none!important"));
+    assert!(css.contains("animation:none!important"));
+}
+
+#[test]
+fn screens_source_has_no_mock_rows() {
+    let src = include_str!("../src/screens.rs");
+    let port = include_str!("../src/port.rs");
+    for banned in ["Mock::", "sample()", "S-1", "Counter 1"] {
+        assert!(!src.contains(banned), "screens.rs contains {banned}");
+        assert!(!port.contains(banned), "port.rs contains {banned}");
+    }
 }

@@ -433,6 +433,10 @@ pub fn comment_locked(
         && (latched || matches!(error, Some(AppsError::Unavailable(_))))
 }
 
+pub fn reply_escape_clears(reply_set: bool, submitting: bool, locked: bool) -> bool {
+    reply_set && !submitting && !locked
+}
+
 pub fn comment_draft(body: &str) -> Result<String, String> {
     let text = body.trim();
     if text.is_empty() {
@@ -1711,6 +1715,15 @@ pub fn PostComments(
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
     rsx! {
         section { class: "app-card app-comments", aria_label: "Comments",
+            onkeydown: move |evt| {
+                if evt.key() == Key::Named(NamedKey::Escape)
+                    && reply_escape_clears(reply_target.read().is_some(), submitting, locked)
+                {
+                    reply_target.set(None);
+                    held_key.set(String::new());
+                    notice.set(String::new());
+                }
+            },
             h2 { class: "app-h2", "Comments" }
             p { class: "app-muted", role: "status", "{status_text}" }
             if let Some(error) = &list_error {
@@ -1838,6 +1851,21 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             }
         }
     });
+    use_effect(move || {
+        let got = list.read();
+        let error = match (*got).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if browse_cleared(error.as_ref()) {
+            if picked.read().is_some() {
+                picked.set(None);
+            }
+            if !query.read().is_empty() {
+                query.set(String::new());
+            }
+        }
+    });
     let got = list.read();
     let (rows, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => (notice_rows(page), None),
@@ -1845,7 +1873,11 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         View::Wait => (Vec::new(), None),
     };
     let waiting = (*got).is_none();
-    let want = picked.read().clone();
+    let want = if browse_cleared(list_error.as_ref()) {
+        None
+    } else {
+        picked.read().clone()
+    };
     let ready = matches!((*got).as_ref(), Some(Ok(_)));
     let loaded_notices = rows.len();
     let query_text = query.read().clone();
@@ -3424,6 +3456,25 @@ mod menu_form_tests {
     }
 
     #[test]
+    fn stylesheet_uses_ui_tokens_reduced_motion_and_44px_targets() {
+        assert!(CSS.matches("var(--ui-").count() >= 10);
+        assert!(CSS.contains("prefers-reduced-motion:reduce"));
+        assert!(CSS.contains("min-height:44px"));
+        assert!(CSS.contains(":focus-visible"));
+        for hex in [
+            "#17202b", "#62748a", "#1d5fb8", "#d8e0ea", "#e6ecf2", "#b9cbdf", "#b3261e",
+            "#eef4fc",
+        ] {
+            assert_eq!(
+                CSS.matches(hex).count(),
+                CSS.matches(&format!(",{hex})")).count(),
+                "raw hex {hex} outside a token fallback"
+            );
+        }
+        assert_eq!(CSS.matches("#fff").count(), CSS.matches(",#fff)").count());
+    }
+
+    #[test]
     fn form_fault_distinguishes_denied_unavailable_and_offline() {
         let denied = AppsError::Unauthorized;
         assert_eq!(form_fault(&denied), Some(FormFault::Denied));
@@ -3598,5 +3649,14 @@ mod comment_tests {
         assert_eq!(revision_of(&map, &other), 0);
         bump_revision(&mut map, &home);
         assert_eq!(revision_of(&map, &home), 2);
+    }
+
+    #[test]
+    fn escape_clears_reply_only_when_idle() {
+        assert!(reply_escape_clears(true, false, false));
+        assert!(!reply_escape_clears(false, false, false));
+        assert!(!reply_escape_clears(true, true, false));
+        assert!(!reply_escape_clears(true, false, true));
+        assert!(!reply_escape_clears(false, true, true));
     }
 }

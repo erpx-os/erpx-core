@@ -185,6 +185,16 @@ const VERSIONS_BLOCKED: &str =
     "Record versions are unavailable — reload the record before changing the stage.";
 const OWNER_BLOCKED: &str =
     "Only the assigned opportunity owner can change the stage for this lead.";
+const OWNER_UNKNOWN: &str =
+    "Change availability is unknown — reload the record before changing the stage.";
+
+fn owner_block(opp: &Opportunity) -> Option<String> {
+    match opp.can_act {
+        Some(true) => None,
+        Some(false) => Some(OWNER_BLOCKED.to_owned()),
+        None => Some(OWNER_UNKNOWN.to_owned()),
+    }
+}
 
 pub fn stage_actions(opp: &Opportunity) -> Vec<StageAction> {
     if opp.opportunity_id.is_none() {
@@ -192,7 +202,8 @@ pub fn stage_actions(opp: &Opportunity) -> Vec<StageAction> {
     }
     let ready = versions_ready(opp);
     let version_note = if ready { String::new() } else { VERSIONS_BLOCKED.to_owned() };
-    let owner_ok = opp.can_act != Some(false);
+    let owner_note = owner_block(opp);
+    let owner_ok = owner_note.is_none();
     let act = |action: &str, label: &str, target: &str, can: bool, blocked: &str| StageAction {
         action: action.to_owned(),
         label: label.to_owned(),
@@ -201,13 +212,13 @@ pub fn stage_actions(opp: &Opportunity) -> Vec<StageAction> {
         blocked: if !can {
             blocked.to_owned()
         } else if !owner_ok {
-            OWNER_BLOCKED.to_owned()
+            owner_note.clone().unwrap_or_default()
         } else {
             version_note.clone()
         },
     };
     if opp.stage == "lost" {
-        let manage_ok = opp.can_manage != Some(false);
+        let manage_ok = opp.can_manage == Some(true);
         return vec![act(
             "reopen",
             "Reopen opportunity",
@@ -332,8 +343,8 @@ pub fn build_close_change(
     if !versions_ready(opp) {
         return Err(VERSIONS_BLOCKED.to_owned());
     }
-    if opp.can_act == Some(false) {
-        return Err(OWNER_BLOCKED.to_owned());
+    if let Some(note) = owner_block(opp) {
+        return Err(note);
     }
     if !confirmed {
         return Err(
@@ -450,8 +461,8 @@ pub fn build_pms_win_change(
     if !versions_ready(opp) {
         return Err(VERSIONS_BLOCKED.to_owned());
     }
-    if opp.can_act == Some(false) {
-        return Err(OWNER_BLOCKED.to_owned());
+    if let Some(note) = owner_block(opp) {
+        return Err(note);
     }
     if !confirmed {
         return Err(
@@ -2168,8 +2179,11 @@ pub fn ActivityRecord(
 
 #[cfg(test)]
 mod tests {
-    use super::{CANCEL_BLOCKED, COMPLETE_BLOCKED, StageAction, activity_change_actions};
-    use crate::port::ActivityChangeContext;
+    use super::{
+        CANCEL_BLOCKED, COMPLETE_BLOCKED, OWNER_BLOCKED, OWNER_UNKNOWN, StageAction,
+        activity_change_actions, build_close_change, stage_actions,
+    };
+    use crate::port::{ActivityChangeContext, Opportunity};
 
     fn ctx(
         can_complete: Option<bool>,
@@ -2231,5 +2245,77 @@ mod tests {
         let mut closed = ctx(Some(true), Some(true), Some(true));
         closed.status = "completed".to_owned();
         assert!(activity_change_actions(&closed).is_empty());
+    }
+
+    fn sample_opp(can_act: Option<bool>, can_manage: Option<bool>, stage: &str) -> Opportunity {
+        Opportunity {
+            lead_id: "lead-1".to_owned(),
+            opportunity_id: Some("opp-1".to_owned()),
+            status: "qualified".to_owned(),
+            stage: stage.to_owned(),
+            lead_version: Some(2),
+            opportunity_version: Some(3),
+            quote_id: Some("q1".to_owned()),
+            quote_version: Some(1),
+            sales_id: Some("s1".to_owned()),
+            sales_version: Some(1),
+            reservation_id: Some("r1".to_owned()),
+            property_id: Some("p1".to_owned()),
+            expected_minor: Some(100_000),
+            currency: "THB".to_owned(),
+            close_date: String::new(),
+            linked_sales: Vec::new(),
+            can_act,
+            can_manage,
+        }
+    }
+
+    #[test]
+    fn unknown_owner_blocks_open_actions() {
+        let actions = stage_actions(&sample_opp(None, None, "discovery"));
+        let negotiate = find(&actions, "negotiate");
+        assert!(!negotiate.ready);
+        assert_eq!(negotiate.blocked, OWNER_UNKNOWN);
+    }
+
+    #[test]
+    fn denied_owner_blocks_with_owner_note() {
+        let actions = stage_actions(&sample_opp(Some(false), None, "discovery"));
+        let negotiate = find(&actions, "negotiate");
+        assert!(!negotiate.ready);
+        assert_eq!(negotiate.blocked, OWNER_BLOCKED);
+    }
+
+    #[test]
+    fn confirmed_owner_actions_are_ready() {
+        let actions = stage_actions(&sample_opp(Some(true), None, "discovery"));
+        assert!(find(&actions, "negotiate").ready);
+        assert!(find(&actions, "win").ready);
+        assert!(find(&actions, "link-quote").ready);
+    }
+
+    #[test]
+    fn unknown_manage_blocks_reopen() {
+        let actions = stage_actions(&sample_opp(Some(true), None, "lost"));
+        assert!(!find(&actions, "reopen").ready);
+        let actions = stage_actions(&sample_opp(Some(true), Some(true), "lost"));
+        assert!(find(&actions, "reopen").ready);
+    }
+
+    #[test]
+    fn close_builder_rejects_unknown_owner() {
+        let opp = sample_opp(None, None, "discovery");
+        let err = build_close_change(
+            &opp,
+            "lose",
+            "",
+            None,
+            "",
+            true,
+            "customer declined",
+            Some("price"),
+        )
+        .expect_err("unknown owner must fail closed");
+        assert_eq!(err, OWNER_UNKNOWN);
     }
 }
