@@ -3484,7 +3484,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                     }
                                 }
                                 p { class: "mfg-muted",
-                                    "Cancelling version {current_event.version}. Only an unissued order (planned or reserved) can be cancelled here. Issue and QC stay in their dedicated flows."
+                                    "Cancelling version {current_event.version}. Only an unissued order (planned or reserved) can be cancelled here."
                                 }
                                 if let Some(message) = &o_c_problem_now {
                                     p { class: "mfg-error", role: "alert", "{message}" }
@@ -3656,11 +3656,11 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 }
                             }
                         }
-                        if !can_cancel_order(&current_event.status)
-                            && !can_scrap_order(&current_event.status)
+                        if order_actions(&current_event.status).is_empty()
+                            && x_receipt.is_none()
                             && o_receipt.is_none()
                             && o_s_receipt.is_none() {
-                            p { class: "mfg-muted", "This work order is {current_event.status} at version {current_event.version}, so it cannot be cancelled or scrapped here." }
+                            p { class: "mfg-muted", "This work order is {current_event.status} at version {current_event.version}, so no further production step is available here." }
                         }
                     }
                 }

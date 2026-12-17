@@ -956,6 +956,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         }
     });
     let mut rev_ask = use_signal(|| None::<String>);
+    let mut rev_target = use_signal(|| None::<(String, i64)>);
     let mut rev_reason = use_signal(|| String::new());
     let mut ret_sel = use_signal(|| Vec::<(String, i64, bool)>::new());
     let mut ret_reason = use_signal(|| String::new());
