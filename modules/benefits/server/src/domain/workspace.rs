@@ -247,7 +247,7 @@ fn valid_work_context(value: &str) -> bool {
 }
 
 pub(crate) fn valid_date(value: &str) -> bool {
-    if value.len() != 10 {
+    if value.chars().count() != 10 {
         return false;
     }
     let bytes = value.as_bytes();
@@ -941,6 +941,13 @@ pub(crate) fn validate_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn date_bound_counts_unicode_scalars() {
+        assert!(valid_date("2026-01-01"));
+        assert!(!valid_date(&"é".repeat(10)));
+        assert!(!valid_date("2026-01-011"));
+    }
 
     fn actor() -> BenefitsActor {
         BenefitsActor {

@@ -125,7 +125,7 @@ pub struct BenefitEvidenceScope<'a> {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes()[4] == b'-'
         && value.as_bytes()[7] == b'-'
         && value
@@ -135,7 +135,7 @@ fn valid_date(value: &str) -> bool {
 }
 
 fn valid_hash(value: &str) -> bool {
-    value.len() == 64
+    value.chars().count() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -212,7 +212,7 @@ pub async fn read_benefit_evidence(
         || !valid_date(&input.filters.from)
         || !valid_date(&input.filters.to)
         || input.filters.from > input.filters.to
-        || input.filters.currency.len() != 3
+        || input.filters.currency.chars().count() != 3
         || !input
             .filters
             .currency
@@ -534,7 +534,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -581,7 +581,7 @@ pub fn benefits_executive_evidence_http_router(
     for target in targets {
         if target.host.is_empty()
             || target.holding_slug.is_empty()
-            || target.holding_slug.len() > 128
+            || target.holding_slug.chars().count() > 128
             || !target
                 .holding_slug
                 .bytes()
@@ -679,5 +679,17 @@ mod tests {
         assert_eq!(cursor_id(Some(&encode(&thai))).unwrap(), Some(thai));
         let error = cursor_id(Some(&encode(&"😀".repeat(201)))).unwrap_err();
         assert_eq!(error.code, "EVIDENCE_CURSOR_INVALID");
+    }
+
+    #[test]
+    fn date_hash_and_holding_bounds_count_unicode_scalars() {
+        assert!(valid_date("2026-01-01"));
+        assert!(!valid_date(&"é".repeat(10)));
+        assert!(!valid_date("2026-01-011"));
+        assert!(valid_hash(&"a".repeat(64)));
+        assert!(!valid_hash(&"é".repeat(64)));
+        assert!(!valid_hash(&"a".repeat(63)));
+        assert_eq!("é".repeat(3).chars().count(), 3);
+        assert_ne!("é".repeat(3).len(), 3);
     }
 }

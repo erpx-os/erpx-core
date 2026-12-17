@@ -4936,7 +4936,7 @@ fn validate_roster_identity(identity: &str) -> bool {
         let Some(r) = entries.strip_prefix("(d.datname='erpx_dev_rust_") else { return false };
         let Some(te) = r.find("' AND d.oid=") else { return false };
         let token = &r[..te];
-        if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) || tokens.contains(&token) { return false; }
+        if token.chars().count() != 32 || !token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) || tokens.contains(&token) { return false; }
         let r2 = &r[te + "' AND d.oid=".len()..];
         const OID_MARKER: &str = "::oid AND shobj_description(d.oid,'pg_database')='erpx-rust-test:";
         let Some(oe) = r2.find(OID_MARKER) else { return false };
@@ -4963,7 +4963,7 @@ fn validate_eng_scheduled(scheduled: &str, company_expr: &str) -> bool {
     // per-slot TRUE acceptance lets mixed-category drilldown pairs
     // assemble through the ENG templates instead of TS composition.
     if scheduled == "FALSE" || scheduled == "TRUE" { return true; }
-    if scheduled.is_empty() || scheduled.len() > 32768 || scheduled.contains('?') { return false; }
+    if scheduled.is_empty() || scheduled.chars().count() > 32768 || scheduled.contains('?') { return false; }
     if scheduled.matches(ENG_FENCE_MARKER).count() > 1 { return false; }
     let ban = scheduled.replace(ENG_FENCE_MARKER, "");
     if ban.contains(';') || ban.contains("--") || ban.contains("/*") || ban.contains("*/") { return false; }
@@ -4973,7 +4973,7 @@ fn validate_eng_scheduled(scheduled: &str, company_expr: &str) -> bool {
     let Some(fingerprint) = eng_literal(scheduled, "engineering.source_fingerprint='") else { return false };
     let Some(version) = eng_literal(scheduled, "engineering.software_version='") else { return false };
     let Some(manifest) = eng_literal(scheduled, "engineering.release_manifest_sha256='") else { return false };
-    let hex = |v: &str, n: usize| v.len() == n && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let hex = |v: &str, n: usize| v.chars().count() == n && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     if !hex(&run, 12) || !hex(&fingerprint, 64) || !hex(&manifest, 64) || version != format!("release-{fingerprint}") { return false; }
     const ENG_MARKER: &str = " AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE ";
     let Some(eng_idx) = scheduled.find(ENG_MARKER) else { return false };

@@ -214,7 +214,7 @@ pub fn parse_money_minor(value: &str) -> Result<i64, BusinessError> {
         || whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || fraction.is_some_and(|value| {
-            value.is_empty() || value.len() > 2 || !value.bytes().all(|byte| byte.is_ascii_digit())
+            value.is_empty() || value.chars().count() > 2 || !value.bytes().all(|byte| byte.is_ascii_digit())
         })
     {
         return Err(invalid(
@@ -225,7 +225,7 @@ pub fn parse_money_minor(value: &str) -> Result<i64, BusinessError> {
         .parse::<i64>()
         .map_err(|_| invalid("Enter a nonnegative money amount."))?;
     let fraction = fraction.unwrap_or("0");
-    let fraction = if fraction.len() == 1 {
+    let fraction = if fraction.chars().count() == 1 {
         format!("{fraction}0")
     } else {
         fraction.to_owned()
@@ -1045,6 +1045,9 @@ mod tests {
         for value in ["", "-1", "1.234", ".5", "1.", " 1", "1 ", "1e2", "01."] {
             assert!(parse_money_minor(value).is_err(), "{value}");
         }
+        assert!(parse_money_minor("1.é").is_err());
+        assert!(parse_money_minor(&format!("1.{}", "é".repeat(2))).is_err());
+        assert_eq!(parse_money_minor("7.5").unwrap(), 750);
     }
 
     #[test]

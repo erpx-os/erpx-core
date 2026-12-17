@@ -10,6 +10,7 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode, body::to_bytes, header, routing::post, serde_json,
 };
 use crate::adapters::native_benefit_lock_sql::lock_statement;
+use crate::adapters::benefits_plan_execute::returns_rows;
 use crate::adapters::benefit_source_read_scope::{
     BenefitSourceReadScopeActor, BenefitSourceReadScopeAuthority, benefit_source_read_scope_inbox,
     benefit_source_read_scope_records, benefit_source_read_scope_staff,
@@ -56,6 +57,24 @@ pub trait BenefitsCommandHttpBackend: Send + Sync {
     ) -> BenefitsCommandHttpFuture<'a, BenefitsCommandHttpResponse>;
 }
 
+pub type BenefitsPlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
+
+pub struct BenefitsPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub values: &'a [serde_json::Value],
+}
+
+pub trait BenefitsPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: BenefitsPlanExecuteRequest<'a>,
+    ) -> BenefitsPlanExecuteFuture<'a>;
+}
+
 pub struct BenefitsCommandHttpTarget {
     pub host: String,
     pub holding_slug: String,
@@ -66,6 +85,7 @@ pub struct BenefitsCommandHttpTarget {
 
 struct BenefitsCommandHttpState {
     targets: BTreeMap<(String, String), BenefitsCommandHttpTarget>,
+    plan_executor: Option<Arc<dyn BenefitsPlanExecutePort>>,
 }
 
 fn missing() -> BusinessError {
@@ -111,7 +131,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -119,7 +139,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -171,6 +191,13 @@ fn target<'a>(
 pub fn benefits_command_http_router(
     targets: Vec<BenefitsCommandHttpTarget>,
 ) -> Result<Router, BusinessError> {
+    benefits_command_http_router_with_plan_executor(targets, None)
+}
+
+pub fn benefits_command_http_router_with_plan_executor(
+    targets: Vec<BenefitsCommandHttpTarget>,
+    plan_executor: Option<Arc<dyn BenefitsPlanExecutePort>>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -197,6 +224,7 @@ pub fn benefits_command_http_router(
         )
         .with_state(Arc::new(BenefitsCommandHttpState {
             targets: configured,
+            plan_executor,
         })))
 }
 
@@ -323,6 +351,48 @@ fn plan_read_body(body: &[u8]) -> Result<serde_json::Value, BusinessError> {
     }))
 }
 
+async fn planned_with_rows(
+    state: &BenefitsCommandHttpState,
+    target: &BenefitsCommandHttpTarget,
+    headers: &HeaderMap,
+    body: &[u8],
+    data: serde_json::Value,
+) -> Result<serde_json::Value, BusinessError> {
+    let Some(executor) = &state.plan_executor else {
+        return Ok(data);
+    };
+    let parsed: serde_json::Value = serde_json::from_slice(body).map_err(|_| malformed())?;
+    let Some(kind) = parsed.get("kind").and_then(serde_json::Value::as_str) else {
+        return Ok(data);
+    };
+    if lock_statement(kind).is_some() || write_statement(kind).is_some() {
+        return Ok(data);
+    }
+    let sql = data["statements"][0]["sql"].as_str().unwrap_or_default();
+    if !returns_rows(sql) {
+        return Ok(data);
+    }
+    let values = parsed
+        .get("values")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let rows = executor
+        .execute_plan(BenefitsPlanExecuteRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers,
+            kind,
+            values: &values,
+        })
+        .await?;
+    let mut data = data;
+    if let serde_json::Value::Object(object) = &mut data {
+        object.insert("rows".to_owned(), rows);
+    }
+    Ok(data)
+}
+
 async fn plan_read(
     State(state): State<Arc<BenefitsCommandHttpState>>,
     Path(slug): Path<String>,
@@ -332,11 +402,13 @@ async fn plan_read(
         if request.uri().query().is_some() {
             return Err(malformed());
         }
-        target(&state, request.headers(), &slug)?;
+        let target = target(&state, request.headers(), &slug)?;
+        let headers = request.headers().clone();
         let body = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| malformed())?;
-        plan_read_body(&body)
+        let data = plan_read_body(&body)?;
+        planned_with_rows(&state, target, &headers, &body, data).await
     }
     .await;
     match result {
@@ -647,6 +719,14 @@ mod tests {
             serde_json::from_slice(&scope_body("staff", "TRUE")).unwrap();
         bad_permissions["sourceScope"]["actor"]["permissions"] = serde_json::json!([1]);
         assert!(plan_read_body(&serde_json::to_vec(&bad_permissions).unwrap()).is_err());
+    }
+
+    #[test]
+    fn slug_bound_counts_unicode_scalars() {
+        assert!(valid_slug(&"a".repeat(128)));
+        assert!(!valid_slug(&"a".repeat(129)));
+        assert!(!valid_slug(&"é".repeat(128)));
+        assert!(!valid_slug(&"é".repeat(129)));
     }
 
     #[test]
