@@ -146,25 +146,25 @@ impl RoomSummaryRead for PgRoomSummaryRead {
                         .map_err(|_| super::domain::configuration_unavailable())?;
                     Ok(Some(RoomSummaryFacts {
                         total: row
-                            .try_get::<i32, _>("total")
+                            .try_get::<i64, _>("total")
                             .map_err(|_| super::domain::configuration_unavailable())?,
                         active: row
-                            .try_get::<i32, _>("active")
+                            .try_get::<i64, _>("active")
                             .map_err(|_| super::domain::configuration_unavailable())?,
                         dirty: row
-                            .try_get::<i32, _>("dirty")
+                            .try_get::<i64, _>("dirty")
                             .map_err(|_| super::domain::configuration_unavailable())?,
                         clean: row
-                            .try_get::<i32, _>("clean")
+                            .try_get::<i64, _>("clean")
                             .map_err(|_| super::domain::configuration_unavailable())?,
                         inspected: row
-                            .try_get::<i32, _>("inspected")
+                            .try_get::<i64, _>("inspected")
                             .map_err(|_| super::domain::configuration_unavailable())?,
                         dnd: row
-                            .try_get::<i32, _>("dnd")
+                            .try_get::<i64, _>("dnd")
                             .map_err(|_| super::domain::configuration_unavailable())?,
                         occupied: row
-                            .try_get::<i32, _>("occupied")
+                            .try_get::<i64, _>("occupied")
                             .map_err(|_| super::domain::configuration_unavailable())?,
                     }))
                 })
@@ -337,7 +337,7 @@ impl CalendarRead for PgCalendarRead {
                                     .map_err(|_| unavailable.clone())?,
                                 data,
                                 version: row
-                                    .try_get::<i32, _>("version")
+                                    .try_get::<i64, _>("version")
                                     .map_err(|_| unavailable.clone())?,
                                 updated_at: row
                                     .try_get::<i64, _>("updated_at")
