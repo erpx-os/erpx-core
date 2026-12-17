@@ -2,9 +2,12 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
+use erpx_client::new_intent_nonce;
+
 use crate::port::{
     CONTRACT_FILTERS, KINDS, LegalDetail, LegalError, LegalPort, LegalRecord, RecordPage,
-    assignable_state, checked_comment, checked_owner, checked_reason, filter_state, next_states,
+    assign_key, assignable_state, checked_comment, checked_owner, checked_reason, comment_key,
+    filter_state, next_states, transition_key,
 };
 
 const CSS: &str = include_str!("legal.css");
@@ -238,6 +241,7 @@ struct TransitionRequest {
     reason: String,
     expected_version: i64,
     expected_state: String,
+    key: String,
 }
 
 #[derive(Clone)]
@@ -292,6 +296,7 @@ fn transition_form(
                         &request.reason,
                         request.expected_version,
                         &request.expected_state,
+                        &request.key,
                     )
                     .await
                     .map(Some),
@@ -520,20 +525,41 @@ fn transition_form(
                                             "Check this record before trying again.".to_owned(),
                                         )),
                                         Some(facts) => {
-                                            validation.set(None);
                                             let held_same = uncertain && matches!(&held_intent, Some(held) if held.state == picked && held.reason == clean);
-                                            if !held_same {
-                                                intent.set(Some(TransitionRequest {
-                                                    kind: submit_kind.clone(),
-                                                    id: submit_id.clone(),
-                                                    state: picked,
-                                                    reason: clean,
-                                                    expected_version: facts.version,
-                                                    expected_state: facts.state.clone(),
-                                                }));
+                                            if held_same {
+                                                validation.set(None);
+                                                let mut s = submit;
+                                                s.restart();
+                                            } else {
+                                                match new_intent_nonce().and_then(|nonce| {
+                                                    transition_key(
+                                                        &submit_id,
+                                                        facts.version,
+                                                        &picked,
+                                                        &clean,
+                                                        &nonce,
+                                                    )
+                                                }) {
+                                                    Some(key) => {
+                                                        validation.set(None);
+                                                        intent.set(Some(TransitionRequest {
+                                                            kind: submit_kind.clone(),
+                                                            id: submit_id.clone(),
+                                                            state: picked,
+                                                            reason: clean,
+                                                            expected_version: facts.version,
+                                                            expected_state: facts.state.clone(),
+                                                            key,
+                                                        }));
+                                                        let mut s = submit;
+                                                        s.restart();
+                                                    }
+                                                    None => validation.set(Some(
+                                                        "Secure request key is unavailable. Reload the page, then try again."
+                                                            .to_owned(),
+                                                    )),
+                                                }
                                             }
-                                            let mut s = submit;
-                                            s.restart();
                                         }
                                     },
                                 }
@@ -579,6 +605,7 @@ struct AssignRequest {
     reason: String,
     expected_version: i64,
     expected_state: String,
+    key: String,
 }
 
 #[component]
@@ -616,6 +643,7 @@ fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
                         &request.reason,
                         request.expected_version,
                         &request.expected_state,
+                        &request.key,
                     )
                     .await
                     .map(Some),
@@ -846,20 +874,41 @@ fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
                                                 "Check this record before trying again.".to_owned(),
                                             )),
                                             Some(facts) => {
-                                                validation.set(None);
                                                 let held_same = uncertain && matches!(&held_intent, Some(held) if held.owner == clean_owner && held.reason == clean_reason);
-                                                if !held_same {
-                                                    intent.set(Some(AssignRequest {
-                                                        kind: submit_kind.clone(),
-                                                        id: submit_id.clone(),
-                                                        owner: clean_owner,
-                                                        reason: clean_reason,
-                                                        expected_version: facts.version,
-                                                        expected_state: facts.state.clone(),
-                                                    }));
+                                                if held_same {
+                                                    validation.set(None);
+                                                    let mut s = submit;
+                                                    s.restart();
+                                                } else {
+                                                    match new_intent_nonce().and_then(|nonce| {
+                                                        assign_key(
+                                                            &submit_id,
+                                                            facts.version,
+                                                            &clean_owner,
+                                                            &clean_reason,
+                                                            &nonce,
+                                                        )
+                                                    }) {
+                                                        Some(key) => {
+                                                            validation.set(None);
+                                                            intent.set(Some(AssignRequest {
+                                                                kind: submit_kind.clone(),
+                                                                id: submit_id.clone(),
+                                                                owner: clean_owner,
+                                                                reason: clean_reason,
+                                                                expected_version: facts.version,
+                                                                expected_state: facts.state.clone(),
+                                                                key,
+                                                            }));
+                                                            let mut s = submit;
+                                                            s.restart();
+                                                        }
+                                                        None => validation.set(Some(
+                                                            "Secure request key is unavailable. Reload the page, then try again."
+                                                                .to_owned(),
+                                                        )),
+                                                    }
                                                 }
-                                                let mut s = submit;
-                                                s.restart();
                                             }
                                         },
                                     },
@@ -905,6 +954,7 @@ struct CommentRequest {
     body: String,
     expected_version: i64,
     expected_state: String,
+    key: String,
 }
 
 #[component]
@@ -940,6 +990,7 @@ fn comment_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callbac
                         &request.body,
                         request.expected_version,
                         &request.expected_state,
+                        &request.key,
                     )
                     .await
                     .map(Some)
@@ -1141,19 +1192,39 @@ fn comment_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callbac
                                             "Check this record before trying again.".to_owned(),
                                         )),
                                         Some(facts) => {
-                                            validation.set(None);
                                             let held_same = uncertain && matches!(&held_intent, Some(held) if held.body == clean);
-                                            if !held_same {
-                                                intent.set(Some(CommentRequest {
-                                                    kind: submit_kind.clone(),
-                                                    id: submit_id.clone(),
-                                                    body: clean,
-                                                    expected_version: facts.version,
-                                                    expected_state: facts.state.clone(),
-                                                }));
+                                            if held_same {
+                                                validation.set(None);
+                                                let mut s = submit;
+                                                s.restart();
+                                            } else {
+                                                match new_intent_nonce().and_then(|nonce| {
+                                                    comment_key(
+                                                        &submit_id,
+                                                        facts.version,
+                                                        &clean,
+                                                        &nonce,
+                                                    )
+                                                }) {
+                                                    Some(key) => {
+                                                        validation.set(None);
+                                                        intent.set(Some(CommentRequest {
+                                                            kind: submit_kind.clone(),
+                                                            id: submit_id.clone(),
+                                                            body: clean,
+                                                            expected_version: facts.version,
+                                                            expected_state: facts.state.clone(),
+                                                            key,
+                                                        }));
+                                                        let mut s = submit;
+                                                        s.restart();
+                                                    }
+                                                    None => validation.set(Some(
+                                                        "Secure request key is unavailable. Reload the page, then try again."
+                                                            .to_owned(),
+                                                    )),
+                                                }
                                             }
-                                            let mut s = submit;
-                                            s.restart();
                                         }
                                     },
                                 }

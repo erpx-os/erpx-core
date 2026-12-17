@@ -2,8 +2,10 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::{Context, Transport, TransportResponse};
-use erpx_client::wire::{command_key, error_code, error_fields, error_message, escape};
+use erpx_client::{Context, Transport, TransportResponse, new_intent_nonce};
+use erpx_client::wire::{
+    command_key, error_code, error_fields, error_message, escape, valid_command_key,
+};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,15 +174,34 @@ pub fn checked_reason(reason: &str) -> Option<String> {
     }
 }
 
-pub fn transition_key(id: &str, expected_version: i64, state: &str, reason: &str) -> String {
+const KEY_UNAVAILABLE: &str =
+    "secure request key is unavailable; reload the page, then try again";
+
+fn nonce_valid(nonce: &str) -> bool {
+    nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+pub fn transition_key(
+    id: &str,
+    expected_version: i64,
+    state: &str,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
     let version = expected_version.to_string();
     let reason = js_trim(reason);
-    command_key("legal-transition", &[id, &version, state, reason])
+    Some(command_key(
+        "legal-transition",
+        &[nonce, id, &version, state, reason],
+    ))
 }
 
 pub fn checked_owner(owner: &str) -> Option<String> {
     let owner = js_trim(owner);
-    if !owner.is_empty() && owner.len() <= 200 && !owner.chars().any(char::is_control) {
+    if !owner.is_empty() && owner.chars().count() <= 200 && !owner.chars().any(char::is_control) {
         Some(owner.to_owned())
     } else {
         None
@@ -194,11 +215,23 @@ pub fn assignable_state(state: &str) -> bool {
     )
 }
 
-pub fn assign_key(id: &str, expected_version: i64, owner: &str, reason: &str) -> String {
+pub fn assign_key(
+    id: &str,
+    expected_version: i64,
+    owner: &str,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
     let version = expected_version.to_string();
     let owner = js_trim(owner);
     let reason = js_trim(reason);
-    command_key("legal-assign", &[id, &version, owner, reason])
+    Some(command_key(
+        "legal-assign",
+        &[nonce, id, &version, owner, reason],
+    ))
 }
 
 pub fn checked_comment(body: &str) -> Option<String> {
@@ -213,10 +246,21 @@ pub fn checked_comment(body: &str) -> Option<String> {
     }
 }
 
-pub fn comment_key(id: &str, expected_version: i64, body: &str) -> String {
+pub fn comment_key(
+    id: &str,
+    expected_version: i64,
+    body: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
     let version = expected_version.to_string();
     let body = js_trim(body);
-    command_key("legal-comment", &[id, &version, "internal", body])
+    Some(command_key(
+        "legal-comment",
+        &[nonce, id, &version, "internal", body],
+    ))
 }
 
 pub trait LegalPort: Send + Sync {
@@ -289,8 +333,9 @@ pub trait LegalPort: Send + Sync {
         reason: &'a str,
         expected_version: i64,
         expected_state: &'a str,
+        key: &'a str,
     ) -> Fut<'a, TransitionReceipt> {
-        let _ = (expected_version, expected_state);
+        let _ = (expected_version, expected_state, key);
         self.transition_kind(kind, id, state, reason)
     }
 
@@ -317,8 +362,9 @@ pub trait LegalPort: Send + Sync {
         reason: &'a str,
         expected_version: i64,
         expected_state: &'a str,
+        key: &'a str,
     ) -> Fut<'a, AssignReceipt> {
-        let _ = (expected_version, expected_state);
+        let _ = (expected_version, expected_state, key);
         self.assign_kind(kind, id, owner_id, reason)
     }
 
@@ -343,8 +389,9 @@ pub trait LegalPort: Send + Sync {
         body: &'a str,
         expected_version: i64,
         expected_state: &'a str,
+        key: &'a str,
     ) -> Fut<'a, CommentReceipt> {
-        let _ = (expected_version, expected_state);
+        let _ = (expected_version, expected_state, key);
         self.comment_kind(kind, id, body)
     }
 }
@@ -681,7 +728,7 @@ impl<T: Transport> HttpLegalPort<T> {
         if id.is_empty() {
             return Err(LegalError::Invalid("record id is required".into()));
         }
-        if state.is_empty() || state.len() > 40 || state.chars().any(char::is_control) {
+        if state.is_empty() || state.chars().count() > 40 || state.chars().any(char::is_control) {
             return Err(LegalError::Invalid("choose the next state".into()));
         }
         let reason = checked_reason(reason).ok_or_else(|| {
@@ -693,7 +740,18 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot change this record's state".into(),
             ));
         }
-        self.post_transition(kind, id, state, &reason, facts.version, &facts.state)
+        let key = new_intent_nonce()
+            .and_then(|nonce| transition_key(id, facts.version, state, &reason, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_transition(
+            kind,
+            id,
+            state,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
     }
 
     fn post_transition(
@@ -704,10 +762,14 @@ impl<T: Transport> HttpLegalPort<T> {
         reason: &str,
         expected_version: i64,
         expected_state: &str,
+        key: &str,
     ) -> Result<TransitionReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
         if expected_version < 1
             || expected_state.is_empty()
-            || expected_state.len() > 40
+            || expected_state.chars().count() > 40
             || expected_state.chars().any(char::is_control)
         {
             return Err(LegalError::Invalid("check this record before trying again".into()));
@@ -730,8 +792,7 @@ impl<T: Transport> HttpLegalPort<T> {
             "reason": reason,
         })
         .to_string();
-        let key = transition_key(id, expected_version, state, reason);
-        let reply = self.post_command(&body, &key)?;
+        let reply = self.post_command(&body, key)?;
         let data = data_of(&reply.body)?;
         let seen_id = data.get("id").and_then(Value::as_str);
         let seen_version = data.get("version").and_then(Value::as_i64);
@@ -756,6 +817,7 @@ impl<T: Transport> HttpLegalPort<T> {
         reason: &str,
         expected_version: i64,
         expected_state: &str,
+        key: &str,
     ) -> Result<TransitionReceipt, LegalError> {
         if !valid_kind(kind) {
             return Err(LegalError::Invalid(format!(
@@ -765,13 +827,21 @@ impl<T: Transport> HttpLegalPort<T> {
         if id.is_empty() {
             return Err(LegalError::Invalid("record id is required".into()));
         }
-        if state.is_empty() || state.len() > 40 || state.chars().any(char::is_control) {
+        if state.is_empty() || state.chars().count() > 40 || state.chars().any(char::is_control) {
             return Err(LegalError::Invalid("choose the next state".into()));
         }
         let reason = checked_reason(reason).ok_or_else(|| {
             LegalError::Invalid("record a reason between 3 and 4000 characters".into())
         })?;
-        self.post_transition(kind, id, state, &reason, expected_version, expected_state)
+        self.post_transition(
+            kind,
+            id,
+            state,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
     }
 
     fn fetch_assign(
@@ -801,7 +871,18 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot change this record's owner".into(),
             ));
         }
-        self.post_assign(kind, id, &owner, &reason, facts.version, &facts.state)
+        let key = new_intent_nonce()
+            .and_then(|nonce| assign_key(id, facts.version, &owner, &reason, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_assign(
+            kind,
+            id,
+            &owner,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
     }
 
     fn post_assign(
@@ -812,11 +893,15 @@ impl<T: Transport> HttpLegalPort<T> {
         reason: &str,
         expected_version: i64,
         expected_state: &str,
+        key: &str,
     ) -> Result<AssignReceipt, LegalError> {
         let _ = kind;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
         if expected_version < 1
             || expected_state.is_empty()
-            || expected_state.len() > 40
+            || expected_state.chars().count() > 40
             || expected_state.chars().any(char::is_control)
         {
             return Err(LegalError::Invalid("check this record before trying again".into()));
@@ -839,8 +924,7 @@ impl<T: Transport> HttpLegalPort<T> {
             "reason": reason,
         })
         .to_string();
-        let key = assign_key(id, expected_version, owner, reason);
-        let reply = self.post_command(&body, &key)?;
+        let reply = self.post_command(&body, key)?;
         let data = data_of(&reply.body)?;
         let seen_id = data.get("id").and_then(Value::as_str);
         let seen_version = data.get("version").and_then(Value::as_i64);
@@ -869,6 +953,7 @@ impl<T: Transport> HttpLegalPort<T> {
         reason: &str,
         expected_version: i64,
         expected_state: &str,
+        key: &str,
     ) -> Result<AssignReceipt, LegalError> {
         if !valid_kind(kind) {
             return Err(LegalError::Invalid(format!(
@@ -884,7 +969,15 @@ impl<T: Transport> HttpLegalPort<T> {
         let reason = checked_reason(reason).ok_or_else(|| {
             LegalError::Invalid("record a reason between 3 and 4000 characters".into())
         })?;
-        self.post_assign(kind, id, &owner, &reason, expected_version, expected_state)
+        self.post_assign(
+            kind,
+            id,
+            &owner,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
     }
 
     fn fetch_comment(
@@ -912,7 +1005,10 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot comment on this record".into(),
             ));
         }
-        self.post_comment(kind, id, &body, facts.version, &facts.state)
+        let key = new_intent_nonce()
+            .and_then(|nonce| comment_key(id, facts.version, &body, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_comment(kind, id, &body, facts.version, &facts.state, &key)
     }
 
     fn post_comment(
@@ -922,11 +1018,15 @@ impl<T: Transport> HttpLegalPort<T> {
         body: &str,
         expected_version: i64,
         expected_state: &str,
+        key: &str,
     ) -> Result<CommentReceipt, LegalError> {
         let _ = kind;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
         if expected_version < 1
             || expected_state.is_empty()
-            || expected_state.len() > 40
+            || expected_state.chars().count() > 40
             || expected_state.chars().any(char::is_control)
         {
             return Err(LegalError::Invalid("check this record before trying again".into()));
@@ -944,8 +1044,7 @@ impl<T: Transport> HttpLegalPort<T> {
             "visibility": "internal",
         })
         .to_string();
-        let key = comment_key(id, expected_version, body);
-        let reply = self.post_command(&payload, &key)?;
+        let reply = self.post_command(&payload, key)?;
         let data = data_of(&reply.body)?;
         let seen_id = data.get("id").and_then(Value::as_str);
         let seen_version = data.get("version").and_then(Value::as_i64);
@@ -972,6 +1071,7 @@ impl<T: Transport> HttpLegalPort<T> {
         body: &str,
         expected_version: i64,
         expected_state: &str,
+        key: &str,
     ) -> Result<CommentReceipt, LegalError> {
         if !valid_kind(kind) {
             return Err(LegalError::Invalid(format!(
@@ -984,7 +1084,7 @@ impl<T: Transport> HttpLegalPort<T> {
         let body = checked_comment(body).ok_or_else(|| {
             LegalError::Invalid("Write a comment of at most 20000 characters".into())
         })?;
-        self.post_comment(kind, id, &body, expected_version, expected_state)
+        self.post_comment(kind, id, &body, expected_version, expected_state, key)
     }
 }
 
@@ -1132,9 +1232,18 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         reason: &'a str,
         expected_version: i64,
         expected_state: &'a str,
+        key: &'a str,
     ) -> Fut<'a, TransitionReceipt> {
         Box::pin(async move {
-            self.fetch_transition_exact(kind, id, state, reason, expected_version, expected_state)
+            self.fetch_transition_exact(
+                kind,
+                id,
+                state,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
         })
     }
 
@@ -1146,9 +1255,18 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         reason: &'a str,
         expected_version: i64,
         expected_state: &'a str,
+        key: &'a str,
     ) -> Fut<'a, AssignReceipt> {
         Box::pin(async move {
-            self.fetch_assign_exact(kind, id, owner_id, reason, expected_version, expected_state)
+            self.fetch_assign_exact(
+                kind,
+                id,
+                owner_id,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
         })
     }
 
@@ -1159,9 +1277,10 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         body: &'a str,
         expected_version: i64,
         expected_state: &'a str,
+        key: &'a str,
     ) -> Fut<'a, CommentReceipt> {
         Box::pin(async move {
-            self.fetch_comment_exact(kind, id, body, expected_version, expected_state)
+            self.fetch_comment_exact(kind, id, body, expected_version, expected_state, key)
         })
     }
 }

@@ -3,10 +3,11 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
+use erpx_client::wire::valid_command_key;
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_legal_product_ui::port::{
     Fut, HttpLegalPort, KINDS, LegalDetail, LegalError, LegalPort, LegalRecord, RecordFacts,
-    RecordPage, transition_key,
+    RecordPage, assign_key, checked_owner, checked_reason, comment_key, transition_key,
 };
 use erpx_legal_product_ui::screens::{board_kind, error_line, kind_title, record_rows, retryable};
 
@@ -1154,6 +1155,10 @@ fn http_command_carries_context_and_key() {
         rec.clone(),
     )
     .with_context(ctx());
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    let key =
+        transition_key("r1", 2, "review", "ready for review", &nonce).expect("command key");
+    assert!(valid_command_key(&key));
     let done = run(port.transition_exact(
         "request",
         "r1",
@@ -1161,6 +1166,7 @@ fn http_command_carries_context_and_key() {
         "ready for review",
         2,
         "draft",
+        &key,
     ))
     .expect("transition");
     assert_eq!(done.id, "r1");
@@ -1176,7 +1182,7 @@ fn http_command_carries_context_and_key() {
     );
     assert_eq!(
         header(&calls[0].2, "idempotency-key"),
-        Some(transition_key("r1", 2, "review", "ready for review").as_str())
+        Some(key.as_str())
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
     assert_eq!(
@@ -1187,4 +1193,185 @@ fn http_command_carries_context_and_key() {
     assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
     assert!(calls[0].3.contains("\"action\":\"transition\""));
     assert!(calls[0].3.contains("\"expectedVersion\":2"));
+}
+
+#[test]
+fn css_fallbacks_match_canonical_horizon_pulse_tokens() {
+    let css = include_str!("../src/legal.css");
+    for value in [
+        "var(--ui-font-sans,\"Noto Sans Thai\",system-ui,-apple-system,\"Segoe UI\",Arial,sans-serif)",
+        "var(--ui-ink-strong,#182534)",
+        "var(--ui-muted,#586577)",
+        "var(--ui-line,#dce2e9)",
+        "var(--ui-line-strong,#b9c4d1)",
+        "var(--ui-radius-lg,12px)",
+        "var(--ui-radius-md,9px)",
+        "var(--ui-control-height,44px)",
+        "var(--ui-motion-fast,140ms)",
+        "var(--ui-ease-standard,cubic-bezier(0.2,0,0,1))",
+        "var(--ui-brand,#2f69f5)",
+        "var(--ui-brand-strong,#2457d6)",
+        "var(--ui-brand-soft,#eaf0ff)",
+        "var(--ui-red,#a43f39)",
+    ] {
+        assert!(css.contains(value), "{value}");
+    }
+    for stale in [
+        "#1d5fb8",
+        "#eef4fc",
+        "#17202b",
+        "#62748a",
+        "#d8e0ea",
+        "#e6ecf2",
+        "#b9cbdf",
+        "#b3261e",
+        "var(--ui-radius-md,8px)",
+        "var(--ui-ease-standard,ease)",
+        "var(--ui-font-sans,system-ui",
+        "var(--ui-font-sans,system-ui,sans-serif)",
+    ] {
+        assert!(!css.contains(stale), "{stale}");
+    }
+}
+
+#[test]
+fn text_bounds_use_unicode_scalars_not_bytes() {
+    let owner = "ก".repeat(200);
+    assert_eq!(checked_owner(&owner), Some(owner.clone()));
+    assert_eq!(checked_owner(&"ก".repeat(201)), None);
+    let reason = "ก".repeat(4000);
+    assert_eq!(checked_reason(&reason), Some(reason));
+    assert_eq!(checked_reason(&"ก".repeat(4001)), None);
+}
+
+#[test]
+fn state_bounds_use_unicode_scalars_not_bytes() {
+    let state40 = "ก".repeat(40);
+    let body = format!(r#"{{"data":{{"id":"r1","version":3,"state":"{state40}"}}}}"#);
+    let rec = CmdRec::new(200, &body);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    let key = assign_key("r1", 2, "u2", "ready for review", &nonce).expect("command key");
+    let done = run(port.assign_exact(
+        "request",
+        "r1",
+        "u2",
+        "ready for review",
+        2,
+        &state40,
+        &key,
+    ))
+    .expect("assign with 40-scalar state");
+    assert_eq!(done.state, state40);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = CmdRec::new(200, r#"{"data":{"id":"r1","version":3,"state":"review"}}"#);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let state41 = "ก".repeat(41);
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    let key =
+        transition_key("r1", 2, &state41, "ready for review", &nonce).expect("command key");
+    let err = run(port.transition_exact(
+        "request",
+        "r1",
+        &state41,
+        "ready for review",
+        2,
+        "draft",
+        &key,
+    ))
+    .expect_err("41-scalar state must fail");
+    assert_eq!(err, LegalError::Invalid("choose the next state".to_owned()));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn command_keys_are_fresh_and_fail_closed() {
+    let first = erpx_client::new_intent_nonce().expect("nonce");
+    let second = erpx_client::new_intent_nonce().expect("nonce");
+    let key1 =
+        transition_key("r1", 2, "review", "ready for review", &first).expect("command key");
+    let key2 =
+        transition_key("r1", 2, "review", "ready for review", &second).expect("command key");
+    assert_ne!(key1, key2);
+    assert!(valid_command_key(&key1));
+    assert_eq!(
+        key1,
+        transition_key("r1", 2, "review", "ready for review", &first).expect("held key")
+    );
+    let assign1 = assign_key("r1", 2, "u2", "ready for review", &first).expect("command key");
+    assert_ne!(assign1, key1);
+    assert!(valid_command_key(&assign1));
+    let comment1 = comment_key("r1", 2, "a comment", &first).expect("command key");
+    assert_ne!(comment1, key1);
+    assert!(valid_command_key(&comment1));
+    assert_eq!(transition_key("r1", 2, "review", "ready for review", ""), None);
+    assert_eq!(transition_key("r1", 2, "review", "ready for review", "zzzz"), None);
+    assert_eq!(assign_key("r1", 2, "u2", "ready for review", "not a nonce"), None);
+    assert_eq!(comment_key("r1", 2, "a comment", "bad nonce!"), None);
+    let rec = CmdRec::new(200, "{}");
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let err = run(port.transition_exact(
+        "request",
+        "r1",
+        "review",
+        "ready for review",
+        2,
+        "draft",
+        "",
+    ))
+    .expect_err("empty key must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable(
+            "secure request key is unavailable; reload the page, then try again".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn can_edit_false_blocks_all_commands_without_post() {
+    let det_url = api("/records/r1");
+    let denied = det("request", "r1", "active").replace("\"can_edit\":true", "\"can_edit\":false");
+    let map = Map::new(&[(det_url.as_str(), 200, &denied)]);
+    let port = http_map(map.clone());
+    let err = run(port.transition_kind("request", "r1", "completed", "ready for review"))
+        .expect_err("transition must be blocked");
+    assert_eq!(
+        err,
+        LegalError::Invalid("your role cannot change this record's state".to_owned())
+    );
+    let err = run(port.assign_kind("request", "r1", "u2", "ready for review"))
+        .expect_err("assign must be blocked");
+    assert_eq!(
+        err,
+        LegalError::Invalid("your role cannot change this record's owner".to_owned())
+    );
+    let err = run(port.comment_kind("request", "r1", "a comment"))
+        .expect_err("comment must be blocked");
+    assert_eq!(
+        err,
+        LegalError::Invalid("your role cannot comment on this record".to_owned())
+    );
+    let calls = map.calls();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|call| call.0 == "GET"));
 }
