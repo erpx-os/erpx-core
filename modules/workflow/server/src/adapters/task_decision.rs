@@ -239,7 +239,7 @@ impl<E: TaskDecisionEligibility, C: Clock + Sync> PgOwnerCommandEffects
         connection: &mut PgConnection,
         command: &WorkflowRequest,
     ) -> Result<(), Error> {
-        if command.record_id.is_empty() || command.record_id.len() > 200 {
+        if command.record_id.is_empty() || command.record_id.chars().count() > 200 {
             return Err(invalid(
                 "TASK_DECISION_INPUT_INVALID",
                 "Review the task decision request and try again.",

@@ -55,7 +55,7 @@ pub async fn retry_owned_dead_letter(
 ) -> Result<bool, sqlx::Error> {
     if !valid_retry_reason(input.reason)
         || input.event_id.is_empty()
-        || input.event_id.len() > 180
+        || input.event_id.chars().count() > 180
         || input.holding_id.is_empty()
         || input.audit_id.is_empty()
         || !(0..=9_007_199_254_740_991).contains(&input.now)

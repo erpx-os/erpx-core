@@ -1,7 +1,12 @@
 use crate::{
+    adapters::workflow_wave3_http::{
+        WorkflowWave3Backend, WorkflowWave3ExecuteBackend, WorkflowWave3ExecuteFuture,
+        WorkflowWave3ExecutePlanFuture, WorkflowWave3Future, WorkflowWave3Request,
+    },
     application::workflow_wave3::{WorkflowWave3Command, plan_workflow_wave3},
     domain::workflow_wave3::WorkflowWave3Statement,
 };
+use erpx_platform_runtime_server::public::http_support::{HeaderMap, header};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -265,6 +270,84 @@ impl PgWorkflowWave3Executor {
     }
 }
 
+fn unique_header(
+    headers: &HeaderMap,
+    name: header::HeaderName,
+) -> Result<String, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let first = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(invalid)?
+        .to_owned();
+    if values.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(first)
+}
+
+fn scope_of(request: &WorkflowWave3Request) -> Result<String, BusinessError> {
+    let name: &'static str = if request.holding_slug.is_empty() {
+        "x-erpx-context-company"
+    } else {
+        "x-erpx-context-holding"
+    };
+    let scope = unique_header(request.headers, header::HeaderName::from_static(name))?;
+    if scope.is_empty() || scope.chars().count() > 200 {
+        return Err(invalid());
+    }
+    Ok(scope)
+}
+
+fn command_of(request: &WorkflowWave3Request) -> WorkflowWave3Command {
+    WorkflowWave3Command {
+        kind: request.kind.to_owned(),
+        values: request.values.to_vec(),
+        now: request.now,
+    }
+}
+
+impl WorkflowWave3Backend for PgWorkflowWave3Executor {
+    fn statement<'a>(
+        &'a self,
+        request: WorkflowWave3Request<'a>,
+    ) -> WorkflowWave3Future<'a> {
+        Box::pin(async move {
+            scope_of(&request)?;
+            plan_workflow_wave3(&command_of(&request))
+        })
+    }
+
+    fn execute_plan<'a>(
+        &'a self,
+        request: WorkflowWave3Request<'a>,
+    ) -> WorkflowWave3ExecutePlanFuture<'a> {
+        Box::pin(async move {
+            scope_of(&request)?;
+            self.execute(&command_of(&request)).await.map(Some)
+        })
+    }
+}
+
+impl WorkflowWave3ExecuteBackend for PgWorkflowWave3Executor {
+    fn execute<'a>(
+        &'a self,
+        kind: &'a str,
+        values: &'a [Value],
+        now: i64,
+        _key: &'a str,
+    ) -> WorkflowWave3ExecuteFuture<'a> {
+        Box::pin(async move {
+            let command = WorkflowWave3Command {
+                kind: kind.to_owned(),
+                values: values.to_vec(),
+                now,
+            };
+            self.execute(&command).await
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,5 +412,134 @@ mod tests {
         assert!(returns_rows("WITH x AS (SELECT 1) SELECT * FROM x"));
         assert!(!returns_rows("UPDATE t SET x=1"));
         assert!(!returns_rows("INSERT INTO t VALUES(1) RETURNING id"));
+    }
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                header::HeaderName::from_static(name),
+                header::HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn request<'a>(
+        headers: &'a HeaderMap,
+        holding_slug: &'a str,
+        values: &'a [Value],
+    ) -> WorkflowWave3Request<'a> {
+        WorkflowWave3Request {
+            host: "acme.example.test",
+            holding_slug,
+            headers,
+            kind: crate::domain::workflow_wave3::COMMAND_RECEIPT,
+            values,
+            now: 42,
+            key: "key-00001",
+        }
+    }
+
+    fn dead_executor() -> PgWorkflowWave3Executor {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, connect_pool_lazy,
+        };
+        let config = DatabaseConfig::from_url("postgres://127.0.0.1:1/erpx").unwrap();
+        let pool = connect_pool_lazy(
+            &config,
+            erpx_platform_runtime_server::public::postgres::PoolLimits {
+                max_connections: 1,
+                acquire_timeout: std::time::Duration::from_millis(200),
+            },
+        )
+        .unwrap();
+        PgWorkflowWave3Executor::new(pool)
+    }
+
+    #[test]
+    fn scope_resolves_company_or_holding_header() {
+        let company = headers(&[("x-erpx-context-company", "company-1")]);
+        assert_eq!(
+            scope_of(&request(&company, "", &updater_command())).unwrap(),
+            "company-1"
+        );
+        let holding = headers(&[("x-erpx-context-holding", "acme")]);
+        assert_eq!(scope_of(&request(&holding, "acme", &updater_command())).unwrap(), "acme");
+        assert!(scope_of(&request(&company, "acme", &updater_command())).is_err());
+        let empty = headers(&[]);
+        assert!(scope_of(&request(&empty, "", &updater_command())).is_err());
+    }
+
+    #[test]
+    fn scope_rejects_duplicate_and_oversized_headers() {
+        let mut duplicate = headers(&[("x-erpx-context-company", "company-1")]);
+        duplicate.append(
+            header::HeaderName::from_static("x-erpx-context-company"),
+            header::HeaderValue::from_static("company-2"),
+        );
+        assert!(scope_of(&request(&duplicate, "", &updater_command())).is_err());
+        let oversized = headers(&[("x-erpx-context-company", &"c".repeat(201))]);
+        assert!(scope_of(&request(&oversized, "", &updater_command())).is_err());
+        let at_limit = headers(&[("x-erpx-context-company", &"c".repeat(200))]);
+        assert!(scope_of(&request(&at_limit, "", &updater_command())).is_ok());
+        let unicode_at_limit = headers(&[("x-erpx-context-company", &"é".repeat(200))]);
+        assert!(scope_of(&request(&unicode_at_limit, "", &updater_command())).is_ok());
+        let unicode_over_limit = headers(&[("x-erpx-context-company", &"é".repeat(201))]);
+        assert!(scope_of(&request(&unicode_over_limit, "", &updater_command())).is_err());
+    }
+
+    #[tokio::test]
+    async fn statement_requires_scope_header() {
+        let executor = dead_executor();
+        let values = updater_command();
+        let scoped = headers(&[("x-erpx-context-company", "company-1")]);
+        let statement = executor
+            .statement(request(&scoped, "", &values))
+            .await
+            .unwrap();
+        assert!(!statement.sql.is_empty());
+        let unscoped = headers(&[]);
+        let error = executor
+            .statement(request(&unscoped, "", &values))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "WORKFLOW_WAVE3_WRITE_INVALID");
+    }
+
+    #[tokio::test]
+    async fn execute_plan_dead_pool_is_unavailable_not_planned() {
+        let executor = dead_executor();
+        let values = updater_command();
+        let scoped = headers(&[("x-erpx-context-company", "company-1")]);
+        let error = executor
+            .execute_plan(request(&scoped, "", &values))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "WORKFLOW_WAVE3_UNAVAILABLE");
+        let error = <PgWorkflowWave3Executor as WorkflowWave3ExecuteBackend>::execute(
+            &executor,
+            crate::domain::workflow_wave3::COMMAND_RECEIPT,
+            &values,
+            42,
+            "key-00001",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "WORKFLOW_WAVE3_UNAVAILABLE");
+    }
+
+    fn updater_command() -> Vec<Value> {
+        vec![
+            json!("key-00001"),
+            json!("flow.assign"),
+            json!("user-1"),
+            json!("f".repeat(64)),
+            json!("record-1"),
+            json!("{}"),
+            json!(42),
+            json!("{}"),
+        ]
     }
 }

@@ -7,7 +7,7 @@
 //! feature/package admission and serializable owner unit remain composition
 //! responsibilities supplied through the backend trait.
 use crate::adapters::native_commerce_read_exec::{
-    CommerceReadTarget, command_plan_executes, run_on_pool,
+    CommerceReadTarget, command_plan_executes, resolve_read, run_lock_on_pool, run_on_pool,
 };
 use crate::adapters::receipt_http::{allowed, optional_date, optional_text, parse_milli};
 use crate::domain::fulfillment::ServiceCompletionLineInput;
@@ -547,8 +547,13 @@ impl CommerceOrderHttpState {
         else {
             return self.plan_read(headers, holding_slug, query, body);
         };
+        let Some((sql, binds)) = resolve_read(kind, values) else {
+            return self.plan_read(headers, holding_slug, query, body);
+        };
         match run_on_pool(pool, kind, values).await {
-            Ok(rows) => bounded(serde_json::json!({"data": {"results": rows}})),
+            Ok(rows) => bounded(serde_json::json!({
+                "data": {"statements": [{"sql": sql, "values": binds}], "results": rows}
+            })),
             Err(error) => error_response(error),
         }
     }
@@ -593,6 +598,52 @@ impl CommerceOrderHttpState {
         })();
         match result {
             Ok(data) => bounded(serde_json::json!({ "data": data })),
+            Err(error) => error_response(error),
+        }
+    }
+
+    pub async fn plan_lock_execute(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        query: Option<&str>,
+        body: &[u8],
+    ) -> Response {
+        if query.is_some_and(|value| !value.is_empty()) {
+            return self.plan_lock(headers, holding_slug, query, body);
+        }
+        let Ok(target) = self.target(headers, holding_slug) else {
+            return self.plan_lock(headers, holding_slug, query, body);
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(body) else {
+            return self.plan_lock(headers, holding_slug, query, body);
+        };
+        let (Some(kind), Some(values)) = (
+            value.get("kind").and_then(Value::as_str),
+            value.get("values").and_then(Value::as_array),
+        ) else {
+            return self.plan_lock(headers, holding_slug, query, body);
+        };
+        if values.len() > 64 {
+            return self.plan_lock(headers, holding_slug, query, body);
+        }
+        let Some(sql) = crate::adapters::native_commerce_lock_sql::lock_plan(kind) else {
+            return self.plan_lock(headers, holding_slug, query, body);
+        };
+        let binds = crate::adapters::native_commerce_lock_sql::lock_plan_bind_count(kind);
+        if binds != Some(values.len()) {
+            return self.plan_lock(headers, holding_slug, query, body);
+        }
+        let Some(pool) = self
+            .read_pools
+            .get(&(target.host.to_owned(), holding_slug.to_owned()))
+        else {
+            return self.plan_lock(headers, holding_slug, query, body);
+        };
+        match run_lock_on_pool(pool, kind, values).await {
+            Ok(affected) => bounded(serde_json::json!({
+                "data": {"statements": [{"sql": sql, "values": values}], "affected": affected}
+            })),
             Err(error) => error_response(error),
         }
     }
@@ -1677,7 +1728,9 @@ async fn lock_plan_handler(
         Ok(bytes) => bytes,
         Err(_) => return error_response(request_invalid()),
     };
-    state.plan_lock(&parts.headers, &slug, parts.uri.query(), &bytes)
+    state
+        .plan_lock_execute(&parts.headers, &slug, parts.uri.query(), &bytes)
+        .await
 }
 
 async fn save_create_handler(
@@ -2620,13 +2673,7 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(status, 200);
-        let value: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(value["data"]["statements"].as_array().unwrap().len(), 1);
-        assert_eq!(
-            value["data"]["statements"][0]["values"],
-            serde_json::json!(["warehouse-1", "product-1", "company-1"])
-        );
+        assert_eq!((status, body.as_str()), (503, UNAVAILABLE));
 
         let (status, body, _) = http(
             addr,
@@ -2665,6 +2712,32 @@ mod tests {
             value["data"]["statements"][0]["values"],
             serde_json::json!([1, "order-1", 2])
         );
+
+        let (status, body, _) = http(
+            addr,
+            post(
+                &plan_path,
+                "acme.example.test",
+                None,
+                None,
+                r#"{"kind":"commerce_rd_billing_test_finance_schema","values":[]}"#,
+            ),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (503, UNAVAILABLE));
+
+        let (status, body, _) = http(
+            addr,
+            post(
+                &format!("{base}/lock-plan"),
+                "acme.example.test",
+                None,
+                None,
+                r#"{"kind":"commerce_lock_orders_writer","values":[]}"#,
+            ),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (503, UNAVAILABLE));
 
         for (host, origin, request_body, expected) in [
             (

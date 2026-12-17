@@ -22,6 +22,7 @@ pub mod portal_purchase;
 pub mod owner_read;
 pub mod owner_read_http;
 pub mod owner_write;
+pub mod owner_write_execute;
 pub mod owner_write_http;
 pub mod wave2;
 pub mod wave2_http;

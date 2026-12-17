@@ -140,7 +140,7 @@ fn base64url_encode(bytes: &[u8]) -> String {
 
 fn base64url_decode(value: &str) -> Option<Vec<u8>> {
     let trimmed = value.trim_end_matches('=');
-    if value.len() - trimmed.len() > 2 || trimmed.len() % 4 == 1 {
+    if value.chars().count() - trimmed.chars().count() > 2 || trimmed.chars().count() % 4 == 1 {
         return None;
     }
     let value_of = |byte: u8| -> Option<u32> {

@@ -5,5 +5,5 @@
 //! that already hold a caller connection.
 pub use crate::adapters::native_commerce_read_exec::{
     CommerceReadTarget, PgCommerceRead, READ_EXECUTE_PATH, command_plan_executes, resolve_read,
-    router, router_for_holdings, run_on_pool, sql_with_dollar_binds,
+    router, router_for_holdings, run_lock_on_pool, run_on_pool, sql_with_dollar_binds,
 };

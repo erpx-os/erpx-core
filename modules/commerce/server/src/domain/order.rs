@@ -724,12 +724,6 @@ pub(crate) fn js_trim(value: &str) -> &str {
     })
 }
 
-/// Plain JavaScript `String.prototype.length` counts UTF-16 code units,
-/// retained only for the integer discount-minimum check.
-pub(crate) fn utf16_len(value: &str) -> usize {
-    value.encode_utf16().count()
-}
-
 /// Zod string limits count Unicode scalar values (code points), not UTF-8
 /// bytes or UTF-16 code units. Thai text (3 bytes, 1 code point) and astral
 /// text (1 code point) must be measured the way the retained TypeScript
@@ -1132,7 +1126,7 @@ pub(crate) fn validate_transition_approval_reason(
             .reason
             .as_deref()
             .map(js_trim)
-            .is_some_and(|r| utf16_len(r) >= DISCOUNT_REASON_MIN && cp_len(r) <= REASON_LIMIT)
+            .is_some_and(|r| cp_len(r) >= DISCOUNT_REASON_MIN && cp_len(r) <= REASON_LIMIT)
     {
         return Err(discount_reason_required());
     }
@@ -1212,7 +1206,7 @@ pub fn authorize_transition_with_guard_mode(
             }
             if order.discount_approval_required == 1 {
                 let reason = reason.filter(|value| {
-                    utf16_len(value) >= DISCOUNT_REASON_MIN && cp_len(value) <= REASON_LIMIT
+                    cp_len(value) >= DISCOUNT_REASON_MIN && cp_len(value) <= REASON_LIMIT
                 });
                 if reason.is_none() {
                     return Err(discount_reason_required());
@@ -1261,6 +1255,7 @@ pub fn authorize_transition_with_guard_mode(
                 "SO-{}",
                 request_hash
                     .get(..24)
+                    .filter(|value| value.chars().count() == 24)
                     .ok_or_else(source_invalid)?
                     .to_ascii_uppercase()
             ));
@@ -1613,7 +1608,7 @@ pub fn parse_stock_reservation(raw: &Value) -> Result<ReservationInput, Business
         .ok_or_else(|| err.clone())?
         .trim()
         .to_owned();
-    if !(3..=500).contains(&reason.len()) {
+    if !(3..=500).contains(&reason.chars().count()) {
         return Err(err);
     }
     Ok(ReservationInput {
@@ -2003,11 +1998,11 @@ pub(crate) fn parse_decimal_units(value: &str, scale: u32) -> Result<Option<i64>
     if units > MAX_SAFE_INTEGER {
         return Ok(None);
     }
-    let digits = &fraction[..fraction.len().min(scale as usize)];
+    let digits = &fraction[..fraction.chars().count().min(scale as usize)];
     let fractional_units = digits
         .bytes()
         .fold(0_i128, |amount, digit| amount * 10 + i128::from(digit - b'0'));
-    units += fractional_units * 10_i128.pow(scale - digits.len() as u32);
+    units += fractional_units * 10_i128.pow(scale - digits.chars().count() as u32);
     if units > MAX_SAFE_INTEGER {
         return Ok(None);
     }
@@ -2160,7 +2155,7 @@ pub(crate) fn validate_save_pricing(
         .as_deref()
         .map(js_trim)
         .filter(|value| !value.is_empty());
-    if requires_approval && reason.is_none_or(|value| utf16_len(value) < DISCOUNT_REASON_MIN) {
+    if requires_approval && reason.is_none_or(|value| cp_len(value) < DISCOUNT_REASON_MIN) {
         return Err(pricing_discount_reason_required());
     }
     Ok((amounts, requires_approval))
@@ -2231,7 +2226,7 @@ pub(crate) fn prepare_save_values(
         .as_deref()
         .map(js_trim)
         .filter(|value| !value.is_empty());
-    if requires_approval && reason.is_none_or(|value| utf16_len(value) < DISCOUNT_REASON_MIN) {
+    if requires_approval && reason.is_none_or(|value| cp_len(value) < DISCOUNT_REASON_MIN) {
         return Err(pricing_discount_reason_required());
     }
     let total = subtotal + tax_total;
@@ -2672,6 +2667,28 @@ mod tests {
                 .unwrap_err()
                 .code,
             "PRODUCT_INVALID"
+        );
+        let short_astral = command(Some("😀😀a"));
+        assert_eq!(
+            prepare_save_values(
+                &short_astral,
+                &None,
+                &[Some(product.clone())],
+                &Some(price_list.clone())
+            )
+            .unwrap_err()
+            .code,
+            "DISCOUNT_REASON_REQUIRED"
+        );
+        let astral = command(Some(&"😀".repeat(DISCOUNT_REASON_MIN)));
+        assert!(
+            prepare_save_values(
+                &astral,
+                &None,
+                &[Some(product.clone())],
+                &Some(price_list.clone())
+            )
+            .is_ok()
         );
         // The original save path validates the party through a command
         // assertion, so it is a generic conflict rather than a field error.
@@ -3142,5 +3159,31 @@ mod tests {
             Some(3),
         );
         assert_ne!(linked_identity, save_identity(&actor, &other));
+    }
+
+    #[test]
+    fn reservation_reason_counts_unicode_scalars() {
+        let reason = "é".repeat(500);
+        let input = parse_stock_reservation(&json!({
+            "expectedVersion": 1,
+            "action": "reserve",
+            "lineId": "line-1",
+            "quantity": "1",
+            "reason": reason
+        }))
+        .expect("500 scalars");
+        assert_eq!(input.reason.chars().count(), 500);
+        assert!(input.reason.len() > 500);
+        let too_long = "é".repeat(501);
+        assert!(
+            parse_stock_reservation(&json!({
+                "expectedVersion": 1,
+                "action": "reserve",
+                "lineId": "line-1",
+                "quantity": "1",
+                "reason": too_long
+            }))
+            .is_err()
+        );
     }
 }

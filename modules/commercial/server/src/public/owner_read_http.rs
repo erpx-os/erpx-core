@@ -117,7 +117,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|p| {
-                (1..=5).contains(&p.len())
+                (1..=5).contains(&p.chars().count())
                     && p.bytes().all(|b| b.is_ascii_digit())
                     && p.parse::<u16>().is_ok_and(|v| v > 0)
             })

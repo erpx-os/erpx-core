@@ -67,7 +67,7 @@ impl PgRecordOrigin {
             self.database_identity.as_str(),
         ]
         .into_iter()
-        .fold(0_usize, |total, text| total.saturating_add(text.len()))
+        .fold(0_usize, |total, text| total.saturating_add(text.chars().count()))
     }
 }
 
@@ -148,7 +148,7 @@ async fn read_record_origin_impl(
     {
         return Ok(None);
     }
-    if image.request_hash.len() != 64
+    if image.request_hash.chars().count() != 64
         || !image
             .request_hash
             .bytes()
@@ -223,18 +223,18 @@ async fn read(
 ) -> Result<Option<(ReceiptImage, i32, String, String)>, Error> {
     // CASE bounds before transfer, not after allocating arbitrary legacy TEXT.
     let row = sqlx::query("SELECT
-      CASE WHEN bounded AND octet_length(operation)<=200 THEN operation END operation,
-      CASE WHEN bounded AND octet_length(actor_id)<=200 THEN actor_id END actor_id,
-      CASE WHEN bounded AND octet_length(record_id)<=200 THEN record_id END record_id,
-      CASE WHEN bounded AND octet_length(request_hash)<=64 THEN request_hash END request_hash,
-      CASE WHEN bounded AND octet_length(authority_json)<=$2 THEN authority_json END authority_json,
-      CASE WHEN bounded AND octet_length(result_json)<=$2 THEN result_json END result_json,
-      (COALESCE(octet_length(operation),0)>200 OR COALESCE(octet_length(actor_id),0)>200
-       OR COALESCE(octet_length(record_id),0)>200 OR COALESCE(octet_length(request_hash),0)>64
-       OR COALESCE(octet_length(authority_json),0)>$2 OR COALESCE(octet_length(result_json),0)>$2 OR NOT bounded) oversized,
+      CASE WHEN bounded AND char_length(operation)<=200 THEN operation END operation,
+      CASE WHEN bounded AND char_length(actor_id)<=200 THEN actor_id END actor_id,
+      CASE WHEN bounded AND char_length(record_id)<=200 THEN record_id END record_id,
+      CASE WHEN bounded AND char_length(request_hash)<=64 THEN request_hash END request_hash,
+      CASE WHEN bounded AND char_length(authority_json)<=$2 THEN authority_json END authority_json,
+      CASE WHEN bounded AND char_length(result_json)<=$2 THEN result_json END result_json,
+      (COALESCE(char_length(operation),0)>200 OR COALESCE(char_length(actor_id),0)>200
+       OR COALESCE(char_length(record_id),0)>200 OR COALESCE(char_length(request_hash),0)>64
+       OR COALESCE(char_length(authority_json),0)>$2 OR COALESCE(char_length(result_json),0)>$2 OR NOT bounded) oversized,
       created_at, pg_backend_pid() backend_pid, pg_current_xact_id()::text transaction_id,
       current_database()||'/'||pg_postmaster_start_time()::text database_identity
-      FROM command_receipts r CROSS JOIN LATERAL (SELECT $3::bigint IS NULL OR (COALESCE(octet_length(operation),0)::bigint+COALESCE(octet_length(actor_id),0)+COALESCE(octet_length(record_id),0)+COALESCE(octet_length(request_hash),0)+COALESCE(octet_length(authority_json),0)+2::bigint*COALESCE(octet_length(result_json),0))<=$3 AS bounded) b WHERE command_id=$1 FOR SHARE OF r")
+      FROM command_receipts r CROSS JOIN LATERAL (SELECT $3::bigint IS NULL OR (COALESCE(char_length(operation),0)::bigint+COALESCE(char_length(actor_id),0)+COALESCE(char_length(record_id),0)+COALESCE(char_length(request_hash),0)+COALESCE(char_length(authority_json),0)+2::bigint*COALESCE(char_length(result_json),0))<=$3 AS bounded) b WHERE command_id=$1 FOR SHARE OF r")
         .bind(key).bind(LIMIT as i32).bind(read_limit.map(|v| i64::try_from(v).unwrap_or(i64::MAX))).fetch_optional(connection).await?;
     let Some(row) = row else {
         return Ok(None);
@@ -268,16 +268,16 @@ async fn read(
 }
 
 fn validate(request: &RecordOriginRequest) -> Result<(), BusinessError> {
-    if !(8..=180).contains(&request.command_key.len())
+    if !(8..=180).contains(&request.command_key.chars().count())
         || !request
             .command_key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
         || request.operation.is_empty()
-        || request.operation.len() > 200
+        || request.operation.chars().count() > 200
         || request.operation.chars().any(char::is_control)
         || request.record_id.is_empty()
-        || request.record_id.len() > 200
+        || request.record_id.chars().count() > 200
         || request.record_id.chars().any(char::is_control)
     {
         return Err(BusinessError::invalid(
@@ -288,7 +288,7 @@ fn validate(request: &RecordOriginRequest) -> Result<(), BusinessError> {
     Ok(())
 }
 fn valid_request_hash(hash: &str) -> bool {
-    hash.len() == 64
+    hash.chars().count() == 64
         && hash
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -364,11 +364,12 @@ pub async fn read_raw_record_origin_result_with_limit(
     require_unit(c).await?;
     let overhead = request
         .command_key
-        .len()
-        .saturating_add(request.operation.len())
-        .saturating_add(request.record_id.len())
-        .saturating_add(request.creator_user_id.len())
-        .saturating_add(request.company_id.as_str().len())
+        .chars()
+        .count()
+        .saturating_add(request.operation.chars().count())
+        .saturating_add(request.record_id.chars().count())
+        .saturating_add(request.creator_user_id.chars().count())
+        .saturating_add(request.company_id.as_str().chars().count())
         .saturating_add(1024);
     let limit_bytes = (limit_bytes.saturating_sub(overhead) / 2).min(LIMIT);
     if limit_bytes == 0 {
@@ -379,7 +380,7 @@ pub async fn read_raw_record_origin_result_with_limit(
         )
         .into());
     }
-    let row:Option<ReceiptRow>=sqlx::query_as("SELECT encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex'),r.request_hash,CASE WHEN octet_length(result_json)<=$6 THEN result_json END,COALESCE(octet_length(result_json),0)>$6,pg_backend_pid(),pg_current_xact_id()::text,current_database()||'/'||pg_postmaster_start_time()::text FROM command_receipts r WHERE r.command_id=$1 AND r.operation=$2 AND r.record_id=$3 AND r.actor_id=$4 AND r.authority_json::jsonb->>'companyId'=$5 FOR SHARE OF r")
+    let row:Option<ReceiptRow>=sqlx::query_as("SELECT encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex'),r.request_hash,CASE WHEN char_length(result_json)<=$6 THEN result_json END,COALESCE(char_length(result_json),0)>$6,pg_backend_pid(),pg_current_xact_id()::text,current_database()||'/'||pg_postmaster_start_time()::text FROM command_receipts r WHERE r.command_id=$1 AND r.operation=$2 AND r.record_id=$3 AND r.actor_id=$4 AND r.authority_json::jsonb->>'companyId'=$5 FOR SHARE OF r")
         .bind(&request.command_key).bind(&request.operation).bind(&request.record_id).bind(&request.creator_user_id).bind(request.company_id.as_str()).bind(i64::try_from(limit_bytes).unwrap_or(i64::MAX)).fetch_optional(c).await?;
     let Some((
         image,
@@ -659,7 +660,7 @@ pub async fn inspect_payment_origin_candidates(
     let nonce: String = sqlx::query_scalar("SELECT replace(gen_random_uuid()::text,'-','')")
         .fetch_one(&mut *c)
         .await?;
-    if nonce.len() != 32
+    if nonce.chars().count() != 32
         || !nonce
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
@@ -766,7 +767,7 @@ fn valid_files_ancestry_relation(name: &str) -> bool {
     else {
         return false;
     };
-    hex.len() == 32
+    hex.chars().count() == 32
         && hex
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -826,7 +827,7 @@ async fn inspect_payment_batch<'a, T: FieldPaymentTargets + ?Sized>(
     let nonce: String = sqlx::query_scalar("SELECT replace(gen_random_uuid()::text,'-','')")
         .fetch_one(&mut *c)
         .await?;
-    if nonce.len() != 32
+    if nonce.chars().count() != 32
         || !nonce
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

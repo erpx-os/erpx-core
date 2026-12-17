@@ -219,7 +219,7 @@ pub fn parse_return_request(raw: &Value) -> Result<ReturnRequestInput, BusinessE
         .and_then(Value::as_str)
         .ok_or_else(|| err.clone())?;
     let reason = reason.trim();
-    if !(3..=500).contains(&reason.len()) {
+    if !(3..=500).contains(&reason.chars().count()) {
         return Err(err.clone());
     }
     let lines_raw = raw
@@ -356,7 +356,7 @@ pub fn parse_return_decision(raw: &Value) -> Result<ReturnDecisionInput, Busines
         .and_then(Value::as_str)
         .ok_or_else(|| err.clone())?;
     let reason = reason.trim();
-    if !(3..=500).contains(&reason.len()) {
+    if !(3..=500).contains(&reason.chars().count()) {
         return Err(err.clone());
     }
     Ok(ReturnDecisionInput {
@@ -459,5 +459,42 @@ mod tests {
         }))
         .unwrap_err();
         assert_eq!(dup_lot.code, "DUPLICATE_RETURN_LOT");
+    }
+
+    #[test]
+    fn return_reasons_count_unicode_scalars() {
+        let reason = "é".repeat(500);
+        let request = parse_return_request(&json!({
+            "expectedVersion": 1,
+            "date": "2026-12-01",
+            "reason": reason,
+            "lines": [{"lineId": "l1", "quantity": "1"}]
+        }))
+        .expect("500 scalars");
+        assert_eq!(request.reason.chars().count(), 500);
+        assert!(request.reason.len() > 500);
+        let decision = parse_return_decision(&json!({
+            "expectedVersion": 1,
+            "reason": reason
+        }))
+        .expect("500 scalars");
+        assert_eq!(decision.reason.chars().count(), 500);
+        let too_long = "é".repeat(501);
+        assert!(
+            parse_return_request(&json!({
+                "expectedVersion": 1,
+                "date": "2026-12-01",
+                "reason": too_long,
+                "lines": [{"lineId": "l1", "quantity": "1"}]
+            }))
+            .is_err()
+        );
+        assert!(
+            parse_return_decision(&json!({
+                "expectedVersion": 1,
+                "reason": too_long
+            }))
+            .is_err()
+        );
     }
 }

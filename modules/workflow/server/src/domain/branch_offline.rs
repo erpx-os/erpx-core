@@ -263,7 +263,7 @@ fn validate_current(
 }
 
 fn valid_text(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 fn work_invalid() -> BusinessError {
@@ -339,6 +339,12 @@ fn revoked_error() -> BusinessError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_bound_counts_unicode_scalars() {
+        assert!(valid_text(&"é".repeat(200)));
+        assert!(!valid_text(&"é".repeat(201)));
+    }
 
     fn policy(field_id: &str, mode: FieldMode) -> OfflinePolicy {
         OfflinePolicy {

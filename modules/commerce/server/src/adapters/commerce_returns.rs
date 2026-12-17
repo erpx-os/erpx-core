@@ -270,7 +270,7 @@ pub async fn request_return(
                 )
                 .into());
             }
-            if line.condition_note.encode_utf16().count() < 3 {
+            if line.condition_note.chars().count() < 3 {
                 return Err(BusinessError::invalid(
                     "RETURN_CONDITION_EVIDENCE_REQUIRED",
                     "Describe the returned item condition for Quality review.",

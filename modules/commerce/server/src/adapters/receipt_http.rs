@@ -289,7 +289,7 @@ pub(crate) fn parse_milli(value: &str) -> Option<i64> {
         for byte in fraction.bytes() {
             part = part * 10 + i64::from(byte - b'0');
         }
-        let scale = match fraction.len() {
+        let scale = match fraction.chars().count() {
             1 => 100,
             2 => 10,
             _ => 1,

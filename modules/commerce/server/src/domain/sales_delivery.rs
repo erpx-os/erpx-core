@@ -375,7 +375,7 @@ pub type SalesDeliveryOrderLine = crate::domain::receipt::ReceiptOrderLine;
 pub fn sales_delivery_number(request_hash: &str) -> Result<String, BusinessError> {
     let suffix = request_hash
         .get(..24)
-        .filter(|value| value.len() == 24)
+        .filter(|value| value.chars().count() == 24)
         .ok_or_else(source_invalid)?;
     Ok(format!("DN-{}", suffix.to_uppercase()))
 }

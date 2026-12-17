@@ -118,7 +118,7 @@ fn version(value: &str) -> bool {
     numbers.len() == 3
         && numbers.iter().all(|number| {
             !number.is_empty()
-                && (number.len() == 1 || !number.starts_with('0'))
+                && (number.chars().count() == 1 || !number.starts_with('0'))
                 && number.bytes().all(|byte| byte.is_ascii_digit())
                 && number.parse::<u32>().is_ok()
         })

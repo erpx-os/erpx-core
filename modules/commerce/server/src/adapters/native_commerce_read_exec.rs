@@ -2,7 +2,7 @@
 use crate::adapters::native_commerce_read_sql::{
     RD_POSTING_SETUP_PRODUCT_ENTRY_BUILT, RD_POSTING_SETUP_PRODUCT_ENTRY_ENG,
     RD_SERVICE_PARTS_POSTING_ENTRY_BUILT, RD_SERVICE_PARTS_POSTING_ENTRY_ENG, plan_commerce_built,
-    plan_commerce_dynamic, plan_commerce_eng, read_statement,
+    plan_commerce_dynamic, plan_commerce_eng, read_statement, source_fragment,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -46,14 +46,19 @@ fn valid_slug(value: &str) -> bool {
 /// Resolve one read kind through the allow-listed planners. Dynamic built /
 /// engineering posting-entry kinds substitute the compiled artifact stamp in
 /// Rust; purchase-boundary dynamic kinds go through `plan_commerce_dynamic`;
-/// every other kind must resolve in the read registry (standalone reads or
-/// the validated zero-bind fragment channel) with its exact bind count.
+/// every other kind must resolve in the read registry (standalone scoped
+/// reads, guard predicates and schema probes) with its exact bind count.
+/// Unscoped source fragments never resolve for standalone execution: they
+/// carry no tenant scope and stay plan-only for composite embedding.
 /// The `G4 / migrate.commerce.residual-read-port` dotted kinds
 /// (`product.*`, `warehouse.*`, `warehouses.*`, `settings.*`) resolve through
 /// the owner-local residual registry (`public::native_read` plans) with the
 /// same positional binds, so that slice executes here instead of staying
 /// plan-only. Write-registry kinds never resolve here.
 pub fn resolve_read(kind: &str, values: &[Value]) -> Option<(String, Vec<Value>)> {
+    if source_fragment(kind).is_some() {
+        return None;
+    }
     if kind == RD_POSTING_SETUP_PRODUCT_ENTRY_BUILT || kind == RD_SERVICE_PARTS_POSTING_ENTRY_BUILT
     {
         return plan_commerce_built(kind, values);
@@ -78,14 +83,14 @@ pub fn resolve_read(kind: &str, values: &[Value]) -> Option<(String, Vec<Value>)
 }
 
 pub fn command_plan_executes(kind: &str, values: &[Value]) -> bool {
-    if crate::adapters::native_commerce_read_sql::is_guard_kind(kind) {
+    if source_fragment(kind).is_some() {
         return false;
     }
     if crate::adapters::native_commerce_read_sql::write_statement(kind).is_some() {
         return false;
     }
     if let Some(statement) = read_statement(kind) {
-        return statement.bind_count > 0 && statement.bind_count == values.len();
+        return statement.bind_count == values.len();
     }
     resolve_read(kind, values).is_some()
 }
@@ -102,6 +107,29 @@ pub async fn run_on_pool(
         .await
         .map_err(|_| unavailable())?;
     rows.iter().map(row_json).collect()
+}
+
+pub async fn run_lock_on_pool(
+    pool: &PgPool,
+    kind: &str,
+    values: &[Value],
+) -> Result<u64, BusinessError> {
+    let sql = crate::adapters::native_commerce_lock_sql::lock_plan(kind)
+        .ok_or_else(invalid)?;
+    let binds = crate::adapters::native_commerce_lock_sql::lock_plan_bind_count(kind)
+        .ok_or_else(invalid)?;
+    if binds != values.len() {
+        return Err(invalid());
+    }
+    let owned = sql_with_dollar_binds(sql);
+    let mut transaction = pool.begin().await.map_err(|_| unavailable())?;
+    let affected = bind_values(sqlx::query(AssertSqlSafe(owned.as_str())), values)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| unavailable())?
+        .rows_affected();
+    transaction.commit().await.map_err(|_| unavailable())?;
+    Ok(affected)
 }
 
 /// Renumber `?` placeholders to `$n` outside single-quoted and double-quoted
@@ -476,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_read_covers_dynamic_and_fragment_kinds() {
+    fn resolve_read_covers_dynamic_and_rejects_fragment_kinds() {
         assert!(
             resolve_read(
                 "purchase.assertion-eval",
@@ -488,8 +516,8 @@ mod tests {
             )
             .is_some()
         );
-        // Validated fragment channel: zero-bind settlement fragment resolves.
-        assert!(resolve_read("commerce_rd_sales_settlement_lines", &[]).is_some());
+        assert!(resolve_read("commerce_rd_sales_settlement_lines", &[]).is_none());
+        assert!(resolve_read("commerce_rd_billing_test_finance_schema", &[]).is_some());
     }
 
     #[test]
@@ -535,9 +563,17 @@ mod tests {
             "commerce_rd_settings_by_company",
             &text(0)
         ));
-        assert!(!command_plan_executes(
+        assert!(command_plan_executes(
             "commerce_rd_guard_warehouse_product_active",
             &text(3)
+        ));
+        assert!(command_plan_executes(
+            "commerce_rd_billing_test_finance_schema",
+            &text(0)
+        ));
+        assert!(!command_plan_executes(
+            "commerce_rd_billing_test_finance_schema",
+            &text(1)
         ));
         assert!(!command_plan_executes(
             "commerce_rd_sales_settlement_lines",
@@ -593,6 +629,22 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "COMMERCE_READ_INVALID");
+        let error = run_lock_on_pool(&pool, "commerce_lock_unknown", &[])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "COMMERCE_READ_INVALID");
+        let error = run_lock_on_pool(
+            &pool,
+            "commerce_lock_orders_writer",
+            &[Value::String("company-1".into())],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "COMMERCE_READ_INVALID");
+        let error = run_lock_on_pool(&pool, "commerce_lock_orders_writer", &[])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "COMMERCE_READ_UNAVAILABLE");
     }
 
     #[test]

@@ -55,7 +55,7 @@ pub fn decimal_to_minor(raw: &str) -> Result<i64, BusinessError> {
     };
     if whole.is_empty()
         || !whole.bytes().all(|b| b.is_ascii_digit())
-        || frac.len() > 2
+        || frac.chars().count() > 2
         || (dotted && frac.is_empty())
         || !frac.bytes().all(|b| b.is_ascii_digit())
     {

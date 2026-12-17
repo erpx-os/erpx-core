@@ -346,12 +346,12 @@ pub struct SeatSummaryFacts {
 }
 
 pub fn valid_month(value: &str) -> bool {
-    let b = value.as_bytes();
-    b.len() == 7
-        && b[4] == b'-'
-        && b[..4].iter().all(u8::is_ascii_digit)
+    let chars: Vec<char> = value.chars().collect();
+    chars.len() == 7
+        && chars[4] == '-'
+        && chars[..4].iter().all(|c| c.is_ascii_digit())
         && matches!(
-            &value[5..7],
+            chars[5..7].iter().collect::<String>().as_str(),
             "01" | "02" | "03" | "04" | "05" | "06" | "07" | "08" | "09" | "10" | "11" | "12"
         )
 }

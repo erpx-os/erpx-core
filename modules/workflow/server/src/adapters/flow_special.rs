@@ -66,7 +66,7 @@ pub async fn read_journal_source_pg(
     id: &str,
 ) -> Result<Option<Option<String>>, Error> {
     Ok(sqlx::query_scalar(
-        "SELECT CASE WHEN octet_length(source_type)<=64 THEN source_type END FROM finance_journals WHERE company_id=$1 AND id=$2 FOR SHARE",
+        "SELECT CASE WHEN char_length(source_type)<=64 THEN source_type END FROM finance_journals WHERE company_id=$1 AND id=$2 FOR SHARE",
     )
     .bind(company_id)
     .bind(id)
@@ -82,7 +82,7 @@ pub async fn read_invoice_source_pg(
     id: &str,
 ) -> Result<Option<Option<String>>, Error> {
     Ok(sqlx::query_scalar(
-        "SELECT CASE WHEN octet_length(source_type)<=64 THEN source_type END FROM finance_invoices WHERE company_id=$1 AND id=$2 FOR SHARE",
+        "SELECT CASE WHEN char_length(source_type)<=64 THEN source_type END FROM finance_invoices WHERE company_id=$1 AND id=$2 FOR SHARE",
     )
     .bind(company_id)
     .bind(id)

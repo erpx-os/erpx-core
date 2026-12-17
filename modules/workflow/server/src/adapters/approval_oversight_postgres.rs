@@ -22,8 +22,8 @@ use std::collections::BTreeSet;
 type Error = PgTransactionError<BusinessError>;
 
 const QUEUE: &str = "SELECT id,company_id,branch_id,department_id,record_type,record_id,state,\
- CASE WHEN blocked_reason IS NULL THEN NULL WHEN octet_length(blocked_reason)<=$2 THEN blocked_reason END blocked_reason,\
- COALESCE(octet_length(blocked_reason),0)>$2 blocked_oversized,version,created_at \
+ CASE WHEN blocked_reason IS NULL THEN NULL WHEN char_length(blocked_reason)<=$2 THEN blocked_reason END blocked_reason,\
+ COALESCE(char_length(blocked_reason),0)>$2 blocked_oversized,version,created_at \
  FROM approval_instances \
  WHERE company_id=$1 AND state IN ('pending','blocked') \
  AND record_type IN ('expense','leave','leave_cancellation','task','overtime') \
@@ -31,29 +31,29 @@ const QUEUE: &str = "SELECT id,company_id,branch_id,department_id,record_type,re
 
 const INSTANCE: &str = "SELECT id,company_id,branch_id,department_id,record_type,record_id,phase,cycle,\
  requester_user_id,assignee_user_id,state,current_step,\
- CASE WHEN blocked_reason IS NULL THEN NULL WHEN octet_length(blocked_reason)<=$4 THEN blocked_reason END blocked_reason,\
- COALESCE(octet_length(blocked_reason),0)>$4 blocked_oversized,version,created_at,updated_at \
+ CASE WHEN blocked_reason IS NULL THEN NULL WHEN char_length(blocked_reason)<=$4 THEN blocked_reason END blocked_reason,\
+ COALESCE(char_length(blocked_reason),0)>$4 blocked_oversized,version,created_at,updated_at \
  FROM approval_instances \
  WHERE company_id=$1 AND record_type=$2 AND record_id=$3 \
  ORDER BY insertion_order DESC LIMIT 1";
 
 const STEPS: &str = "SELECT id,instance_id,ordinal,approver_user_id,authority,state,\
- CASE WHEN approver_pool_json IS NULL THEN NULL WHEN octet_length(approver_pool_json)<=$2 THEN approver_pool_json END approver_pool_json,\
- CASE WHEN route_snapshot_json IS NULL THEN NULL WHEN octet_length(route_snapshot_json)<=$2 THEN route_snapshot_json END route_snapshot_json,\
- (COALESCE(octet_length(approver_pool_json),0)>$2 OR COALESCE(octet_length(route_snapshot_json),0)>$2) oversized,\
+ CASE WHEN approver_pool_json IS NULL THEN NULL WHEN char_length(approver_pool_json)<=$2 THEN approver_pool_json END approver_pool_json,\
+ CASE WHEN route_snapshot_json IS NULL THEN NULL WHEN char_length(route_snapshot_json)<=$2 THEN route_snapshot_json END route_snapshot_json,\
+ (COALESCE(char_length(approver_pool_json),0)>$2 OR COALESCE(char_length(route_snapshot_json),0)>$2) oversized,\
  required_role,stage \
  FROM approval_steps WHERE instance_id=$1 ORDER BY ordinal,id LIMIT $3";
 
 const HISTORY: &str = "SELECT id,instance_id,step_id,action,actor_user_id,previous_approver_user_id,\
  approver_user_id,\
- CASE WHEN octet_length(reason)<=$2 THEN reason END reason,\
- octet_length(reason)>$2 oversized,reviewed_version,command_id,created_at \
+ CASE WHEN char_length(reason)<=$2 THEN reason END reason,\
+ char_length(reason)>$2 oversized,reviewed_version,command_id,created_at \
  FROM approval_decisions WHERE instance_id=$1 \
  ORDER BY created_at,insertion_order,id LIMIT $3";
 
 const RECEIPTS: &str = "SELECT command_id,operation,actor_id,record_id,request_hash,\
- CASE WHEN result_json IS NULL THEN NULL WHEN octet_length(result_json)<=$2 THEN result_json END result_json,\
- COALESCE(octet_length(result_json),0)>$2 oversized,created_at \
+ CASE WHEN result_json IS NULL THEN NULL WHEN char_length(result_json)<=$2 THEN result_json END result_json,\
+ COALESCE(char_length(result_json),0)>$2 oversized,created_at \
  FROM command_receipts WHERE command_id=ANY($1) ORDER BY created_at,command_id LIMIT $3";
 
 const AUDIT: &str = "SELECT id,command_id,actor_id,assignment_id,action,record_type,record_id,\

@@ -5685,11 +5685,10 @@ mod tests {
         assert_eq!(guards.iter().filter(|s| s.bind_count > 0).count(), 49);
         assert_eq!(guards.iter().filter(|s| s.bind_count == 0).count(), 0);
         assert_eq!(zero.len(), 2);
-        assert_eq!(exec.len(), 194);
-        assert_eq!(guards.len() + zero.len() + exec.len(), 245);
+        assert_eq!(exec.len(), 245);
         for statement in &guards {
             assert!(
-                !crate::adapters::native_commerce_read_exec::command_plan_executes(
+                crate::adapters::native_commerce_read_exec::command_plan_executes(
                     statement.kind,
                     &values(statement.bind_count),
                 ),
@@ -5699,7 +5698,7 @@ mod tests {
         }
         for statement in &zero {
             assert!(
-                !crate::adapters::native_commerce_read_exec::command_plan_executes(
+                crate::adapters::native_commerce_read_exec::command_plan_executes(
                     statement.kind,
                     &values(statement.bind_count),
                 ),

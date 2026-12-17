@@ -120,11 +120,118 @@ pub async fn execute_owner_write<R: OwnerWriteRepository>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::owner_write::OwnerWrite;
+    use std::collections::BTreeMap;
 
     #[test]
     fn command_key_is_required() {
         assert!(command_key(None).is_err());
         let key = CommandKey::new("commercial-owner-key-1").unwrap();
         assert!(command_key(Some(&key)).is_ok());
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        receipts: BTreeMap<String, (String, Value)>,
+        applied: Vec<String>,
+        ledgers: usize,
+    }
+
+    impl OwnerWriteRepository for Fake {
+        type Error = BusinessError;
+
+        fn connection(&mut self) -> Option<&mut PgConnection> {
+            None
+        }
+
+        fn lock_command<'a>(&'a mut self, _key: &'a str) -> OwnerWriteFuture<'a, (), Self::Error> {
+            Box::pin(async move { Ok(()) })
+        }
+
+        fn request_hash<'a>(
+            &'a mut self,
+            identity: &'a str,
+        ) -> OwnerWriteFuture<'a, String, Self::Error> {
+            Box::pin(async move { Ok(identity.to_owned()) })
+        }
+
+        fn receipt<'a>(
+            &'a mut self,
+            key: &'a str,
+        ) -> OwnerWriteFuture<'a, Option<StoredReceipt>, Self::Error> {
+            Box::pin(async move {
+                Ok(self.receipts.get(key).map(|(hash, result)| StoredReceipt {
+                    request_hash: hash.clone(),
+                    result: Some(result.clone()),
+                }))
+            })
+        }
+
+        fn ledger<'a>(
+            &'a mut self,
+            entry: &'a LedgerEntry<'a>,
+        ) -> OwnerWriteFuture<'a, (), Self::Error> {
+            Box::pin(async move {
+                self.ledgers += 1;
+                self.receipts.insert(
+                    entry.key.to_owned(),
+                    (entry.request_hash.to_owned(), entry.result.clone()),
+                );
+                Ok(())
+            })
+        }
+
+        fn apply<'a>(&'a mut self, write: &'a OwnerWrite) -> OwnerWriteFuture<'a, (), Self::Error> {
+            Box::pin(async move {
+                self.applied.push(write.kind.to_owned());
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn executes_once_replays_receipt_and_conflicts_on_key_reuse() {
+        let body = serde_json::json!({
+            "kind": "review.evidence",
+            "recordId": "company-1",
+            "companyId": "company-1",
+            "values": [
+                "change-set-1", "company-1", "user-1", "assignment-1",
+                "platform_admin", 2, "authority-rev-1", "catalogue-hash",
+                "review-hash", 1000, 2000, "{\"source\":\"unit\"}"
+            ],
+        });
+        let key = CommandKey::new("review-evidence-key-1").unwrap();
+        let now = TimestampMillis::new(2000);
+        let mut fake = Fake::default();
+        let result = execute_owner_write("user-1", &body, Some(&key), &mut fake, now)
+            .await
+            .unwrap();
+        assert_eq!(result, serde_json::json!({"id": "company-1", "kind": "review_evidence"}));
+        assert_eq!(fake.applied, ["review_evidence"]);
+        assert_eq!(fake.ledgers, 1);
+        let replay = execute_owner_write("user-1", &body, Some(&key), &mut fake, now)
+            .await
+            .unwrap();
+        assert_eq!(replay, result);
+        assert_eq!(fake.applied.len(), 1);
+        assert_eq!(fake.ledgers, 1);
+        let mut changed = body.clone();
+        changed["values"][8] = serde_json::json!("other-review-hash");
+        let conflict = execute_owner_write("user-1", &changed, Some(&key), &mut fake, now)
+            .await
+            .unwrap_err();
+        assert_eq!(conflict.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(fake.applied.len(), 1);
+        let unknown = serde_json::json!({"kind": "bogus", "recordId": "x", "values": []});
+        let missing = execute_owner_write("user-1", &body, None, &mut fake, now)
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, "COMMAND_KEY_REQUIRED");
+        let invalid = execute_owner_write("user-1", &unknown, Some(&key), &mut fake, now)
+            .await
+            .unwrap_err();
+        assert_eq!(invalid.code, "COMMERCIAL_OWNER_WRITE_INVALID");
+        assert_eq!(fake.applied.len(), 1);
     }
 }

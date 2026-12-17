@@ -101,6 +101,13 @@ fn invalid() -> BusinessError {
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
+fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "WORKFLOW_WAVE3_UNAVAILABLE",
+        "The native Workflow store is unavailable.",
+    )
+}
 fn configuration_invalid() -> BusinessError {
     BusinessError::new(
         FailureKind::InvalidInput,
@@ -256,22 +263,12 @@ async fn browser_write(
             now: command.now,
             key,
         };
-        if let Some(value) = target.backend.execute_plan(request).await? {
-            return Ok(value);
-        }
-        let statement = target
+        let value = target
             .backend
-            .statement(WorkflowWave3Request {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                headers: &headers,
-                kind: &command.kind,
-                values: &command.values,
-                now: command.now,
-                key,
-            })
-            .await?;
-        Ok(serde_json::to_value(statement).map_err(|_| invalid())?)
+            .execute_plan(request)
+            .await?
+            .ok_or_else(unavailable)?;
+        Ok(value)
     }
     .await;
     match result {
@@ -305,21 +302,11 @@ async fn holding_write(
             now: command.now,
             key,
         };
-        if let Some(value) = backend.execute_plan(request).await? {
-            return Ok(value);
-        }
-        let statement = backend
-            .statement(WorkflowWave3Request {
-                host: "",
-                holding_slug: &holding_id,
-                headers: &headers,
-                kind: &command.kind,
-                values: &command.values,
-                now: command.now,
-                key,
-            })
-            .await?;
-        Ok(serde_json::to_value(statement).map_err(|_| invalid())?)
+        let value = backend
+            .execute_plan(request)
+            .await?
+            .ok_or_else(unavailable)?;
+        Ok(value)
     }
     .await;
     match result {
@@ -357,21 +344,11 @@ async fn company_write(
             now: command.now,
             key,
         };
-        if let Some(value) = backend.execute_plan(request).await? {
-            return Ok(value);
-        }
-        let statement = backend
-            .statement(WorkflowWave3Request {
-                host: "",
-                holding_slug: "",
-                headers: &headers,
-                kind: &command.kind,
-                values: &command.values,
-                now: command.now,
-                key,
-            })
-            .await?;
-        Ok(serde_json::to_value(statement).map_err(|_| invalid())?)
+        let value = backend
+            .execute_plan(request)
+            .await?
+            .ok_or_else(unavailable)?;
+        Ok(value)
     }
     .await;
     match result {
@@ -468,8 +445,8 @@ mod tests {
     use super::*;
     use erpx_platform_runtime_server::public::http_support::body::Body;
 
-    const SUCCESS_BODY: &str =
-        r#"{"data":{"sql":"UPDATE customer_access_bindings SET version=version+1","values":[1]}}"#;
+    const UNAVAILABLE_BODY: &str =
+        r#"{"error":{"code":"WORKFLOW_WAVE3_UNAVAILABLE","message":"The native Workflow store is unavailable."}}"#;
     const INVALID_BODY: &str = r#"{"error":{"code":"WORKFLOW_WAVE3_REQUEST_INVALID","message":"Use one bounded Customer Authority write request."}}"#;
     const NOT_FOUND_BODY: &str = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
     const ORIGIN_BODY: &str = r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the registered application origin."}}"#;
@@ -650,7 +627,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn browser_write_success_pins_exact_body_and_headers() {
+    async fn browser_write_plan_only_backend_fails_closed() {
         let response = browser_write(
             State(browser_state()),
             Path("acme".into()),
@@ -662,12 +639,8 @@ mod tests {
         )
         .await;
         assert_eq!(
-            response.headers().get(header::CACHE_CONTROL).unwrap(),
-            "private, no-store"
-        );
-        assert_eq!(
             body_text(response).await,
-            (StatusCode::OK, SUCCESS_BODY.to_owned())
+            (StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE_BODY.to_owned())
         );
     }
 
@@ -729,7 +702,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn company_write_success_and_error_branches_pin_exact_bodies() {
+    async fn company_write_plan_only_backend_fails_closed_and_error_branches_pin_exact_bodies() {
         let state = company_state();
         let response = company_write(
             State(state.clone()),
@@ -739,7 +712,7 @@ mod tests {
         .await;
         assert_eq!(
             body_text(response).await,
-            (StatusCode::OK, SUCCESS_BODY.to_owned())
+            (StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE_BODY.to_owned())
         );
         let response = company_write(
             State(state.clone()),
@@ -764,6 +737,31 @@ mod tests {
         assert_eq!(
             body_text(response).await,
             (StatusCode::UNPROCESSABLE_ENTITY, INVALID_BODY.to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn holding_write_plan_only_backend_fails_closed() {
+        let state = Arc::new(AppState {
+            targets: BTreeMap::new(),
+            holding_targets: BTreeMap::from([(
+                "holding-1".to_owned(),
+                Arc::new(FakeBackend) as Arc<dyn WorkflowWave3Backend>,
+            )]),
+            company_targets: BTreeMap::new(),
+            execute_targets: BTreeMap::new(),
+            default_company: None,
+            default_execute: None,
+        });
+        let response = holding_write(
+            State(state),
+            Path("holding-1".into()),
+            request(None, Some("workflow-key-0001"), COMMAND),
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE_BODY.to_owned())
         );
     }
 

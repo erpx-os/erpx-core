@@ -89,7 +89,7 @@ impl PlannedServiceCountDecision {
                 "inventory.count.approve" | "inventory.count.post" | "inventory.count.reject"
             )
             || facts.reviewed_version <= 0
-            || facts.input_digest.len() != 64
+            || facts.input_digest.chars().count() != 64
             || !facts
                 .input_digest
                 .bytes()
