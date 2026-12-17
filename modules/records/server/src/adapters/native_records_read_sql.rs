@@ -349,7 +349,7 @@ pub fn is_fragment_read(kind: &str) -> bool {
 pub fn assembled_fragment_read(kind: &str, fragment: &str) -> Option<Result<String, ()>> {
     let statement = read_statement(kind)?;
     if fragment.is_empty()
-        || fragment.len() > 512 * 1024
+        || fragment.chars().count() > 512 * 1024
         || fragment.contains(';')
         || fragment.contains("--")
         || fragment.contains("/*")
@@ -384,7 +384,7 @@ pub fn assembled_search_fragment_read(
 ) -> Option<Result<String, ()>> {
     let statement = read_statement(kind)?;
     if fragment.is_empty()
-        || fragment.len() > 512 * 1024
+        || fragment.chars().count() > 512 * 1024
         || fragment.contains(';')
         || fragment.contains("--")
         || fragment.contains("/*")
@@ -746,6 +746,25 @@ mod tests {
         assert_eq!(
             assembled_search_fragment_read("records_rd_unknown", "TRUE", 2),
             None
+        );
+    }
+
+    #[test]
+    fn fragment_bound_counts_unicode_scalars() {
+        assert!(assembled_search_fragment_read(
+            RD_WORKSPACE_SEARCH_CLOCK_COMPANY,
+            &"ก".repeat(512 * 1024),
+            2
+        )
+        .expect("known kind")
+        .is_ok());
+        assert_eq!(
+            assembled_search_fragment_read(
+                RD_WORKSPACE_SEARCH_CLOCK_COMPANY,
+                &"😀".repeat(512 * 1024 + 1),
+                2
+            ),
+            Some(Err(()))
         );
     }
 

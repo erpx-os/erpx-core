@@ -52,7 +52,7 @@ fn bind(query: BoundQuery<'_>, value: Value) -> BoundQuery<'_> {
     }
 }
 
-fn bind_batch(mut query: BoundQuery<'_>, values: Vec<Value>) -> BoundQuery<'_> {
+pub(crate) fn bind_batch(mut query: BoundQuery<'_>, values: Vec<Value>) -> BoundQuery<'_> {
     for value in values {
         query = bind(query, value);
     }

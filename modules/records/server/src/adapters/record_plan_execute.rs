@@ -1,0 +1,217 @@
+use crate::adapters::native_command_postgres::bind_batch;
+use crate::adapters::record_registry_http::{
+    RecordPlanExecutePort, RecordPlanExecuteRequest, RecordsRegistryHttpFuture,
+};
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use serde_json::Value;
+use sqlx::{AssertSqlSafe, Column, PgConnection, Row, TypeInfo};
+
+pub const MAX_ROWS: usize = 500;
+
+pub fn invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "RECORDS_PLAN_EXECUTE_INVALID",
+        "Use one executable planned Records read.",
+    )
+}
+
+pub fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "RECORDS_PLAN_EXECUTE_UNAVAILABLE",
+        "The Records plan execution is unavailable.",
+    )
+}
+
+pub fn returns_rows(sql: &str) -> bool {
+    let head = sql.trim_start();
+    head.get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("select"))
+        || head.get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("with"))
+}
+
+pub fn pg_sql(sql: &str, binds: usize) -> Result<String, BusinessError> {
+    if sql.matches('?').count() != binds {
+        return Err(invalid());
+    }
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut index = 0_usize;
+    for ch in sql.chars() {
+        if ch == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    Ok(out)
+}
+
+fn cell(
+    row: &sqlx::postgres::PgRow,
+    column: &sqlx::postgres::PgColumn,
+) -> Result<Value, BusinessError> {
+    let name = column.name();
+    match column.type_info().name() {
+        "BOOL" => Ok(row
+            .try_get::<Option<bool>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(Value::from)
+            .unwrap_or(Value::Null)),
+        "INT2" => Ok(row
+            .try_get::<Option<i16>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(|v| Value::from(i64::from(v)))
+            .unwrap_or(Value::Null)),
+        "INT4" => Ok(row
+            .try_get::<Option<i32>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(|v| Value::from(i64::from(v)))
+            .unwrap_or(Value::Null)),
+        "INT8" => Ok(row
+            .try_get::<Option<i64>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(Value::from)
+            .unwrap_or(Value::Null)),
+        "FLOAT4" | "FLOAT8" => {
+            let raw = row
+                .try_get::<Option<f64>, _>(name)
+                .map_err(|_| unavailable())?;
+            match raw {
+                None => Ok(Value::Null),
+                Some(v) => serde_json::Number::from_f64(v)
+                    .map(Value::Number)
+                    .ok_or_else(unavailable),
+            }
+        }
+        "JSON" | "JSONB" => Ok(row
+            .try_get::<Option<Value>, _>(name)
+            .map_err(|_| unavailable())?
+            .unwrap_or(Value::Null)),
+        _ => {
+            if let Ok(Some(text)) = row.try_get::<Option<String>, _>(name) {
+                return Ok(Value::String(text));
+            }
+            if let Ok(None::<String>) = row.try_get::<Option<String>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(Some(int)) = row.try_get::<Option<i64>, _>(name) {
+                return Ok(Value::from(int));
+            }
+            if let Ok(None::<i64>) = row.try_get::<Option<i64>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(Some(float)) = row.try_get::<Option<f64>, _>(name) {
+                return serde_json::Number::from_f64(float)
+                    .map(Value::Number)
+                    .ok_or_else(unavailable);
+            }
+            if let Ok(None::<f64>) = row.try_get::<Option<f64>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(Some(flag)) = row.try_get::<Option<bool>, _>(name) {
+                return Ok(Value::from(flag));
+            }
+            if let Ok(None::<bool>) = row.try_get::<Option<bool>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(value) = row.try_get::<Option<Value>, _>(name) {
+                return Ok(value.unwrap_or(Value::Null));
+            }
+            Err(unavailable())
+        }
+    }
+}
+
+pub fn row_to_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> {
+    let mut object = serde_json::Map::new();
+    for column in row.columns() {
+        let name = column.name();
+        let value = cell(row, column)?;
+        object.insert(name.to_owned(), value);
+    }
+    Ok(Value::Object(object))
+}
+
+pub async fn execute_plan_statement(
+    connection: &mut PgConnection,
+    sql: &str,
+    values: &[Value],
+) -> Result<Value, BusinessError> {
+    if !returns_rows(sql) {
+        return Err(invalid());
+    }
+    let sql = pg_sql(sql, values.len())?;
+    let query = bind_batch(sqlx::query(AssertSqlSafe(sql)), values.to_vec());
+    let rows = query
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    if rows.len() > MAX_ROWS {
+        return Err(unavailable());
+    }
+    let rows = rows
+        .iter()
+        .map(row_to_json)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(serde_json::json!({"rows": rows}))
+}
+
+pub struct PgRecordPlanExecutor {
+    pool: DatabasePool,
+}
+
+impl PgRecordPlanExecutor {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl RecordPlanExecutePort for PgRecordPlanExecutor {
+    fn execute_plan<'a>(
+        &'a self,
+        request: RecordPlanExecuteRequest<'a>,
+    ) -> RecordsRegistryHttpFuture<'a, Value> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .raw()
+                .acquire()
+                .await
+                .map_err(|_| unavailable())?;
+            let value =
+                execute_plan_statement(&mut connection, request.sql, request.values).await?;
+            Ok(value["rows"].clone())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pg_sql_renumbers_positional_binds_in_order() {
+        assert_eq!(
+            pg_sql("SELECT * FROM t WHERE a=? AND b=?", 2).unwrap(),
+            "SELECT * FROM t WHERE a=$1 AND b=$2"
+        );
+        assert_eq!(pg_sql("SELECT 1", 0).unwrap(), "SELECT 1");
+        assert!(pg_sql("SELECT * FROM t WHERE a=?", 2).is_err());
+        assert!(pg_sql("SELECT * FROM t WHERE a=? AND b=?", 1).is_err());
+    }
+
+    #[test]
+    fn statement_classification_accepts_only_row_returning_heads() {
+        assert!(returns_rows("SELECT * FROM workspace_records"));
+        assert!(returns_rows("  select id FROM employee_requests"));
+        assert!(returns_rows("WITH x AS (SELECT 1) SELECT * FROM x"));
+        assert!(!returns_rows("EXISTS(SELECT 1 FROM employee_requests)"));
+        assert!(!returns_rows("(NOT (x) OR EXISTS(SELECT 1))"));
+        assert!(!returns_rows("UPDATE workspace_records SET title=?"));
+    }
+}

@@ -79,13 +79,13 @@ pub fn numeric_overflow() -> BusinessError {
 /// Company identities, request ids and plain actor identifiers are bounded
 /// text without control characters, rejected before they reach sqlx.
 pub fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 /// Holding slugs are the registered lowercase identifiers.
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -132,6 +132,15 @@ mod tests {
         for write in ["INSERT INTO", "DELETE FROM", "UPDATE ", "FOR UPDATE", "LOCK TABLE"] {
             assert!(!sql.contains(write));
         }
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(valid_id(&"ก".repeat(200)));
+        assert!(valid_id(&"😀".repeat(200)));
+        assert!(!valid_id(&"😀".repeat(201)));
+        assert!(valid_slug(&"a".repeat(128)));
+        assert!(!valid_slug(&"a".repeat(129)));
     }
 
     #[test]

@@ -197,10 +197,10 @@ fn valid_quantity(value: &str) -> bool {
         None => (value, None),
     };
     !whole.is_empty()
-        && whole.len() <= 9
+        && whole.chars().count() <= 9
         && whole.bytes().all(|b| b.is_ascii_digit())
         && fraction.is_none_or(|f| {
-            !f.is_empty() && f.len() <= 3 && f.bytes().all(|b| b.is_ascii_digit())
+            !f.is_empty() && f.chars().count() <= 3 && f.bytes().all(|b| b.is_ascii_digit())
         })
 }
 
@@ -213,10 +213,10 @@ fn valid_cost(value: &str) -> bool {
         None => (value, None),
     };
     !whole.is_empty()
-        && whole.len() <= 12
+        && whole.chars().count() <= 12
         && whole.bytes().all(|b| b.is_ascii_digit())
         && fraction.is_none_or(|f| {
-            !f.is_empty() && f.len() <= 2 && f.bytes().all(|b| b.is_ascii_digit())
+            !f.is_empty() && f.chars().count() <= 2 && f.bytes().all(|b| b.is_ascii_digit())
         })
 }
 
@@ -286,7 +286,7 @@ pub fn validate(input: SaveEmployeeRequestInput) -> Result<ValidatedSave, Busine
     }
     let currency = input.currency.trim().to_owned();
     if !currency.is_empty()
-        && (currency.len() != 3
+        && (currency.chars().count() != 3
             || !currency
                 .bytes()
                 .all(|byte| byte.is_ascii_uppercase()))

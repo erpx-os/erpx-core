@@ -17,6 +17,7 @@ pub(crate) mod record_context;
 pub(crate) mod record_context_http;
 pub(crate) mod record_details;
 pub(crate) mod record_details_http;
+pub(crate) mod record_plan_execute;
 pub(crate) mod record_registry;
 pub(crate) mod record_registry_http;
 pub(crate) mod record_search;

@@ -152,7 +152,7 @@ fn percent_decode(value: &str) -> Result<String, BusinessError> {
 /// Accept only `?kind=` with one value, and only kinds this slice serves.
 fn intake_kind(query: Option<&str>) -> Result<String, BusinessError> {
     let raw = query.unwrap_or_default();
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(intake_kind_invalid());
     }
     let mut kind = None;

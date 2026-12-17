@@ -168,6 +168,23 @@ pub trait RecordPointGatePort: Send + Sync {
     ) -> RecordsRegistryHttpFuture<'a, ()>;
 }
 
+pub struct RecordPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub sql: &'a str,
+    pub values: &'a [Value],
+    pub actor: Option<RecordPointActor>,
+}
+
+pub trait RecordPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: RecordPlanExecuteRequest<'a>,
+    ) -> RecordsRegistryHttpFuture<'a, Value>;
+}
+
 pub struct RecordsRegistryHttpTarget {
     pub host: String,
     pub holding_slug: String,
@@ -180,6 +197,7 @@ pub struct RecordsRegistryHttpTarget {
 struct RecordsRegistryHttpState {
     targets: BTreeMap<(String, String), RecordsRegistryHttpTarget>,
     point_gate: Option<Arc<dyn RecordPointGatePort>>,
+    plan_executor: Option<Arc<dyn RecordPlanExecutePort>>,
 }
 
 const QUERY_LIMIT: usize = 4_096;
@@ -325,7 +343,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -590,7 +608,7 @@ async fn plan_read(
     request: Request,
 ) -> Response {
     let result = async move {
-        let _target = target(&state, request.headers(), &slug)?;
+        let target = target(&state, request.headers(), &slug)?;
         if request.uri().query().is_some() {
             return Err(malformed());
         }
@@ -723,9 +741,31 @@ async fn plan_read(
             let gate = state.point_gate.as_ref().ok_or_else(point_gate_unavailable)?;
             gate.authorize_point(&slug, actor, module_id, id).await?;
         }
-        Ok(serde_json::json!({
-            "statements": [{ "sql": sql, "values": values }]
-        }))
+        let rows = match &state.plan_executor {
+            Some(executor) => Some(
+                executor
+                    .execute_plan(RecordPlanExecuteRequest {
+                        host: &target.host,
+                        holding_slug: &slug,
+                        headers: &headers,
+                        kind,
+                        sql: &sql,
+                        values: &values,
+                        actor: actor_context.clone(),
+                    })
+                    .await?,
+            ),
+            None => None,
+        };
+        Ok(match rows {
+            Some(rows) => serde_json::json!({
+                "statements": [{ "sql": sql, "values": values }],
+                "rows": rows
+            }),
+            None => serde_json::json!({
+                "statements": [{ "sql": sql, "values": values }]
+            }),
+        })
     }
     .await;
     match result {
@@ -784,7 +824,7 @@ fn query_values(
     allow_expected_version: bool,
 ) -> Result<BTreeMap<String, String>, BusinessError> {
     let raw = query.unwrap_or_default();
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut values = BTreeMap::new();
@@ -907,6 +947,14 @@ pub fn records_registry_http_router_with_point_gate(
     targets: Vec<RecordsRegistryHttpTarget>,
     point_gate: Option<Arc<dyn RecordPointGatePort>>,
 ) -> Result<Router, BusinessError> {
+    records_registry_http_router_with_plan_executor(targets, point_gate, None)
+}
+
+pub fn records_registry_http_router_with_plan_executor(
+    targets: Vec<RecordsRegistryHttpTarget>,
+    point_gate: Option<Arc<dyn RecordPointGatePort>>,
+    plan_executor: Option<Arc<dyn RecordPlanExecutePort>>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -965,6 +1013,7 @@ pub fn records_registry_http_router_with_point_gate(
         .with_state(Arc::new(RecordsRegistryHttpState {
             targets: configured,
             point_gate,
+            plan_executor,
         })))
 }
 
@@ -1511,6 +1560,137 @@ mod wire_parity_tests {
     use super::*;
     use crate::domain::record_context::RecordView;
     use crate::domain::record_registry::RegistryPage;
+    use erpx_platform_runtime_server::public::http_support::Body;
+    use std::sync::Mutex;
+
+    struct PlanBackend;
+
+    impl RecordsRegistryHttpBackend for PlanBackend {
+        fn execute<'a>(
+            &'a self,
+            _request: RecordsRegistryHttpRequest<'a>,
+        ) -> RecordsRegistryHttpFuture<'a, RecordsRegistryHttpResponse> {
+            Box::pin(async { Err(malformed()) })
+        }
+    }
+
+    struct PlanGate {
+        seen: Mutex<Vec<String>>,
+        deny: bool,
+    }
+
+    impl RecordPointGatePort for PlanGate {
+        fn authorize_point<'a>(
+            &'a self,
+            slug: &'a str,
+            actor: RecordPointActor,
+            module_id: &'a str,
+            id: &'a str,
+        ) -> RecordsRegistryHttpFuture<'a, ()> {
+            Box::pin(async move {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(format!("{slug}|{}|{module_id}|{id}", actor.user_id));
+                if self.deny {
+                    Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "POINT_DENIED",
+                        "Denied.",
+                    ))
+                } else {
+                    Ok(())
+                }
+            })
+        }
+    }
+
+    struct PlanExecutor {
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl RecordPlanExecutePort for PlanExecutor {
+        fn execute_plan<'a>(
+            &'a self,
+            request: RecordPlanExecuteRequest<'a>,
+        ) -> RecordsRegistryHttpFuture<'a, Value> {
+            Box::pin(async move {
+                let actor = request
+                    .actor
+                    .as_ref()
+                    .map(|actor| actor.user_id.as_str())
+                    .unwrap_or_default();
+                self.seen.lock().unwrap().push(format!(
+                    "{}|{}|{}|{}|{}",
+                    request.holding_slug,
+                    request.kind,
+                    request.sql,
+                    serde_json::to_string(request.values).unwrap(),
+                    actor
+                ));
+                Ok(serde_json::json!([{"id": "rec-1"}]))
+            })
+        }
+    }
+
+    fn plan_state(
+        gate: Option<Arc<dyn RecordPointGatePort>>,
+        executor: Option<Arc<dyn RecordPlanExecutePort>>,
+    ) -> Arc<RecordsRegistryHttpState> {
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            ("holding.erpxbrowser.test".to_owned(), "acme".to_owned()),
+            RecordsRegistryHttpTarget {
+                host: "holding.erpxbrowser.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend: Arc::new(PlanBackend),
+            },
+        );
+        Arc::new(RecordsRegistryHttpState {
+            targets,
+            point_gate: gate,
+            plan_executor: executor,
+        })
+    }
+
+    fn plan_request(body: &Value) -> Request {
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/records/command-plan")
+            .header("host", "holding.erpxbrowser.test")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_string(body).unwrap()))
+            .unwrap()
+    }
+
+    async fn plan_call(
+        state: Arc<RecordsRegistryHttpState>,
+        slug: &str,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        let response = plan_read(State(state), Path(slug.to_owned()), plan_request(body)).await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn row_plan_body() -> Value {
+        serde_json::json!({
+            "kind": crate::adapters::native_records_read_sql::RD_WORKSPACE_RECORD_COMPANY,
+            "values": ["operations", "rec-1", "company-1"],
+            "actorContext": {
+                "userId": "actor-1",
+                "assignmentId": "assign-1",
+                "role": "recruiter",
+                "companyId": "company-1",
+                "modules": ["operations"],
+                "permissions": ["records.read"]
+            }
+        })
+    }
 
     fn keys(value: &Value) -> Vec<&str> {
         let mut names = value
@@ -2000,5 +2180,97 @@ mod wire_parity_tests {
         ] {
             assert_eq!(status(kind), expected);
         }
+    }
+
+    #[tokio::test]
+    async fn plan_executes_with_full_payload_after_the_point_gate() {
+        let gate = Arc::new(PlanGate {
+            seen: Mutex::new(Vec::new()),
+            deny: false,
+        });
+        let executor = Arc::new(PlanExecutor {
+            seen: Mutex::new(Vec::new()),
+        });
+        let state = plan_state(Some(gate.clone()), Some(executor.clone()));
+        let (status, body) = plan_call(state, "acme", &row_plan_body()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["data"]["rows"],
+            serde_json::json!([{"id": "rec-1"}])
+        );
+        assert!(body["data"]["statements"][0]["sql"]
+            .as_str()
+            .unwrap()
+            .starts_with("SELECT module_id"));
+        assert_eq!(
+            body["data"]["statements"][0]["values"],
+            serde_json::json!(["operations", "rec-1", "company-1"])
+        );
+        assert_eq!(
+            gate.seen.lock().unwrap().as_slice(),
+            ["acme|actor-1|operations|rec-1"]
+        );
+        let seen = executor.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(
+            seen[0].starts_with(
+                "acme|records_rd_workspace_record_company|SELECT module_id"
+            ),
+            "{}",
+            seen[0]
+        );
+        assert!(
+            seen[0].ends_with(r#"|["operations","rec-1","company-1"]|actor-1"#),
+            "{}",
+            seen[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_execution_never_precedes_gate_target_or_kind_checks() {
+        let gate = Arc::new(PlanGate {
+            seen: Mutex::new(Vec::new()),
+            deny: true,
+        });
+        let executor = Arc::new(PlanExecutor {
+            seen: Mutex::new(Vec::new()),
+        });
+        let state = plan_state(Some(gate.clone()), Some(executor.clone()));
+        let (status, body) = plan_call(state.clone(), "acme", &row_plan_body()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"]["code"], "POINT_DENIED");
+        assert_eq!(gate.seen.lock().unwrap().len(), 1);
+        assert!(executor.seen.lock().unwrap().is_empty());
+
+        let (status, body) = plan_call(state.clone(), "other", &row_plan_body()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        assert!(executor.seen.lock().unwrap().is_empty());
+
+        let unknown = serde_json::json!({"kind": "records_rd_unknown", "values": []});
+        let (status, _) = plan_call(state.clone(), "acme", &unknown).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(executor.seen.lock().unwrap().is_empty());
+
+        let gateless = plan_state(None, Some(executor.clone()));
+        let (status, body) = plan_call(gateless, "acme", &row_plan_body()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"]["code"], "RECORDS_POINT_GATE_UNAVAILABLE");
+        assert!(executor.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn plan_without_executor_keeps_the_plan_only_reply() {
+        let state = plan_state(None, None);
+        let body_in = serde_json::json!({
+            "kind": crate::adapters::native_records_read_sql::RD_EMPLOYEE_REQUEST_ROW,
+            "values": ["rec-1", "company-1"]
+        });
+        let (status, body) = plan_call(state, "acme", &body_in).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["data"],
+            serde_json::json!({"statements": [{"sql": "SELECT * FROM employee_requests WHERE id=? AND company_id=?", "values": ["rec-1", "company-1"]}]})
+        );
     }
 }
