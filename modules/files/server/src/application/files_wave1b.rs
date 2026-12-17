@@ -63,7 +63,7 @@ pub fn envelope(input: &FilesCommandInput) -> Result<CommandEnvelope, BusinessEr
     let operation = input
         .operation
         .as_deref()
-        .filter(|value| !value.is_empty() && value.len() <= 180)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 180)
         .filter(|value| {
             value
                 .bytes()
@@ -81,12 +81,14 @@ pub fn envelope(input: &FilesCommandInput) -> Result<CommandEnvelope, BusinessEr
     let request_hash = input
         .request_hash
         .as_deref()
-        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .filter(|value| {
+            value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
         .ok_or_else(invalid)?
         .to_owned();
     let result = input.result.clone().ok_or_else(invalid)?;
     if serde_json::to_string(&result)
-        .map(|text| text.len() > 64 * 1024)
+        .map(|text| text.chars().count() > 64 * 1024)
         .unwrap_or(true)
     {
         return Err(invalid());
@@ -94,7 +96,7 @@ pub fn envelope(input: &FilesCommandInput) -> Result<CommandEnvelope, BusinessEr
     let authority = input.authority.clone().ok_or_else(invalid)?;
     if !authority.is_object()
         || serde_json::to_string(&authority)
-            .map(|text| text.len() > 16 * 1024)
+            .map(|text| text.chars().count() > 16 * 1024)
             .unwrap_or(true)
     {
         return Err(invalid());
@@ -267,6 +269,27 @@ mod tests {
 
         let mut input = envelope_input();
         input.authority = Some(serde_json::json!(["array"]));
+        assert!(envelope(&input).is_err());
+    }
+
+    #[test]
+    fn envelope_bounds_count_unicode_scalars() {
+        let mut input = envelope_input();
+        input.record_id = Some("😀".repeat(200));
+        assert!(envelope(&input).is_ok());
+        input.record_id = Some("😀".repeat(201));
+        assert!(envelope(&input).is_err());
+
+        let mut input = envelope_input();
+        input.result = Some(serde_json::json!("é".repeat(64 * 1024 - 2)));
+        assert!(envelope(&input).is_ok());
+        input.result = Some(serde_json::json!("é".repeat(64 * 1024 - 1)));
+        assert!(envelope(&input).is_err());
+
+        let mut input = envelope_input();
+        input.authority = Some(serde_json::json!({"k": "é".repeat(16 * 1024 - 8)}));
+        assert!(envelope(&input).is_ok());
+        input.authority = Some(serde_json::json!({"k": "é".repeat(16 * 1024 - 7)}));
         assert!(envelope(&input).is_err());
     }
 

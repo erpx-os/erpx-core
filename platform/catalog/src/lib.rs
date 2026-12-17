@@ -15,9 +15,13 @@ pub use store::{RegistryStore, StoreError};
 pub use store::FileStore;
 
 #[cfg(not(target_arch = "wasm32"))]
+mod seal;
+#[cfg(not(target_arch = "wasm32"))]
 mod signing;
 #[cfg(not(target_arch = "wasm32"))]
 mod trust;
+#[cfg(not(target_arch = "wasm32"))]
+pub use seal::{RingSeal, SealError, SealKey, SealPort, VerifyingKey};
 #[cfg(not(target_arch = "wasm32"))]
 pub use signing::{package_digest, sign};
 #[cfg(not(target_arch = "wasm32"))]

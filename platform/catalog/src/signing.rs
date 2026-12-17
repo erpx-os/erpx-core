@@ -1,17 +1,18 @@
-use ring::signature::Ed25519KeyPair;
-
 use crate::error::TrustError;
 use crate::manifest::Manifest;
-use crate::trust::package_digest as trusted_package_digest;
-use crate::trust::signing_payload;
+use crate::seal::{RingSeal, SealPort};
+use crate::trust::{SIGNING_DOMAIN, manifest_json, package_digest as trusted_package_digest};
 
 pub fn package_digest(bytes: &[u8]) -> String {
     trusted_package_digest(bytes)
 }
 
 pub fn sign(pkcs8_der: &[u8], manifest: &Manifest) -> Result<String, TrustError> {
-    let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8_der)
-        .map_err(|_| TrustError::UnknownSigner(manifest.publisher.clone()))?;
-    let payload = signing_payload(manifest)?;
-    Ok(hex::encode(key_pair.sign(&payload)))
+    let unknown = || TrustError::UnknownSigner(manifest.publisher.clone());
+    let key = RingSeal.from_pkcs8(pkcs8_der).map_err(|_| unknown())?;
+    let message = manifest_json(manifest)?;
+    let signature = RingSeal
+        .sign(&key, SIGNING_DOMAIN.as_bytes(), &message)
+        .map_err(|_| unknown())?;
+    Ok(hex::encode(signature))
 }

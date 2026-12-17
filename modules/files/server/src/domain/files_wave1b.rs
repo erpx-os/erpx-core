@@ -1391,7 +1391,7 @@ pub const READS: &[(&str, &str)] = &[
 pub fn orphan_reference_sql(table: &str, column: &str) -> Option<String> {
     fn identifier(value: &str) -> bool {
         !value.is_empty()
-            && value.len() <= 63
+            && value.chars().count() <= 63
             && value.bytes().enumerate().all(|(index, byte)| {
                 byte.is_ascii_lowercase()
                     || byte.is_ascii_uppercase()
@@ -1744,6 +1744,9 @@ mod tests {
             );
         }
         assert!(is_read(RD_FILES_ORPHAN_REFERENCE));
+        assert!(orphan_reference_sql(&"a".repeat(63), "object_key").is_some());
+        assert!(orphan_reference_sql(&"a".repeat(64), "object_key").is_none());
+        assert!(orphan_reference_sql("attachments", &"é".repeat(63)).is_none());
     }
 
     #[test]

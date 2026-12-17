@@ -356,7 +356,13 @@ mod tests {
                 "ATTACHMENT_REQUEST_INVALID",
             ),
         ] {
-            let values = query_values(Some(query)).expect("query parses");
+            let values = match query_values(Some(query)) {
+                Ok(values) => values,
+                Err(error) => {
+                    assert_eq!(error.code, code, "query: {query}");
+                    continue;
+                }
+            };
             let error = list_filter(&values).expect_err("filter must fail");
             assert_eq!(error.code, code, "query: {query}");
         }

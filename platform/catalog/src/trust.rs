@@ -1,9 +1,7 @@
-use ring::digest::{SHA256, digest};
-use ring::signature::{ED25519, UnparsedPublicKey};
-
 use crate::error::TrustError;
 use crate::manifest::{Manifest, ProductId};
 use crate::registry::TrustPort;
+use crate::seal::{RingSeal, SealPort, VerifyingKey, frame, sha256_hex};
 
 pub const SIGNING_DOMAIN: &str = "erpx-catalog-manifest-v1";
 
@@ -168,14 +166,19 @@ impl Ed25519Trust {
             return Err(TrustError::Expired);
         }
         let signature = manifest.signature.as_deref().ok_or(TrustError::Unsigned)?;
-        let payload = signing_payload(manifest).map_err(|_| unknown())?;
+        let message = manifest_json(manifest).map_err(|_| unknown())?;
         let signature_bytes = hex::decode(signature).map_err(|_| unknown())?;
         if signature_bytes.len() != 64 {
             return Err(unknown());
         }
         for entry in &live {
-            let key = UnparsedPublicKey::new(&ED25519, entry.public_key);
-            if key.verify(&payload, &signature_bytes).is_ok() {
+            let Ok(key) = VerifyingKey::new(entry.public_key) else {
+                continue;
+            };
+            if RingSeal
+                .verify(&key, SIGNING_DOMAIN.as_bytes(), &message, &signature_bytes)
+                .is_ok()
+            {
                 return Ok(publisher);
             }
         }
@@ -184,20 +187,20 @@ impl Ed25519Trust {
 }
 
 pub fn signing_payload(manifest: &Manifest) -> Result<Vec<u8>, TrustError> {
+    Ok(frame(SIGNING_DOMAIN.as_bytes(), &manifest_json(manifest)?))
+}
+
+pub(crate) fn manifest_json(manifest: &Manifest) -> Result<Vec<u8>, TrustError> {
     let invalid = || TrustError::UnknownSigner(manifest.publisher.clone());
     manifest.validate().map_err(|_| invalid())?;
     let mut cleared = manifest.clone();
     cleared.signature = None;
     let json = serde_json::to_string(&cleared).map_err(|_| invalid())?;
-    let mut payload = Vec::with_capacity(SIGNING_DOMAIN.len() + 1 + json.len());
-    payload.extend_from_slice(SIGNING_DOMAIN.as_bytes());
-    payload.push(0);
-    payload.extend_from_slice(json.as_bytes());
-    Ok(payload)
+    Ok(json.into_bytes())
 }
 
 pub(crate) fn package_digest(bytes: &[u8]) -> String {
-    hex::encode(digest(&SHA256, bytes))
+    sha256_hex(bytes)
 }
 
 fn expired(entry: &TrustedEntry, now_unix: u64) -> bool {

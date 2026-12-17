@@ -37,6 +37,25 @@ pub struct FilesCommandRequest<'a> {
     pub key: &'a CommandKey,
 }
 
+pub type FilesPlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
+
+pub struct FilesPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub sql: &'a str,
+    pub values: &'a [serde_json::Value],
+}
+
+pub trait FilesPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: FilesPlanExecuteRequest<'a>,
+    ) -> FilesPlanExecuteFuture<'a>;
+}
+
 pub trait FilesCommandBackend: Send + Sync {
     fn execute<'a>(&'a self, request: FilesCommandRequest<'a>) -> FilesCommandFuture<'a>;
     /// Caller-unit plan: owner SQL for the command plus its ledger, executed by
@@ -62,6 +81,7 @@ pub struct FilesCommandTarget {
 
 struct AppState {
     targets: BTreeMap<(String, String), FilesCommandTarget>,
+    plan_executor: Option<Arc<dyn FilesPlanExecutePort>>,
 }
 
 fn missing() -> BusinessError {
@@ -168,6 +188,13 @@ fn mutation_key(headers: &HeaderMap) -> Result<CommandKey, BusinessError> {
 /// Build the exact registered-Holding router. Every command proves Host,
 /// Holding, browser Origin and one Idempotency-Key before the backend runs.
 pub fn files_command_router(targets: Vec<FilesCommandTarget>) -> Result<Router, BusinessError> {
+    files_command_router_with_plan_executor(targets, None)
+}
+
+pub fn files_command_router_with_plan_executor(
+    targets: Vec<FilesCommandTarget>,
+    plan_executor: Option<Arc<dyn FilesPlanExecutePort>>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -194,6 +221,7 @@ pub fn files_command_router(targets: Vec<FilesCommandTarget>) -> Result<Router, 
         )
         .with_state(Arc::new(AppState {
             targets: configured,
+            plan_executor,
         })))
 }
 
@@ -257,7 +285,8 @@ async fn plan_command(
             .await
             .map_err(|_| malformed())?;
         let input: FilesCommandInput = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
-        target
+        let kind = input.kind.clone();
+        let statements = target
             .backend
             .plan(FilesCommandRequest {
                 host: &target.host,
@@ -266,11 +295,36 @@ async fn plan_command(
                 input: &input,
                 key: &key,
             })
-            .await
+            .await?;
+        let mut rows = None;
+        if let Some(executor) = &state.plan_executor
+            && statements.len() == 1
+            && crate::adapters::files_plan_execute::executable_read(&kind, &statements[0].sql)
+        {
+            rows = Some(
+                executor
+                    .execute_plan(FilesPlanExecuteRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: &headers,
+                        kind: &kind,
+                        sql: &statements[0].sql,
+                        values: &statements[0].values,
+                    })
+                    .await?,
+            );
+        }
+        let mut data = serde_json::json!({"statements": statements});
+        if let Some(rows) = rows
+            && let serde_json::Value::Object(object) = &mut data
+        {
+            object.insert("rows".to_owned(), rows);
+        }
+        Ok(data)
     }
     .await;
     match result {
-        Ok(statements) => bounded(serde_json::json!({"data": {"statements": statements}})),
+        Ok(data) => bounded(serde_json::json!({"data": data})),
         Err(error) => error_response(error),
     }
 }
@@ -304,5 +358,257 @@ mod tests {
             }])
             .is_err()
         );
+    }
+
+    struct ProbeBackend;
+
+    impl FilesCommandBackend for ProbeBackend {
+        fn execute<'a>(&'a self, _: FilesCommandRequest<'a>) -> FilesCommandFuture<'a> {
+            Box::pin(async { Ok(CommandResult::default()) })
+        }
+
+        fn plan<'a>(&'a self, request: FilesCommandRequest<'a>) -> FilesCommandPlanFuture<'a> {
+            Box::pin(async move {
+                let statement = |sql: &str| {
+                    vec![crate::adapters::files_wave1b_postgres::PlannedStatement {
+                        sql: sql.to_owned(),
+                        values: request.input.values.clone(),
+                    }]
+                };
+                match request.input.kind.as_str() {
+                    "RD_FILES_SET_BY_ID" => Ok(statement(
+                        "SELECT id,company_id FROM attachment_sets WHERE id=? AND company_id=?",
+                    )),
+                    "RD_FILES_SET_LOCK" => Ok(statement(
+                        "SELECT state FROM attachment_sets WHERE id=? AND company_id=? FOR UPDATE",
+                    )),
+                    "SR_001" => Ok(statement(
+                        "INSERT INTO attachments(id,company_id) VALUES(?,?)",
+                    )),
+                    _ => Err(malformed()),
+                }
+            })
+        }
+    }
+
+    struct ProbeExecutor {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        deny: bool,
+    }
+
+    impl FilesPlanExecutePort for ProbeExecutor {
+        fn execute_plan<'a>(
+            &'a self,
+            request: FilesPlanExecuteRequest<'a>,
+        ) -> FilesPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "{}|{}|{}|{}|{}",
+                    request.host,
+                    request.holding_slug,
+                    request.kind,
+                    request.sql,
+                    serde_json::to_string(request.values).unwrap()
+                ));
+                if self.deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                Ok(serde_json::json!([{"id": "set-1", "company_id": "company-1"}]))
+            })
+        }
+    }
+
+    fn plan_state(executor: Option<Arc<dyn FilesPlanExecutePort>>) -> Arc<AppState> {
+        let target = FilesCommandTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(ProbeBackend),
+        };
+        Arc::new(AppState {
+            targets: BTreeMap::from([((target.host.clone(), target.holding_slug.clone()), target)]),
+            plan_executor: executor,
+        })
+    }
+
+    fn plan_post(kind: &str, values: serde_json::Value) -> Request {
+        let body = serde_json::json!({
+            "kind": kind,
+            "values": values,
+            "now": 1,
+            "companyId": "company-1"
+        });
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/files/command-plan")
+            .header("host", "acme.example.test")
+            .header("origin", "https://acme.example.test")
+            .header("idempotency-key", "files-plan-test-1")
+            .header("content-type", "application/json")
+            .body(
+                erpx_platform_runtime_server::public::http_support::body::Body::from(
+                    body.to_string(),
+                ),
+            )
+            .unwrap()
+    }
+
+    async fn plan_response(response: Response) -> (StatusCode, serde_json::Value) {
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), BODY_LIMIT).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn command_plan_executes_owner_read_and_keeps_full_payload() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor: Arc<dyn FilesPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let state = plan_state(Some(executor));
+        let (status, body) = plan_response(
+            plan_command(
+                State(state),
+                Path("acme".into()),
+                plan_post(
+                    "RD_FILES_SET_BY_ID",
+                    serde_json::json!(["set-1", "company-1"]),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["rows"][0]["id"], serde_json::json!("set-1"));
+        assert!(
+            body["data"]["statements"][0]["sql"]
+                .as_str()
+                .unwrap()
+                .starts_with("SELECT")
+        );
+        assert_eq!(
+            body["data"]["statements"][0]["values"],
+            serde_json::json!(["set-1", "company-1"])
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].contains("acme.example.test|acme|RD_FILES_SET_BY_ID"));
+        assert!(seen[0].contains("set-1"));
+    }
+
+    #[tokio::test]
+    async fn command_plan_keeps_lock_and_write_kinds_planned() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor: Arc<dyn FilesPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let state = plan_state(Some(executor));
+        for kind in ["RD_FILES_SET_LOCK", "SR_001"] {
+            let (status, body) = plan_response(
+                plan_command(
+                    State(state.clone()),
+                    Path("acme".into()),
+                    plan_post(kind, serde_json::json!(["set-1", "company-1"])),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{kind}");
+            assert!(body["data"].get("rows").is_none(), "{kind}");
+        }
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn command_plan_without_executor_keeps_plan_only_payload() {
+        let state = plan_state(None);
+        let (status, body) = plan_response(
+            plan_command(
+                State(state),
+                Path("acme".into()),
+                plan_post(
+                    "RD_FILES_SET_BY_ID",
+                    serde_json::json!(["set-1", "company-1"]),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["data"].get("rows").is_none());
+        assert_eq!(body["data"]["statements"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn command_plan_unknown_holding_is_not_found_and_never_executes() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor: Arc<dyn FilesPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let state = plan_state(Some(executor));
+        let (status, body) = plan_response(
+            plan_command(
+                State(state),
+                Path("unknown".into()),
+                plan_post(
+                    "RD_FILES_SET_BY_ID",
+                    serde_json::json!(["set-1", "company-1"]),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], serde_json::json!("NOT_FOUND"));
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn command_plan_invalid_kind_and_denied_executor_fail_closed() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor: Arc<dyn FilesPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let state = plan_state(Some(executor.clone()));
+        let (status, _) = plan_response(
+            plan_command(
+                State(state),
+                Path("acme".into()),
+                plan_post("bogus.kind", serde_json::json!([])),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(seen.lock().unwrap().is_empty());
+
+        let denying: Arc<dyn FilesPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: true,
+        });
+        let state = plan_state(Some(denying));
+        let (status, body) = plan_response(
+            plan_command(
+                State(state),
+                Path("acme".into()),
+                plan_post(
+                    "RD_FILES_SET_BY_ID",
+                    serde_json::json!(["set-1", "company-1"]),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"]["code"], serde_json::json!("PLAN_DENIED"));
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }
