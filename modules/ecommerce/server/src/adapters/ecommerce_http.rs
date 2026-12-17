@@ -147,7 +147,7 @@ pub(crate) fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -592,4 +592,26 @@ async fn review_handler(
     state
         .review(&parts.headers, &slug, parts.uri.query(), &body)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_port_bound_counts_unicode_scalars() {
+        assert!(valid_origin("https://acme.example.test"));
+        assert!(valid_origin("https://acme.example.test:443"));
+        assert!(valid_origin("https://acme.example.test:12345"));
+        assert!(!valid_origin("https://acme.example.test:123456"));
+        assert!(!valid_origin("https://acme.example.test:0"));
+        assert!(!valid_origin(&format!(
+            "https://acme.example.test:{}",
+            "é".repeat(5)
+        )));
+        assert!(!valid_origin(&format!(
+            "https://acme.example.test:{}",
+            "😀".repeat(3)
+        )));
+    }
 }

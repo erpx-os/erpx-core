@@ -205,9 +205,13 @@ fn percent_decode(value: &str) -> Result<String, BusinessError> {
 /// retained route treats as absent) reads the workspace; one bounded
 /// non-empty `id` reads that checkout detail. Anything else is malformed,
 /// never ignored.
+fn within_query_bound(raw: &str) -> bool {
+    raw.chars().count() <= QUERY_LIMIT
+}
+
 pub fn ecommerce_route_query(request: &Request) -> Result<EcommerceRouteQuery, BusinessError> {
     let raw = request.uri().query().unwrap_or("");
-    if raw.len() > QUERY_LIMIT {
+    if !within_query_bound(raw) {
         return Err(malformed());
     }
     let mut checkout_id: Option<String> = None;
@@ -377,6 +381,15 @@ mod tests {
             .header("host", "acme.example.test")
             .body(Body::empty())
             .expect("request")
+    }
+
+    #[test]
+    fn query_bound_counts_unicode_scalars() {
+        assert!(within_query_bound(&"é".repeat(QUERY_LIMIT)));
+        assert!(within_query_bound(&"😀".repeat(QUERY_LIMIT)));
+        assert!(!within_query_bound(&"é".repeat(QUERY_LIMIT + 1)));
+        assert!(!within_query_bound(&"😀".repeat(QUERY_LIMIT + 1)));
+        assert!(within_query_bound("id=checkout-1"));
     }
 
     #[test]
