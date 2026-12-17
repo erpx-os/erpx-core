@@ -217,6 +217,7 @@
       "evidence": "delivery/p06-link.md",
       "resources": [
         "modules/identity-access/server",
+        "modules/crm/server",
         "migrations/postgres/holding-write",
         "platform/composition/src/private_development_api.rs"
       ]
