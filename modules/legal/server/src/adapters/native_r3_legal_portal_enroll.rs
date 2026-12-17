@@ -191,6 +191,21 @@ pub fn enroll_share_sql(predicate: &str) -> Result<String, BusinessError> {
     purchase_sql(ENROLL_SHARE_SQL, predicate)
 }
 
+pub const ENROLL_SHARE_RETAINED_SQL: &str = concat!(
+    "SELECT s.email,s.id FROM legal_shares s ",
+    "JOIN legal_items i ON i.id=s.item_id ",
+    "JOIN legal_documents d ON d.id=s.document_id AND d.item_id=i.id ",
+    "JOIN legal_settings c ON c.company_id=i.company_id AND c.enabled ",
+    "WHERE TRUE AND s.id=$1 AND s.revoked_at IS NULL ",
+    "AND s.expires_at>$2 ",
+    "AND NOT EXISTS(SELECT 1 FROM legal_destructions destruction ",
+    "WHERE destruction.item_id=i.id AND destruction.state IN ('executing','completed'))"
+);
+
+pub fn enroll_share_retained_sql(predicate: &str) -> Result<String, BusinessError> {
+    purchase_sql(ENROLL_SHARE_RETAINED_SQL, predicate)
+}
+
 /// Verify the token and resolve its Holding pool key. Every failure —
 /// bad signature/audience/expiry, malformed claims, unknown slug — is the
 /// retired 404 `LEGAL_INVITATION_UNAVAILABLE`; nothing about which step
@@ -280,41 +295,59 @@ impl<V, R> PgPortalEnrollAccess<V, R> {
     }
 }
 
+impl<V, R> PgPortalEnrollAccess<V, R>
+where
+    V: PortalEnrollTokenVerify,
+    R: PortalEnrollHoldingResolve,
+{
+    async fn read_invite(
+        &self,
+        token: &str,
+        retained: bool,
+    ) -> Result<PortalEnrollInvite, BusinessError> {
+        let (claims, context_key) =
+            resolve_invite(self.verifier.as_ref(), self.resolver.as_ref(), token).await?;
+        let pool = self
+            .pools
+            .get(&context_key)
+            .cloned()
+            .ok_or_else(pool_unavailable)?;
+        let sql = if retained {
+            enroll_share_retained_sql(&self.predicate)?
+        } else {
+            enroll_share_sql(&self.predicate)?
+        };
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(claims.share_id.clone())
+            .bind(self.clock.now().get())
+            .fetch_optional(pool.raw())
+            .await
+            .map_err(|_| pool_unavailable())?
+            .ok_or_else(share_missing)?;
+        let email: String = row.try_get("email").map_err(|_| corrupt())?;
+        let share_id: String = row.try_get("id").map_err(|_| corrupt())?;
+        self.keys.record(&claims.share_id, &context_key);
+        self.keys.record(&share_id, &context_key);
+        Ok(PortalEnrollInvite {
+            slug: claims.slug,
+            share_id,
+            email,
+            email_configured: self.email_configured,
+        })
+    }
+}
+
 impl<V, R> PortalEnrollAccess for PgPortalEnrollAccess<V, R>
 where
     V: PortalEnrollTokenVerify,
     R: PortalEnrollHoldingResolve,
 {
     fn access<'a>(&'a self, token: &'a str) -> PortalFuture<'a, PortalEnrollInvite> {
-        Box::pin(async move {
-            let (claims, context_key) =
-                resolve_invite(self.verifier.as_ref(), self.resolver.as_ref(), token).await?;
-            // A resolved Holding with no registered pool is a composition
-            // misconfiguration, never a share read on another Holding.
-            let pool = self
-                .pools
-                .get(&context_key)
-                .cloned()
-                .ok_or_else(pool_unavailable)?;
-            let sql = enroll_share_sql(&self.predicate)?;
-            let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(claims.share_id.clone())
-                .bind(self.clock.now().get())
-                .fetch_optional(pool.raw())
-                .await
-                .map_err(|_| pool_unavailable())?
-                .ok_or_else(share_missing)?;
-            let email: String = row.try_get("email").map_err(|_| corrupt())?;
-            let share_id: String = row.try_get("id").map_err(|_| corrupt())?;
-            self.keys.record(&claims.share_id, &context_key);
-            self.keys.record(&share_id, &context_key);
-            Ok(PortalEnrollInvite {
-                slug: claims.slug,
-                share_id,
-                email,
-                email_configured: self.email_configured,
-            })
-        })
+        Box::pin(async move { self.read_invite(token, false).await })
+    }
+
+    fn access_retained<'a>(&'a self, token: &'a str) -> PortalFuture<'a, PortalEnrollInvite> {
+        Box::pin(async move { self.read_invite(token, true).await })
     }
 }
 
@@ -807,6 +840,11 @@ mod tests {
             ENROLLMENT_CONTINUATION_SQL
                 .contains("floor(extract(epoch FROM clock_timestamp())*1000)::bigint")
         );
+        assert_eq!(ENROLL_SHARE_RETAINED_SQL.matches('$').count(), 2);
+        assert!(!ENROLL_SHARE_RETAINED_SQL.contains("s.user_id IS NULL"));
+        assert!(ENROLL_SHARE_RETAINED_SQL.contains("s.expires_at>$2"));
+        assert!(ENROLL_SHARE_RETAINED_SQL.contains("legal_destructions"));
+        assert!(!ENROLL_SHARE_RETAINED_SQL.contains('?'));
         assert_eq!(ENROLL_ATTEMPT_SQL.matches('$').count(), 4);
         assert!(ENROLL_ATTEMPT_SQL.contains("ON CONFLICT(share_id) DO UPDATE"));
         assert!(ENROLL_ATTEMPT_SQL.contains("RETURNING attempts"));
@@ -839,6 +877,9 @@ mod tests {
         let predicate = portal_purchase_predicate("i", &fragments).unwrap();
         let enforced = enroll_share_sql(&predicate).expect("enforced");
         assert!(enforced.contains(&format!("WHERE {predicate} AND s.id=$1")));
+        let retained = enroll_share_retained_sql(&predicate).expect("retained enforced");
+        assert!(retained.contains(&format!("WHERE {predicate} AND s.id=$1")));
+        assert!(enroll_share_retained_sql(PURCHASE_PREDICATE_OPEN).is_ok());
         for bad in ["TRUE; DROP TABLE legal_shares", "", "TRUE --"] {
             let error = enroll_share_sql(bad).expect_err("invalid predicate");
             assert_eq!(error.code, "LEGAL_PORTAL_READ_UNAVAILABLE");

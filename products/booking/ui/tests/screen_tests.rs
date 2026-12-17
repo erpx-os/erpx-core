@@ -10,9 +10,9 @@ use erpx_booking_product_ui::port::{
     RoomContent, SearchInput, reserve_key, uuid_key, valid_checkout_url,
 };
 use erpx_booking_product_ui::screens::{
-    Pick, child_ages_of, edit_of, entry_row, error_line, find_hotel, guest_of, hotel_rows,
-    manage_href, money, offer_row, pick_hotel, purchase_label, recover_of, retryable, room_of,
-    room_row, search_of,
+    Pick, Sel, add_sel, child_ages_of, drop_sel, edit_of, entry_row, error_line, find_hotel,
+    guest_of, hotel_rows, manage_href, money, offer_row, pick_hotel, purchase_label, recover_of,
+    retryable, room_of, room_row, search_of, sel_label, sel_qty, sel_rooms,
 };
 use erpx_client::{Transport, TransportResponse};
 use serde_json::{Value, json};
@@ -2342,4 +2342,110 @@ fn form_helpers_recover_trims_and_lowercases() {
         recover_of("BK-1", "ada.example.com"),
         Err(BookingError::Invalid(_))
     ));
+}
+
+fn sel_item(rate_id: &str, quantity: i64) -> Sel {
+    let mut room = room_choice();
+    room.rate_id = rate_id.to_owned();
+    room.quantity = quantity;
+    Sel {
+        room,
+        label: format!("Deluxe · {rate_id}"),
+    }
+}
+
+#[test]
+fn selection_add_drop_and_rooms_follow_order() {
+    let empty: Vec<Sel> = Vec::new();
+    let one = add_sel(&empty, sel_item("flex", 2)).expect("add");
+    let two = add_sel(&one, sel_item("flex", 2)).expect("duplicate rate allowed");
+    let three = add_sel(&two, sel_item("saver", 1)).expect("add");
+    assert_eq!(sel_qty(&three), 5);
+    assert_eq!(
+        sel_rooms(&three)
+            .iter()
+            .map(|room| room.rate_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["flex", "flex", "saver"]
+    );
+    assert_eq!(drop_sel(&three, 1), add_sel(&one, sel_item("saver", 1)).expect("rebuild"));
+    assert_eq!(drop_sel(&three, 9), three);
+    assert_eq!(sel_qty(&drop_sel(&three, 0)), 3);
+}
+
+#[test]
+fn selection_caps_match_quote_limits() {
+    let mut cart: Vec<Sel> = Vec::new();
+    for _ in 0..10 {
+        cart = add_sel(&cart, sel_item("flex", 2)).expect("add");
+    }
+    assert_eq!(cart.len(), 10);
+    assert_eq!(sel_qty(&cart), 20);
+    assert!(matches!(
+        add_sel(&cart, sel_item("flex", 1)),
+        Err(BookingError::Invalid(_))
+    ));
+    let nineteen = add_sel(&drop_sel(&cart, 0), sel_item("saver", 1)).expect("add");
+    assert!(matches!(
+        add_sel(&nineteen, sel_item("saver", 2)),
+        Err(BookingError::Invalid(_))
+    ));
+}
+
+#[test]
+fn selection_rejects_invalid_room_and_labels() {
+    let mut bad = sel_item("flex", 1);
+    bad.room.departure = bad.room.arrival.clone();
+    assert!(matches!(
+        add_sel(&[], bad),
+        Err(BookingError::Invalid(_))
+    ));
+    let line = &sample_quote().lines[0];
+    assert_eq!(sel_label(line), "Deluxe Sea View · Flexible");
+}
+
+#[test]
+fn http_quote_multi_room_payload_then_reserve() {
+    let quote_body = data_body(json!({"token": "quote-7.sig", "quote": quote_json("hotel-1")}));
+    let seq = Seq::new(vec![(200, quote_body), (200, data_body(receipt_json()))]);
+    let p = HttpBookingPort::new(
+        "https://acme.example",
+        "acme",
+        "https://acme.example",
+        stale_headers(),
+        seq.clone(),
+    )
+    .expect("port");
+    let mut second = room_choice();
+    second.type_id = "suite".to_owned();
+    second.rate_id = "saver".to_owned();
+    second.quantity = 2;
+    let rooms = sel_rooms(&[
+        Sel {
+            room: room_choice(),
+            label: "a".to_owned(),
+        },
+        Sel {
+            room: second,
+            label: "b".to_owned(),
+        },
+    ]);
+    let grant = run(p.quote("hotel-1", &rooms)).expect("quote");
+    let key = uuid_key("0123456789abcdef0123456789abcdef").expect("key");
+    let mut input = reserve_in();
+    input.quote_token = grant.token.clone();
+    run(p.reserve(&input, &key)).expect("reserve");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+    assert_eq!(sent["propertyId"], json!("hotel-1"));
+    let sent_rooms = sent["rooms"].as_array().expect("rooms");
+    assert_eq!(sent_rooms.len(), 2);
+    assert_eq!(sent_rooms[0]["rateId"], json!("flex"));
+    assert_eq!(sent_rooms[0]["quantity"], json!(1));
+    assert_eq!(sent_rooms[1]["typeId"], json!("suite"));
+    assert_eq!(sent_rooms[1]["rateId"], json!("saver"));
+    assert_eq!(sent_rooms[1]["quantity"], json!(2));
+    let reserved: Value = serde_json::from_str(&calls[1].3).expect("sent json");
+    assert_eq!(reserved["quoteToken"], json!("quote-7.sig"));
 }

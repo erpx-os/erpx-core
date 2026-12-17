@@ -11,7 +11,8 @@ pub use port::{
 };
 pub use screens::{
     DocumentRecord, HotelList, HotelRecord as HotelRecordScreen, ManageRecord, PaymentRecord,
-    Pick, RecoverRecord, Row, View, child_ages_of, edit_of, entry_row, error_line, find_hotel,
-    guest_of, hotel_row, hotel_rows, manage_href, money, offer_row, pick_hotel, purchase_label,
-    recover_of, retryable, room_of, room_row, search_of, view,
+    Pick, RecoverRecord, Row, Sel, View, add_sel, child_ages_of, drop_sel, edit_of, entry_row,
+    error_line, find_hotel, guest_of, hotel_row, hotel_rows, manage_href, money, offer_row,
+    pick_hotel, purchase_label, recover_of, retryable, room_of, room_row, search_of, sel_label,
+    sel_qty, sel_rooms, view,
 };

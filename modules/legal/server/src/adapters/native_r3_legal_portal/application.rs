@@ -1822,6 +1822,10 @@ pub struct PortalEnrollInvite {
 
 pub trait PortalEnrollAccess: Send + Sync {
     fn access<'a>(&'a self, token: &'a str) -> PortalFuture<'a, PortalEnrollInvite>;
+
+    fn access_retained<'a>(&'a self, token: &'a str) -> PortalFuture<'a, PortalEnrollInvite> {
+        self.access(token)
+    }
 }
 
 /// `appLegalEnrollmentAttempt(write, shareId, now, now-3600000, now-3600000)`
@@ -2070,6 +2074,18 @@ where
     }
     let fingerprint =
         idempotency_key.map(|_| enroll_fingerprint(&body.token, &name, &body.password));
+    if let (Some(key), Some(store), Some(fingerprint)) =
+        (idempotency_key, receipt, fingerprint.as_deref())
+    {
+        let retained = access.access_retained(&body.token).await?;
+        if store
+            .lookup(key, fingerprint, &retained.share_id)
+            .await?
+            .is_some()
+        {
+            return Ok(PortalEnrollOutcome::Enrolled);
+        }
+    }
     let invite = access.access(&body.token).await?;
     if !invite.email_configured {
         return Err(BusinessError::new(
@@ -2077,15 +2093,6 @@ where
             "EMAIL_NOT_CONFIGURED",
             "Invitation account verification is not configured.",
         ));
-    }
-    if let (Some(key), Some(store), Some(fingerprint)) =
-        (idempotency_key, receipt, fingerprint.as_deref())
-        && store
-            .lookup(key, fingerprint, &invite.share_id)
-            .await?
-            .is_some()
-    {
-        return Ok(PortalEnrollOutcome::Enrolled);
     }
     let window = now_ms - ENROLL_ATTEMPT_WINDOW_MS;
     let attempts = attempt
@@ -4531,6 +4538,76 @@ mod tests {
         );
         assert_eq!(commits[0].2, "share-1");
         assert_eq!(commits[0].3, 10_000_000);
+    }
+
+    struct ClaimedEnrollAccess(PortalEnrollInvite);
+
+    impl PortalEnrollAccess for ClaimedEnrollAccess {
+        fn access<'a>(&'a self, _: &'a str) -> PortalFuture<'a, PortalEnrollInvite> {
+            Box::pin(async move {
+                Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "LEGAL_INVITATION_UNAVAILABLE",
+                    "Invitation expired or already accepted.",
+                ))
+            })
+        }
+
+        fn access_retained<'a>(&'a self, _: &'a str) -> PortalFuture<'a, PortalEnrollInvite> {
+            Box::pin(async move { Ok(self.0.clone()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn enroll_exact_retry_replays_after_the_share_is_claimed() {
+        let attempt = EnrollAttempt {
+            result: Some(1),
+            seen: Mutex::new(Vec::new()),
+        };
+        let account = enroll_created_account();
+        let email = EnrollEmail::default();
+        let receipt = EnrollReceipt::default();
+        *receipt.stored.lock().unwrap() = Some((
+            "enroll-key-0001".to_owned(),
+            enroll_fingerprint("signed.token.value", "Invited Reader", "correct-password-1"),
+            "{\"enrolled\":true}".to_owned(),
+        ));
+        let outcome = portal_enroll_with_receipt(
+            &ClaimedEnrollAccess(enroll_invite(true)),
+            &attempt,
+            &account,
+            &email,
+            &receipt,
+            Some("enroll-key-0001"),
+            enroll_request(&enroll_body()),
+            10_000_001,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, PortalEnrollOutcome::Enrolled);
+        assert!(attempt.seen.lock().unwrap().is_empty());
+        assert!(account.seen.lock().unwrap().is_empty());
+        assert!(email.sent.lock().unwrap().is_empty());
+        assert_eq!(receipt.lookups.lock().unwrap().len(), 1);
+        let conflict = portal_enroll_with_receipt(
+            &ClaimedEnrollAccess(enroll_invite(true)),
+            &attempt,
+            &account,
+            &email,
+            &receipt,
+            Some("enroll-key-0001"),
+            enroll_request(
+                br#"{"token":"signed.token.value","name":"Invited Reader","password":"correct-password-2"}"#,
+            ),
+            10_000_002,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(conflict.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(conflict.kind, FailureKind::Conflict);
+        assert!(attempt.seen.lock().unwrap().is_empty());
+        assert!(account.seen.lock().unwrap().is_empty());
+        assert!(email.sent.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
