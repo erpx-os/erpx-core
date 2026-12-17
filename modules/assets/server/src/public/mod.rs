@@ -23,3 +23,4 @@ pub mod financial_assets_http;
 pub mod asset_accounting_http;
 pub mod asset_metric;
 pub mod plan_execute;
+pub mod asset_read_postgres;
