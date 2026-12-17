@@ -16928,6 +16928,7 @@ if !finance_payment_export_stub_targets.is_empty() {
             let quota_backend = Arc::new(crate::agent_wave2::AgentQuotaBackend::new(
                 agent_pools.clone(),
             ));
+            let menu_targets: Vec<(String, String, String)> = agent_quota_targets.clone();
             let targets = agent_quota_targets
                 .into_iter()
                 .map(|(host, holding_slug, origin)| {
@@ -16950,6 +16951,19 @@ if !finance_payment_export_stub_targets.is_empty() {
             router = router.merge(
                 crate::agent_wave2::agent_owner_write_router(owner_backend, agent_owner_targets)
                     .map_err(|_| "PRIVATE_API_AGENT_OWNER_WRITE_CONFIGURATION_INVALID")?,
+            );
+            let menu_backend = Arc::new(
+                crate::agent_supplementary_menu::SupplementaryMenuBackend::new(
+                    agent_pools.clone(),
+                    std::collections::BTreeSet::new(),
+                ),
+            );
+            router = router.merge(
+                crate::agent_supplementary_menu::supplementary_menu_router(
+                    menu_backend,
+                    menu_targets,
+                )
+                .map_err(|_| "PRIVATE_API_AGENT_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID")?,
             );
         }
         if !agent_pools.is_empty() {
