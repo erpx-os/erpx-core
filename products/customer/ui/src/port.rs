@@ -153,19 +153,7 @@ pub trait CustomerPort: Send + Sync {
         &'a self,
         id: &'a str,
         cursor: Option<&'a str>,
-    ) -> Fut<'a, Option<TimelineDetail>> {
-        Box::pin(async move {
-            let _ = cursor;
-            Ok(self.get_customer(id).await?.map(|page| TimelineDetail {
-                customer: page.customer,
-                items: page.items,
-                has_more: page.next_cursor.is_some(),
-                coverage: Vec::new(),
-                limitations: String::new(),
-                next_cursor: page.next_cursor,
-            }))
-        })
-    }
+    ) -> Fut<'a, Option<TimelineDetail>>;
     fn list_docs<'a>(&'a self) -> Fut<'a, DocPage>;
     fn get_doc<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Doc>>;
     fn acknowledge_delivery<'a>(&'a self, doc: &'a Doc, key: &'a str) -> Fut<'a, AckOutcome> {
@@ -600,7 +588,7 @@ impl<T: Transport> HttpCustomerPort<T> {
                 "Write a short note describing the help you need.".into(),
             ));
         }
-        if note.len() > 500 || note.chars().any(char::is_control) {
+        if note.chars().count() > 500 || note.chars().any(char::is_control) {
             return Err(CustomerError::Invalid(
                 "Record a note of at most 500 characters.".into(),
             ));
@@ -1017,7 +1005,11 @@ fn docs_of(data: &Value) -> Result<Vec<Doc>, CustomerError> {
     let bad = || CustomerError::Unavailable("invalid customer portal projection".into());
     let mut docs = Vec::new();
     for row in rows_of(data, "invalid customer portal projection")? {
-        docs.push(doc_of(row).ok_or_else(bad)?);
+        let doc = doc_of(row).ok_or_else(bad)?;
+        if docs.iter().any(|seen: &Doc| seen.id == doc.id) {
+            return Err(bad());
+        }
+        docs.push(doc);
     }
     Ok(docs)
 }

@@ -337,7 +337,7 @@ pub fn support_note_error(note: &str) -> Option<String> {
     let note = note.trim();
     if note.is_empty() {
         Some("Write a short note describing the help you need.".to_owned())
-    } else if note.len() > 500 || note.chars().any(char::is_control) {
+    } else if note.chars().count() > 500 || note.chars().any(char::is_control) {
         Some("Record a note of at most 500 characters.".to_owned())
     } else {
         None
