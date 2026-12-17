@@ -2817,6 +2817,7 @@ version = "0.1.0"
 dependencies = [
  "erpx-assets-server",
  "erpx-identity-access-server",
+ "erpx-inventory-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
  "erpx-workflow-server",

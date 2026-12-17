@@ -134,7 +134,7 @@ fn valid_slug(slug: &str) -> bool {
         })
 }
 fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 128 && id.is_ascii() && !id.contains('/')
+    !id.is_empty() && id.chars().count() <= 128 && id.is_ascii() && !id.contains('/')
 }
 fn percent_decode(value: &str) -> Result<String, BusinessError> {
     let bytes = value.as_bytes();

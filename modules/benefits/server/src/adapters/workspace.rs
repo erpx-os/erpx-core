@@ -457,6 +457,150 @@ impl<'a> PgBenefitsWorkspaceRead<'a> {
     }
 }
 
+impl PgBenefitsWorkspaceRead<'_> {
+    pub async fn plan_by_id(
+        &mut self,
+        company: &CompanyId,
+        id: &str,
+    ) -> Result<Option<BenefitPlanRow>, Error> {
+        self.ready().await?;
+        let row = sqlx::query(
+            "SELECT id,company_id,name,provider,coverage_type,currency,\
+             employee_deduction_minor,employer_cost_minor,effective_from,effective_to,\
+             status,version,created_by,reviewed_by,created_at,updated_at,\
+             required_eligibility_code FROM benefit_plans \
+             WHERE id=$1 AND company_id=$2",
+        )
+        .bind(id)
+        .bind(company.as_str())
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        row.map(|row| {
+            Ok(BenefitPlanRow {
+                id: row.try_get("id")?,
+                company_id: row.try_get("company_id")?,
+                name: row.try_get("name")?,
+                provider: row.try_get("provider")?,
+                coverage_type: row.try_get("coverage_type")?,
+                currency: row.try_get("currency")?,
+                employee_deduction_minor: row.try_get("employee_deduction_minor")?,
+                employer_cost_minor: row.try_get("employer_cost_minor")?,
+                effective_from: row.try_get("effective_from")?,
+                effective_to: row.try_get("effective_to")?,
+                status: row.try_get("status")?,
+                version: row.try_get("version")?,
+                created_by: row.try_get("created_by")?,
+                reviewed_by: row.try_get("reviewed_by")?,
+                created_at: row.try_get("created_at")?,
+                updated_at: row.try_get("updated_at")?,
+                required_eligibility_code: row.try_get("required_eligibility_code")?,
+            })
+        })
+        .transpose()
+    }
+
+    pub async fn window_by_id(
+        &mut self,
+        company: &CompanyId,
+        id: &str,
+    ) -> Result<Option<BenefitWindowRow>, Error> {
+        self.ready().await?;
+        let row = sqlx::query(
+            "SELECT id,company_id,name,opens_on,closes_on,effective_on,status,version,\
+             created_by,reviewed_by,created_at,updated_at FROM benefit_enrollment_windows \
+             WHERE id=$1 AND company_id=$2",
+        )
+        .bind(id)
+        .bind(company.as_str())
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        row.map(|row| {
+            Ok(BenefitWindowRow {
+                id: row.try_get("id")?,
+                company_id: row.try_get("company_id")?,
+                name: row.try_get("name")?,
+                opens_on: row.try_get("opens_on")?,
+                closes_on: row.try_get("closes_on")?,
+                effective_on: row.try_get("effective_on")?,
+                status: row.try_get("status")?,
+                version: row.try_get("version")?,
+                created_by: row.try_get("created_by")?,
+                reviewed_by: row.try_get("reviewed_by")?,
+                created_at: row.try_get("created_at")?,
+                updated_at: row.try_get("updated_at")?,
+            })
+        })
+        .transpose()
+    }
+
+    pub async fn dependent_by_id(
+        &mut self,
+        company: &CompanyId,
+        id: &str,
+        person_id: &str,
+    ) -> Result<Option<BenefitDependentRow>, Error> {
+        self.ready().await?;
+        let row = sqlx::query(
+            "SELECT id,company_id,person_id,name,relationship,birth_date,status,version,\
+             created_by,reviewed_by,created_at,updated_at FROM benefit_dependents \
+             WHERE id=$1 AND company_id=$2 AND person_id=$3",
+        )
+        .bind(id)
+        .bind(company.as_str())
+        .bind(person_id)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        row.map(|row| {
+            Ok(BenefitDependentRow {
+                id: row.try_get("id")?,
+                company_id: row.try_get("company_id")?,
+                person_id: row.try_get("person_id")?,
+                name: row.try_get("name")?,
+                relationship: row.try_get("relationship")?,
+                birth_date: row.try_get("birth_date")?,
+                status: row.try_get("status")?,
+                version: row.try_get("version")?,
+                created_by: row.try_get("created_by")?,
+                reviewed_by: row.try_get("reviewed_by")?,
+                created_at: row.try_get("created_at")?,
+                updated_at: row.try_get("updated_at")?,
+            })
+        })
+        .transpose()
+    }
+}
+
+impl crate::application::workspace::BenefitsRecordRepository for PgBenefitsWorkspaceRead<'_> {
+    type Error = Error;
+
+    fn plan_by_id<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        id: &'a str,
+    ) -> BenefitsFuture<'a, Option<BenefitPlanRow>, Self::Error> {
+        Box::pin(async move { PgBenefitsWorkspaceRead::plan_by_id(self, company, id).await })
+    }
+
+    fn window_by_id<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        id: &'a str,
+    ) -> BenefitsFuture<'a, Option<BenefitWindowRow>, Self::Error> {
+        Box::pin(async move { PgBenefitsWorkspaceRead::window_by_id(self, company, id).await })
+    }
+
+    fn dependent_by_id<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        id: &'a str,
+        person_id: &'a str,
+    ) -> BenefitsFuture<'a, Option<BenefitDependentRow>, Self::Error> {
+        Box::pin(async move {
+            PgBenefitsWorkspaceRead::dependent_by_id(self, company, id, person_id).await
+        })
+    }
+}
+
 impl BenefitsDetailRepository for PgBenefitsWorkspaceRead<'_> {
     type Error = Error;
 

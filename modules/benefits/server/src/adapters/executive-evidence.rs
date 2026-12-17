@@ -143,7 +143,7 @@ fn valid_hash(value: &str) -> bool {
 
 fn cursor_id(value: Option<&str>) -> Result<Option<String>, BusinessError> {
     let Some(value) = value else { return Ok(None) };
-    if value.is_empty() || value.len() > 2000 {
+    if value.is_empty() || value.chars().count() > 2000 {
         return Err(BusinessError::new(
             FailureKind::InvalidInput,
             "EVIDENCE_CURSOR_INVALID",
@@ -171,7 +171,7 @@ fn cursor_id(value: Option<&str>) -> Result<Option<String>, BusinessError> {
             "The Benefits evidence cursor is invalid. Refresh this list.",
         )
     })?;
-    if cursor.id.is_empty() || cursor.id.len() > 200 {
+    if cursor.id.is_empty() || cursor.id.chars().count() > 200 {
         return Err(BusinessError::new(
             FailureKind::InvalidInput,
             "EVIDENCE_CURSOR_INVALID",
@@ -219,7 +219,7 @@ pub async fn read_benefit_evidence(
             .bytes()
             .all(|byte| byte.is_ascii_uppercase())
         || !valid_hash(&input.query_hash)
-        || input.query.encode_utf16().count() > 100
+        || input.query.chars().count() > 100
     {
         return Err(invalid());
     }
@@ -660,5 +660,24 @@ async fn run(
             response
         }
         Err(error) => error_response(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_id_bound_counts_unicode_scalars() {
+        let encode = |id: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(json!({ "id": id }).to_string())
+        };
+        let at_limit = "😀".repeat(200);
+        assert_eq!(cursor_id(Some(&encode(&at_limit))).unwrap(), Some(at_limit));
+        let thai = "ก".repeat(200);
+        assert_eq!(cursor_id(Some(&encode(&thai))).unwrap(), Some(thai));
+        let error = cursor_id(Some(&encode(&"😀".repeat(201)))).unwrap_err();
+        assert_eq!(error.code, "EVIDENCE_CURSOR_INVALID");
     }
 }

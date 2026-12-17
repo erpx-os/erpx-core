@@ -203,12 +203,12 @@ pub fn benefits_command_http_router(
 fn scope_text(value: &serde_json::Value, key: &str) -> Result<Option<String>, BusinessError> {
     match value.get(key) {
         None | Some(serde_json::Value::Null) => Ok(None),
-        Some(serde_json::Value::String(text)) if text.len() <= 512 => Ok(Some(text.clone())),
+        Some(serde_json::Value::String(text)) if text.chars().count() <= 512 => Ok(Some(text.clone())),
         _ => Err(malformed()),
     }
 }
 fn scope_required(value: &serde_json::Value, key: &str) -> Result<String, BusinessError> {
-    scope_text(value, key)?.filter(|text| !text.is_empty() && text.len() <= 256).ok_or_else(malformed)
+    scope_text(value, key)?.filter(|text| !text.is_empty() && text.chars().count() <= 256).ok_or_else(malformed)
 }
 fn scope_int(value: &serde_json::Value, key: &str) -> Result<Option<i64>, BusinessError> {
     match value.get(key) {
@@ -221,7 +221,7 @@ fn scope_strings(value: &serde_json::Value, key: &str) -> Result<Vec<String>, Bu
     let items = value.get(key).and_then(serde_json::Value::as_array).filter(|items| items.len() <= 256).ok_or_else(malformed)?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        let text = item.as_str().filter(|text| text.len() <= 256).ok_or_else(malformed)?;
+        let text = item.as_str().filter(|text| text.chars().count() <= 256).ok_or_else(malformed)?;
         out.push(text.to_owned());
     }
     Ok(out)
@@ -233,7 +233,7 @@ fn scope_strings(value: &serde_json::Value, key: &str) -> Result<Vec<String>, Bu
 /// actor facts and the scheduled string cross the wire; no SQL does.
 fn plan_source_scope(scope: &serde_json::Value) -> Result<serde_json::Value, BusinessError> {
     let surface = scope_required(scope, "surface")?;
-    let scheduled = scope.get("scheduled").and_then(serde_json::Value::as_str).filter(|text| text.len() <= 32768).ok_or_else(malformed)?.to_owned();
+    let scheduled = scope.get("scheduled").and_then(serde_json::Value::as_str).filter(|text| text.chars().count() <= 32768).ok_or_else(malformed)?.to_owned();
     let actor = scope.get("actor").filter(|value| value.is_object()).ok_or_else(malformed)?;
     let authority = match actor.get("authority") {
         None | Some(serde_json::Value::Null) => None,
@@ -647,5 +647,17 @@ mod tests {
             serde_json::from_slice(&scope_body("staff", "TRUE")).unwrap();
         bad_permissions["sourceScope"]["actor"]["permissions"] = serde_json::json!([1]);
         assert!(plan_read_body(&serde_json::to_vec(&bad_permissions).unwrap()).is_err());
+    }
+
+    #[test]
+    fn scope_text_bounds_count_unicode_scalars() {
+        let role = |text: String| serde_json::json!({ "role": text });
+        assert!(scope_required(&role("😀".repeat(256)), "role").is_ok());
+        assert!(scope_required(&role("😀".repeat(257)), "role").is_err());
+        let permissions = |text: String| serde_json::json!({ "permissions": [text] });
+        assert!(scope_strings(&permissions("ก".repeat(256)), "permissions").is_ok());
+        assert!(scope_strings(&permissions("😀".repeat(257)), "permissions").is_err());
+        assert!(scope_text(&role("😀".repeat(512)), "role").is_ok());
+        assert!(scope_text(&role("😀".repeat(513)), "role").is_err());
     }
 }
