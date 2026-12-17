@@ -353,9 +353,8 @@ impl<T: Transport> HttpCustomerPort<T> {
         }
     }
 
-    pub fn with_context(mut self, context: Context) -> Self {
-        self.context = Arc::new(Mutex::new(Some(context)));
-        self.generation = Arc::new(Mutex::new(0));
+    pub fn with_context(self, context: Context) -> Self {
+        self.install_context(context);
         self
     }
 
@@ -1212,13 +1211,23 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             .as_ref()
             .map(|context| context.assignment_version())
             .unwrap_or(0);
+        let branch = held
+            .as_ref()
+            .and_then(|context| context.branch())
+            .unwrap_or("");
+        let department = held
+            .as_ref()
+            .and_then(|context| context.department())
+            .unwrap_or("");
         format!(
-            "{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}",
             self.slug,
             company,
             assignment,
             revision,
             version,
+            branch,
+            department,
             self.generation()
         )
     }
@@ -1317,5 +1326,76 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 organization_id: org_id.to_owned(),
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Stub;
+
+    impl Transport for Stub {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+    }
+
+    fn ctx(branch: Option<&str>, department: Option<&str>) -> Context {
+        Context::new(
+            "co1",
+            "asg1",
+            7,
+            3,
+            branch.map(str::to_owned),
+            department.map(str::to_owned),
+        )
+        .expect("context")
+    }
+
+    fn port() -> HttpCustomerPort<Stub> {
+        HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Stub)
+    }
+
+    #[test]
+    fn with_context_keeps_shared_arcs() {
+        let port = port();
+        let context = port.context.clone();
+        let generation = port.generation.clone();
+        let port = port.with_context(ctx(Some("bkk"), None));
+        assert!(Arc::ptr_eq(&context, &port.context));
+        assert!(Arc::ptr_eq(&generation, &port.generation));
+        assert_eq!(port.active_organization().as_deref(), Some("co1"));
+    }
+
+    #[test]
+    fn stamp_tracks_branch_and_department() {
+        let port = port().with_context(ctx(Some("bkk"), None));
+        let first = port.scope_stamp();
+        port.install_context(ctx(Some("cnx"), None));
+        let second = port.scope_stamp();
+        assert_ne!(first, second);
+        port.install_context(ctx(Some("cnx"), Some("support")));
+        let third = port.scope_stamp();
+        assert_ne!(second, third);
     }
 }

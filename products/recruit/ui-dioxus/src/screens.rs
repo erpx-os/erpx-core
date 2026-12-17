@@ -868,9 +868,6 @@ fn proposal_view(
     error: Option<&RecruitError>,
     h: ProposalHandlers,
 ) -> Element {
-    if detail.can_write != Some(true) {
-        return rsx! {};
-    }
     if let Some(proposal) = &detail.proposal {
         return rsx! {
             div { class: "rec-actions",
@@ -895,6 +892,9 @@ fn proposal_view(
                 }
             }
         };
+    }
+    if detail.can_write != Some(true) {
+        return rsx! {};
     }
     if detail.application.state != "interview" {
         return rsx! {};
@@ -1134,9 +1134,6 @@ fn offer_view(
     error: Option<&RecruitError>,
     h: OfferHandlers,
 ) -> Element {
-    if detail.can_write != Some(true) {
-        return rsx! {};
-    }
     if let Some(offer) = &detail.offer {
         return rsx! {
             div { class: "rec-actions",
@@ -1171,6 +1168,9 @@ fn offer_view(
                 }
             }
         };
+    }
+    if detail.can_write != Some(true) {
+        return rsx! {};
     }
     if detail.application.state != "selected" {
         return rsx! {};

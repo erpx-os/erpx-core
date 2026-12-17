@@ -8,6 +8,6 @@ pub use port::{
     PeriodRef, PostedJournal, Reconciled, ReversedJournal, Voided,
 };
 pub use screens::{
-    BankReconciliation, FinanceHome, InvoiceList, InvoiceRecord, JournalCreate, JournalList,
-    JournalRecord,
+    BankReconciliation, FinanceApp, FinanceHome, FinanceTab, InvoiceList, InvoiceRecord,
+    JournalCreate, JournalList, JournalRecord, finance_tab,
 };

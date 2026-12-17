@@ -61,6 +61,10 @@ fn grouped(value: u64) -> String {
 pub fn error_line(error: &AssetsError) -> String {
     match error {
         AssetsError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        AssetsError::Forbidden => {
+            "You don't have permission to view assets in this workspace. Ask an administrator if you need access."
+                .to_owned()
+        }
         AssetsError::NotFound => "That record was not found.".to_owned(),
         AssetsError::Unavailable(message) => message.clone(),
         AssetsError::Invalid(message) => message.clone(),
@@ -70,7 +74,7 @@ pub fn error_line(error: &AssetsError) -> String {
 pub fn retryable(error: &AssetsError) -> bool {
     matches!(
         error,
-        AssetsError::Unauthorized | AssetsError::Unavailable(_)
+        AssetsError::Unauthorized | AssetsError::Forbidden | AssetsError::Unavailable(_)
     )
 }
 
@@ -520,7 +524,19 @@ fn head(title: &str, slug: &str) -> Element {
 }
 
 fn fail_block(error: &AssetsError, retry: Callback<()>) -> Element {
-    if *error == AssetsError::Unauthorized {
+    if *error == AssetsError::Forbidden {
+        rsx! {
+            div { class: "ast-signin", role: "alert",
+                p { class: "ast-signin-title", "No permission" }
+                p { class: "ast-muted", "{error_line(error)}" }
+                button {
+                    class: "ast-btn ast-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Try again"
+                }
+            }
+        }
+    } else if *error == AssetsError::Unauthorized {
         rsx! {
             div { class: "ast-signin", role: "alert",
                 p { class: "ast-signin-title", "Sign-in required" }
@@ -1800,8 +1816,29 @@ fn RegisterCustody(
     }
 }
 
+pub fn scheduled_label(work: &Work) -> String {
+    let Some(ms) = work.scheduled_at else {
+        return "Not scheduled".to_owned();
+    };
+    let secs = ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", tod / 3600, (tod % 3600) / 60)
+}
+
 fn work_detail(work: &Work) -> Element {
     let asset_label = join_bits(&[&work.asset_code, &work.asset_name]);
+    let scheduled = scheduled_label(work);
     rsx! {
         dl { class: "ast-fields",
             div { class: "ast-field", dt { "Title" } dd { "{work.title}" } }
@@ -1809,6 +1846,7 @@ fn work_detail(work: &Work) -> Element {
             div { class: "ast-field", dt { "Priority" } dd { "{work.priority}" } }
             div { class: "ast-field", dt { "State" } dd { "{work.state}" } }
             div { class: "ast-field", dt { "Owner" } dd { "{work.owner}" } }
+            div { class: "ast-field", dt { "Scheduled" } dd { "{scheduled}" } }
         }
     }
 }
@@ -2402,6 +2440,17 @@ pub fn WorkRecord(
                     View::Ready(None) => not_found("Work not found"),
                 }
             }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AssetsStandalone(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
+    rsx! {
+        div {
+            { AssetsHome(port.clone(), holding_slug.clone()) }
+            { AssetList(port.clone(), holding_slug.clone()) }
+            { WorkList(port.clone(), holding_slug.clone()) }
         }
     }
 }

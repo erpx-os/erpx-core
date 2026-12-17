@@ -5,7 +5,7 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_projects_product_ui::port::{
     Fut, HttpProjectsPort, Milestone, MilestonePage, Project, ProjectPage, ProjectsError,
-    ProjectsPort, Wbs,
+    ProjectsPort, SaveProject, Wbs, save_command_key,
 };
 use erpx_projects_product_ui::screens::{
     Pick, day_text, error_line, find_milestone, find_project, first_project_id, milestone_rows,
@@ -28,6 +28,7 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 struct Rec {
     log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
     reply: Arc<Result<(u16, String), String>>,
+    posting: Arc<Option<(u16, String)>>,
 }
 
 impl Rec {
@@ -35,6 +36,15 @@ impl Rec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Ok((status, body.to_owned()))),
+            posting: Arc::new(None),
+        }
+    }
+
+    fn posting(status: u16, body: &str, post_status: u16, post_body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+            posting: Arc::new(Some((post_status, post_body.to_owned()))),
         }
     }
 
@@ -42,6 +52,7 @@ impl Rec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Err(message.to_owned())),
+            posting: Arc::new(None),
         }
     }
 
@@ -77,7 +88,13 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        Err("post is not used by reads".to_owned())
+        match self.posting.as_ref() {
+            Some((status, reply_body)) => Ok(TransportResponse {
+                status: *status,
+                body: reply_body.clone(),
+            }),
+            None => Err("post is not used by reads".to_owned()),
+        }
     }
 }
 
@@ -408,7 +425,13 @@ fn http_get_project_denied_transport_generic_404_never_none() {
         r#"{"error":{"code":"PACKAGE_REQUIRED","message":"This Project work requires its purchased capability or retained history."}}"#,
     ));
     let err = run(port.get_project("project-1")).expect_err("denied detail must fail");
-    assert_eq!(err, ProjectsError::Unauthorized);
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden(
+            "This Project work requires its purchased capability or retained history."
+                .to_owned()
+        )
+    );
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_project("project-1")).expect_err("transport detail must fail");
     assert_eq!(
@@ -486,8 +509,8 @@ fn http_unauthorized_maps_to_error() {
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
-    let err = run(port.get_wbs("project-1")).expect_err("must be unauthorized");
-    assert_eq!(err, ProjectsError::Unauthorized);
+    let err = run(port.get_wbs("project-1")).expect_err("must be forbidden");
+    assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
 }
 
 #[test]
@@ -724,7 +747,13 @@ fn http_denied_and_transport_never_empty_or_none() {
         r#"{"error":{"code":"PACKAGE_REQUIRED","message":"This Project work requires its purchased capability or retained history."}}"#,
     ));
     let err = run(port.list_projects()).expect_err("denied list must fail");
-    assert_eq!(err, ProjectsError::Unauthorized);
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden(
+            "This Project work requires its purchased capability or retained history."
+                .to_owned()
+        )
+    );
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_project("project-1")).expect_err("transport must fail");
     assert_eq!(
@@ -746,4 +775,152 @@ fn http_denied_and_transport_never_empty_or_none() {
         err,
         ProjectsError::Unavailable("The current project work structure is invalid.".to_owned())
     );
+}
+
+fn assert_ctx(headers: &[(String, String)], company: &str, branch: Option<&str>) {
+    assert_eq!(header(headers, "x-erpx-context-company"), Some(company));
+    assert_eq!(header(headers, "x-erpx-workspace-branch"), branch);
+}
+
+#[test]
+fn http_context_headers_on_every_read() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"project-1","company_id":"co1","branch_id":null,"department_id":null,"title":"Alpha","description":"Site build","owner_user_id":"user-1","lifecycle_status":"active","version":2,"updated_at":1768435200000}}"#,
+    );
+    let port = http(rec.clone());
+    assert!(run(port.get_project("project-1"))
+        .expect("project")
+        .is_some());
+    assert_ctx(&rec.calls()[0].2, "co1", Some("bkk"));
+    assert_eq!(header(&rec.calls()[0].2, "x-erpx-context-assignment"), Some("asg1"));
+    assert_eq!(header(&rec.calls()[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&rec.calls()[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&rec.calls()[0].2, "x-erpx-workspace-department"), None);
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"ms-1","company_id":"co1","project_id":"project-1","parent_milestone_id":null,"ordinal_position":1,"title":"Foundation","description":"Pour slab","due_at":1768435200000,"owner_user_id":"user-1","owner_name":"Ada","state":"planned","is_overdue":false,"version":1,"created_by":"user-1","completed_at":null,"created_at":1768435200000,"updated_at":1768435200000,"depends_on_ids":[],"depends_on_titles":[],"blocked_by_titles":[],"blocked_by_count":0}]}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(run(port.list_milestones("project-1")).expect("page").items.len(), 1);
+    assert_ctx(&rec.calls()[0].2, "co1", Some("bkk"));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"project":{"id":"project-1","company_id":"co1","branch_id":null,"department_id":null,"title":"Alpha","description":"Site build","owner_user_id":"user-1","lifecycle_status":"active","version":2,"updated_at":1768435200000},"milestones":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    assert!(run(port.get_wbs("project-1")).expect("wbs").is_some());
+    assert_ctx(&rec.calls()[0].2, "co1", Some("bkk"));
+    let rec = Rec::new(200, r#"{"data":[{"user_id":"user-1"}]}"#);
+    let port = http(rec.clone());
+    assert_eq!(run(port.list_members("project-1")).expect("page").items.len(), 1);
+    assert_ctx(&rec.calls()[0].2, "co1", Some("bkk"));
+}
+
+#[test]
+fn http_second_window_context_never_leaks_first_window() {
+    let rec_a = Rec::new(200, r#"{"data":[]}"#);
+    let port_a = http(rec_a.clone());
+    let rec_b = Rec::new(200, r#"{"data":[]}"#);
+    let port_b = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("x-erpx-workspace-branch".to_owned(), "bkk".to_owned())],
+        rec_b.clone(),
+    )
+    .with_context(
+        Context::new("co2", "asg9", 11, 5, None, Some("ops".to_owned()))
+            .expect("context"),
+    );
+    assert!(run(port_b.list_projects()).expect("page").items.is_empty());
+    let sent_b = &rec_b.calls()[0].2;
+    assert_ctx(sent_b, "co2", None);
+    assert_eq!(header(sent_b, "x-erpx-context-assignment"), Some("asg9"));
+    assert_eq!(header(sent_b, "x-erpx-context-revision"), Some("11"));
+    assert_eq!(
+        header(sent_b, "x-erpx-workspace-department"),
+        Some("ops")
+    );
+    assert!(run(port_a.list_projects()).expect("page").items.is_empty());
+    assert_ctx(&rec_a.calls()[0].2, "co1", Some("bkk"));
+    assert_eq!(header(&rec_a.calls()[0].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn http_without_context_sends_no_context_headers() {
+    let rec = Rec::new(200, r#"{"data":[]}"#);
+    let port = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            ("x-erpx-context-revision".to_owned(), "7".to_owned()),
+            ("x-erpx-workspace-branch".to_owned(), "bkk".to_owned()),
+        ],
+        rec.clone(),
+    );
+    assert!(run(port.list_projects()).expect("page").items.is_empty());
+    let sent = &rec.calls()[0].2;
+    assert_eq!(header(sent, "x-erpx-context-company"), None);
+    assert_eq!(header(sent, "x-erpx-context-assignment"), None);
+    assert_eq!(header(sent, "x-erpx-context-revision"), None);
+    assert_eq!(header(sent, "x-erpx-context-assignment-version"), None);
+    assert_eq!(header(sent, "x-erpx-workspace-branch"), None);
+    assert_eq!(header(sent, "host"), Some("acme.jesadakorn.com"));
+}
+
+#[test]
+fn http_save_post_sends_context_and_idempotency_once() {
+    let input = SaveProject {
+        id: None,
+        title: "Alpha build".to_owned(),
+        description: "Site build".to_owned(),
+        member_user_ids: vec!["user-1".to_owned()],
+        expected_version: 0,
+    };
+    let key = save_command_key(&input);
+    let body = format!("{{\"data\":{{\"id\":\"project-{key}\",\"version\":1}}}}");
+    let rec = Rec::posting(200, "{}", 200, &body);
+    let port = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("content-type".to_owned(), "text/plain".to_owned()),
+            ("idempotency-key".to_owned(), "stale".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let receipt = run(port.save_project(&input)).expect("receipt");
+    assert_eq!(receipt.id, format!("project-{key}"));
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains("Alpha build"));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    let content_types = calls[0]
+        .2
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .count();
+    assert_eq!(content_types, 1);
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    let keys = calls[0]
+        .2
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+        .count();
+    assert_eq!(keys, 1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
 }

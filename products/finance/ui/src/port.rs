@@ -1960,6 +1960,112 @@ mod detail_tests {
         assert_eq!(calls[0].2, key);
     }
 
+    struct FakeH {
+        seen: std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>,
+    }
+
+    impl Transport for FakeH {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Err("get is not used here".into())
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.seen
+                .lock()
+                .expect("lock")
+                .push(headers.to_vec());
+            Ok(TransportResponse {
+                status: 200,
+                body: r#"{"data":{"id":"inv1","status":"voided","version":4},"context":{}}"#
+                    .to_owned(),
+            })
+        }
+    }
+
+    fn head<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .next()
+    }
+
+    fn head_count(headers: &[(String, String)], name: &str) -> usize {
+        headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .count()
+    }
+
+    #[test]
+    fn post_carries_own_company_and_branch_only() {
+        let seen_a = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port_a = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            vec![(
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            )],
+            FakeH {
+                seen: seen_a.clone(),
+            },
+        )
+        .with_context(
+            erpx_client::Context::new(
+                "co-a",
+                "asg-a",
+                1,
+                1,
+                Some("bkk".to_owned()),
+                Some("fin".to_owned()),
+            )
+            .expect("context a"),
+        );
+        let seen_b = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port_b = HttpFinancePort::new(
+            "http://bank.test",
+            "northstar",
+            Vec::new(),
+            FakeH {
+                seen: seen_b.clone(),
+            },
+        )
+        .with_context(
+            erpx_client::Context::new("co-b", "asg-b", 2, 2, Some("hkt".to_owned()), None)
+                .expect("context b"),
+        );
+        run(port_a.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("void a");
+        run(port_b.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("void b");
+        let a = seen_a.lock().expect("lock a");
+        let b = seen_b.lock().expect("lock b");
+        assert_eq!(a.len(), 1);
+        assert_eq!(b.len(), 1);
+        assert_eq!(head_count(&a[0], "x-erpx-context-company"), 1);
+        assert_eq!(head(&a[0], "x-erpx-context-company"), Some("co-a"));
+        assert_eq!(head(&a[0], "x-erpx-workspace-branch"), Some("bkk"));
+        assert_eq!(head(&a[0], "x-erpx-workspace-department"), Some("fin"));
+        assert_eq!(head(&a[0], "x-erpx-context-revision"), Some("1"));
+        assert_eq!(
+            head(&a[0], "x-erpx-context-assignment-version"),
+            Some("1")
+        );
+        assert_eq!(head_count(&b[0], "x-erpx-context-company"), 1);
+        assert_eq!(head(&b[0], "x-erpx-context-company"), Some("co-b"));
+        assert_eq!(head(&b[0], "x-erpx-workspace-branch"), Some("hkt"));
+        assert_eq!(head(&b[0], "x-erpx-workspace-department"), None);
+        assert_eq!(head(&b[0], "x-erpx-context-revision"), Some("2"));
+    }
+
     #[test]
     fn void_denied_surfaces_as_forbidden() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

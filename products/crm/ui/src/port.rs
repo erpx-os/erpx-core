@@ -776,6 +776,23 @@ fn activity_receipt_of(root: &Value) -> Result<ActivityReceipt, CrmError> {
     })
 }
 
+pub(crate) fn opportunity_receipt_matches(
+    receipt: &OpportunityReceipt,
+    change: &OpportunityChange,
+) -> bool {
+    let stage = match change.action.as_str() {
+        "link-quote" => "proposal",
+        "negotiate" => "negotiation",
+        "reopen" => "discovery",
+        "win" | "win-pms" => "won",
+        "lose" => "lost",
+        _ => return false,
+    };
+    receipt.stage == stage
+        && change.expected_version.checked_add(1) == Some(receipt.version)
+        && change.lead_version.checked_add(1) == Some(receipt.lead_version)
+}
+
 pub(crate) fn activity_change_receipt_matches(
     receipt: &ActivityReceipt,
     activity_id: &str,
@@ -1012,7 +1029,13 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             let reply = self.post(&suffix, &body, &extra)?;
             let root: Value = serde_json::from_str(&reply.body)
                 .map_err(|error| CrmError::Unavailable(error.to_string()))?;
-            receipt_of(&root)
+            let receipt = receipt_of(&root)?;
+            if !opportunity_receipt_matches(&receipt, change) {
+                return Err(CrmError::Unavailable(
+                    "mismatched opportunity receipt in CRM response".into(),
+                ));
+            }
+            Ok(receipt)
         })
     }
 
@@ -1187,10 +1210,10 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivityChange, ActivityCreate, ActivityReceipt, OpportunityChange,
+        ActivityChange, ActivityCreate, ActivityReceipt, OpportunityChange, OpportunityReceipt,
         activity_change_context_of, activity_change_key, activity_change_receipt_matches,
-        activity_create_receipt_matches, activity_key, command_key, valid_command_key,
-        validate_activity, validate_activity_change, validate_change,
+        activity_create_receipt_matches, activity_key, command_key, opportunity_receipt_matches,
+        valid_command_key, validate_activity, validate_activity_change, validate_change,
     };
 
     fn opp(intent: &str) -> OpportunityChange {
@@ -1396,6 +1419,35 @@ mod tests {
             &wrong_version,
             &create
         ));
+    }
+
+    #[test]
+    fn opportunity_receipt_matches_only_bound_stage_and_versions() {
+        let change = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let receipt = OpportunityReceipt {
+            id: "opp-1".to_owned(),
+            version: 2,
+            lead_version: 3,
+            stage: "negotiation".to_owned(),
+        };
+        assert!(opportunity_receipt_matches(&receipt, &change));
+        let mut wrong_stage = receipt.clone();
+        wrong_stage.stage = "won".to_owned();
+        assert!(!opportunity_receipt_matches(&wrong_stage, &change));
+        let mut wrong_version = receipt.clone();
+        wrong_version.version = 3;
+        assert!(!opportunity_receipt_matches(&wrong_version, &change));
+        let mut wrong_lead = receipt.clone();
+        wrong_lead.lead_version = 2;
+        assert!(!opportunity_receipt_matches(&wrong_lead, &change));
+        let mut reopen = change.clone();
+        reopen.action = "reopen".to_owned();
+        let mut reopen_receipt = receipt.clone();
+        reopen_receipt.stage = "discovery".to_owned();
+        assert!(opportunity_receipt_matches(&reopen_receipt, &reopen));
+        let mut unknown = change.clone();
+        unknown.action = "reassign".to_owned();
+        assert!(!opportunity_receipt_matches(&receipt, &unknown));
     }
 
     #[test]

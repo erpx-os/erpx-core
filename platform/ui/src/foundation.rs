@@ -951,6 +951,10 @@ fn link_stale(bound: Option<&LinkStamp>, now: Option<&LinkStamp>) -> bool {
     matches!((bound, now), (Some(bound), Some(now)) if bound != now)
 }
 
+fn mfg_stale(bound: Option<&str>, now: Option<&str>) -> bool {
+    bound != now
+}
+
 fn link_exhausted(pages: usize) -> bool {
     pages >= LINK_PAGE_LIMIT
 }
@@ -3893,6 +3897,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let projects_port = use_signal(live_projects_port);
     let support_port = use_signal(live_support_port);
     let manufacturing_port = use_signal(live_manufacturing_port);
+    let mut mfg_bound = use_signal(|| None::<String>);
     let pms_port = use_signal(live_pms_port);
     let crm_port = use_signal(live_crm_port);
     let customer_port = use_signal(live_customer_port);
@@ -4119,6 +4124,12 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             )
         };
         apply_company_selector(work_now.as_ref(), expired_now, denied_now);
+        let confirmed_now = company_selector();
+        let bound_now = mfg_bound.read().clone();
+        if mfg_stale(bound_now.as_deref(), confirmed_now.as_deref()) {
+            mfg_bound.set(confirmed_now);
+            manufacturing_port.set(live_manufacturing_port());
+        }
     });
     let work = state.read().0.work_context().cloned();
     let tiles = area_tiles(work.as_ref());
@@ -7473,6 +7484,37 @@ mod tests {
             confirmed_live(&next, 1700000000000).as_deref(),
             Some("co-northstar")
         );
+    }
+
+    #[test]
+    fn manufacturing_port_rebuilds_when_confirmed_company_changes() {
+        let work = work_context(true, &["manufacturing.bom"]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+        let confirmed = selector_next(Some(&work), false, false, 1700000000000)
+            .and_then(|next| confirmed_live(&next, 1700000000000));
+        assert_eq!(confirmed.as_deref(), Some("co-acme"));
+        let mut bound = None::<String>;
+        let mut port = live_manufacturing_port();
+        assert!(mfg_stale(bound.as_deref(), confirmed.as_deref()));
+        bound.clone_from(&confirmed);
+        port = live_manufacturing_port();
+        let held = port.clone();
+        assert!(!mfg_stale(bound.as_deref(), confirmed.as_deref()));
+        assert_eq!(port, held);
+        let switched_work = work_context(true, &["manufacturing.bom"]).with_company(
+            Some("co-northstar".to_owned()),
+            Some("northstar".to_owned()),
+            None,
+        );
+        let switched = selector_next(Some(&switched_work), false, false, 1700000000000)
+            .and_then(|next| confirmed_live(&next, 1700000000000));
+        assert_eq!(switched.as_deref(), Some("co-northstar"));
+        assert!(mfg_stale(bound.as_deref(), switched.as_deref()));
+        let rebuilt = live_manufacturing_port();
+        assert_ne!(port, rebuilt);
     }
 
     #[test]

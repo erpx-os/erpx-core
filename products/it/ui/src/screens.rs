@@ -1339,6 +1339,11 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         let p = eighth.clone();
         async move { p.get_readiness().await }
     });
+    let tenth = port.clone();
+    let snapshot_r = use_resource(move || {
+        let p = tenth.clone();
+        async move { p.get_access_snapshot().await }
+    });
     let usage_month = bangkok_month_now();
     let ninth = port.clone();
     let month_probe = usage_month.clone();
@@ -1464,6 +1469,14 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         (*got_agents).as_ref(),
         None,
     );
+    let got_snapshot = snapshot_r.read();
+    let snap_g = section_grant(
+        Section::AccessSetup,
+        None,
+        None,
+        None,
+        (*got_snapshot).as_ref(),
+    );
     let usage_denied = usage_month.is_empty() || usage_g == Grant::Denied;
     let settled_home = (*got_entries).is_some()
         && (*got_assignments).is_some()
@@ -1473,11 +1486,13 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         && (*got_notif).is_some()
         && (*got_exec).is_some()
         && (*got_ready).is_some()
-        && (*got_usage).is_some();
+        && (*got_usage).is_some()
+        && (*got_snapshot).is_some();
     let none_open = settled_home
         && ent_g == Grant::Denied
         && asg_g == Grant::Denied
         && agt_g == Grant::Denied
+        && snap_g == Grant::Denied
         && appr_grant == Grant::Denied
         && ai_g == Grant::Denied
         && notif_g == Grant::Denied
@@ -1510,6 +1525,22 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         }
         _ => None,
     };
+    let ent_retry = match &*got_entries {
+        Some(Err(error)) if section_retry(ent_g) => Some(error_line(error)),
+        _ => None,
+    };
+    let asg_retry = match &*got_assignments {
+        Some(Err(error)) if section_retry(asg_g) => Some(error_line(error)),
+        _ => None,
+    };
+    let agt_retry = match &*got_agents {
+        Some(Err(error)) if section_retry(agt_g) => Some(error_line(error)),
+        _ => None,
+    };
+    let snap_retry = match &*got_snapshot {
+        Some(Err(error)) if section_retry(snap_g) => Some(error_line(error)),
+        _ => None,
+    };
     let retry_approvals = Callback::new(move |_: ()| {
         let mut r = approvals;
         r.restart();
@@ -1532,6 +1563,22 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
     });
     let retry_usage = Callback::new(move |_: ()| {
         let mut r = usage;
+        r.restart();
+    });
+    let retry_entries = Callback::new(move |_: ()| {
+        let mut r = entries;
+        r.restart();
+    });
+    let retry_assignments = Callback::new(move |_: ()| {
+        let mut r = assignments;
+        r.restart();
+    });
+    let retry_agents = Callback::new(move |_: ()| {
+        let mut r = agents;
+        r.restart();
+    });
+    let retry_snapshot = Callback::new(move |_: ()| {
+        let mut r = snapshot_r;
         r.restart();
     });
     rsx! {
@@ -1609,6 +1656,42 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                         p { class: "it-empty-title", "No Technology sections are open to your access" }
                         p { class: "it-muted", "Ask a holding administrator if access to Technology administration is required." }
                     }
+                }
+            }
+            if section_open(ent_g) {
+                { EntryList(port.clone(), holding_slug.clone()) }
+            }
+            if let Some(text) = ent_retry.clone() {
+                section { class: "it-card", aria_label: "Access entries", role: "alert",
+                    p { class: "it-error", "{text}" }
+                    button { class: "it-btn it-btn-ghost", onclick: move |_| retry_entries.call(()), "Try again" }
+                }
+            }
+            if section_open(asg_g) {
+                { AssignmentList(port.clone(), holding_slug.clone()) }
+            }
+            if let Some(text) = asg_retry.clone() {
+                section { class: "it-card", aria_label: "Assignments", role: "alert",
+                    p { class: "it-error", "{text}" }
+                    button { class: "it-btn it-btn-ghost", onclick: move |_| retry_assignments.call(()), "Try again" }
+                }
+            }
+            if section_open(agt_g) {
+                { AgentList(port.clone(), holding_slug.clone()) }
+            }
+            if let Some(text) = agt_retry.clone() {
+                section { class: "it-card", aria_label: "Agents", role: "alert",
+                    p { class: "it-error", "{text}" }
+                    button { class: "it-btn it-btn-ghost", onclick: move |_| retry_agents.call(()), "Try again" }
+                }
+            }
+            if section_open(snap_g) {
+                { AccessSetup(port.clone(), holding_slug.clone()) }
+            }
+            if let Some(text) = snap_retry.clone() {
+                section { class: "it-card", aria_label: "Access setup", role: "alert",
+                    p { class: "it-error", "{text}" }
+                    button { class: "it-btn it-btn-ghost", onclick: move |_| retry_snapshot.call(()), "Try again" }
                 }
             }
             if section_open(appr_grant) {
@@ -4591,5 +4674,57 @@ mod suite_tests {
         assert!(!section_retry(Grant::Pending));
         assert!(!section_retry(Grant::Granted));
         assert!(!section_retry(Grant::Denied));
+    }
+
+    #[test]
+    fn open_sections_empty_while_probes_pending() {
+        assert!(open_sections(None, None, None, None).is_empty());
+        assert_eq!(
+            section_grant(Section::Home, None, None, None, None),
+            Grant::Pending
+        );
+        assert_eq!(
+            section_grant(Section::Entries, None, None, None, None),
+            Grant::Pending
+        );
+    }
+
+    #[test]
+    fn open_sections_empty_when_every_probe_denies() {
+        let ent: Result<EntryPage, ItError> = Err(ItError::Unauthorized);
+        let asg: Result<AssignmentPage, ItError> = Err(ItError::Unauthorized);
+        let agt: Result<AgentPage, ItError> = Err(ItError::NotFound);
+        assert!(
+            open_sections(Some(&ent), Some(&asg), Some(&agt), Some(&Ok(snap(false)))).is_empty()
+        );
+    }
+
+    #[test]
+    fn not_found_probe_denies_its_section() {
+        let ent: Result<EntryPage, ItError> = Err(ItError::NotFound);
+        assert_eq!(
+            section_grant(Section::Entries, Some(&ent), None, None, None),
+            Grant::Denied
+        );
+        assert!(!open_sections(Some(&ent), None, None, None).contains(&Section::Entries));
+        assert!(!open_sections(Some(&ent), None, None, None).contains(&Section::Home));
+    }
+
+    #[test]
+    fn home_grants_only_when_entries_and_assignments_grant() {
+        let ent = empty_entries();
+        let asg = empty_assignments();
+        assert_eq!(
+            section_grant(Section::Home, Some(&ent), Some(&asg), None, None),
+            Grant::Granted
+        );
+        assert_eq!(
+            section_grant(Section::Home, Some(&ent), None, None, None),
+            Grant::Pending
+        );
+        assert_eq!(
+            section_grant(Section::Home, None, Some(&asg), None, None),
+            Grant::Pending
+        );
     }
 }

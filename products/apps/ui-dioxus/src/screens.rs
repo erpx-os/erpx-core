@@ -137,7 +137,7 @@ pub fn parse_field(field: &MenuFieldDef, raw: &str) -> Result<Option<Value>, Str
             if raw.trim().is_empty() {
                 return Ok(None);
             }
-            if raw.len() > 4000
+            if raw.chars().count() > 4000
                 || raw.chars().any(|character| {
                     character.is_control() && character != '\n' && character != '\t'
                 })
@@ -147,7 +147,7 @@ pub fn parse_field(field: &MenuFieldDef, raw: &str) -> Result<Option<Value>, Str
                     field.label
                 ));
             }
-            if let Some(error) = length_error(field, raw.len() as i64) {
+            if let Some(error) = length_error(field, raw.chars().count() as i64) {
                 return Err(error);
             }
             Ok(Some(Value::String(raw.to_owned())))
@@ -3190,6 +3190,8 @@ mod menu_form_tests {
         assert!(parse_field(starts, "2027-02-29").is_err());
         assert!(parse_field(starts, "2028-13-01").is_err());
         assert!(parse_field(starts, "01/02/2028").is_err());
+        let note = &form.fields[0];
+        assert!(parse_field(note, &"\u{e9}".repeat(9)).is_ok());
     }
 
     #[test]

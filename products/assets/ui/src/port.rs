@@ -179,6 +179,7 @@ pub struct CreateOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AssetsError {
     Unauthorized,
+    Forbidden,
     NotFound,
     Unavailable(String),
     Invalid(String),
@@ -188,6 +189,7 @@ impl fmt::Display for AssetsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             AssetsError::Unauthorized => write!(f, "unauthorized"),
+            AssetsError::Forbidden => write!(f, "forbidden"),
             AssetsError::NotFound => write!(f, "not found"),
             AssetsError::Unavailable(message) => write!(f, "unavailable: {message}"),
             AssetsError::Invalid(message) => write!(f, "invalid request: {message}"),
@@ -293,13 +295,16 @@ pub trait AssetsPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 6] = [
+const CTX_HEADERS: [&str; 9] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
     "x-erpx-context-assignment-version",
     "x-erpx-workspace-branch",
     "x-erpx-workspace-department",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
 ];
 
 pub struct HttpAssetsPort<T: Transport> {
@@ -358,6 +363,15 @@ impl<T: Transport> HttpAssetsPort<T> {
             }
             if let Some(department) = context.department() {
                 out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
+            }
+            if let Some(module) = context.module() {
+                out.push((CTX_HEADERS[6].to_owned(), module.to_owned()));
+            }
+            if let Some(destination) = context.destination() {
+                out.push((CTX_HEADERS[7].to_owned(), destination.to_owned()));
+            }
+            if let Some(proof) = context.proof() {
+                out.push((CTX_HEADERS[8].to_owned(), proof.to_owned()));
             }
         }
         if !out
@@ -616,7 +630,8 @@ impl FetchError {
             FetchError::Http {
                 status, message, ..
             } => match status {
-                401 | 403 => AssetsError::Unauthorized,
+                401 => AssetsError::Unauthorized,
+                403 => AssetsError::Forbidden,
                 404 => AssetsError::NotFound,
                 400 | 422 => AssetsError::Invalid(message),
                 _ => AssetsError::Unavailable(message),
@@ -628,7 +643,8 @@ impl FetchError {
 fn command_error(status: u16, body: &str) -> AssetsError {
     let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
     match status {
-        401 | 403 => AssetsError::Unauthorized,
+        401 => AssetsError::Unauthorized,
+        403 => AssetsError::Forbidden,
         404 => AssetsError::NotFound,
         409 => AssetsError::Invalid(format!(
             "{message} Refresh to load the current record, then try again."

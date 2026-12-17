@@ -13,7 +13,7 @@ use erpx_assets_product_ui::screens::{
     create_input_error, create_key, custody_assets, custody_counts, custody_label, error_line,
     finance_candidate, link_blocker, link_input_error, link_key, money, named_detail, place_blocker,
     place_input_error, place_key, retire_blocker, retire_input_error, retire_key, retire_renewable,
-    retryable, work_rows, Custody,
+    retryable, scheduled_label, work_rows, Custody,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 
@@ -237,6 +237,9 @@ fn money_formats_minor_units() {
 fn error_lines_and_retry_flags() {
     assert!(error_line(&AssetsError::Unauthorized).contains("Sign-in required"));
     assert!(retryable(&AssetsError::Unauthorized));
+    assert!(error_line(&AssetsError::Forbidden).contains("permission"));
+    assert!(!error_line(&AssetsError::Forbidden).contains("Sign-in required"));
+    assert!(retryable(&AssetsError::Forbidden));
     assert_eq!(
         error_line(&AssetsError::NotFound),
         "That record was not found."
@@ -402,7 +405,7 @@ fn http_get_work_parse_detail() {
 }
 
 #[test]
-fn http_unauthorized_maps_to_error() {
+fn http_unauthorized_and_forbidden_map_distinctly() {
     let port = http(Rec::new(
         401,
         r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
@@ -413,8 +416,8 @@ fn http_unauthorized_maps_to_error() {
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
-    let err = run(port.get_work("w1")).expect_err("must be unauthorized");
-    assert_eq!(err, AssetsError::Unauthorized);
+    let err = run(port.get_work("w1")).expect_err("must be forbidden");
+    assert_eq!(err, AssetsError::Forbidden);
 }
 
 #[test]
@@ -512,7 +515,7 @@ fn http_denied_lists_are_errors_not_empty_pages() {
     ));
     assert_eq!(
         run(port.list_assets()).expect_err("denied asset list must fail"),
-        AssetsError::Unauthorized
+        AssetsError::Forbidden
     );
     let port = http(Rec::new(
         403,
@@ -520,7 +523,7 @@ fn http_denied_lists_are_errors_not_empty_pages() {
     ));
     assert_eq!(
         run(port.list_work()).expect_err("denied work list must fail"),
-        AssetsError::Unauthorized
+        AssetsError::Forbidden
     );
 }
 
@@ -708,7 +711,7 @@ fn http_get_asset_detail_semantics() {
     ));
     assert_eq!(
         run(port.get_asset_detail("ast1")).expect_err("denied detail must fail"),
-        AssetsError::Unauthorized
+        AssetsError::Forbidden
     );
     let port = http(Rec::new(
         401,
@@ -783,7 +786,7 @@ fn http_by_id_denied_and_down_are_errors_not_none() {
     let port = http(rec.clone());
     assert_eq!(
         run(port.get_asset("ast1")).expect_err("denied asset read must fail"),
-        AssetsError::Unauthorized
+        AssetsError::Forbidden
     );
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
@@ -839,7 +842,7 @@ fn http_workspace_denied_and_down_are_errors_not_empty_views() {
     ));
     assert_eq!(
         run(port.get_workspace()).expect_err("denied workspace must fail"),
-        AssetsError::Unauthorized
+        AssetsError::Forbidden
     );
     let port = http(Rec::down("connection refused"));
     assert_eq!(
@@ -1220,7 +1223,7 @@ fn http_command_errors_map_by_status() {
     ));
     assert_eq!(
         run(port.request_retirement("ast1", &request)).expect_err("denied command"),
-        AssetsError::Unauthorized
+        AssetsError::Forbidden
     );
     let port = cmd_http(CmdRec::new(
         409,
@@ -1483,4 +1486,126 @@ fn css_consumes_tokens_and_reduced_motion() {
     assert!(!css.contains("background:#1d5fb8"));
     assert!(!css.contains("solid #b3261e"));
     assert!(!css.contains("cursor:pointer}\n.ast-tile-label"));
+}
+
+#[test]
+fn http_context_headers_carry_full_selection_and_strip_stale() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"canCreate":false},"context":{}}"#,
+    );
+    let context = Context::new(
+        "co9",
+        "asg9",
+        11,
+        5,
+        Some("cnx".to_owned()),
+        Some("ops".to_owned()),
+    )
+    .expect("context")
+    .with_module("assets")
+    .with_destination("assets")
+    .with_proof("proof-9");
+    let port = HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            (
+                "x-erpx-context-module".to_owned(),
+                "stale-module".to_owned(),
+            ),
+            (
+                "x-erpx-context-destination".to_owned(),
+                "stale-destination".to_owned(),
+            ),
+            ("x-erpx-context-proof".to_owned(), "stale".to_owned()),
+            ("x-erpx-workspace-branch".to_owned(), "stale".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(context);
+    run(port.list_assets()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    let sent = &calls[0].2;
+    assert_eq!(header(sent, "x-erpx-context-company"), Some("co9"));
+    assert_eq!(header(sent, "x-erpx-context-assignment"), Some("asg9"));
+    assert_eq!(header(sent, "x-erpx-context-revision"), Some("11"));
+    assert_eq!(
+        header(sent, "x-erpx-context-assignment-version"),
+        Some("5")
+    );
+    assert_eq!(header(sent, "x-erpx-workspace-branch"), Some("cnx"));
+    assert_eq!(header(sent, "x-erpx-workspace-department"), Some("ops"));
+    assert_eq!(header(sent, "x-erpx-context-module"), Some("assets"));
+    assert_eq!(header(sent, "x-erpx-context-destination"), Some("assets"));
+    assert_eq!(header(sent, "x-erpx-context-proof"), Some("proof-9"));
+    assert_eq!(
+        sent.iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-module"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn http_two_windows_keep_separate_company_and_branch_contexts() {
+    let body = r#"{"data":{"items":[],"canCreate":false},"context":{}}"#;
+    let rec_a = Rec::new(200, body);
+    let rec_b = Rec::new(200, body);
+    let port_a = HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![],
+        rec_a.clone(),
+    )
+    .with_context(
+        Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None).expect("context a"),
+    );
+    let port_b = HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![],
+        rec_b.clone(),
+    )
+    .with_context(
+        Context::new(
+            "co-b",
+            "asg-b",
+            2,
+            4,
+            Some("cnx".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context b"),
+    );
+    run(port_a.list_assets()).expect("page a");
+    run(port_b.list_assets()).expect("page b");
+    let sent_a = &rec_a.calls()[0];
+    let sent_b = &rec_b.calls()[0];
+    assert_eq!(
+        sent_a.1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets"
+    );
+    assert_eq!(
+        sent_b.1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/assets"
+    );
+    assert_eq!(header(&sent_a.2, "x-erpx-context-company"), Some("co-a"));
+    assert_eq!(header(&sent_a.2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&sent_a.2, "x-erpx-workspace-department"), None);
+    assert_eq!(header(&sent_b.2, "x-erpx-context-company"), Some("co-b"));
+    assert_eq!(header(&sent_b.2, "x-erpx-workspace-branch"), Some("cnx"));
+    assert_eq!(header(&sent_b.2, "x-erpx-workspace-department"), Some("ops"));
+}
+
+#[test]
+fn scheduled_label_formats_epoch_ms_and_unscheduled() {
+    let mut work = Mock::sample().work[0].clone();
+    assert_eq!(scheduled_label(&work), "2025-01-01 00:00 UTC");
+    work.scheduled_at = Some(1_735_689_600_000 + (13 * 3600 + 5 * 60) * 1000);
+    assert_eq!(scheduled_label(&work), "2025-01-01 13:05 UTC");
+    work.scheduled_at = None;
+    assert_eq!(scheduled_label(&work), "Not scheduled");
 }

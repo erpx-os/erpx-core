@@ -5,7 +5,7 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pms_product_ui::port::{
     Fut, GuestOption, HttpPmsPort, PmsError, PmsPort, Room, RoomPage, Stay, StayAction, StayIntent,
-    StayPage, can_frontdesk,
+    StayPage, can_frontdesk, page_no, prev_cursor,
 };
 use erpx_pms_product_ui::screens::{
     Pick, error_line, find_room, find_stay, money, pick_room, pick_stay, retryable, room_rows,
@@ -1223,6 +1223,21 @@ fn css_keyboard_focus_and_reduced_motion_hold() {
     assert!(css.contains("@media (prefers-reduced-motion:reduce)"));
     assert!(css.contains("transition:none"));
     assert!(css.contains("animation:none"));
+}
+
+#[test]
+fn page_cursor_display_and_previous_step_by_server_page() {
+    assert_eq!(page_no(None), 1);
+    assert_eq!(page_no(Some("0")), 1);
+    assert_eq!(page_no(Some("1")), 2);
+    assert_eq!(page_no(Some("2")), 3);
+    assert_eq!(page_no(Some("bad")), 1);
+    assert_eq!(prev_cursor(None), None);
+    assert_eq!(prev_cursor(Some("0")), None);
+    assert_eq!(prev_cursor(Some("1")), None);
+    assert_eq!(prev_cursor(Some("2")), Some("1".to_owned()));
+    assert_eq!(prev_cursor(Some("7")), Some("6".to_owned()));
+    assert_eq!(prev_cursor(Some("bad")), None);
 }
 
 #[test]

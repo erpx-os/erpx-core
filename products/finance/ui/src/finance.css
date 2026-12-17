@@ -55,3 +55,7 @@
 .fin-remove:disabled{opacity:.5;cursor:wait}
 .fin-totals{font-variant-numeric:tabular-nums;font-weight:650;font-size:14px;margin:12px 0 4px}
 @media (max-width:640px){.fin-form-row,.fin-line-grid{grid-template-columns:1fr}}
+.fin-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px}
+.fin-tab{background:none;color:var(--ui-muted,#62748a);border:1px solid var(--ui-line,#e6ecf2);border-radius:8px;padding:10px 16px;cursor:pointer;font-size:14px;font-weight:600;min-height:var(--ui-control-height,44px)}
+.fin-tab-active{background:var(--ui-brand,#1d5fb8);color:var(--ui-on-brand,#fff);border-color:var(--ui-brand,#1d5fb8)}
+@media (max-width:640px){.fin-tab{flex:1 1 auto}}

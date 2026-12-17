@@ -973,8 +973,11 @@ impl<T: Transport + Send + Sync> HttpAppsPort<T> {
         Box::pin(async move {
             self.check_record(post_id, "post id is required")?;
             let text = body.trim();
-            if text.is_empty() || text.chars().count() > 24_000 {
+            if text.is_empty() {
                 return Err(AppsError::Invalid("comment text is required".into()));
+            }
+            if text.chars().count() > 24_000 {
+                return Err(AppsError::Invalid("comment text is too long".into()));
             }
             if !key_ok(idempotency_key) {
                 return Err(AppsError::Invalid("a valid posting key is required".into()));
@@ -1152,8 +1155,11 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
                 return Err(AppsError::Invalid("holding slug is required".into()));
             }
             let text = body.trim();
-            if text.is_empty() || text.encode_utf16().count() > 3000 {
+            if text.is_empty() {
                 return Err(AppsError::Invalid("post text is required".into()));
+            }
+            if text.encode_utf16().count() > 3000 {
+                return Err(AppsError::Invalid("post text is too long".into()));
             }
             if !key_ok(idempotency_key) {
                 return Err(AppsError::Invalid("a valid posting key is required".into()));
@@ -1756,6 +1762,7 @@ mod menu_tests {
         assert_eq!(body["audience"], "holding");
     }
 
+    #[test]
     fn publish_post_rejects_blank_and_overlong_without_a_call() {
         let stub = Stub::new(vec![]);
         let calls = stub.calls.clone();
@@ -1767,11 +1774,12 @@ mod menu_tests {
         let long = "x".repeat(3001);
         assert_eq!(
             run(port.publish_post(&long, PostAudience::Branch, "key-00000001")),
-            Err(AppsError::Invalid("post text is required".into()))
+            Err(AppsError::Invalid("post text is too long".into()))
         );
         assert_eq!(calls.lock().expect("calls lock").len(), 0);
     }
 
+    #[test]
     fn publish_post_maps_audience_forbidden_without_success() {
         let stub = Stub::new(vec![reply(
             403,
@@ -1786,6 +1794,7 @@ mod menu_tests {
         );
     }
 
+    #[test]
     fn publish_post_rejects_draft_receipt() {
         let stub = Stub::new(vec![reply(
             200,
@@ -1887,6 +1896,7 @@ mod menu_tests {
         assert_eq!(calls.lock().expect("calls lock").len(), 0);
     }
 
+    #[test]
     fn publish_reply_posts_parent_id_key_origin_and_checks_receipt() {
         let stub = Stub::new(vec![reply(
             201,
@@ -1929,6 +1939,7 @@ mod menu_tests {
         );
     }
 
+    #[test]
     fn publish_reply_rejects_bad_parent_without_a_call() {
         for parent in ["", " ", "c\u{1}2"] {
             let stub = Stub::new(vec![]);
@@ -1958,6 +1969,7 @@ mod menu_tests {
         assert_eq!(calls.lock().expect("calls lock").len(), 0);
     }
 
+    #[test]
     fn publish_comment_rejects_empty_text_without_a_call() {
         let stub = Stub::new(vec![]);
         let calls = stub.calls.clone();

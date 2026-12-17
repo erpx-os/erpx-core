@@ -271,7 +271,9 @@ pub fn RecordDetail(
     let open = record_open(&record);
     let busy = attempt.is_some();
     let held = busy && failed.as_ref().is_some_and(retryable);
+    let allowed = scope.is_some();
     let note_value = note.read().clone();
+    let note_valid = note_ok(&note_value);
     let files: Vec<(String, String)> = record
         .shared_files
         .iter()
@@ -327,21 +329,24 @@ pub fn RecordDetail(
                     rows: "3",
                     placeholder: "Describe what you need help with",
                     value: "{note_value}",
-                    disabled: busy || support_requested || !open,
+                    disabled: busy || support_requested || !open || !allowed,
                     oninput: move |event| note.set(event.value()),
+                }
+                if !note_valid {
+                    p { class: "ptl-error", role: "alert", "Record a note of at most 500 characters." }
                 }
                 div { class: "ptl-action-row",
                     button {
                         class: "ptl-btn",
                         type: "button",
-                        disabled: busy || support_requested || !open,
+                        disabled: busy || support_requested || !open || !allowed || !note_valid,
                         onclick: move |_| on_support.call(()),
                         if support_requested { "Support requested" } else if busy { "Sending…" } else { "Send support request" }
                     }
                     button {
                         class: "ptl-btn ptl-btn-ghost",
                         type: "button",
-                        disabled: busy || acknowledged || !open,
+                        disabled: busy || acknowledged || !open || !allowed,
                         onclick: move |_| on_ack.call(()),
                         if acknowledged { "Delivery acknowledged" } else { "Acknowledge delivery" }
                     }
@@ -349,7 +354,7 @@ pub fn RecordDetail(
                         button {
                             class: "ptl-btn ptl-btn-ghost",
                             type: "button",
-                            disabled: busy && failed.is_none(),
+                            disabled: (busy && failed.is_none()) || !allowed,
                             onclick: move |_| on_retry.call(()),
                             "Retry submitted action"
                         }
@@ -914,6 +919,7 @@ fn ticket_card(
     let acknowledged = item.acknowledged_at.is_some() || notice_for.as_deref() == Some(item.id.as_str());
     let item_id = item.id.clone();
     let note_value = notes.read().get(&item_id).cloned().unwrap_or_default();
+    let note_valid = note_ok(&note_value);
     let show_error = failed_for.as_deref() == Some(item.id.as_str());
     let mine = attempt.read().as_ref().is_some_and(|held_attempt| held_attempt.item_id == item.id);
     let held = show_error && mine;
@@ -974,11 +980,14 @@ fn ticket_card(
                                 map.set(next);
                             },
                         }
+                        if !note_valid {
+                            p { class: "ptl-error", role: "alert", "Record a note of at most 500 characters." }
+                        }
                         div { class: "ptl-action-row",
                             button {
                                 class: "ptl-btn",
                                 type: "button",
-                                disabled: other_busy || acknowledged,
+                                disabled: other_busy || acknowledged || !note_valid,
                                 onclick: move |_| {
                                     let note_text = notes.read().get(&ack_id).cloned().unwrap_or_default().trim().to_owned();
                                     if note_ok(&note_text) {
@@ -1198,7 +1207,7 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
                                 button {
                                     class: "ptl-btn ptl-btn-ghost",
                                     type: "button",
-                                    disabled: accept_token.read().is_some(),
+                                    disabled: accept_token.read().is_some() || token.chars().count() > 2048,
                                     onclick: move |_| on_accept.call(()),
                                     "Accept while signed in"
                                 }

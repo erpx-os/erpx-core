@@ -130,6 +130,7 @@ pub struct ReviseReceipt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectsError {
     Unauthorized,
+    Forbidden(String),
     NotFound,
     Conflict(String),
     Unavailable(String),
@@ -140,6 +141,7 @@ impl fmt::Display for ProjectsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ProjectsError::Unauthorized => write!(f, "unauthorized"),
+            ProjectsError::Forbidden(message) => write!(f, "forbidden: {message}"),
             ProjectsError::NotFound => write!(f, "not found"),
             ProjectsError::Conflict(message) => write!(f, "conflict: {message}"),
             ProjectsError::Unavailable(message) => write!(f, "unavailable: {message}"),
@@ -338,7 +340,8 @@ impl<T: Transport> HttpProjectsPort<T> {
 fn map_status(status: u16, body: &str) -> ProjectsError {
     let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
     match status {
-        401 | 403 => ProjectsError::Unauthorized,
+        401 => ProjectsError::Unauthorized,
+        403 => ProjectsError::Forbidden(message),
         404 if matches!(error_code(body).as_deref(), Some("PROJECT_NOT_FOUND" | "PROJECT_MILESTONE_NOT_FOUND")) => {
             ProjectsError::NotFound
         }
@@ -1226,7 +1229,7 @@ mod tests {
         })
         .list_members("project-1"))
         .expect_err("denied must fail");
-        assert_eq!(err, ProjectsError::Unauthorized);
+        assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
     }
 
     fn sample_save() -> SaveProject {
@@ -1308,7 +1311,7 @@ mod tests {
         })
         .save_project(&sample_save()))
         .expect_err("denied must fail");
-        assert_eq!(denied, ProjectsError::Unauthorized);
+        assert_eq!(denied, ProjectsError::Forbidden("Only owner".to_owned()));
         let conflict = run(http(Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             status: 409,
@@ -1418,7 +1421,10 @@ mod tests {
         })
         .save_project(&sample_create_save()))
         .expect_err("denied must fail");
-        assert_eq!(denied, ProjectsError::Unauthorized);
+        assert_eq!(
+            denied,
+            ProjectsError::Forbidden("Purchased capability required".to_owned())
+        );
         let conflict = run(http(Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             status: 409,
@@ -1512,7 +1518,7 @@ mod tests {
         })
         .transition_milestone(&sample_transition()))
         .expect_err("denied must fail");
-        assert_eq!(denied, ProjectsError::Unauthorized);
+        assert_eq!(denied, ProjectsError::Forbidden("Only owner".to_owned()));
         let conflict = run(http(Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             status: 409,
@@ -1632,7 +1638,7 @@ mod tests {
         })
         .create_milestone(&sample_create()))
         .expect_err("denied must fail");
-        assert_eq!(denied, ProjectsError::Unauthorized);
+        assert_eq!(denied, ProjectsError::Forbidden("Only owner".to_owned()));
         let conflict = run(http(Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             status: 409,
@@ -1758,7 +1764,7 @@ mod tests {
         })
         .revise_milestone(&sample_revise()))
         .expect_err("denied must fail");
-        assert_eq!(denied, ProjectsError::Unauthorized);
+        assert_eq!(denied, ProjectsError::Forbidden("Only owner".to_owned()));
         let conflict = run(http(Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             status: 409,

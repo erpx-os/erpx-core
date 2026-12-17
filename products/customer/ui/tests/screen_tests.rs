@@ -740,3 +740,111 @@ fn support_note_bound_counts_unicode_scalars() {
         "http://127.0.0.1:4100/api/v1/holdings/acme/customer-portal"
     );
 }
+
+#[test]
+fn standalone_without_context_strips_stale_headers() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"hasMore":false,"nextCursor":null}}"#,
+    );
+    let port = HttpCustomerPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("cookie".to_owned(), "session=standalone".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+            (
+                "x-erpx-workspace-branch".to_owned(),
+                "stale-branch".to_owned(),
+            ),
+        ],
+        rec.clone(),
+    );
+    let page = run(port.list_customers(None)).expect("page");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "cookie"), Some("session=standalone"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), None);
+}
+
+#[test]
+fn ticket_port_tracks_context_installed_after_obtaining_it() {
+    use erpx_customer_product_ui::tickets::TicketPort;
+
+    let body = "{\"data\":{\"schemaAvailable\":true,\"contextKey\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"items\":[]}}";
+    let rec = Rec::new(200, body);
+    let port = HttpCustomerPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    );
+    let tickets = port.ticket_port().expect("ticket port");
+    let port = port.with_context(
+        Context::new(
+            "co2",
+            "asg2",
+            9,
+            4,
+            Some("cnx".to_owned()),
+            Some("support".to_owned()),
+        )
+        .expect("context"),
+    );
+    assert_eq!(port.active_organization().as_deref(), Some("co2"));
+    let page = run(tickets.list_tickets()).expect("ticket page");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/tickets"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-workspace-branch"),
+        Some("cnx")
+    );
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-workspace-department"),
+        Some("support")
+    );
+}
+
+#[test]
+fn stamp_differs_by_branch_and_department() {
+    fn styled(branch: Option<&str>, department: Option<&str>) -> HttpCustomerPort<Rec> {
+        HttpCustomerPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            Rec::new(200, "{}"),
+        )
+        .with_context(
+            Context::new(
+                "co1",
+                "asg1",
+                7,
+                3,
+                branch.map(str::to_owned),
+                department.map(str::to_owned),
+            )
+            .expect("context"),
+        )
+    }
+
+    let branched = styled(Some("bkk"), None);
+    assert_ne!(branched.scope_stamp(), styled(None, None).scope_stamp());
+    assert_ne!(
+        branched.scope_stamp(),
+        styled(Some("bkk"), Some("support")).scope_stamp()
+    );
+    assert_eq!(branched.scope_stamp(), styled(Some("bkk"), None).scope_stamp());
+}

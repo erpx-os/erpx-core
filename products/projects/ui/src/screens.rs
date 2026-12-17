@@ -9,7 +9,8 @@ use crate::port::{
 
 const CSS: &str = include_str!("projects.css");
 const SIGN_IN_TEXT: &str =
-    "Sign-in required — your session has expired, or this area is not open to your access. Sign in again, then try again.";
+    "Sign-in required — your session has expired. Sign in again, then try again.";
+const FORBIDDEN_TEXT: &str = "This area is not open to your access.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -53,6 +54,13 @@ pub fn day_text(millis: i64) -> String {
 pub fn error_line(error: &ProjectsError) -> String {
     match error {
         ProjectsError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        ProjectsError::Forbidden(message) => {
+            if message.is_empty() {
+                FORBIDDEN_TEXT.to_owned()
+            } else {
+                message.clone()
+            }
+        }
         ProjectsError::NotFound => "That record was not found.".to_owned(),
         ProjectsError::Conflict(message) => message.clone(),
         ProjectsError::Unavailable(message) => message.clone(),
@@ -547,7 +555,10 @@ fn focus_id(id: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 fn focus_id(_id: &str) {}
 
-fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, String)) -> (String, String) {
+fn tile<T>(value: View<T>, pending: bool, of: impl Fn(&T) -> (usize, String)) -> (String, String) {
+    if pending {
+        return ("…".to_owned(), "Loading".to_owned());
+    }
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
         View::Fail(error) => ("!".to_owned(), error_line(error)),
@@ -1564,9 +1575,11 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
     let mut picked_milestone = use_signal(|| None::<String>);
     let mut picked_member = use_signal(|| None::<String>);
     let got_projects = projects.read();
-    let (proj_value, proj_caption) = tile(view((*got_projects).as_ref()), |page: &ProjectPage| {
-        (page.items.len(), "Visible projects".to_owned())
-    });
+    let projects_waiting = (*got_projects).is_none();
+    let (proj_value, proj_caption) =
+        tile(view((*got_projects).as_ref()), false, |page: &ProjectPage| {
+            (page.items.len(), "Visible projects".to_owned())
+        });
     let got_record = record.read();
     let owner_id = match (*got_record).as_ref() {
         Some(Ok(Some(project))) => Some(project.owner.clone()),
@@ -1574,14 +1587,14 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
     };
     let got_milestones = milestones.read();
     let (mile_value, mile_caption) =
-        tile(view((*got_milestones).as_ref()), |page: &MilestonePage| {
+        tile(view((*got_milestones).as_ref()), projects_waiting, |page: &MilestonePage| {
             (page.items.len(), "Milestones in first project".to_owned())
         });
     let got_members = members.read();
-    let (member_value, member_caption) = tile(view((*got_members).as_ref()), |page: &MemberPage| {
-        (page.items.len(), "Members in first project".to_owned())
-    });
-    let projects_waiting = (*got_projects).is_none();
+    let (member_value, member_caption) =
+        tile(view((*got_members).as_ref()), projects_waiting, |page: &MemberPage| {
+            (page.items.len(), "Members in first project".to_owned())
+        });
     let want_milestone = picked_milestone.read().clone();
     let want_member = picked_member.read().clone();
     let retry_milestones = Callback::new(move |_: ()| {
@@ -2608,6 +2621,35 @@ mod tests {
             create_project_draft("New site", &"x".repeat(10_001), "")
                 .expect_err("long brief"),
             "Review the project brief."
+        );
+    }
+
+    #[test]
+    fn tile_stays_loading_while_derived_source_pending() {
+        let empty = MilestonePage { items: Vec::new() };
+        let pending =
+            tile(View::Ready(&empty), true, |page: &MilestonePage| {
+                (page.items.len(), "Milestones in first project".to_owned())
+            });
+        assert_eq!(pending, ("…".to_owned(), "Loading".to_owned()));
+        let ready =
+            tile(View::Ready(&empty), false, |page: &MilestonePage| {
+                (page.items.len(), "Milestones in first project".to_owned())
+            });
+        assert_eq!(
+            ready,
+            ("0".to_owned(), "Milestones in first project".to_owned())
+        );
+    }
+
+    #[test]
+    fn forbidden_line_uses_server_reason_and_never_retries() {
+        let denied = ProjectsError::Forbidden("Purchased capability required".to_owned());
+        assert_eq!(error_line(&denied), "Purchased capability required");
+        assert!(!retryable(&denied));
+        assert_eq!(
+            error_line(&ProjectsError::Forbidden(String::new())),
+            FORBIDDEN_TEXT
         );
     }
 

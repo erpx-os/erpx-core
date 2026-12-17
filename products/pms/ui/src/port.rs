@@ -1175,15 +1175,14 @@ pub fn page_no(cursor: Option<&str>) -> u32 {
         Some(cursor) => cursor
             .parse::<u32>()
             .ok()
-            .filter(|page| *page > 0)
-            .unwrap_or(1),
+            .map_or(1, |page| page.saturating_add(1)),
         None => 1,
     }
 }
 
 pub fn prev_cursor(cursor: Option<&str>) -> Option<String> {
-    match page_no(cursor) {
-        page if page > 2 => Some((page - 1).to_string()),
+    match cursor.and_then(|value| value.parse::<u32>().ok()) {
+        Some(page) if page > 1 => Some((page - 1).to_string()),
         _ => None,
     }
 }

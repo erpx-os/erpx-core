@@ -219,13 +219,17 @@ pub fn stage_actions(opp: &Opportunity) -> Vec<StageAction> {
     };
     if opp.stage == "lost" {
         let manage_ok = opp.can_manage == Some(true);
-        return vec![act(
-            "reopen",
-            "Reopen opportunity",
-            "discovery",
-            manage_ok,
-            "Reopening needs manager approval access.",
-        )];
+        return vec![StageAction {
+            action: "reopen".to_owned(),
+            label: "Reopen opportunity".to_owned(),
+            target: "discovery".to_owned(),
+            ready: manage_ok && ready,
+            blocked: if !manage_ok {
+                "Reopening needs manager approval access.".to_owned()
+            } else {
+                version_note.clone()
+            },
+        }];
     }
     if opp.stage == "won" || !is_open_stage(&opp.stage) {
         return Vec::new();
@@ -248,8 +252,12 @@ pub fn stage_actions(opp: &Opportunity) -> Vec<StageAction> {
             "negotiate",
             "Move to negotiation",
             "negotiation",
-            opp.stage != "negotiation",
-            "This opportunity is already in negotiation.",
+            opp.stage != "negotiation" && quote_ready,
+            if opp.stage == "negotiation" {
+                "This opportunity is already in negotiation."
+            } else {
+                "Link an approved quote first — this opportunity has no linked quote with a current version."
+            },
         ),
         act(
             "win",
@@ -931,8 +939,22 @@ pub fn OpportunityPanel(
         Some(Err(error)) => (None, Some(error.clone()), false),
     };
     let got_submit = submit.read();
+    let opp_id_now = opportunity
+        .as_ref()
+        .and_then(|opp| opp.opportunity_id.clone());
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(_))
+            if opp_id_now.as_deref() == Some(done.id.as_str()) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(CrmError::Unavailable(
+                "The recorded response did not match this change. Retry this change or reload the record."
+                    .to_owned(),
+            )),
+        ),
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
@@ -2300,6 +2322,29 @@ mod tests {
         assert!(!find(&actions, "reopen").ready);
         let actions = stage_actions(&sample_opp(Some(true), Some(true), "lost"));
         assert!(find(&actions, "reopen").ready);
+    }
+
+    #[test]
+    fn manager_non_owner_can_reopen() {
+        let actions = stage_actions(&sample_opp(Some(false), Some(true), "lost"));
+        assert!(find(&actions, "reopen").ready);
+        let actions = stage_actions(&sample_opp(None, Some(true), "lost"));
+        assert!(find(&actions, "reopen").ready);
+        let actions = stage_actions(&sample_opp(Some(false), Some(false), "lost"));
+        let reopen = find(&actions, "reopen");
+        assert!(!reopen.ready);
+        assert_eq!(reopen.blocked, "Reopening needs manager approval access.");
+    }
+
+    #[test]
+    fn negotiate_requires_linked_quote() {
+        let mut opp = sample_opp(Some(true), None, "discovery");
+        opp.quote_id = None;
+        opp.quote_version = None;
+        let actions = stage_actions(&opp);
+        let negotiate = find(&actions, "negotiate");
+        assert!(!negotiate.ready);
+        assert!(negotiate.blocked.contains("Link an approved quote first"));
     }
 
     #[test]

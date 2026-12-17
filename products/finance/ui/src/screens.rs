@@ -4541,6 +4541,81 @@ pub fn BankReconciliation(port: Arc<dyn FinancePort>, holding_slug: String) -> E
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinanceTab {
+    Home,
+    Invoices,
+    Journals,
+    NewJournal,
+    Bank,
+}
+
+impl FinanceTab {
+    pub const ALL: [FinanceTab; 5] = [
+        FinanceTab::Home,
+        FinanceTab::Invoices,
+        FinanceTab::Journals,
+        FinanceTab::NewJournal,
+        FinanceTab::Bank,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            FinanceTab::Home => "home",
+            FinanceTab::Invoices => "invoices",
+            FinanceTab::Journals => "journals",
+            FinanceTab::NewJournal => "new-journal",
+            FinanceTab::Bank => "bank",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FinanceTab::Home => "Home",
+            FinanceTab::Invoices => "Invoices",
+            FinanceTab::Journals => "Journals",
+            FinanceTab::NewJournal => "New journal",
+            FinanceTab::Bank => "Bank reconciliation",
+        }
+    }
+}
+
+pub fn finance_tab(id: &str) -> Option<FinanceTab> {
+    FinanceTab::ALL
+        .iter()
+        .copied()
+        .find(|tab| tab.id() == id)
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceApp(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let mut tab = use_signal(|| FinanceTab::Home);
+    let current = *tab.read();
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            nav { class: "fin-tabs", aria_label: "Finance sections",
+                for item in FinanceTab::ALL {
+                    button {
+                        key: "{item.id()}",
+                        class: if item == current { "fin-tab fin-tab-active" } else { "fin-tab" },
+                        aria_pressed: if item == current { "true" } else { "false" },
+                        onclick: move |_| tab.set(item),
+                        "{item.label()}"
+                    }
+                }
+            }
+            match current {
+                FinanceTab::Home => rsx! { { FinanceHome(port.clone(), holding_slug.clone()) } },
+                FinanceTab::Invoices => rsx! { { InvoiceList(port.clone(), holding_slug.clone()) } },
+                FinanceTab::Journals => rsx! { { JournalList(port.clone(), holding_slug.clone()) } },
+                FinanceTab::NewJournal => rsx! { { JournalCreate(port.clone(), holding_slug.clone()) } },
+                FinanceTab::Bank => rsx! { { BankReconciliation(port.clone(), holding_slug.clone()) } },
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod review_tests {
     use super::*;
@@ -4674,6 +4749,22 @@ mod review_tests {
             void_note(&inv_detail("paid", 4, "receivable", "standalone")),
             None
         );
+    }
+
+    #[test]
+    fn tabs_have_unique_ids_and_round_trip() {
+        let mut ids: Vec<&str> = FinanceTab::ALL.iter().map(|tab| tab.id()).collect();
+        for tab in FinanceTab::ALL {
+            assert_eq!(finance_tab(tab.id()), Some(tab));
+            assert!(!tab.label().trim().is_empty());
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), FinanceTab::ALL.len());
+        assert_eq!(finance_tab(""), None);
+        assert_eq!(finance_tab("Home"), None);
+        assert_eq!(finance_tab("invoices "), None);
+        assert_eq!(finance_tab("payments"), None);
     }
 
     #[test]

@@ -647,3 +647,177 @@ fn http_get_entry_transport_failure_is_unavailable() {
     assert_eq!(err, ItError::Unavailable("connection refused".to_owned()));
     assert_eq!(rec.calls().len(), 1);
 }
+
+#[test]
+fn standalone_port_without_context_uses_slug_url_and_no_context_headers() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"total":0,"nextCursor":null},"context":{}}"#,
+    );
+    let port = HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    assert_eq!(port.scope_stamp(), "acme");
+    let page = run(port.list_entries(None)).expect("page");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/access/entries"
+    );
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn context_sends_branch_and_department_on_assignments() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"assignments":[],"roles":[],"evaluatedAt":99},"context":{}}"#,
+    );
+    let both = Context::new(
+        "co1",
+        "asg1",
+        7,
+        3,
+        Some("bkk".to_owned()),
+        Some("ops".to_owned()),
+    )
+    .expect("context");
+    let port = HttpItPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+        .with_context(both);
+    let page = run(port.list_assignments()).expect("page");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), Some("ops"));
+}
+
+#[test]
+fn server_only_and_stale_context_headers_are_never_sent() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"total":0,"nextCursor":null},"context":{}}"#,
+    );
+    let port = HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-context-user".to_owned(), "u-9".to_owned()),
+            ("x-erpx-context-permissions".to_owned(), "iam.read".to_owned()),
+            ("x-erpx-context-scope-kind".to_owned(), "holding".to_owned()),
+            ("x-erpx-context-scope-node".to_owned(), "node-9".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            ("x-erpx-workspace-branch".to_owned(), "stale-branch".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    run(port.list_entries(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-permissions"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-scope-kind"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-scope-node"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+}
+
+fn stamp_for(company: &str, branch: Option<&str>, department: Option<&str>) -> String {
+    let context = Context::new(
+        company,
+        "asg1",
+        7,
+        3,
+        branch.map(str::to_owned),
+        department.map(str::to_owned),
+    )
+    .expect("context");
+    HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        Rec::new(200, "{}"),
+    )
+    .with_context(context)
+    .scope_stamp()
+}
+
+#[test]
+fn scope_stamp_tracks_company_branch_and_department() {
+    let base = stamp_for("co1", Some("bkk"), None);
+    assert_eq!(base, stamp_for("co1", Some("bkk"), None));
+    assert_ne!(base, stamp_for("co2", Some("bkk"), None));
+    assert_ne!(base, stamp_for("co1", Some("hkt"), None));
+    assert_ne!(base, stamp_for("co1", None, None));
+    assert_ne!(base, stamp_for("co1", Some("bkk"), Some("ops")));
+}
+
+fn denied_http() -> (HttpItPort<Rec>, Rec) {
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    );
+    (http(rec.clone()), rec)
+}
+
+#[test]
+fn agents_and_snapshot_surfaces_carry_context() {
+    let (port, rec) = denied_http();
+    let err = run(port.list_agents()).expect_err("must be denied");
+    assert_eq!(err, ItError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+
+    let (port, rec) = denied_http();
+    let err = run(port.get_access_snapshot()).expect_err("must be denied");
+    assert_eq!(err, ItError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/people-access"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+}
+
+#[test]
+fn adapter_surfaces_carry_company_context() {
+    let (port, rec) = denied_http();
+    assert!(run(port.ai_overview()).is_err());
+    let calls = rec.calls();
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+
+    let (port, rec) = denied_http();
+    assert!(run(port.get_usage("2026-12")).is_err());
+    let calls = rec.calls();
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+
+    let (port, rec) = denied_http();
+    assert!(run(port.get_readiness()).is_err());
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/business-readiness"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), None);
+}

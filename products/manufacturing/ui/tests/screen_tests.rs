@@ -1304,3 +1304,99 @@ fn css_uses_horizon_pulse_tokens_and_reduced_motion() {
     assert!(css.contains("button.mfg-row{cursor:pointer}"));
     assert!(css.contains("div.mfg-row{cursor:default}"));
 }
+
+#[test]
+fn http_without_context_sends_no_company_or_branch_headers() {
+    let rec = Rec::new(200, r#"{"data":{"specifications":[]},"context":{}}"#);
+    let port = HttpManufacturingPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            ("x-erpx-workspace-branch".to_owned(), "staleb".to_owned()),
+            ("x-erpx-workspace-department".to_owned(), "staled".to_owned()),
+        ],
+        rec.clone(),
+    );
+    let page = run(port.list_specs()).expect("page without context");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment-version"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+    let rec = Rec::new(200, r#"{"data":{"specifications":[]},"context":{}}"#);
+    let port = HttpManufacturingPort::new("", "acme", vec![], rec.clone());
+    let page = run(port.list_specs()).expect("relative page without context");
+    assert!(page.items.is_empty());
+    assert_eq!(
+        rec.calls()[0].1,
+        "/api/v1/holdings/acme/manufacturing/specifications"
+    );
+}
+
+#[test]
+fn http_context_sends_branch_and_department() {
+    let rec = Rec::new(200, r#"{"data":{"specifications":[]},"context":{}}"#);
+    let context = Context::new(
+        "co9",
+        "asg9",
+        11,
+        5,
+        Some("hnl".to_owned()),
+        Some("plant-1".to_owned()),
+    )
+    .expect("full context");
+    let port = HttpManufacturingPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone())
+        .with_context(context);
+    let page = run(port.list_specs()).expect("page with full context");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co9"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), Some("asg9"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("11"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("5")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("hnl"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-workspace-department"),
+        Some("plant-1")
+    );
+}
+
+#[test]
+fn http_contexts_do_not_leak_between_ports() {
+    let empty = r#"{"data":{"specifications":[]},"context":{}}"#;
+    let rec_a = Rec::new(200, empty);
+    let rec_b = Rec::new(200, empty);
+    let port_a = HttpManufacturingPort::new("http://127.0.0.1:4100", "acme", vec![], rec_a.clone())
+        .with_context(
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), Some("ops".to_owned()))
+                .expect("context a"),
+        );
+    let port_b = HttpManufacturingPort::new("http://127.0.0.1:4100", "acme", vec![], rec_b.clone())
+        .with_context(
+            Context::new("co2", "asg2", 8, 4, Some("sin".to_owned()), Some("fin".to_owned()))
+                .expect("context b"),
+        );
+    assert!(run(port_a.list_specs()).expect("page a").items.is_empty());
+    assert!(run(port_b.list_specs()).expect("page b").items.is_empty());
+    let head_a = &rec_a.calls()[0].2;
+    let head_b = &rec_b.calls()[0].2;
+    assert_eq!(header(head_a, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(head_a, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(head_a, "x-erpx-workspace-department"), Some("ops"));
+    assert_eq!(header(head_b, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(header(head_b, "x-erpx-workspace-branch"), Some("sin"));
+    assert_eq!(header(head_b, "x-erpx-workspace-department"), Some("fin"));
+    assert_eq!(rec_a.calls()[0].1, rec_b.calls()[0].1);
+}
