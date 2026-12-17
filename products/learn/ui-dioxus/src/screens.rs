@@ -113,34 +113,6 @@ pub fn assignment_rows(page: &AssignmentPage) -> Vec<Row> {
     page.items.iter().map(assignment_row).collect()
 }
 
-pub fn find_course<'a>(page: &'a CoursePage, id: &str) -> Option<&'a Course> {
-    page.items.iter().find(|course| course.id == id)
-}
-
-pub fn find_assignment<'a>(page: &'a AssignmentPage, id: &str) -> Option<&'a Assignment> {
-    page.items.iter().find(|item| item.id == id)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Show(String),
-    Missing(String),
-}
-
-pub fn pick_course(page: &CoursePage, id: &str) -> Pick {
-    match find_course(page, id) {
-        Some(course) => Pick::Show(course.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
-pub fn pick_assignment(page: &AssignmentPage, id: &str) -> Pick {
-    match find_assignment(page, id) {
-        Some(assignment) => Pick::Show(assignment.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Progress {
     pub total: usize,

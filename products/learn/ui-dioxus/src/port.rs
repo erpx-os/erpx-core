@@ -318,8 +318,16 @@ pub trait LearnPort: Send + Sync {
     fn list_assignments<'a>(&'a self) -> Fut<'a, AssignmentPage>;
     fn get_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Assignment>>;
 
-    fn list_assignments_personal<'a>(&'a self, _personal: bool) -> Fut<'a, AssignmentPage> {
-        self.list_assignments()
+    fn list_assignments_personal<'a>(&'a self, personal: bool) -> Fut<'a, AssignmentPage> {
+        if personal {
+            Box::pin(async move {
+                Err(LearnError::Unavailable(
+                    "Personal assignment list is not available in this workspace.".into(),
+                ))
+            })
+        } else {
+            self.list_assignments()
+        }
     }
 
     fn get_assignment_detail<'a>(
@@ -1243,10 +1251,17 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
     fn get_course<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Course>> {
         Box::pin(async move {
             self.check_record(id, "course id is required")?;
-            let reply = self.get("/workspace")?;
+            let suffix = format!("/courses/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["LEARNING_COURSE_NOT_FOUND"])? else {
+                return Ok(None);
+            };
             let data = data_of(&reply.body)?;
-            let items = course_rows(&data)?;
-            Ok(items.into_iter().find(|course| course.id == id))
+            let course = course_of(&data)
+                .ok_or_else(|| LearnError::Unavailable("malformed course row".into()))?;
+            if course.id != id {
+                return Err(LearnError::Unavailable("course id mismatch".into()));
+            }
+            Ok(Some(course))
         })
     }
 

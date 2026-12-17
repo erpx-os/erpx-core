@@ -8,8 +8,7 @@ use erpx_learn_product_ui::port::{
     LearnError, LearnPort,
 };
 use erpx_learn_product_ui::screens::{
-    Pick, assignment_rows, course_rows, dur_text, error_line, find_assignment, find_course,
-    pick_assignment, pick_course, retryable, score_text,
+    assignment_rows, course_rows, dur_text, error_line, retryable, score_text,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -202,16 +201,10 @@ fn mock_course_list_then_record_selection() {
     assert_eq!(rows[0].title, "Safety basics");
     assert_eq!(rows[0].sub, "Acme Learn · published");
     assert_eq!(rows[0].amount, "45 min");
-    assert_eq!(pick_course(&page, "c2"), Pick::Show("c2".to_owned()));
-    assert_eq!(
-        pick_course(&page, "gone"),
-        Pick::Missing("gone".to_owned())
-    );
     let found = run(mock.get_course("c2")).expect("course read");
     assert_eq!(found.map(|course| course.title), Some("Privacy".to_owned()));
     let absent = run(mock.get_course("gone")).expect("missing read");
     assert_eq!(absent, None);
-    assert!(find_course(&page, "c1").is_some());
 }
 
 #[test]
@@ -224,12 +217,6 @@ fn mock_assignment_list_then_record_selection() {
     assert_eq!(rows[0].sub, "Niran · in_progress");
     assert_eq!(rows[0].amount, "90%");
     assert_eq!(rows[1].amount, "");
-    assert_eq!(pick_assignment(&page, "a1"), Pick::Show("a1".to_owned()));
-    assert_eq!(
-        pick_assignment(&page, "nope"),
-        Pick::Missing("nope".to_owned())
-    );
-    assert!(find_assignment(&page, "a2").is_some());
     let found = run(mock.get_assignment("a1")).expect("assignment read");
     assert_eq!(
         found.map(|item| item.learner_name),
@@ -243,11 +230,6 @@ fn empty_pages_have_no_rows() {
     let assignments = AssignmentPage { items: Vec::new() };
     assert!(course_rows(&courses).is_empty());
     assert!(assignment_rows(&assignments).is_empty());
-    assert_eq!(pick_course(&courses, "x"), Pick::Missing("x".to_owned()));
-    assert_eq!(
-        pick_assignment(&assignments, "x"),
-        Pick::Missing("x".to_owned())
-    );
 }
 
 #[test]
@@ -315,6 +297,8 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
 }
 
 const WS_BODY: &str = r#"{"data":{"courses":[{"id":"c1","company_id":"co1","title":"Safety basics","description":"Shop floor safety","provider":"Acme Learn","duration_minutes":45,"required_for":"All staff","status":"published","created_by":"u1","reviewed_by":"u2","reviewed_at":1,"version":1,"created_at":1,"updated_at":1},{"id":"c2","company_id":"co1","title":"Privacy","description":"Data handling","provider":"Northstar","duration_minutes":30,"required_for":null,"status":"draft","created_by":"u1","reviewed_by":null,"reviewed_at":null,"version":1,"created_at":1,"updated_at":1}],"assignments":[{"id":"a1","company_id":"co1","branch_id":"b1","department_id":null,"course_id":"c1","course_version":1,"learner_id":"p1","due_date":"2026-01-15","status":"in_progress","attendance":null,"score_bps":9000,"result_evidence":null,"completion_reason":null,"created_by":"u2","version":2,"created_at":1,"updated_at":2,"course_title":"Safety basics","required_for":"All staff","learner_name":"Niran","learner_eligible":1}],"people":[],"canWrite":true,"canReview":false,"actorId":"u1"},"context":{}}"#;
+
+const COURSE_BODY: &str = r#"{"data":{"id":"c2","company_id":"co1","title":"Privacy","description":"Data handling","provider":"Northstar","duration_minutes":30,"required_for":null,"status":"draft","created_by":"u1","reviewed_by":null,"reviewed_at":null,"version":1,"created_at":1,"updated_at":1},"context":{}}"#;
 
 const DETAIL_BODY: &str = r#"{"data":{"courses":[],"assignments":[],"people":[],"canWrite":true,"canReview":false,"actorId":"u1","assignment":{"id":"a1","company_id":"co1","branch_id":"b1","department_id":null,"course_id":"c1","course_version":2,"learner_id":"p1","due_date":"2026-01-15","status":"completed","attendance":"attended","score_bps":9050,"result_evidence":"sheet","completion_reason":"done","created_by":"u2","version":3,"created_at":1,"updated_at":3,"course_title":"Safety basics","required_for":"All staff","learner_name":"Niran","learner_eligible":1},"history":[],"handoff":null,"certificate":null,"benefitContinuation":null},"context":{}}"#;
 
@@ -385,20 +369,27 @@ fn http_list_assignments_parse_page() {
 }
 
 #[test]
-fn http_get_course_finds_in_workspace() {
-    let rec = Rec::new(200, WS_BODY);
+fn http_get_course_reads_by_id_not_workspace() {
+    let rec = Rec::new(200, COURSE_BODY);
     let port = http(rec.clone());
     let got = run(port.get_course("c2")).expect("course");
     let course = got.expect("some course");
+    assert_eq!(course.id, "c2");
     assert_eq!(course.title, "Privacy");
+    assert_eq!(course.description, "Data handling");
+    assert_eq!(course.provider, "Northstar");
     assert_eq!(course.duration_min, 30);
+    assert_eq!(course.required_for, "");
+    assert_eq!(course.state, "draft");
+    assert_eq!(course.version, 1);
+    assert_eq!(course.created_by, "u1");
     let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/workspace"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/courses/c2"
     );
-    let port = http(Rec::new(200, WS_BODY));
-    assert_eq!(run(port.get_course("gone")).expect("read"), None);
 }
 
 #[test]
@@ -533,21 +524,38 @@ fn http_list_courses_malformed_row_is_unavailable_not_partial() {
 }
 
 #[test]
-fn http_get_course_workspace_404_is_error_not_none() {
+fn http_get_course_not_found_and_malformed_are_not_workspace() {
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"LEARNING_COURSE_NOT_FOUND","message":"Learning course not found in this Company."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(run(port.get_course("gone")).expect("read"), None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/courses/gone"
+    );
     let port = http(Rec::new(
         404,
         r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
     ));
-    let err = run(port.get_course("c1")).expect_err("workspace 404 must fail");
+    let err = run(port.get_course("c1")).expect_err("generic 404 must fail");
     assert_eq!(err, LearnError::NotFound);
-    let port = http(Rec::new(
-        200,
-        r#"{"data":{"assignments":[],"people":[]},"context":{}}"#,
-    ));
-    let err = run(port.get_course("c1")).expect_err("malformed workspace must fail");
+    let port = http(Rec::new(200, WS_BODY));
+    let err = run(port.get_course("c2")).expect_err("workspace shape must fail");
     assert_eq!(
         err,
-        LearnError::Unavailable("missing courses in Learning response".to_owned())
+        LearnError::Unavailable("malformed course row".to_owned())
+    );
+    let mismatched = COURSE_BODY.replace(r#""id":"c2""#, r#""id":"c1""#);
+    assert_ne!(mismatched, COURSE_BODY);
+    let port = http(Rec::new(200, &mismatched));
+    let err = run(port.get_course("c2")).expect_err("mismatched id must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("course id mismatch".to_owned())
     );
 }
 
@@ -797,13 +805,13 @@ fn http_get_course_transport_and_denied_are_errors_not_none() {
     assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/workspace"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/courses/c1"
     );
     let port = http(Rec::new(
         403,
         r#"{"error":{"code":"PACKAGE_REQUIRED","message":"This Learning work requires its purchased capability or retained history."}}"#,
     ));
-    let err = run(port.get_course("c1")).expect_err("denied workspace must fail");
+    let err = run(port.get_course("c1")).expect_err("denied course must fail");
     assert_eq!(err, LearnError::Unauthorized);
 }
 
@@ -1068,4 +1076,14 @@ fn mock_detail_and_access_defaults_are_unavailable_not_fabricated() {
             "Learning workspace access is not available in this workspace.".to_owned()
         )
     );
+    let err = run(mock.list_assignments_personal(true))
+        .expect_err("personal default must fail closed");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Personal assignment list is not available in this workspace.".to_owned()
+        )
+    );
+    let page = run(mock.list_assignments_personal(false)).expect("workspace list");
+    assert_eq!(page.items.len(), 2);
 }
