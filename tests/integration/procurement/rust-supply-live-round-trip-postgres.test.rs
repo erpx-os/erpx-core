@@ -131,8 +131,24 @@ fn router(pool: erpx_platform_runtime_server::public::postgres::DatabasePool) ->
     .unwrap()
 }
 
+fn migration_root() -> std::path::PathBuf {
+    let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    loop {
+        let candidate = dir.join("migrations/postgres");
+        if dir.join("migrations").exists() && candidate.is_dir() {
+            return candidate;
+        }
+        if !dir.pop() {
+            panic!(
+                "workspace migrations/postgres not found from {}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+        }
+    }
+}
+
 async fn seed(pool: &erpx_platform_runtime_server::public::postgres::DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root = migration_root();
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
