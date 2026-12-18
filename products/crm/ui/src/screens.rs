@@ -4,7 +4,9 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityCreate,
-    ActivityPage, ActivityRecipient, CalendarLeadFact, CalendarLeadFactsQuery, CaptureCampaign,
+    ActivityPage, ActivityRecipient, AttachmentAccountPolicy, AttachmentAccountQuery,
+    AttachmentOpportunityPolicy, AttachmentOpportunityQuery, CalendarLeadFact,
+    CalendarLeadFactsQuery, CaptureCampaign,
     CaptureContext, CaseEvent, CrmError, CrmPort,
     GuestHistory, GuestStay, Identities, IdentityAccount, IdentityAccountCreate,
     IdentityContact,
@@ -1857,6 +1859,138 @@ fn guest_history_state(
         ),
         Some(Ok(None)) => (None, None),
         Some(Err(error)) => (None, Some(error.clone())),
+    }
+}
+
+const ATTACHMENT_COMPANY_BLOCKED: &str =
+    "Your company scope is not known yet — reload the workspace before checking file access.";
+const ATTACHMENT_USER_BLOCKED: &str =
+    "Your user is not known yet — sign in again before checking file access.";
+
+fn attachment_optional_id(value: &str) -> Result<Option<String>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if !valid_case_event_id(value) {
+        return Err("One of the file-access filters is not valid.".to_owned());
+    }
+    Ok(Some(value.to_owned()))
+}
+
+fn attachment_company(company_id: &str) -> Result<String, String> {
+    let company_id = company_id.trim();
+    if !valid_case_event_id(company_id) {
+        return Err(ATTACHMENT_COMPANY_BLOCKED.to_owned());
+    }
+    Ok(company_id.to_owned())
+}
+
+pub fn build_attachment_account_query(
+    company_id: &str,
+    user_id: &str,
+    target_id: &str,
+    branch_id: &str,
+    department_id: &str,
+) -> Result<AttachmentAccountQuery, String> {
+    let user_id = user_id.trim();
+    if !valid_case_event_id(user_id) {
+        return Err(ATTACHMENT_USER_BLOCKED.to_owned());
+    }
+    let target_id = target_id.trim();
+    if !valid_case_event_id(target_id) {
+        return Err("Enter one valid CRM account to check its file access.".to_owned());
+    }
+    Ok(AttachmentAccountQuery {
+        target_id: target_id.to_owned(),
+        company_id: attachment_company(company_id)?,
+        branch_id: attachment_optional_id(branch_id)?,
+        user_id: user_id.to_owned(),
+        department_id: attachment_optional_id(department_id)?,
+    })
+}
+
+pub fn build_attachment_opportunity_query(
+    company_id: &str,
+    target_id: &str,
+    branch_id: &str,
+    department_id: &str,
+) -> Result<AttachmentOpportunityQuery, String> {
+    let target_id = target_id.trim();
+    if !valid_case_event_id(target_id) {
+        return Err("Enter one valid opportunity to check its file access.".to_owned());
+    }
+    Ok(AttachmentOpportunityQuery {
+        target_id: target_id.to_owned(),
+        company_id: attachment_company(company_id)?,
+        branch_id: attachment_optional_id(branch_id)?,
+        department_id: attachment_optional_id(department_id)?,
+    })
+}
+
+pub fn attachment_account_block(policy: Option<&AttachmentAccountPolicy>) -> Option<String> {
+    match policy {
+        Some(_) => None,
+        None => Some(
+            "CRM account not found in this Sales scope — files cannot be attached to it here."
+                .to_owned(),
+        ),
+    }
+}
+
+pub fn attachment_opportunity_block(
+    policy: Option<&AttachmentOpportunityPolicy>,
+    user_id: &str,
+) -> Option<String> {
+    match policy {
+        None => Some(
+            "Opportunity not found in this Sales scope — files cannot be attached to it here."
+                .to_owned(),
+        ),
+        Some(_) if !valid_case_event_id(user_id.trim()) => {
+            Some(ATTACHMENT_USER_BLOCKED.to_owned())
+        }
+        Some(found) if found.owner_eligible && found.owner_id == user_id.trim() => None,
+        Some(_) => Some(
+            "Only the current eligible salesperson can manage opportunity files — files for this opportunity are read-only here."
+                .to_owned(),
+        ),
+    }
+}
+
+pub fn attachment_account_row(
+    query: &AttachmentAccountQuery,
+    policy: &AttachmentAccountPolicy,
+) -> Row {
+    Row {
+        id: query.target_id.clone(),
+        title: "Account file access".to_owned(),
+        sub: format!(
+            "In your Sales scope · version {}",
+            policy.version
+        ),
+        amount: String::new(),
+    }
+}
+
+pub fn attachment_opportunity_row(
+    query: &AttachmentOpportunityQuery,
+    policy: &AttachmentOpportunityPolicy,
+) -> Row {
+    Row {
+        id: query.target_id.clone(),
+        title: "Opportunity file access".to_owned(),
+        sub: join_bits(&[
+            &policy.branch_id,
+            policy.department_id.as_deref().unwrap_or(""),
+            if policy.owner_eligible {
+                "Owner eligible"
+            } else {
+                "Owner not eligible"
+            },
+            &format!("version {}", policy.version),
+        ]),
+        amount: String::new(),
     }
 }
 
@@ -6577,6 +6711,265 @@ pub fn SalesProjectionPanel(
 }
 
 #[allow(non_snake_case)]
+pub fn AttachmentPolicyPanel(
+    port: Arc<dyn CrmPort>,
+    holding_slug: String,
+    company_id: String,
+    user_id: String,
+) -> Element {
+    let first = port.clone();
+    let second = port.clone();
+    let mut account_pending = use_signal(|| None::<AttachmentAccountQuery>);
+    let account = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match account_pending.read().clone() {
+                Some(query) => p.get_attachment_account_policy(&query).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let mut opportunity_pending = use_signal(|| None::<AttachmentOpportunityQuery>);
+    let opportunity = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match opportunity_pending.read().clone() {
+                Some(query) => p.get_attachment_opportunity_policy(&query).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let mut branch = use_signal(String::new);
+    let mut department = use_signal(String::new);
+    let mut account_target = use_signal(String::new);
+    let mut opportunity_target = use_signal(String::new);
+    let mut account_validation = use_signal(|| None::<String>);
+    let mut opportunity_validation = use_signal(|| None::<String>);
+    let account_retry = Callback::new(move |_: ()| {
+        let mut r = account;
+        r.restart();
+    });
+    let opportunity_retry = Callback::new(move |_: ()| {
+        let mut r = opportunity;
+        r.restart();
+    });
+    let account_got = account.read();
+    let account_queried = account_pending.read().is_some();
+    let (account_policy, account_error) = if !account_queried {
+        (None, None)
+    } else {
+        match view((*account_got).as_ref()) {
+            View::Ready(found) => (found.clone(), None),
+            View::Fail(found_error) => (None, Some(found_error.clone())),
+            View::Wait => (None, None),
+        }
+    };
+    let account_waiting = account_queried && (*account_got).is_none();
+    let account_row = match account_pending.read().clone() {
+        Some(query) => account_policy
+            .as_ref()
+            .map(|policy| attachment_account_row(&query, policy)),
+        None => None,
+    };
+    let account_block = if account_queried && !account_waiting && account_error.is_none() {
+        attachment_account_block(account_policy.as_ref())
+    } else {
+        None
+    };
+    let opportunity_got = opportunity.read();
+    let opportunity_queried = opportunity_pending.read().is_some();
+    let (opportunity_policy, opportunity_error) = if !opportunity_queried {
+        (None, None)
+    } else {
+        match view((*opportunity_got).as_ref()) {
+            View::Ready(found) => (found.clone(), None),
+            View::Fail(found_error) => (None, Some(found_error.clone())),
+            View::Wait => (None, None),
+        }
+    };
+    let opportunity_waiting = opportunity_queried && (*opportunity_got).is_none();
+    let opportunity_row = match opportunity_pending.read().clone() {
+        Some(query) => opportunity_policy
+            .as_ref()
+            .map(|policy| attachment_opportunity_row(&query, policy)),
+        None => None,
+    };
+    let user_now = user_id.clone();
+    let opportunity_block =
+        if opportunity_queried && !opportunity_waiting && opportunity_error.is_none() {
+            attachment_opportunity_block(opportunity_policy.as_ref(), &user_now)
+        } else {
+            None
+        };
+    let branch_now = branch.read().clone();
+    let department_now = department.read().clone();
+    let account_target_now = account_target.read().clone();
+    let opportunity_target_now = opportunity_target.read().clone();
+    let account_validation_now = account_validation.read().clone();
+    let opportunity_validation_now = opportunity_validation.read().clone();
+    let company_account = company_id.clone();
+    let company_opportunity = company_id.clone();
+    let user_account = user_id.clone();
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("CRM file access", &holding_slug)}
+            section { class: "crm-card", aria_label: "CRM attachment file access",
+                h2 { class: "crm-h2", "File access" }
+                p { class: "crm-muted",
+                    "Check whether files can be attached to a CRM account or opportunity in your current Sales scope. Checking changes nothing."
+                }
+                label { class: "crm-form-label", r#for: "crm-attach-branch",
+                    "Branch filter"
+                    input {
+                        id: "crm-attach-branch",
+                        class: "crm-input",
+                        value: "{branch_now}",
+                        disabled: account_waiting || opportunity_waiting,
+                        oninput: move |event| branch.set(event.value()),
+                    }
+                }
+                label { class: "crm-form-label", r#for: "crm-attach-department",
+                    "Department filter"
+                    input {
+                        id: "crm-attach-department",
+                        class: "crm-input",
+                        value: "{department_now}",
+                        disabled: account_waiting || opportunity_waiting,
+                        oninput: move |event| department.set(event.value()),
+                    }
+                }
+                label { class: "crm-form-label", r#for: "crm-attach-account",
+                    "CRM account"
+                    input {
+                        id: "crm-attach-account",
+                        class: "crm-input",
+                        value: "{account_target_now}",
+                        disabled: account_waiting,
+                        oninput: move |event| account_target.set(event.value()),
+                    }
+                }
+                if let Some(message) = &account_validation_now {
+                    p { class: "crm-error", role: "alert", "{message}" }
+                }
+                if let Some(found_error) = &account_error {
+                    {fail_block(found_error, account_retry)}
+                }
+                button {
+                    class: "crm-btn",
+                    type: "button",
+                    disabled: account_waiting,
+                    onclick: move |_| {
+                        match build_attachment_account_query(
+                            &company_account,
+                            &user_account,
+                            &account_target.read(),
+                            &branch.read(),
+                            &department.read(),
+                        ) {
+                            Ok(query) => {
+                                account_validation.set(None);
+                                account_pending.set(Some(query));
+                                let mut r = account;
+                                r.restart();
+                            }
+                            Err(message) => account_validation.set(Some(message)),
+                        }
+                    },
+                    if account_waiting { "Loading…" } else { "Check account" }
+                }
+                if !account_queried {
+                    p { class: "crm-muted",
+                        "Enter a CRM account, then check its file access."
+                    }
+                }
+                if account_waiting {
+                    p { class: "crm-muted", "Loading…" }
+                }
+                if let Some(message) = &account_block {
+                    p { class: "crm-error", role: "alert", "{message}" }
+                }
+                if let Some(row) = &account_row {
+                    div { class: "crm-rows",
+                        div {
+                            key: "attach-account-{row.id}",
+                            class: "crm-row",
+                            span {
+                                span { class: "crm-row-title", "{row.title}" }
+                                span { class: "crm-row-sub", "{row.sub}" }
+                            }
+                            span { class: "crm-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                label { class: "crm-form-label", r#for: "crm-attach-opportunity",
+                    "Opportunity"
+                    input {
+                        id: "crm-attach-opportunity",
+                        class: "crm-input",
+                        value: "{opportunity_target_now}",
+                        disabled: opportunity_waiting,
+                        oninput: move |event| opportunity_target.set(event.value()),
+                    }
+                }
+                if let Some(message) = &opportunity_validation_now {
+                    p { class: "crm-error", role: "alert", "{message}" }
+                }
+                if let Some(found_error) = &opportunity_error {
+                    {fail_block(found_error, opportunity_retry)}
+                }
+                button {
+                    class: "crm-btn",
+                    type: "button",
+                    disabled: opportunity_waiting,
+                    onclick: move |_| {
+                        match build_attachment_opportunity_query(
+                            &company_opportunity,
+                            &opportunity_target.read(),
+                            &branch.read(),
+                            &department.read(),
+                        ) {
+                            Ok(query) => {
+                                opportunity_validation.set(None);
+                                opportunity_pending.set(Some(query));
+                                let mut r = opportunity;
+                                r.restart();
+                            }
+                            Err(message) => opportunity_validation.set(Some(message)),
+                        }
+                    },
+                    if opportunity_waiting { "Loading…" } else { "Check opportunity" }
+                }
+                if !opportunity_queried {
+                    p { class: "crm-muted",
+                        "Enter an opportunity, then check its file access."
+                    }
+                }
+                if opportunity_waiting {
+                    p { class: "crm-muted", "Loading…" }
+                }
+                if let Some(message) = &opportunity_block {
+                    p { class: "crm-error", role: "alert", "{message}" }
+                }
+                if let Some(row) = &opportunity_row {
+                    div { class: "crm-rows",
+                        div {
+                            key: "attach-opportunity-{row.id}",
+                            class: "crm-row",
+                            span {
+                                span { class: "crm-row-title", "{row.title}" }
+                                span { class: "crm-row-sub", "{row.sub}" }
+                            }
+                            span { class: "crm-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn LeadRecord(
     port: Arc<dyn CrmPort>,
     holding_slug: String,
@@ -7041,7 +7434,10 @@ mod tests {
         case_event_date, case_event_label, case_event_row, case_event_rows, report_outcome_row,
         work_kind_label, work_queue_label, work_row, work_rows, build_calendar_query,
         calendar_mode_label, calendar_row, calendar_rows, CALENDAR_LIMIT,
-        build_open_opportunities_query, build_opportunity_counts_query, open_opportunity_row,
+        attachment_account_block, attachment_account_row, attachment_opportunity_block,
+        attachment_opportunity_row, build_attachment_account_query,
+        build_attachment_opportunity_query, build_open_opportunities_query,
+        build_opportunity_counts_query, open_opportunity_row,
         open_opportunity_rows, opportunity_count_row, opportunity_count_rows,
         report_rows, marketing_report_rows, marketing_touch_row, marketing_touch_rows,
         marketing_touch_title, marketing_unattributed_text, MarketingReportView, MarketingTouch,
@@ -7057,7 +7453,9 @@ mod tests {
         IdentityContact, IdentityGuestLink, Lead, LeadPage, Opportunity, OpportunityChange,
         QualifyCustomer,
         ReportAccess, ReportBreak, ReportDefinition, ReportMetric, ReportOption, ReportOutcome,
-        OpenOpportunity, OpportunityCount, ReportValue, ReportView, WorkEntry, LEAD_SEARCH_LIMIT,
+        AttachmentAccountPolicy, AttachmentAccountQuery, AttachmentOpportunityPolicy,
+        AttachmentOpportunityQuery, OpenOpportunity, OpportunityCount, ReportValue,
+        ReportView, WorkEntry, LEAD_SEARCH_LIMIT,
         valid_lead_stage_filter,
     };
 
@@ -8565,5 +8963,152 @@ mod tests {
         let view = marketing_view(Some(3));
         assert!(marketing_report_rows(&view).is_empty());
         assert_eq!(marketing_touch_rows(&view.first_touch).len(), 1);
+    }
+
+    fn attachment_account_policy() -> AttachmentAccountPolicy {
+        AttachmentAccountPolicy {
+            company_id: "company-1".to_owned(),
+            version: 3,
+        }
+    }
+
+    fn attachment_opportunity_policy(
+        owner_id: &str,
+        eligible: bool,
+        department_id: Option<&str>,
+    ) -> AttachmentOpportunityPolicy {
+        AttachmentOpportunityPolicy {
+            company_id: "company-1".to_owned(),
+            branch_id: "branch-1".to_owned(),
+            department_id: department_id.map(str::to_owned),
+            owner_id: owner_id.to_owned(),
+            version: 2,
+            owner_eligible: eligible,
+        }
+    }
+
+    #[test]
+    fn attachment_builders_gate_company_user_target_and_filters() {
+        let query = build_attachment_account_query(
+            " company-1 ",
+            " user-1 ",
+            " account-1 ",
+            " branch-1 ",
+            " ",
+        )
+        .expect("account query");
+        assert_eq!(
+            query,
+            AttachmentAccountQuery {
+                target_id: "account-1".to_owned(),
+                company_id: "company-1".to_owned(),
+                branch_id: Some("branch-1".to_owned()),
+                user_id: "user-1".to_owned(),
+                department_id: None,
+            }
+        );
+        assert_eq!(
+            build_attachment_account_query("", "user-1", "account-1", "", "").expect_err("company"),
+            "Your company scope is not known yet — reload the workspace before checking file access."
+        );
+        assert_eq!(
+            build_attachment_account_query("company-1", " ", "account-1", "", "")
+                .expect_err("user"),
+            "Your user is not known yet — sign in again before checking file access."
+        );
+        assert_eq!(
+            build_attachment_account_query("company-1", "user-1", "", "", "").expect_err("target"),
+            "Enter one valid CRM account to check its file access."
+        );
+        assert_eq!(
+            build_attachment_opportunity_query("company-1", "opportunity\u{0001}", "", "")
+                .expect_err("opportunity target"),
+            "Enter one valid opportunity to check its file access."
+        );
+        assert_eq!(
+            build_attachment_opportunity_query("company-1", "opportunity-1", "branch\u{0001}", "")
+                .expect_err("branch filter"),
+            "One of the file-access filters is not valid."
+        );
+        let opportunity = build_attachment_opportunity_query("company-1", "opportunity-1", "", "")
+            .expect("opportunity query");
+        assert_eq!(
+            opportunity,
+            AttachmentOpportunityQuery {
+                target_id: "opportunity-1".to_owned(),
+                company_id: "company-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+            }
+        );
+    }
+
+    #[test]
+    fn attachment_blocks_match_files_scope_rules() {
+        assert_eq!(
+            attachment_account_block(None).expect("account absent"),
+            "CRM account not found in this Sales scope — files cannot be attached to it here."
+        );
+        assert_eq!(attachment_account_block(Some(&attachment_account_policy())), None);
+        assert_eq!(
+            attachment_opportunity_block(None, "user-1").expect("opportunity absent"),
+            "Opportunity not found in this Sales scope — files cannot be attached to it here."
+        );
+        let eligible_owner = attachment_opportunity_policy("user-1", true, None);
+        let unknown_user =
+            "Your user is not known yet — sign in again before checking file access.";
+        for user_id in ["", " ", "user\u{0001}"] {
+            assert_eq!(
+                attachment_opportunity_block(Some(&eligible_owner), user_id)
+                    .expect("unknown user"),
+                unknown_user
+            );
+        }
+        assert_eq!(attachment_opportunity_block(Some(&eligible_owner), "user-1"), None);
+        assert_eq!(
+            attachment_opportunity_block(Some(&eligible_owner), " user-1 "), None
+        );
+        let read_only = "Only the current eligible salesperson can manage opportunity files — files for this opportunity are read-only here.";
+        assert_eq!(
+            attachment_opportunity_block(Some(&eligible_owner), "other-1").expect("other owner"),
+            read_only
+        );
+        let ineligible_owner = attachment_opportunity_policy("user-1", false, None);
+        assert_eq!(
+            attachment_opportunity_block(Some(&ineligible_owner), "user-1")
+                .expect("ineligible owner"),
+            read_only
+        );
+    }
+
+    #[test]
+    fn attachment_rows_show_scope_and_owner_state() {
+        let account_query = build_attachment_account_query(
+            "company-1",
+            "user-1",
+            "account-1",
+            "branch-1",
+            "dept-1",
+        )
+        .expect("account query");
+        let row = attachment_account_row(&account_query, &attachment_account_policy());
+        assert_eq!(row.id, "account-1");
+        assert_eq!(row.title, "Account file access");
+        assert_eq!(row.sub, "In your Sales scope · version 3");
+        assert_eq!(row.amount, "");
+        let opportunity_query =
+            build_attachment_opportunity_query("company-1", "opportunity-1", "branch-1", "dept-1")
+                .expect("opportunity query");
+        let eligible = attachment_opportunity_policy("owner-1", true, Some("dept-1"));
+        let row = attachment_opportunity_row(&opportunity_query, &eligible);
+        assert_eq!(row.id, "opportunity-1");
+        assert_eq!(row.title, "Opportunity file access");
+        assert_eq!(
+            row.sub,
+            "branch-1 · dept-1 · Owner eligible · version 2"
+        );
+        let ineligible = attachment_opportunity_policy("owner-1", false, None);
+        let row = attachment_opportunity_row(&opportunity_query, &ineligible);
+        assert_eq!(row.sub, "branch-1 · Owner not eligible · version 2");
     }
 }

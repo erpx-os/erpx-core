@@ -458,6 +458,39 @@ pub struct OpenOpportunitiesQuery {
     pub customer_id: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentAccountQuery {
+    pub target_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub user_id: String,
+    pub department_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentOpportunityQuery {
+    pub target_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentAccountPolicy {
+    pub company_id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentOpportunityPolicy {
+    pub company_id: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub owner_id: String,
+    pub version: i64,
+    pub owner_eligible: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReportFilters {
     pub from: Option<String>,
@@ -854,6 +887,26 @@ pub trait CrmPort: Send + Sync {
         Box::pin(async move {
             Err(CrmError::Unavailable(
                 "CRM open opportunities are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_attachment_account_policy<'a>(
+        &'a self,
+        _query: &'a AttachmentAccountQuery,
+    ) -> Fut<'a, Option<AttachmentAccountPolicy>> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "CRM attachment policy is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_attachment_opportunity_policy<'a>(
+        &'a self,
+        _query: &'a AttachmentOpportunityQuery,
+    ) -> Fut<'a, Option<AttachmentOpportunityPolicy>> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "CRM attachment policy is unavailable in this port".into(),
             ))
         })
     }
@@ -3622,6 +3675,190 @@ fn open_opportunities_of(body: &str) -> Result<Vec<OpenOpportunity>, CrmError> {
     Ok(out)
 }
 
+const ATTACHMENT_QUERY_LIMIT: usize = 2_048;
+
+fn attachment_invalid() -> CrmError {
+    CrmError::Invalid("Use one bounded CRM attachment-policy read.".into())
+}
+
+fn attachment_bad() -> CrmError {
+    CrmError::Unavailable("malformed CRM attachment policy in CRM response".into())
+}
+
+fn validate_attachment_account(query: &AttachmentAccountQuery) -> Result<(), CrmError> {
+    if !valid_case_event_id(&query.target_id)
+        || !valid_case_event_id(&query.company_id)
+        || !valid_case_event_id(&query.user_id)
+        || query
+            .branch_id
+            .as_deref()
+            .is_some_and(|value| !valid_case_event_id(value))
+        || query
+            .department_id
+            .as_deref()
+            .is_some_and(|value| !valid_case_event_id(value))
+    {
+        return Err(attachment_invalid());
+    }
+    Ok(())
+}
+
+fn validate_attachment_opportunity(query: &AttachmentOpportunityQuery) -> Result<(), CrmError> {
+    if !valid_case_event_id(&query.target_id)
+        || !valid_case_event_id(&query.company_id)
+        || query
+            .branch_id
+            .as_deref()
+            .is_some_and(|value| !valid_case_event_id(value))
+        || query
+            .department_id
+            .as_deref()
+            .is_some_and(|value| !valid_case_event_id(value))
+    {
+        return Err(attachment_invalid());
+    }
+    Ok(())
+}
+
+fn attachment_account_suffix(query: &AttachmentAccountQuery) -> Result<String, CrmError> {
+    validate_attachment_account(query)?;
+    let mut parts = vec![
+        format!("id={}", escape(&query.target_id)),
+        format!("company={}", escape(&query.company_id)),
+        format!("user={}", escape(&query.user_id)),
+    ];
+    if let Some(value) = &query.branch_id {
+        parts.push(format!("branch={}", escape(value)));
+    }
+    if let Some(value) = &query.department_id {
+        parts.push(format!("department={}", escape(value)));
+    }
+    let joined = parts.join("&");
+    if joined.chars().count() > ATTACHMENT_QUERY_LIMIT {
+        return Err(attachment_invalid());
+    }
+    Ok(format!("/attachment-policy/account?{joined}"))
+}
+
+fn attachment_opportunity_suffix(query: &AttachmentOpportunityQuery) -> Result<String, CrmError> {
+    validate_attachment_opportunity(query)?;
+    let mut parts = vec![
+        format!("id={}", escape(&query.target_id)),
+        format!("company={}", escape(&query.company_id)),
+    ];
+    if let Some(value) = &query.branch_id {
+        parts.push(format!("branch={}", escape(value)));
+    }
+    if let Some(value) = &query.department_id {
+        parts.push(format!("department={}", escape(value)));
+    }
+    let joined = parts.join("&");
+    if joined.chars().count() > ATTACHMENT_QUERY_LIMIT {
+        return Err(attachment_invalid());
+    }
+    Ok(format!("/attachment-policy/opportunity?{joined}"))
+}
+
+fn attachment_account_of(
+    data: &Value,
+    wanted_company: &str,
+) -> Result<Option<AttachmentAccountPolicy>, CrmError> {
+    if data.is_null() {
+        return Ok(None);
+    }
+    if !exact_keys(data, &["company_id", "version"]) {
+        return Err(attachment_bad());
+    }
+    let company_id = data
+        .get("company_id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_case_event_id(value));
+    let version = data.get("version").and_then(Value::as_i64);
+    match (company_id, version) {
+        (Some(company_id), Some(version))
+            if version >= 0 && company_id == wanted_company =>
+        {
+            Ok(Some(AttachmentAccountPolicy {
+                company_id: company_id.to_owned(),
+                version,
+            }))
+        }
+        _ => Err(attachment_bad()),
+    }
+}
+
+fn attachment_opportunity_of(
+    data: &Value,
+    wanted_company: &str,
+    wanted_branch: Option<&str>,
+    wanted_department: Option<&str>,
+) -> Result<Option<AttachmentOpportunityPolicy>, CrmError> {
+    if data.is_null() {
+        return Ok(None);
+    }
+    if !exact_keys(
+        data,
+        &[
+            "company_id",
+            "branch_id",
+            "department_id",
+            "owner_id",
+            "version",
+            "owner_eligible",
+        ],
+    ) {
+        return Err(attachment_bad());
+    }
+    let text = |key: &str| {
+        data.get(key)
+            .and_then(Value::as_str)
+            .filter(|value| valid_case_event_id(value))
+            .map(str::to_owned)
+    };
+    let department_id = match data.get("department_id") {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(value)) if valid_case_event_id(value) => {
+            Some(Some(value.clone()))
+        }
+        _ => None,
+    };
+    let version = data.get("version").and_then(Value::as_i64);
+    let owner_eligible = data.get("owner_eligible").and_then(Value::as_i64);
+    match (
+        text("company_id"),
+        text("branch_id"),
+        department_id,
+        text("owner_id"),
+        version,
+        owner_eligible,
+    ) {
+        (
+            Some(company_id),
+            Some(branch_id),
+            Some(department_id),
+            Some(owner_id),
+            Some(version),
+            Some(eligible),
+        ) if version >= 0
+            && matches!(eligible, 0 | 1)
+            && company_id == wanted_company
+            && wanted_branch.is_none_or(|want| branch_id == want)
+            && wanted_department
+                .is_none_or(|want| department_id.as_deref() == Some(want)) =>
+        {
+            Ok(Some(AttachmentOpportunityPolicy {
+                company_id,
+                branch_id,
+                department_id,
+                owner_id,
+                version,
+                owner_eligible: eligible == 1,
+            }))
+        }
+        _ => Err(attachment_bad()),
+    }
+}
+
 fn minor_of(row: &Value) -> Option<i64> {
     row.get("expected_minor").and_then(Value::as_i64).or_else(|| {
         row.get("expected_minor")
@@ -4432,6 +4669,35 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             open_opportunities_of(&reply.body)
         })
     }
+
+    fn get_attachment_account_policy<'a>(
+        &'a self,
+        query: &'a AttachmentAccountQuery,
+    ) -> Fut<'a, Option<AttachmentAccountPolicy>> {
+        Box::pin(async move {
+            let suffix = attachment_account_suffix(query)?;
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            attachment_account_of(&data, &query.company_id)
+        })
+    }
+
+    fn get_attachment_opportunity_policy<'a>(
+        &'a self,
+        query: &'a AttachmentOpportunityQuery,
+    ) -> Fut<'a, Option<AttachmentOpportunityPolicy>> {
+        Box::pin(async move {
+            let suffix = attachment_opportunity_suffix(query)?;
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            attachment_opportunity_of(
+                &data,
+                &query.company_id,
+                query.branch_id.as_deref(),
+                query.department_id.as_deref(),
+            )
+        })
+    }
 }
 
 #[cfg(test)]
@@ -4443,7 +4709,10 @@ mod tests {
     use serde_json::Value;
 
     use super::{
-        ActivityChange, ActivityCreate, ActivityReceipt, CalendarLeadFactsQuery, CrmError,
+        ActivityChange, ActivityCreate, ActivityReceipt, AttachmentAccountPolicy,
+        AttachmentAccountQuery, AttachmentOpportunityPolicy, AttachmentOpportunityQuery,
+        CalendarLeadFactsQuery, CrmError, attachment_account_of, attachment_account_suffix,
+        attachment_opportunity_of, attachment_opportunity_suffix,
         CrmPort, FetchError, HttpCrmPort, calendar_suffix_of,
         IdentityAccountCreate,
         IdentityContactCreate, IdentityGuestSharing, IdentityLinkFinance, IdentityLinkGuest,
@@ -6603,6 +6872,255 @@ mod tests {
     fn default_port_marketing_report_is_unavailable() {
         assert!(matches!(
             run(BarePort.get_marketing_report(&mkt_filters())),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    fn attach_account_query() -> AttachmentAccountQuery {
+        AttachmentAccountQuery {
+            target_id: "account-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            user_id: "user-1".to_owned(),
+            department_id: Some("dept-1".to_owned()),
+        }
+    }
+
+    fn attach_opportunity_query() -> AttachmentOpportunityQuery {
+        AttachmentOpportunityQuery {
+            target_id: "opportunity-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            department_id: None,
+        }
+    }
+
+    #[test]
+    fn http_attachment_account_request_shape_and_parse() {
+        let body = r#"{"data":{"company_id":"company-1","version":3},"context":{"userId":"user-1"}}"#;
+        let (port, log) = hist_http(Ok((200, body.to_owned())));
+        let found = run(port.get_attachment_account_policy(&attach_account_query()))
+            .expect("attachment account policy");
+        assert_eq!(
+            found,
+            Some(AttachmentAccountPolicy {
+                company_id: "company-1".to_owned(),
+                version: 3,
+            })
+        );
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["https://host.test/api/v1/holdings/acme/crm/attachment-policy/account?id=account-1&company=company-1&user=user-1&branch=branch-1&department=dept-1"]
+        );
+    }
+
+    #[test]
+    fn http_attachment_opportunity_request_shape_and_parse() {
+        let body = r#"{"data":{"company_id":"company-1","branch_id":"branch-1","department_id":null,"owner_id":"owner-1","version":2,"owner_eligible":1},"context":{}}"#;
+        let (port, log) = hist_http(Ok((200, body.to_owned())));
+        let found = run(port.get_attachment_opportunity_policy(&attach_opportunity_query()))
+            .expect("attachment opportunity policy");
+        assert_eq!(
+            found,
+            Some(AttachmentOpportunityPolicy {
+                company_id: "company-1".to_owned(),
+                branch_id: "branch-1".to_owned(),
+                department_id: None,
+                owner_id: "owner-1".to_owned(),
+                version: 2,
+                owner_eligible: true,
+            })
+        );
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["https://host.test/api/v1/holdings/acme/crm/attachment-policy/opportunity?id=opportunity-1&company=company-1&branch=branch-1"]
+        );
+    }
+
+    #[test]
+    fn attachment_policy_null_data_is_none() {
+        let (port, _) = hist_http(Ok((200, r#"{"data":null,"context":{}}"#.to_owned())));
+        assert_eq!(
+            run(port.get_attachment_account_policy(&attach_account_query())).expect("null account"),
+            None
+        );
+        let (port, _) = hist_http(Ok((200, r#"{"data":null,"context":{}}"#.to_owned())));
+        assert_eq!(
+            run(port.get_attachment_opportunity_policy(&attach_opportunity_query()))
+                .expect("null opportunity"),
+            None
+        );
+    }
+
+    #[test]
+    fn attachment_policy_malformed_is_unavailable() {
+        let extra = serde_json::json!({"company_id": "company-1", "version": 1, "extra": true});
+        assert!(matches!(
+            attachment_account_of(&extra, "company-1"),
+            Err(CrmError::Unavailable(_))
+        ));
+        let negative = serde_json::json!({"company_id": "company-1", "version": -1});
+        assert!(matches!(
+            attachment_account_of(&negative, "company-1"),
+            Err(CrmError::Unavailable(_))
+        ));
+        let ineligible = serde_json::json!({
+            "company_id": "company-1",
+            "branch_id": "branch-1",
+            "department_id": "dept-1",
+            "owner_id": "owner-1",
+            "version": 2,
+            "owner_eligible": 0,
+        });
+        assert_eq!(
+            attachment_opportunity_of(&ineligible, "company-1", None, None)
+                .expect("eligible flag zero"),
+            Some(AttachmentOpportunityPolicy {
+                company_id: "company-1".to_owned(),
+                branch_id: "branch-1".to_owned(),
+                department_id: Some("dept-1".to_owned()),
+                owner_id: "owner-1".to_owned(),
+                version: 2,
+                owner_eligible: false,
+            })
+        );
+        let mut bad_eligible = ineligible.clone();
+        bad_eligible["owner_eligible"] = serde_json::json!(2);
+        assert!(matches!(
+            attachment_opportunity_of(&bad_eligible, "company-1", None, None),
+            Err(CrmError::Unavailable(_))
+        ));
+        let mut missing_owner = ineligible.clone();
+        missing_owner
+            .as_object_mut()
+            .expect("object")
+            .remove("owner_id");
+        assert!(matches!(
+            attachment_opportunity_of(&missing_owner, "company-1", None, None),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn attachment_policy_scope_mismatch_is_unavailable() {
+        let account = serde_json::json!({"company_id": "company-1", "version": 1});
+        assert!(matches!(
+            attachment_account_of(&account, "company-2"),
+            Err(CrmError::Unavailable(_))
+        ));
+        assert_eq!(
+            attachment_account_of(&account, "company-1").expect("matching company"),
+            Some(AttachmentAccountPolicy {
+                company_id: "company-1".to_owned(),
+                version: 1,
+            })
+        );
+        let opportunity = serde_json::json!({
+            "company_id": "company-1",
+            "branch_id": "branch-1",
+            "department_id": null,
+            "owner_id": "owner-1",
+            "version": 2,
+            "owner_eligible": 1,
+        });
+        for (company, branch, department) in [
+            ("company-2", None, None),
+            ("company-1", Some("branch-2"), None),
+            ("company-1", None, Some("dept-1")),
+            ("company-1", Some("branch-1"), Some("dept-1")),
+        ] {
+            assert!(matches!(
+                attachment_opportunity_of(&opportunity, company, branch, department),
+                Err(CrmError::Unavailable(_))
+            ));
+        }
+        assert!(
+            attachment_opportunity_of(&opportunity, "company-1", Some("branch-1"), None)
+                .expect("matching scope")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn http_attachment_validation_never_calls_transport() {
+        let (port, log) = hist_http(Ok((200, r#"{"data":null,"context":{}}"#.to_owned())));
+        let mut empty_target = attach_account_query();
+        empty_target.target_id = String::new();
+        assert!(matches!(
+            run(port.get_attachment_account_policy(&empty_target)),
+            Err(CrmError::Invalid(_))
+        ));
+        let mut control_user = attach_account_query();
+        control_user.user_id = "user\u{0001}".to_owned();
+        assert!(matches!(
+            run(port.get_attachment_account_policy(&control_user)),
+            Err(CrmError::Invalid(_))
+        ));
+        let mut long_company = attach_opportunity_query();
+        long_company.company_id = "x".repeat(201);
+        assert!(matches!(
+            run(port.get_attachment_opportunity_policy(&long_company)),
+            Err(CrmError::Invalid(_))
+        ));
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    #[test]
+    fn attachment_suffix_keeps_server_query_bound() {
+        let near = AttachmentAccountQuery {
+            target_id: "x".repeat(200),
+            company_id: "x".repeat(200),
+            branch_id: Some("x".repeat(200)),
+            user_id: "x".repeat(200),
+            department_id: Some("x".repeat(200)),
+        };
+        assert!(attachment_account_suffix(&near).is_ok());
+        let over = AttachmentAccountQuery {
+            target_id: "é".repeat(200),
+            company_id: "é".repeat(200),
+            branch_id: None,
+            user_id: "user-1".to_owned(),
+            department_id: None,
+        };
+        assert!(matches!(
+            attachment_account_suffix(&over),
+            Err(CrmError::Invalid(_))
+        ));
+        assert_eq!(
+            attachment_opportunity_suffix(&attach_opportunity_query()).expect("opportunity suffix"),
+            "/attachment-policy/opportunity?id=opportunity-1&company=company-1&branch=branch-1"
+        );
+    }
+
+    #[test]
+    fn http_attachment_denied_and_unauthorized_map() {
+        let denied = r#"{"error":{"code":"CRM_SCOPE_REQUIRED","message":"Choose the current authorized Company workspace."}}"#;
+        let (port, _) = hist_http(Ok((403, denied.to_owned())));
+        assert_eq!(
+            run(port.get_attachment_account_policy(&attach_account_query()))
+                .expect_err("denied attachment account"),
+            CrmError::Denied("Choose the current authorized Company workspace.".to_owned())
+        );
+        let (port, _) = hist_http(Ok((401, denied.to_owned())));
+        assert!(matches!(
+            run(port.get_attachment_opportunity_policy(&attach_opportunity_query())),
+            Err(CrmError::Unauthorized)
+        ));
+        let (port, _) = hist_http(Err("down".to_owned()));
+        assert!(matches!(
+            run(port.get_attachment_account_policy(&attach_account_query())),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn default_port_attachment_policy_is_unavailable() {
+        assert!(matches!(
+            run(BarePort.get_attachment_account_policy(&attach_account_query())),
+            Err(CrmError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(BarePort.get_attachment_opportunity_policy(&attach_opportunity_query())),
             Err(CrmError::Unavailable(_))
         ));
     }

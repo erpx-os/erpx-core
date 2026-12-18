@@ -3,7 +3,9 @@ pub mod screens;
 
 pub use port::{
     Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityCreate,
-    ActivityPage, ActivityReceipt, ActivityRecipient, CalendarLeadFact, CalendarLeadFactsQuery,
+    ActivityPage, ActivityReceipt, ActivityRecipient, AttachmentAccountPolicy,
+    AttachmentAccountQuery, AttachmentOpportunityPolicy, AttachmentOpportunityQuery,
+    CalendarLeadFact, CalendarLeadFactsQuery,
     CaptureBranch, CaptureCampaign,
     GuestHistory, GuestStay,
     CaptureContext, CaseEvent, CrmError, CrmPort, Fut, HttpCrmPort, Identities, IdentityAccount,
@@ -24,7 +26,8 @@ pub use port::{
     valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
 };
 pub use screens::{
-    ACTIVITY_TYPES, ActivityChangePanel, ActivityList, ActivityRecord, CalendarPanel,
+    ACTIVITY_TYPES, ActivityChangePanel, ActivityList, ActivityRecord, AttachmentPolicyPanel,
+    CalendarPanel,
     CaseHistoryPanel, CrmHome, MarketingReportsPanel,
     IdentitiesPanel, LeadCapture, LeadList, LeadRecord, OpportunityPanel, ReportsPanel,
     SalesProjectionPanel, WorkPanel,
@@ -42,6 +45,9 @@ pub use screens::{
     reviewed_customers, sale_label, unlinked_accounts, valid_close_reference, work_kind_label,
     work_queue_label, work_row, work_rows, calendar_mode_label, calendar_row, calendar_rows,
     CALENDAR_LIMIT, build_open_opportunities_query, build_opportunity_counts_query,
+    attachment_account_block, attachment_account_row, attachment_opportunity_block,
+    attachment_opportunity_row, build_attachment_account_query,
+    build_attachment_opportunity_query,
     guest_history_block, guest_stay_rows, marketing_report_rows, marketing_touch_row,
     marketing_touch_rows, marketing_touch_title, marketing_unattributed_text,
     open_opportunity_row, open_opportunity_rows,
