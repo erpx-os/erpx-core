@@ -14,6 +14,8 @@ use crate::port::{
     OrgDraftRequest, OrgDraftSave, OrgDraftSubmit, OrgDraftView, OrgMove, OrgMoveCancel,
     OrgMoveInput, OrgMoveManager, OrgMovePreview, OrgMoveSubmit, OrgRecentDraft, OvertimeCommand,
     OvertimeDetails, OvertimeItem, OvertimePage, OvertimePreview, OvertimePreviewRequest,
+    AccountMappingApprove, AccountMappingSave, CostAssignmentRow, CostAssignmentVerify,
+    MAPPING_ACCOUNT_FIELDS, MappingAccount, MappingWorkspace, PayrollMappingRow,
     PERSON_CURRENCIES, PERSON_EMPLOYMENT_TYPES, PERSON_STATUSES, PayrollSummary, PeopleError,
     PeoplePort, Person, PersonDirectoryFacts, PersonPage, PersonProfile, PersonSave, PersonSaved,
     PersonStatusCommand, PersonStatusSaved, PersonUpdate, PostingAccountCreate, PostingChartCreate,
@@ -36,8 +38,8 @@ use crate::port::{
     PaymentExport, PaymentItem, PaymentRetry, PayslipDetail, PayslipItem,
     TimeEntryApprove, TimeEntryCreate, TimeEntryReview, TimeEntryUpdate,
     PayslipPage, ThaiConfiguration, ThaiEmployeeRow, ThaiProfileCreate, ThaiProfileDecision,
-    ThaiProfileRow, clock_ok, country_pack_allowed_transition, date_span, key_ok, org_definition_ok,
-    run_digest_ok,
+    ThaiProfileRow, clock_ok, country_pack_allowed_transition, date_span, key_ok,
+    mapping_required_category, org_definition_ok, run_digest_ok,
     person_email_ok, record_id_ok, segment_ok, valid_date, valid_local_time, valid_monday,
 };
 
@@ -21592,6 +21594,1068 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
     }
 }
 
+pub fn mapping_field_label(field: &str) -> &'static str {
+    match field {
+        "chartId" => "Chart",
+        "expenseAccountId" => "Expense account",
+        "netPayableAccountId" => "Net payable account",
+        "taxPayableAccountId" => "Tax payable account",
+        "employerContributionAccountId" => "Employer contribution account",
+        "employerExpenseAccountId" => "Employer expense account",
+        "socialSecurityPayableAccountId" => "Social security payable account",
+        "advanceReceivableAccountId" => "Advance receivable account",
+        "benefitPayableAccountId" => "Benefit payable account",
+        "otherDeductionPayableAccountId" => "Other deduction payable account",
+        "serviceChargeExpenseAccountId" => "Service charge expense account",
+        "overtimeExpenseAccountId" => "Overtime expense account",
+        "bonusExpenseAccountId" => "Bonus expense account",
+        _ => "Account",
+    }
+}
+
+pub fn mapping_group<'a>(
+    workspace: &'a MappingWorkspace,
+    id: &str,
+) -> Option<&'a crate::port::MappingGroup> {
+    workspace.groups.iter().find(|group| group.id == id.trim())
+}
+
+pub fn mapping_chart<'a>(
+    workspace: &'a MappingWorkspace,
+    id: &str,
+) -> Option<&'a crate::port::MappingChart> {
+    workspace.charts.iter().find(|chart| chart.id == id.trim())
+}
+
+pub fn mapping_account_options(
+    workspace: &MappingWorkspace,
+    group_id: &str,
+    chart_id: &str,
+    field: &str,
+) -> Vec<MappingAccount> {
+    let Some(group) = mapping_group(workspace, group_id) else {
+        return Vec::new();
+    };
+    let required = mapping_required_category(field);
+    workspace
+        .accounts
+        .iter()
+        .filter(|account| {
+            account.chart_id == chart_id.trim()
+                && account.category == required
+                && account.currency == group.currency
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn can_save_mapping(workspace: &MappingWorkspace) -> bool {
+    !workspace.groups.is_empty() && !workspace.charts.is_empty() && !workspace.accounts.is_empty()
+}
+
+pub fn payroll_mapping_row(row: &PayrollMappingRow, workspace: &MappingWorkspace) -> Row {
+    let group = mapping_group(workspace, &row.pay_group_id)
+        .map(|group| group.name.clone())
+        .unwrap_or_else(|| row.pay_group_id.clone());
+    let chart = mapping_chart(workspace, &row.chart_id)
+        .map(|chart| chart.name.clone())
+        .unwrap_or_else(|| row.chart_id.clone());
+    Row {
+        id: row.id.clone(),
+        title: group,
+        sub: join_bits(&[&chart, &row.status]),
+        amount: format!("record v{}", row.version),
+    }
+}
+
+pub fn payroll_mapping_rows(workspace: &MappingWorkspace) -> Vec<Row> {
+    workspace
+        .mappings
+        .iter()
+        .map(|row| payroll_mapping_row(row, workspace))
+        .collect()
+}
+
+pub fn selected_payroll_mapping<'a>(
+    workspace: &'a MappingWorkspace,
+    id: &str,
+) -> Option<&'a PayrollMappingRow> {
+    workspace.mappings.iter().find(|row| row.id == id)
+}
+
+pub fn can_approve_payroll_mapping(row: &PayrollMappingRow) -> bool {
+    row.status.trim() == "draft"
+}
+
+pub fn cost_assignment_row(row: &CostAssignmentRow) -> Row {
+    let span = match &row.effective_to {
+        Some(to) => format!("{} – {}", row.effective_from, to),
+        None => row.effective_from.clone(),
+    };
+    Row {
+        id: row.id.clone(),
+        title: span,
+        sub: join_bits(&[&row.evidence_status, &row.source]),
+        amount: format!("record v{}", row.version),
+    }
+}
+
+pub fn cost_assignment_rows(rows: &[CostAssignmentRow]) -> Vec<Row> {
+    rows.iter().map(cost_assignment_row).collect()
+}
+
+pub fn selected_cost_assignment<'a>(
+    rows: &'a [CostAssignmentRow],
+    id: &str,
+) -> Option<&'a CostAssignmentRow> {
+    rows.iter().find(|row| row.id == id)
+}
+
+pub fn can_verify_cost_assignment(row: &CostAssignmentRow) -> bool {
+    row.evidence_status.trim() == "legacy_unverified" && row.source.trim() == "migration"
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MappingSaveForm {
+    pub pay_group_id: String,
+    pub chart_id: String,
+    pub expense_account_id: String,
+    pub net_payable_account_id: String,
+    pub optionals: Vec<String>,
+}
+
+impl MappingSaveForm {
+    pub fn new() -> Self {
+        Self {
+            pay_group_id: String::new(),
+            chart_id: String::new(),
+            expense_account_id: String::new(),
+            net_payable_account_id: String::new(),
+            optionals: vec![String::new(); MAPPING_ACCOUNT_FIELDS.len() - 3],
+        }
+    }
+
+    fn account_for(&self, field: &str) -> String {
+        match field {
+            "chartId" => self.chart_id.clone(),
+            "expenseAccountId" => self.expense_account_id.clone(),
+            "netPayableAccountId" => self.net_payable_account_id.clone(),
+            _ => MAPPING_ACCOUNT_FIELDS[3..]
+                .iter()
+                .position(|seen| *seen == field)
+                .and_then(|index| self.optionals.get(index))
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
+
+    fn check_account(
+        &self,
+        workspace: &MappingWorkspace,
+        field: &str,
+        required: bool,
+    ) -> Option<String> {
+        let value = self.account_for(field);
+        let value = value.trim();
+        if value.is_empty() {
+            if required {
+                return Some(format!(
+                    "Choose the {} for this mapping.",
+                    mapping_field_label(field).to_lowercase()
+                ));
+            }
+            return None;
+        }
+        let options = mapping_account_options(
+            workspace,
+            &self.pay_group_id,
+            &self.chart_id,
+            field,
+        );
+        if options.iter().any(|account| account.id == value) {
+            None
+        } else {
+            Some(format!(
+                "{} must point to an active {} account in the selected chart.",
+                mapping_field_label(field),
+                mapping_required_category(field)
+            ))
+        }
+    }
+
+    pub fn error(&self, workspace: &MappingWorkspace) -> Option<String> {
+        let Some(group) = mapping_group(workspace, &self.pay_group_id) else {
+            return Some("Choose a pay group.".to_owned());
+        };
+        let Some(chart) = mapping_chart(workspace, &self.chart_id) else {
+            return Some("Choose a chart.".to_owned());
+        };
+        if chart.base_currency != group.currency {
+            return Some("Payroll chart must use the pay-group currency.".to_owned());
+        }
+        for field in ["expenseAccountId", "netPayableAccountId"] {
+            if let Some(message) = self.check_account(workspace, field, true) {
+                return Some(message);
+            }
+        }
+        for field in &MAPPING_ACCOUNT_FIELDS[3..] {
+            if let Some(message) = self.check_account(workspace, field, false) {
+                return Some(message);
+            }
+        }
+        None
+    }
+
+    pub fn ok(&self, workspace: &MappingWorkspace) -> bool {
+        if mapping_group(workspace, &self.pay_group_id).is_none()
+            || mapping_chart(workspace, &self.chart_id).is_none()
+        {
+            return false;
+        }
+        self.error(workspace).is_none()
+    }
+
+    pub fn request(&self, workspace: &MappingWorkspace) -> Option<AccountMappingSave> {
+        if !self.ok(workspace) {
+            return None;
+        }
+        let mut accounts = vec![
+            ("chartId".to_owned(), self.chart_id.trim().to_owned()),
+            (
+                "expenseAccountId".to_owned(),
+                self.expense_account_id.trim().to_owned(),
+            ),
+            (
+                "netPayableAccountId".to_owned(),
+                self.net_payable_account_id.trim().to_owned(),
+            ),
+        ];
+        for (index, field) in MAPPING_ACCOUNT_FIELDS[3..].iter().enumerate() {
+            let value = self
+                .optionals
+                .get(index)
+                .map(|value| value.trim().to_owned())
+                .unwrap_or_default();
+            if !value.is_empty() {
+                accounts.push((field.to_string(), value));
+            }
+        }
+        Some(AccountMappingSave {
+            pay_group_id: self.pay_group_id.trim().to_owned(),
+            accounts,
+        })
+    }
+}
+
+impl Default for MappingSaveForm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MappingSaveDraft {
+    pub req: AccountMappingSave,
+    pub key: String,
+}
+
+pub fn plan_mapping_save(
+    current: &Option<MappingSaveDraft>,
+    form: &MappingSaveForm,
+    workspace: &MappingWorkspace,
+) -> Option<MappingSaveDraft> {
+    let req = form.request(workspace)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-mapping-save")?;
+    Some(MappingSaveDraft { req, key })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MappingApproveForm {
+    pub expected_version: String,
+}
+
+impl MappingApproveForm {
+    pub fn error(&self, row: &PayrollMappingRow) -> Option<String> {
+        if !can_approve_payroll_mapping(row) {
+            return Some("Only a draft mapping can be approved.".to_owned());
+        }
+        match self.expected_version.trim().parse::<i64>() {
+            Ok(value) if value == row.version => None,
+            _ => Some("Refresh this mapping before approval.".to_owned()),
+        }
+    }
+
+    pub fn ok(&self, row: &PayrollMappingRow) -> bool {
+        self.error(row).is_none()
+    }
+
+    pub fn request(&self, row: &PayrollMappingRow) -> Option<AccountMappingApprove> {
+        if !self.ok(row) {
+            return None;
+        }
+        Some(AccountMappingApprove {
+            id: row.id.clone(),
+            expected_version: row.version,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MappingApproveDraft {
+    pub req: AccountMappingApprove,
+    pub key: String,
+}
+
+pub fn plan_mapping_approve(
+    current: &Option<MappingApproveDraft>,
+    row: &PayrollMappingRow,
+    form: &MappingApproveForm,
+) -> Option<MappingApproveDraft> {
+    let req = form.request(row)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-mapping-approve")?;
+    Some(MappingApproveDraft { req, key })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CostVerifyForm {
+    pub evidence_ref: String,
+}
+
+impl CostVerifyForm {
+    pub fn error(&self, row: &CostAssignmentRow) -> Option<String> {
+        if !can_verify_cost_assignment(row) {
+            return Some("Only an unchanged imported interval can be verified here.".to_owned());
+        }
+        if !(8..=500).contains(&self.evidence_ref.trim().chars().count()) {
+            return Some("Evidence reference must be between 8 and 500 characters.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self, row: &CostAssignmentRow) -> bool {
+        self.error(row).is_none()
+    }
+
+    pub fn request(&self, row: &CostAssignmentRow) -> Option<CostAssignmentVerify> {
+        if !self.ok(row) {
+            return None;
+        }
+        Some(CostAssignmentVerify {
+            id: row.id.clone(),
+            expected_version: row.version,
+            evidence_ref: self.evidence_ref.trim().to_owned(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CostVerifyDraft {
+    pub req: CostAssignmentVerify,
+    pub key: String,
+}
+
+pub fn plan_cost_assignment_verify(
+    current: &Option<CostVerifyDraft>,
+    row: &CostAssignmentRow,
+    form: &CostVerifyForm,
+) -> Option<CostVerifyDraft> {
+    let req = form.request(row)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-cost-verify")?;
+    Some(CostVerifyDraft { req, key })
+}
+
+fn mapping_account_label(account: &MappingAccount) -> String {
+    format!("{} · {}", account.code, account.name)
+}
+
+fn payroll_mapping_detail(row: &PayrollMappingRow, workspace: &MappingWorkspace) -> Element {
+    let group = mapping_group(workspace, &row.pay_group_id)
+        .map(|group| group.name.clone())
+        .unwrap_or_else(|| row.pay_group_id.clone());
+    let chart = mapping_chart(workspace, &row.chart_id)
+        .map(|chart| chart.name.clone())
+        .unwrap_or_else(|| row.chart_id.clone());
+    let approved_by = row.approved_by.clone().unwrap_or_default();
+    rsx! {
+        dl { class: "ppl-fields",
+            div { class: "ppl-field", dt { "Pay group" } dd { "{group}" } }
+            div { class: "ppl-field", dt { "Chart" } dd { "{chart}" } }
+            div { class: "ppl-field", dt { "Status" } dd { "{row.status} · record v{row.version}" } }
+            div { class: "ppl-field", dt { "Created by" } dd { "{row.created_by}" } }
+            if !approved_by.is_empty() {
+                div { class: "ppl-field", dt { "Approved by" } dd { "{approved_by}" } }
+            }
+        }
+        p { class: "ppl-muted", "A different Finance approver must approve this mapping." }
+    }
+}
+
+fn cost_assignment_detail(row: &CostAssignmentRow) -> Element {
+    let branch = row.branch_id.clone().unwrap_or_default();
+    let department = row.department_id.clone().unwrap_or_default();
+    let evidence = row.evidence_ref.clone().unwrap_or_default();
+    rsx! {
+        dl { class: "ppl-fields",
+            div { class: "ppl-field", dt { "Effective" } dd { "{row.effective_from}" } }
+            div { class: "ppl-field", dt { "Evidence" } dd { "{row.evidence_status} · {row.source} · record v{row.version}" } }
+            if !branch.is_empty() {
+                div { class: "ppl-field", dt { "Branch" } dd { "{branch}" } }
+            }
+            if !department.is_empty() {
+                div { class: "ppl-field", dt { "Department" } dd { "{department}" } }
+            }
+            if !evidence.is_empty() {
+                div { class: "ppl-field", dt { "Evidence reference" } dd { "{evidence}" } }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PayrollMappings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let ws_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_mapping_workspace().await }
+    });
+    let mut save_held = use_signal(|| None::<MappingSaveDraft>);
+    let mut save_error = use_signal(String::new);
+    let mut group_text = use_signal(String::new);
+    let mut chart_text = use_signal(String::new);
+    let mut expense_text = use_signal(String::new);
+    let mut netpay_text = use_signal(String::new);
+    let mut opt_texts = use_signal(|| vec![String::new(); MAPPING_ACCOUNT_FIELDS.len() - 3]);
+    let second = port.clone();
+    let save_res = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match save_held.read().clone() {
+                Some(draft) => {
+                    let result = p.save_account_mapping(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut selected_mapping = use_signal(String::new);
+    let mut approve_held = use_signal(|| None::<MappingApproveDraft>);
+    let mut approve_error = use_signal(String::new);
+    let mut approve_version = use_signal(String::new);
+    let third = port.clone();
+    let approve_res = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match approve_held.read().clone() {
+                Some(draft) => {
+                    let result = p.approve_account_mapping(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut cost_text = use_signal(String::new);
+    let mut cost_asked = use_signal(|| None::<String>);
+    let fourth = port.clone();
+    let cost_res = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match cost_asked.read().clone() {
+                Some(id) => {
+                    let result = p.list_cost_assignments(&id).await;
+                    Some((id, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut selected_cost = use_signal(String::new);
+    let mut verify_held = use_signal(|| None::<CostVerifyDraft>);
+    let mut verify_error = use_signal(String::new);
+    let mut evidence_text = use_signal(String::new);
+    let fifth = port.clone();
+    let verify_res = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            match verify_held.read().clone() {
+                Some(draft) => {
+                    let result = p.verify_cost_assignment(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = ws_res.read();
+    let ws_now = match view((*got).as_ref()) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let save_held_now = save_held.read().clone();
+    let save_paired = (*save_res.read()).clone().flatten();
+    let save_result = match (&save_paired, &save_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let save_busy = save_held_now.is_some() && save_result.is_none();
+    let save_done = match &save_result {
+        Some(Ok(done)) => Some(format!(
+            "Draft mapping saved · {} · {} · {} · record v{}",
+            done.id, done.pay_group_id, done.status, done.version
+        )),
+        _ => None,
+    };
+    let save_call_error = match &save_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+    let approve_held_now = approve_held.read().clone();
+    let approve_paired = (*approve_res.read()).clone().flatten();
+    let approve_result = match (&approve_paired, &approve_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let approve_busy = approve_held_now.is_some() && approve_result.is_none();
+    let approve_done = match &approve_result {
+        Some(Ok(done)) => Some(format!(
+            "Mapping approved · {} · {} · record v{}",
+            done.id, done.status, done.version
+        )),
+        _ => None,
+    };
+    let approve_call_error = match &approve_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+    let verify_held_now = verify_held.read().clone();
+    let verify_paired = (*verify_res.read()).clone().flatten();
+    let verify_result = match (&verify_paired, &verify_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let verify_busy = verify_held_now.is_some() && verify_result.is_none();
+    let verify_done = match &verify_result {
+        Some(Ok(done)) => Some(format!(
+            "Cost assignment verified · {} · {} · record v{}",
+            done.id, done.status, done.version
+        )),
+        _ => None,
+    };
+    let verify_call_error = match &verify_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+    let cost_asked_now = cost_asked.read().clone();
+    let cost_paired = (*cost_res.read()).clone().flatten();
+    let cost_result = match (&cost_paired, &cost_asked_now) {
+        (Some((id, result)), Some(asked)) if id == asked => Some(result.clone()),
+        _ => None,
+    };
+    let cost_busy = cost_asked_now.is_some() && cost_result.is_none();
+    let cost_rows_now = match &cost_result {
+        Some(Ok(rows)) => Some(rows.clone()),
+        _ => None,
+    };
+    let cost_call_error = match &cost_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+
+    let save_form_now = MappingSaveForm {
+        pay_group_id: group_text.read().clone(),
+        chart_id: chart_text.read().clone(),
+        expense_account_id: expense_text.read().clone(),
+        net_payable_account_id: netpay_text.read().clone(),
+        optionals: opt_texts.read().clone(),
+    };
+    let selected_mapping_text = selected_mapping.read().clone();
+    let selected_row = ws_now
+        .as_ref()
+        .and_then(|workspace| selected_payroll_mapping(workspace, &selected_mapping_text))
+        .cloned();
+    let selected_cost_text = selected_cost.read().clone();
+    let selected_cost_row = cost_rows_now
+        .as_ref()
+        .and_then(|rows| selected_cost_assignment(rows, &selected_cost_text))
+        .cloned();
+    let retry_ws = Callback::new(move |_: ()| {
+        let mut r = ws_res;
+        r.restart();
+    });
+    let submit_save = {
+        let ws_snap = ws_now.clone();
+        let sent_res = save_res;
+        Callback::new(move |_: ()| {
+            if save_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            save_error.set(String::new());
+            let Some(workspace) = ws_snap.clone() else {
+                return;
+            };
+            let form = MappingSaveForm {
+                pay_group_id: group_text.read().clone(),
+                chart_id: chart_text.read().clone(),
+                expense_account_id: expense_text.read().clone(),
+                net_payable_account_id: netpay_text.read().clone(),
+                optionals: opt_texts.read().clone(),
+            };
+            let held_now = save_held.read().clone();
+            match plan_mapping_save(&held_now, &form, &workspace) {
+                Some(draft) => {
+                    save_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    save_error.set(
+                        form.error(&workspace)
+                            .unwrap_or_else(|| "Review this mapping and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let submit_approve = {
+        let row_snap = selected_row.clone();
+        let sent_res = approve_res;
+        Callback::new(move |_: ()| {
+            if approve_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            approve_error.set(String::new());
+            let Some(row) = row_snap.clone() else {
+                return;
+            };
+            let form = MappingApproveForm {
+                expected_version: approve_version.read().clone(),
+            };
+            let held_now = approve_held.read().clone();
+            match plan_mapping_approve(&held_now, &row, &form) {
+                Some(draft) => {
+                    approve_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    approve_error.set(
+                        form.error(&row)
+                            .unwrap_or_else(|| "Review this mapping and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let submit_verify = {
+        let row_snap = selected_cost_row.clone();
+        let sent_res = verify_res;
+        Callback::new(move |_: ()| {
+            if verify_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            verify_error.set(String::new());
+            let Some(row) = row_snap.clone() else {
+                return;
+            };
+            let form = CostVerifyForm {
+                evidence_ref: evidence_text.read().clone(),
+            };
+            let held_now = verify_held.read().clone();
+            match plan_cost_assignment_verify(&held_now, &row, &form) {
+                Some(draft) => {
+                    verify_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    verify_error.set(
+                        form.error(&row)
+                            .unwrap_or_else(|| "Review this verification and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let load_cost = {
+        let sent_res = cost_res;
+        Callback::new(move |_: ()| {
+            let id = cost_text.read().trim().to_owned();
+            if id.is_empty() {
+                return;
+            }
+            cost_asked.set(Some(id));
+            selected_cost.set(String::new());
+            let mut r = sent_res;
+            r.restart();
+        })
+    };
+    let open_mapping = {
+        let ws_snap = ws_now.clone();
+        Callback::new(move |id: String| {
+            selected_mapping.set(id.clone());
+            approve_error.set(String::new());
+            if let Some(workspace) = ws_snap.as_ref() {
+                if let Some(row) = selected_payroll_mapping(workspace, &id) {
+                    approve_version.set(row.version.to_string());
+                }
+            }
+        })
+    };
+    let open_cost = Callback::new(move |id: String| {
+        selected_cost.set(id);
+        verify_error.set(String::new());
+    });
+    let group_now = group_text.read().clone();
+    let chart_now = chart_text.read().clone();
+    let expense_now = expense_text.read().clone();
+    let netpay_now = netpay_text.read().clone();
+    let opt_now = opt_texts.read().clone();
+    let approve_version_now = approve_version.read().clone();
+    let cost_text_now = cost_text.read().clone();
+    let evidence_now = evidence_text.read().clone();
+    let save_error_now = save_error.read().clone();
+    let approve_error_now = approve_error.read().clone();
+    let verify_error_now = verify_error.read().clone();
+
+    let group_options: Vec<(String, String)> = ws_now
+        .as_ref()
+        .map(|workspace| {
+            workspace
+                .groups
+                .iter()
+                .map(|group| (group.id.clone(), format!("{} · {}", group.name, group.currency)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let chart_options: Vec<(String, String)> = ws_now
+        .as_ref()
+        .map(|workspace| {
+            workspace
+                .charts
+                .iter()
+                .map(|chart| {
+                    (
+                        chart.id.clone(),
+                        format!("{} · {}", chart.name, chart.base_currency),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let account_option_list = |field: &str| -> Vec<(String, String)> {
+        ws_now
+            .as_ref()
+            .map(|workspace| {
+                mapping_account_options(workspace, &group_now, &chart_now, field)
+                    .iter()
+                    .map(|account| (account.id.clone(), mapping_account_label(account)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let expense_options = account_option_list("expenseAccountId");
+    let netpay_options = account_option_list("netPayableAccountId");
+    let optional_fields: Vec<(usize, &'static str, Vec<(String, String)>)> =
+        MAPPING_ACCOUNT_FIELDS[3..]
+            .iter()
+            .enumerate()
+            .map(|(index, field)| (index, *field, account_option_list(field)))
+            .collect();
+    let clear_accounts = Callback::new(move |_: ()| {
+        expense_text.set(String::new());
+        netpay_text.set(String::new());
+        opt_texts.set((0..MAPPING_ACCOUNT_FIELDS.len() - 3).map(|_| String::new()).collect());
+    });
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Payroll account mappings", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Payroll account mappings",
+                h2 { class: "ppl-h2", "Payroll account mappings" }
+                p { class: "ppl-muted", "Map each pay group to its finance ledger accounts, approve the mapping with a second Finance approver, and verify imported cost assignments. Saving and approval need company Finance access; verification needs company Payroll access." }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading payroll account mappings…" } },
+                    View::Fail(error) => fail_block(error, retry_ws),
+                    View::Ready(_) => rsx! {
+                        if let Some(workspace) = &ws_now {
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    onclick: move |_| retry_ws.call(()),
+                                    "Reload mappings"
+                                }
+                            }
+                            h3 { class: "ppl-h2", "Save a mapping" }
+                            if !can_save_mapping(workspace) {
+                                p { class: "ppl-muted", "No active pay group, chart and account set is available to map." }
+                            } else {
+                                div { class: "ppl-filters",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-map-group", "Pay group" }
+                                        select {
+                                            id: "ppl-map-group",
+                                            class: "ppl-input",
+                                            value: "{group_now}",
+                                            onchange: move |event| {
+                                                group_text.set(event.value());
+                                                clear_accounts.call(());
+                                            },
+                                            option { value: "", "Choose a pay group" }
+                                            for (value, label) in group_options.clone() {
+                                                option { key: "{value}", value: "{value}", "{label}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-map-chart", "Chart" }
+                                        select {
+                                            id: "ppl-map-chart",
+                                            class: "ppl-input",
+                                            value: "{chart_now}",
+                                            onchange: move |event| {
+                                                chart_text.set(event.value());
+                                                clear_accounts.call(());
+                                            },
+                                            option { value: "", "Choose a chart" }
+                                            for (value, label) in chart_options.clone() {
+                                                option { key: "{value}", value: "{value}", "{label}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-filters",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-map-expense", "Expense account" }
+                                        select {
+                                            id: "ppl-map-expense",
+                                            class: "ppl-input",
+                                            value: "{expense_now}",
+                                            onchange: move |event| expense_text.set(event.value()),
+                                            option { value: "", "Choose an expense account" }
+                                            for (value, label) in expense_options.clone() {
+                                                option { key: "{value}", value: "{value}", "{label}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-map-netpay", "Net payable account" }
+                                        select {
+                                            id: "ppl-map-netpay",
+                                            class: "ppl-input",
+                                            value: "{netpay_now}",
+                                            onchange: move |event| netpay_text.set(event.value()),
+                                            option { value: "", "Choose a net payable account" }
+                                            for (value, label) in netpay_options.clone() {
+                                                option { key: "{value}", value: "{value}", "{label}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-filters",
+                                    for (index, field, options) in optional_fields.clone() {
+                                        div { class: "ppl-filter", key: "{field}",
+                                            label { class: "ppl-label", r#for: "ppl-map-opt-{index}", "{mapping_field_label(field)}" }
+                                            select {
+                                                id: "ppl-map-opt-{index}",
+                                                class: "ppl-input",
+                                                value: "{opt_now.get(index).cloned().unwrap_or_default()}",
+                                                onchange: move |event| {
+                                                    let mut values = opt_texts.read().clone();
+                                                    if let Some(slot) = values.get_mut(index) {
+                                                        *slot = event.value();
+                                                    }
+                                                    opt_texts.set(values);
+                                                },
+                                                option { value: "", "Not mapped" }
+                                                for (value, label) in options.clone() {
+                                                    option { key: "{value}", value: "{value}", "{label}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-form-actions",
+                                    button {
+                                        class: "ppl-btn",
+                                        disabled: save_busy || !save_form_now.ok(workspace),
+                                        onclick: move |_| submit_save.call(()),
+                                        if save_busy { "Saving…" } else { "Save draft mapping" }
+                                    }
+                                }
+                                if !save_error_now.is_empty() {
+                                    p { class: "ppl-error", role: "alert", "{save_error_now}" }
+                                }
+                                if let Some(done) = &save_done {
+                                    p { class: "ppl-muted", aria_live: "polite", "{done} Reload mappings to approve it." }
+                                }
+                                if let Some(message) = &save_call_error {
+                                    p { class: "ppl-error", role: "alert", "{message}" }
+                                }
+                            }
+                            h3 { class: "ppl-h2", "Existing mappings" }
+                            if workspace.mappings.is_empty() {
+                                p { class: "ppl-muted", "No payroll account mappings yet." }
+                            } else {
+                                div { class: "ppl-rows",
+                                    for row in payroll_mapping_rows(workspace) {
+                                        button {
+                                            key: "{row.id}",
+                                            class: if selected_mapping_text == row.id { "ppl-row ppl-row-active" } else { "ppl-row" },
+                                            aria_pressed: if selected_mapping_text == row.id { "true" } else { "false" },
+                                            onclick: move |_| open_mapping.call(row.id.clone()),
+                                            span {
+                                                span { class: "ppl-row-title", "{row.title}" }
+                                                span { class: "ppl-row-sub", "{row.sub}" }
+                                            }
+                                            span { class: "ppl-row-amount", "{row.amount}" }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(row) = &selected_row {
+                                {payroll_mapping_detail(row, workspace)}
+                                if can_approve_payroll_mapping(row) {
+                                    div { class: "ppl-filters",
+                                        div { class: "ppl-filter",
+                                            label { class: "ppl-label", r#for: "ppl-approve-version", "Record version" }
+                                            input {
+                                                id: "ppl-approve-version",
+                                                class: "ppl-input",
+                                                r#type: "text",
+                                                value: "{approve_version_now}",
+                                                oninput: move |event| approve_version.set(event.value()),
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-form-actions",
+                                        button {
+                                            class: "ppl-btn",
+                                            disabled: approve_busy,
+                                            onclick: move |_| submit_approve.call(()),
+                                            if approve_busy { "Approving…" } else { "Approve mapping" }
+                                        }
+                                    }
+                                } else {
+                                    p { class: "ppl-muted", "This mapping is already approved." }
+                                }
+                                if !approve_error_now.is_empty() {
+                                    p { class: "ppl-error", role: "alert", "{approve_error_now}" }
+                                }
+                                if let Some(done) = &approve_done {
+                                    p { class: "ppl-muted", aria_live: "polite", "{done} Reload mappings to refresh its status." }
+                                }
+                                if let Some(message) = &approve_call_error {
+                                    p { class: "ppl-error", role: "alert", "{message}" }
+                                }
+                            }
+                            h3 { class: "ppl-h2", "Cost assignments" }
+                            p { class: "ppl-muted", "Load the dated cost assignments for one engagement, then verify an unchanged imported interval with its evidence reference." }
+                            div { class: "ppl-filters",
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-cost-engagement", "Engagement ID" }
+                                    input {
+                                        id: "ppl-cost-engagement",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        placeholder: "Engagement reference",
+                                        value: "{cost_text_now}",
+                                        oninput: move |event| cost_text.set(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    disabled: cost_busy || cost_text_now.trim().is_empty(),
+                                    onclick: move |_| load_cost.call(()),
+                                    if cost_busy { "Loading…" } else { "Load cost assignments" }
+                                }
+                            }
+                            if let Some(message) = &cost_call_error {
+                                p { class: "ppl-error", role: "alert", "{message}" }
+                            }
+                            if let Some(rows) = &cost_rows_now {
+                                if rows.is_empty() {
+                                    p { class: "ppl-muted", "No cost assignments for this engagement." }
+                                } else {
+                                    div { class: "ppl-rows",
+                                        for row in cost_assignment_rows(rows) {
+                                            button {
+                                                key: "{row.id}",
+                                                class: if selected_cost_text == row.id { "ppl-row ppl-row-active" } else { "ppl-row" },
+                                                aria_pressed: if selected_cost_text == row.id { "true" } else { "false" },
+                                                onclick: move |_| open_cost.call(row.id.clone()),
+                                                span {
+                                                    span { class: "ppl-row-title", "{row.title}" }
+                                                    span { class: "ppl-row-sub", "{row.sub}" }
+                                                }
+                                                span { class: "ppl-row-amount", "{row.amount}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(row) = &selected_cost_row {
+                                {cost_assignment_detail(row)}
+                                if can_verify_cost_assignment(row) {
+                                    div { class: "ppl-filters",
+                                        div { class: "ppl-filter",
+                                            label { class: "ppl-label", r#for: "ppl-cost-evidence", "Evidence reference" }
+                                            input {
+                                                id: "ppl-cost-evidence",
+                                                class: "ppl-input",
+                                                r#type: "text",
+                                                placeholder: "Evidence reference from the source review",
+                                                value: "{evidence_now}",
+                                                oninput: move |event| evidence_text.set(event.value()),
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-form-actions",
+                                        button {
+                                            class: "ppl-btn",
+                                            disabled: verify_busy,
+                                            onclick: move |_| submit_verify.call(()),
+                                            if verify_busy { "Verifying…" } else { "Verify cost assignment" }
+                                        }
+                                    }
+                                } else {
+                                    p { class: "ppl-muted", "Only an unchanged imported interval can be verified here." }
+                                }
+                                if !verify_error_now.is_empty() {
+                                    p { class: "ppl-error", role: "alert", "{verify_error_now}" }
+                                }
+                                if let Some(done) = &verify_done {
+                                    p { class: "ppl-muted", aria_live: "polite", "{done} Load the assignments again to refresh." }
+                                }
+                                if let Some(message) = &verify_call_error {
+                                    p { class: "ppl-error", role: "alert", "{message}" }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod payment_tests {
     use super::*;
@@ -22152,5 +23216,278 @@ mod thai_tests {
             "draft"
         );
         assert!(selected_thai_profile(&configuration.profiles, "profile-9").is_none());
+    }
+}
+
+#[cfg(test)]
+mod mapping_tests {
+    use super::*;
+
+    fn workspace() -> MappingWorkspace {
+        MappingWorkspace {
+            groups: vec![
+                crate::port::MappingGroup {
+                    id: "group-1".to_owned(),
+                    name: "Monthly salaries".to_owned(),
+                    currency: "THB".to_owned(),
+                },
+                crate::port::MappingGroup {
+                    id: "group-2".to_owned(),
+                    name: "USD contractors".to_owned(),
+                    currency: "USD".to_owned(),
+                },
+            ],
+            charts: vec![
+                crate::port::MappingChart {
+                    id: "chart-1".to_owned(),
+                    name: "Main chart".to_owned(),
+                    base_currency: "THB".to_owned(),
+                },
+                crate::port::MappingChart {
+                    id: "chart-2".to_owned(),
+                    name: "Dollar chart".to_owned(),
+                    base_currency: "USD".to_owned(),
+                },
+            ],
+            accounts: vec![
+                MappingAccount {
+                    id: "acc-exp".to_owned(),
+                    chart_id: "chart-1".to_owned(),
+                    code: "5100".to_owned(),
+                    name: "Salaries expense".to_owned(),
+                    category: "expense".to_owned(),
+                    currency: "THB".to_owned(),
+                },
+                MappingAccount {
+                    id: "acc-net".to_owned(),
+                    chart_id: "chart-1".to_owned(),
+                    code: "2110".to_owned(),
+                    name: "Net payable".to_owned(),
+                    category: "liability".to_owned(),
+                    currency: "THB".to_owned(),
+                },
+                MappingAccount {
+                    id: "acc-tax".to_owned(),
+                    chart_id: "chart-1".to_owned(),
+                    code: "2120".to_owned(),
+                    name: "Tax payable".to_owned(),
+                    category: "liability".to_owned(),
+                    currency: "THB".to_owned(),
+                },
+                MappingAccount {
+                    id: "acc-adv".to_owned(),
+                    chart_id: "chart-1".to_owned(),
+                    code: "1310".to_owned(),
+                    name: "Advances receivable".to_owned(),
+                    category: "asset".to_owned(),
+                    currency: "THB".to_owned(),
+                },
+            ],
+            mappings: vec![
+                PayrollMappingRow {
+                    id: "mapping-1".to_owned(),
+                    pay_group_id: "group-1".to_owned(),
+                    chart_id: "chart-1".to_owned(),
+                    status: "draft".to_owned(),
+                    version: 1,
+                    created_by: "user-1".to_owned(),
+                    approved_by: None,
+                },
+                PayrollMappingRow {
+                    id: "mapping-2".to_owned(),
+                    pay_group_id: "group-1".to_owned(),
+                    chart_id: "chart-1".to_owned(),
+                    status: "approved".to_owned(),
+                    version: 2,
+                    created_by: "user-1".to_owned(),
+                    approved_by: Some("user-2".to_owned()),
+                },
+            ],
+        }
+    }
+
+    fn save_form() -> MappingSaveForm {
+        let mut form = MappingSaveForm::new();
+        form.pay_group_id = "group-1".to_owned();
+        form.chart_id = "chart-1".to_owned();
+        form.expense_account_id = "acc-exp".to_owned();
+        form.net_payable_account_id = "acc-net".to_owned();
+        form.optionals[0] = "acc-tax".to_owned();
+        form
+    }
+
+    fn cost_rows() -> Vec<CostAssignmentRow> {
+        vec![
+            CostAssignmentRow {
+                id: "cost-1".to_owned(),
+                effective_from: "2026-01-01".to_owned(),
+                effective_to: None,
+                branch_id: Some("branch-1".to_owned()),
+                department_id: None,
+                evidence_status: "legacy_unverified".to_owned(),
+                source: "migration".to_owned(),
+                version: 2,
+                evidence_ref: None,
+                verified_by: None,
+            },
+            CostAssignmentRow {
+                id: "cost-2".to_owned(),
+                effective_from: "2025-01-01".to_owned(),
+                effective_to: Some("2025-12-31".to_owned()),
+                branch_id: None,
+                department_id: None,
+                evidence_status: "verified".to_owned(),
+                source: "review".to_owned(),
+                version: 3,
+                evidence_ref: Some("evidence-2025".to_owned()),
+                verified_by: Some("user-2".to_owned()),
+            },
+        ]
+    }
+
+    #[test]
+    fn mapping_save_form_gates_and_request() {
+        let ws = workspace();
+        let form = save_form();
+        assert!(form.ok(&ws));
+        let req = form.request(&ws).expect("mapping request");
+        assert_eq!(req.pay_group_id, "group-1");
+        assert_eq!(req.accounts.len(), 4);
+        assert_eq!(req.accounts[0], ("chartId".to_owned(), "chart-1".to_owned()));
+        assert_eq!(
+            req.accounts[1],
+            ("expenseAccountId".to_owned(), "acc-exp".to_owned())
+        );
+        assert_eq!(
+            req.accounts[2],
+            ("netPayableAccountId".to_owned(), "acc-net".to_owned())
+        );
+        assert_eq!(
+            req.accounts[3],
+            ("taxPayableAccountId".to_owned(), "acc-tax".to_owned())
+        );
+
+        let blank = MappingSaveForm::new();
+        assert!(!blank.ok(&ws));
+        assert_eq!(blank.error(&ws).unwrap(), "Choose a pay group.");
+
+        let mut wrong_category = save_form();
+        wrong_category.expense_account_id = "acc-net".to_owned();
+        assert!(!wrong_category.ok(&ws));
+        assert!(wrong_category
+            .error(&ws)
+            .unwrap()
+            .contains("active expense account"));
+
+        let mut wrong_chart = save_form();
+        wrong_chart.chart_id = "chart-2".to_owned();
+        wrong_chart.expense_account_id = "acc-exp".to_owned();
+        assert_eq!(
+            wrong_chart.error(&ws).unwrap(),
+            "Payroll chart must use the pay-group currency."
+        );
+
+        let mut wrong_optional = save_form();
+        wrong_optional.optionals[4] = "acc-exp".to_owned();
+        assert!(!wrong_optional.ok(&ws));
+    }
+
+    #[test]
+    fn mapping_options_rows_and_selection() {
+        let ws = workspace();
+        let expense = mapping_account_options(&ws, "group-1", "chart-1", "expenseAccountId");
+        assert_eq!(expense.len(), 1);
+        assert_eq!(expense[0].id, "acc-exp");
+        let advance =
+            mapping_account_options(&ws, "group-1", "chart-1", "advanceReceivableAccountId");
+        assert_eq!(advance.len(), 1);
+        assert_eq!(advance[0].category, "asset");
+        assert!(mapping_account_options(&ws, "group-2", "chart-1", "expenseAccountId").is_empty());
+        assert!(can_save_mapping(&ws));
+        assert!(!can_save_mapping(&MappingWorkspace {
+            groups: vec![],
+            charts: vec![],
+            accounts: vec![],
+            mappings: vec![],
+        }));
+
+        let rows = payroll_mapping_rows(&ws);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "Monthly salaries");
+        assert!(rows[0].sub.contains("Main chart"));
+        assert!(rows[0].sub.contains("draft"));
+        assert_eq!(rows[0].amount, "record v1");
+        assert_eq!(
+            selected_payroll_mapping(&ws, "mapping-2").unwrap().status,
+            "approved"
+        );
+        assert!(selected_payroll_mapping(&ws, "mapping-9").is_none());
+        assert!(can_approve_payroll_mapping(&ws.mappings[0]));
+        assert!(!can_approve_payroll_mapping(&ws.mappings[1]));
+
+        let rows = cost_rows();
+        let rendered = cost_assignment_rows(&rows);
+        assert_eq!(rendered[0].title, "2026-01-01");
+        assert_eq!(rendered[1].title, "2025-01-01 – 2025-12-31");
+        assert!(can_verify_cost_assignment(&rows[0]));
+        assert!(!can_verify_cost_assignment(&rows[1]));
+        assert_eq!(
+            selected_cost_assignment(&rows, "cost-2").unwrap().version,
+            3
+        );
+    }
+
+    #[test]
+    fn mapping_approve_and_cost_verify_gates_and_plans() {
+        let ws = workspace();
+        let draft = &ws.mappings[0];
+        let form = MappingApproveForm {
+            expected_version: "1".to_owned(),
+        };
+        assert!(form.ok(draft));
+        let req = form.request(draft).expect("approve request");
+        assert_eq!(req.id, "mapping-1");
+        assert_eq!(req.expected_version, 1);
+        let stale = MappingApproveForm {
+            expected_version: "9".to_owned(),
+        };
+        assert!(!stale.ok(draft));
+        assert!(!form.ok(&ws.mappings[1]));
+
+        let first = plan_mapping_approve(&None, draft, &form).expect("first plan");
+        let second = plan_mapping_approve(&Some(first.clone()), draft, &form).expect("second plan");
+        assert_eq!(first.key, second.key);
+        assert!(key_ok(&first.key));
+
+        let rows = cost_rows();
+        let verify_form = CostVerifyForm {
+            evidence_ref: " migration-evidence-7 ".to_owned(),
+        };
+        assert!(verify_form.ok(&rows[0]));
+        let req = verify_form.request(&rows[0]).expect("verify request");
+        assert_eq!(req.id, "cost-1");
+        assert_eq!(req.expected_version, 2);
+        assert_eq!(req.evidence_ref, "migration-evidence-7");
+        assert!(!verify_form.ok(&rows[1]));
+        let short = CostVerifyForm {
+            evidence_ref: "short".to_owned(),
+        };
+        assert!(!short.ok(&rows[0]));
+
+        let first = plan_cost_assignment_verify(&None, &rows[0], &verify_form).expect("first plan");
+        let second =
+            plan_cost_assignment_verify(&Some(first.clone()), &rows[0], &verify_form)
+                .expect("second plan");
+        assert_eq!(first.key, second.key);
+
+        let save_first = plan_mapping_save(&None, &save_form(), &ws).expect("save plan");
+        let save_second =
+            plan_mapping_save(&Some(save_first.clone()), &save_form(), &ws).expect("save plan 2");
+        assert_eq!(save_first.key, save_second.key);
+        let mut changed = save_form();
+        changed.optionals[0] = "acc-net".to_owned();
+        let save_third = plan_mapping_save(&Some(save_first.clone()), &changed, &ws)
+            .expect("changed valid plan");
+        assert_ne!(save_third.key, save_first.key);
     }
 }

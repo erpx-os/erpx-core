@@ -2422,6 +2422,130 @@ pub fn country_pack_allowed_transition(from: &str, to: &str) -> bool {
         || (from == "active" && to == "superseded")
 }
 
+pub const MAPPING_ACCOUNT_FIELDS: [&str; 13] = [
+    "chartId",
+    "expenseAccountId",
+    "netPayableAccountId",
+    "taxPayableAccountId",
+    "employerContributionAccountId",
+    "employerExpenseAccountId",
+    "socialSecurityPayableAccountId",
+    "advanceReceivableAccountId",
+    "benefitPayableAccountId",
+    "otherDeductionPayableAccountId",
+    "serviceChargeExpenseAccountId",
+    "overtimeExpenseAccountId",
+    "bonusExpenseAccountId",
+];
+
+pub fn mapping_required_category(field: &str) -> &'static str {
+    if field == "advanceReceivableAccountId" {
+        "asset"
+    } else if field == "expenseAccountId" || field.ends_with("ExpenseAccountId") {
+        "expense"
+    } else {
+        "liability"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MappingGroup {
+    pub id: String,
+    pub name: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MappingChart {
+    pub id: String,
+    pub name: String,
+    pub base_currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MappingAccount {
+    pub id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayrollMappingRow {
+    pub id: String,
+    pub pay_group_id: String,
+    pub chart_id: String,
+    pub status: String,
+    pub version: i64,
+    pub created_by: String,
+    pub approved_by: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MappingWorkspace {
+    pub groups: Vec<MappingGroup>,
+    pub charts: Vec<MappingChart>,
+    pub accounts: Vec<MappingAccount>,
+    pub mappings: Vec<PayrollMappingRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountMappingSave {
+    pub pay_group_id: String,
+    pub accounts: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountMappingSaved {
+    pub id: String,
+    pub pay_group_id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountMappingApprove {
+    pub id: String,
+    pub expected_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountMappingApproved {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CostAssignmentRow {
+    pub id: String,
+    pub effective_from: String,
+    pub effective_to: Option<String>,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub evidence_status: String,
+    pub source: String,
+    pub version: i64,
+    pub evidence_ref: Option<String>,
+    pub verified_by: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CostAssignmentVerify {
+    pub id: String,
+    pub expected_version: i64,
+    pub evidence_ref: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CostAssignmentVerified {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimeEntryCreate {
     pub engagement_id: String,
@@ -3384,6 +3508,56 @@ pub trait PeoplePort: Send + Sync {
         Box::pin(async {
             Err(PeopleError::Unavailable(
                 "payment batch file is unavailable".into(),
+            ))
+        })
+    }
+    fn get_mapping_workspace<'a>(&'a self) -> Fut<'a, MappingWorkspace> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll account mappings are unavailable".into(),
+            ))
+        })
+    }
+    fn list_cost_assignments<'a>(
+        &'a self,
+        _engagement_id: &'a str,
+    ) -> Fut<'a, Vec<CostAssignmentRow>> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "cost assignments are unavailable".into(),
+            ))
+        })
+    }
+    fn save_account_mapping<'a>(
+        &'a self,
+        _req: &'a AccountMappingSave,
+        _key: &'a str,
+    ) -> Fut<'a, AccountMappingSaved> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll account mapping save is unavailable".into(),
+            ))
+        })
+    }
+    fn approve_account_mapping<'a>(
+        &'a self,
+        _req: &'a AccountMappingApprove,
+        _key: &'a str,
+    ) -> Fut<'a, AccountMappingApproved> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll account mapping approve is unavailable".into(),
+            ))
+        })
+    }
+    fn verify_cost_assignment<'a>(
+        &'a self,
+        _req: &'a CostAssignmentVerify,
+        _key: &'a str,
+    ) -> Fut<'a, CostAssignmentVerified> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "cost assignment verify is unavailable".into(),
             ))
         })
     }
@@ -8954,6 +9128,250 @@ fn thai_profile_decision_value(req: &ThaiProfileDecision) -> Value {
     })
 }
 
+fn mapping_group_of(row: &Value) -> Option<MappingGroup> {
+    let currency = req_str(row, "currency")?;
+    if !currency_ok(&currency) {
+        return None;
+    }
+    Some(MappingGroup {
+        id: id_of(row)?,
+        name: req_str(row, "name").filter(|value| !value.trim().is_empty())?,
+        currency,
+    })
+}
+
+fn mapping_chart_of(row: &Value) -> Option<MappingChart> {
+    let base_currency = req_str(row, "base_currency")?;
+    if !currency_ok(&base_currency) {
+        return None;
+    }
+    Some(MappingChart {
+        id: id_of(row)?,
+        name: req_str(row, "name").filter(|value| !value.trim().is_empty())?,
+        base_currency,
+    })
+}
+
+fn mapping_account_of(row: &Value) -> Option<MappingAccount> {
+    let category = req_str(row, "category")?;
+    let currency = req_str(row, "currency")?;
+    if !matches!(category.as_str(), "asset" | "liability" | "expense") || !currency_ok(&currency) {
+        return None;
+    }
+    Some(MappingAccount {
+        id: id_of(row)?,
+        chart_id: word_of(row, "chart_id")?,
+        code: req_str(row, "code").filter(|value| !value.trim().is_empty())?,
+        name: req_str(row, "name").filter(|value| !value.trim().is_empty())?,
+        category,
+        currency,
+    })
+}
+
+fn payroll_mapping_row_of(row: &Value) -> Option<PayrollMappingRow> {
+    let status = req_str(row, "status")?;
+    if !matches!(status.as_str(), "draft" | "approved") {
+        return None;
+    }
+    Some(PayrollMappingRow {
+        id: id_of(row)?,
+        pay_group_id: word_of(row, "pay_group_id")?,
+        chart_id: word_of(row, "chart_id")?,
+        status,
+        version: version_of(row, "version")?,
+        created_by: word_of(row, "created_by")?,
+        approved_by: opt_id_of(row, "approved_by")?,
+    })
+}
+
+fn mapping_workspace_of(data: &Value) -> Option<MappingWorkspace> {
+    let workspace = MappingWorkspace {
+        groups: benefit_rows(data, "groups", 500, mapping_group_of)?,
+        charts: benefit_rows(data, "charts", 500, mapping_chart_of)?,
+        accounts: benefit_rows(data, "accounts", 1000, mapping_account_of)?,
+        mappings: benefit_rows(data, "mappings", 500, payroll_mapping_row_of)?,
+    };
+    if workspace.accounts.iter().any(|account| {
+        !workspace
+            .charts
+            .iter()
+            .any(|chart| chart.id == account.chart_id)
+    }) {
+        return None;
+    }
+    if workspace.mappings.iter().any(|mapping| {
+        !workspace
+            .groups
+            .iter()
+            .any(|group| group.id == mapping.pay_group_id)
+            || !workspace
+                .charts
+                .iter()
+                .any(|chart| chart.id == mapping.chart_id)
+    }) {
+        return None;
+    }
+    Some(workspace)
+}
+
+fn cost_assignment_row_of(row: &Value) -> Option<CostAssignmentRow> {
+    let effective_from = date_of(row, "effective_from")?;
+    Some(CostAssignmentRow {
+        id: id_of(row)?,
+        effective_from: effective_from.clone(),
+        effective_to: eff_to_of(row, "effective_to", &effective_from)?,
+        branch_id: opt_id_of(row, "branch_id")?,
+        department_id: opt_id_of(row, "department_id")?,
+        evidence_status: word_of(row, "evidence_status")?,
+        source: word_of(row, "source")?,
+        version: version_of(row, "version")?,
+        evidence_ref: opt_text_of(row, "evidence_ref")?,
+        verified_by: opt_id_of(row, "verified_by")?,
+    })
+}
+
+fn cost_assignments_of(data: &Value) -> Option<Vec<CostAssignmentRow>> {
+    let rows = data.as_array()?;
+    if rows.len() > 500 {
+        return None;
+    }
+    rows.iter().map(cost_assignment_row_of).collect()
+}
+
+fn check_account_mapping_save(req: &AccountMappingSave) -> Result<(), PeopleError> {
+    if !query_id_ok(req.pay_group_id.trim()) {
+        return Err(PeopleError::Invalid("pay group id is required".into()));
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for (field, value) in &req.accounts {
+        let field = field.trim();
+        if !MAPPING_ACCOUNT_FIELDS.contains(&field) || seen.contains(&field) {
+            return Err(PeopleError::Invalid(
+                "Use the exact payroll account-mapping fields.".into(),
+            ));
+        }
+        seen.push(field);
+        if !query_id_ok(value.trim()) {
+            return Err(PeopleError::Invalid(
+                "Every mapped account must be an active account id.".into(),
+            ));
+        }
+    }
+    for required in ["chartId", "expenseAccountId", "netPayableAccountId"] {
+        if !seen.contains(&required) {
+            return Err(PeopleError::Invalid(
+                "Chart, expense and net payable accounts are required.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn account_mapping_save_value(req: &AccountMappingSave) -> Value {
+    let mut map = serde_json::Map::new();
+    for field in MAPPING_ACCOUNT_FIELDS {
+        if let Some((_, value)) = req
+            .accounts
+            .iter()
+            .find(|(seen, _)| seen.trim() == field)
+        {
+            map.insert(
+                field.to_owned(),
+                Value::String(value.trim().to_owned()),
+            );
+        }
+    }
+    Value::Object(map)
+}
+
+fn account_mapping_saved_of(
+    data: &Value,
+    req: &AccountMappingSave,
+    key: &str,
+) -> Option<AccountMappingSaved> {
+    let done = AccountMappingSaved {
+        id: id_of(data)?,
+        pay_group_id: req_str(data, "payGroupId")?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+    };
+    if done.id != format!("payroll-mapping-{key}")
+        || done.pay_group_id != req.pay_group_id.trim()
+        || done.status != "draft"
+        || done.version != 1
+    {
+        return None;
+    }
+    Some(done)
+}
+
+fn check_account_mapping_approve(req: &AccountMappingApprove) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("mapping id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "expectedVersion must be a positive integer.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn account_mapping_approved_of(
+    data: &Value,
+    req: &AccountMappingApprove,
+) -> Option<AccountMappingApproved> {
+    let done = AccountMappingApproved {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+    };
+    if done.id != req.id.trim()
+        || done.status != "approved"
+        || done.version != req.expected_version + 1
+    {
+        return None;
+    }
+    Some(done)
+}
+
+fn check_cost_assignment_verify(req: &CostAssignmentVerify) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid(
+            "cost assignment id is required".into(),
+        ));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "expectedVersion must be a positive integer.".into(),
+        ));
+    }
+    if !trimmed_in(&req.evidence_ref, 8, 500) {
+        return Err(PeopleError::Invalid(
+            "Evidence reference must be between 8 and 500 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn cost_assignment_verified_of(
+    data: &Value,
+    req: &CostAssignmentVerify,
+) -> Option<CostAssignmentVerified> {
+    let done = CostAssignmentVerified {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+    };
+    if done.id != req.id.trim()
+        || done.status != "verified"
+        || done.version != req.expected_version + 1
+    {
+        return None;
+    }
+    Some(done)
+}
+
 fn thai_profile_decided_of(data: &Value, req: &ThaiProfileDecision) -> Option<ThaiProfileDecided> {
     let wanted = if req.action.trim() == "approve" {
         "approved"
@@ -12075,6 +12493,100 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             Ok(reply.body)
         })
     }
+
+    fn get_mapping_workspace<'a>(&'a self) -> Fut<'a, MappingWorkspace> {
+        Box::pin(async move {
+            let reply = self.get("/people/payroll/posting-options")?;
+            let data = data_of(&reply.body)?;
+            mapping_workspace_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed payroll account mappings".into())
+            })
+        })
+    }
+
+    fn list_cost_assignments<'a>(
+        &'a self,
+        engagement_id: &'a str,
+    ) -> Fut<'a, Vec<CostAssignmentRow>> {
+        Box::pin(async move {
+            if !query_id_ok(engagement_id.trim()) {
+                return Err(PeopleError::Invalid("engagement id is required".into()));
+            }
+            let suffix = format!(
+                "/people/payroll/cost-assignments/{}",
+                escape(engagement_id.trim())
+            );
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            cost_assignments_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed cost assignments".into())
+            })
+        })
+    }
+
+    fn save_account_mapping<'a>(
+        &'a self,
+        req: &'a AccountMappingSave,
+        key: &'a str,
+    ) -> Fut<'a, AccountMappingSaved> {
+        Box::pin(async move {
+            check_account_mapping_save(req)?;
+            let body = account_mapping_save_value(req).to_string();
+            let suffix = format!(
+                "/people/payroll/pay-groups/{}/account-mappings",
+                escape(req.pay_group_id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            account_mapping_saved_of(&data, req, key).ok_or_else(|| {
+                PeopleError::Unavailable("malformed payroll account mapping result".into())
+            })
+        })
+    }
+
+    fn approve_account_mapping<'a>(
+        &'a self,
+        req: &'a AccountMappingApprove,
+        key: &'a str,
+    ) -> Fut<'a, AccountMappingApproved> {
+        Box::pin(async move {
+            check_account_mapping_approve(req)?;
+            let body = serde_json::json!({ "expectedVersion": req.expected_version }).to_string();
+            let suffix = format!(
+                "/people/payroll/account-mappings/{}/approve",
+                escape(req.id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            account_mapping_approved_of(&data, req).ok_or_else(|| {
+                PeopleError::Unavailable("malformed payroll account mapping result".into())
+            })
+        })
+    }
+
+    fn verify_cost_assignment<'a>(
+        &'a self,
+        req: &'a CostAssignmentVerify,
+        key: &'a str,
+    ) -> Fut<'a, CostAssignmentVerified> {
+        Box::pin(async move {
+            check_cost_assignment_verify(req)?;
+            let body = serde_json::json!({
+                "expectedVersion": req.expected_version,
+                "evidenceRef": req.evidence_ref.trim(),
+            })
+            .to_string();
+            let suffix = format!(
+                "/people/payroll/cost-assignments/{}/verify",
+                escape(req.id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            cost_assignment_verified_of(&data, req).ok_or_else(|| {
+                PeopleError::Unavailable("malformed cost assignment result".into())
+            })
+        })
+    }
 }
 
 #[cfg(test)]
@@ -13884,6 +14396,208 @@ mod tests {
         let port = http(rec.clone());
         let err = run(port.confirm_payment_batch(&duplicate, "people-payment-confirm:abc123"))
             .expect_err("duplicate references");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    fn mapping_workspace_body() -> String {
+        r#"{"data":{"groups":[{"id":"group-1","name":"Monthly salaries","currency":"THB","frequency":"monthly"}],"charts":[{"id":"chart-1","name":"Main chart","base_currency":"THB"}],"accounts":[{"id":"acc-exp","chart_id":"chart-1","code":"5100","name":"Salaries expense","category":"expense","currency":"THB"},{"id":"acc-net","chart_id":"chart-1","code":"2110","name":"Net payable","category":"liability","currency":"THB"},{"id":"acc-tax","chart_id":"chart-1","code":"2120","name":"Tax payable","category":"liability","currency":"THB"}],"mappings":[{"id":"mapping-1","pay_group_id":"group-1","chart_id":"chart-1","accounts_json":{},"status":"draft","version":1,"created_by":"user-1","approved_by":null}]}}"#.to_owned()
+    }
+
+    fn account_mapping_save() -> AccountMappingSave {
+        AccountMappingSave {
+            pay_group_id: "group-1".to_owned(),
+            accounts: vec![
+                ("netPayableAccountId".to_owned(), "acc-net".to_owned()),
+                ("chartId".to_owned(), "chart-1".to_owned()),
+                ("taxPayableAccountId".to_owned(), "acc-tax".to_owned()),
+                ("expenseAccountId".to_owned(), "acc-exp".to_owned()),
+            ],
+        }
+    }
+
+    #[test]
+    fn http_get_mapping_workspace_parse_and_fail_closed() {
+        let rec = Rec::new(200, &mapping_workspace_body());
+        let port = http(rec.clone());
+        let done = run(port.get_mapping_workspace()).expect("mapping workspace");
+        assert_eq!(done.groups.len(), 1);
+        assert_eq!(done.groups[0].currency, "THB");
+        assert_eq!(done.charts[0].base_currency, "THB");
+        assert_eq!(done.accounts.len(), 3);
+        assert_eq!(done.accounts[0].category, "expense");
+        assert_eq!(done.mappings.len(), 1);
+        assert_eq!(done.mappings[0].status, "draft");
+        assert_eq!(done.mappings[0].created_by, "user-1");
+        assert!(done.mappings[0].approved_by.is_none());
+        assert!(rec.calls()[0].1.ends_with("/people/payroll/posting-options"));
+
+        let bad_category = mapping_workspace_body().replace(r#""category":"expense""#, r#""category":"equity""#);
+        let rec = Rec::new(200, &bad_category);
+        let port = http(rec.clone());
+        let err = run(port.get_mapping_workspace()).expect_err("unknown category");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let bad_ref = mapping_workspace_body().replace(r#""pay_group_id":"group-1""#, r#""pay_group_id":"group-9""#);
+        let rec = Rec::new(200, &bad_ref);
+        let port = http(rec.clone());
+        let err = run(port.get_mapping_workspace()).expect_err("unknown pay group");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let denied = Rec::new(403, r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#);
+        let port = http(denied);
+        let err = run(port.get_mapping_workspace()).expect_err("denied workspace");
+        assert!(matches!(err, PeopleError::Unauthorized));
+    }
+
+    #[test]
+    fn http_save_account_mapping_shape_parse_and_local_validation() {
+        let key = "people-mapping-save:abc123";
+        let body = format!(
+            "{{\"data\":{{\"id\":\"payroll-mapping-{key}\",\"payGroupId\":\"group-1\",\"status\":\"draft\",\"version\":1}}}}"
+        );
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let done = run(port.save_account_mapping(&account_mapping_save(), key)).expect("saved");
+        assert_eq!(done.id, format!("payroll-mapping-{key}"));
+        assert_eq!(done.pay_group_id, "group-1");
+        assert_eq!(done.status, "draft");
+        assert_eq!(done.version, 1);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/pay-groups/group-1/account-mappings"));
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent["chartId"], "chart-1");
+        assert_eq!(sent["expenseAccountId"], "acc-exp");
+        assert_eq!(sent["netPayableAccountId"], "acc-net");
+        assert_eq!(sent["taxPayableAccountId"], "acc-tax");
+        assert!(sent.get("bonusExpenseAccountId").is_none());
+
+        let wrong = format!(
+            "{{\"data\":{{\"id\":\"payroll-mapping-other\",\"payGroupId\":\"group-1\",\"status\":\"draft\",\"version\":1}}}}"
+        );
+        let rec = Rec::new(200, &wrong);
+        let port = http(rec.clone());
+        let err = run(port.save_account_mapping(&account_mapping_save(), key))
+            .expect_err("wrong receipt id");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let mut missing = account_mapping_save();
+        missing.accounts.retain(|(field, _)| field != "expenseAccountId");
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let err = run(port.save_account_mapping(&missing, key)).expect_err("missing required");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut duplicate = account_mapping_save();
+        duplicate
+            .accounts
+            .push(("chartId".to_owned(), "chart-2".to_owned()));
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let err = run(port.save_account_mapping(&duplicate, key)).expect_err("duplicate field");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_approve_mapping_and_verify_cost_shape_and_receipts() {
+        let approve = AccountMappingApprove {
+            id: "mapping-1".to_owned(),
+            expected_version: 1,
+        };
+        let body = r#"{"data":{"id":"mapping-1","status":"approved","version":2}}"#;
+        let rec = Rec::new(200, body);
+        let port = http(rec.clone());
+        let done = run(port.approve_account_mapping(&approve, "people-mapping-approve:abc123"))
+            .expect("approved");
+        assert_eq!(done.status, "approved");
+        assert_eq!(done.version, 2);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/account-mappings/mapping-1/approve"));
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent["expectedVersion"], 1);
+
+        let stale = r#"{"data":{"id":"mapping-1","status":"approved","version":3}}"#;
+        let rec = Rec::new(200, stale);
+        let port = http(rec.clone());
+        let err = run(port.approve_account_mapping(&approve, "people-mapping-approve:abc123"))
+            .expect_err("stale receipt");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let zero = AccountMappingApprove {
+            id: "mapping-1".to_owned(),
+            expected_version: 0,
+        };
+        let rec = Rec::new(200, body);
+        let port = http(rec.clone());
+        let err = run(port.approve_account_mapping(&zero, "people-mapping-approve:abc123"))
+            .expect_err("zero version");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let verify = CostAssignmentVerify {
+            id: "cost-1".to_owned(),
+            expected_version: 2,
+            evidence_ref: " migration-evidence-7 ".to_owned(),
+        };
+        let verified = r#"{"data":{"id":"cost-1","status":"verified","version":3}}"#;
+        let rec = Rec::new(200, verified);
+        let port = http(rec.clone());
+        let done = run(port.verify_cost_assignment(&verify, "people-cost-verify:abc123"))
+            .expect("verified");
+        assert_eq!(done.status, "verified");
+        assert_eq!(done.version, 3);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/cost-assignments/cost-1/verify"));
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent["expectedVersion"], 2);
+        assert_eq!(sent["evidenceRef"], "migration-evidence-7");
+
+        let mut short = verify.clone();
+        short.evidence_ref = "short".to_owned();
+        let rec = Rec::new(200, verified);
+        let port = http(rec.clone());
+        let err = run(port.verify_cost_assignment(&short, "people-cost-verify:abc123"))
+            .expect_err("short evidence");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_list_cost_assignments_parse_and_errors() {
+        let body = r#"{"data":[{"id":"cost-1","effective_from":"2026-01-01","effective_to":null,"branch_id":"branch-1","department_id":null,"evidence_status":"legacy_unverified","source":"migration","version":2,"evidence_ref":null,"verified_by":null,"verified_at":null}]}"#;
+        let rec = Rec::new(200, body);
+        let port = http(rec.clone());
+        let rows = run(port.list_cost_assignments("eng-1")).expect("cost rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "cost-1");
+        assert_eq!(rows[0].effective_from, "2026-01-01");
+        assert!(rows[0].effective_to.is_none());
+        assert_eq!(rows[0].branch_id.as_deref(), Some("branch-1"));
+        assert!(rows[0].department_id.is_none());
+        assert_eq!(rows[0].evidence_status, "legacy_unverified");
+        assert_eq!(rows[0].version, 2);
+        assert!(rec.calls()[0].1.ends_with("/people/payroll/cost-assignments/eng-1"));
+
+        let bad_date = body.replace("2026-01-01", "2026-13-01");
+        let rec = Rec::new(200, &bad_date);
+        let port = http(rec.clone());
+        let err = run(port.list_cost_assignments("eng-1")).expect_err("bad date");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let missing = Rec::new(404, r#"{"error":{"code":"ENGAGEMENT_NOT_FOUND","message":"Engagement not found."}}"#);
+        let port = http(missing);
+        let err = run(port.list_cost_assignments("eng-x")).expect_err("missing engagement");
+        assert!(matches!(err, PeopleError::NotFound));
+
+        let rec = Rec::new(200, body);
+        let port = http(rec.clone());
+        let err = run(port.list_cost_assignments(" ")).expect_err("blank engagement");
         assert!(matches!(err, PeopleError::Invalid(_)));
         assert!(rec.calls().is_empty());
     }
