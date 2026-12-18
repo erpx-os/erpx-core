@@ -310,8 +310,9 @@ pub mod queued_iam_authority {
     };
     pub use crate::domain::queued_iam_authority::{
         CapturedIamAuthority, CurrentIamAuthority, compare_queued_iam_fields,
-        has_queued_permission, queued_fresh_until, queued_person_user_ids,
-        require_queued_permission,
+        has_queued_permission, has_queued_permission_in_edition, queued_fresh_until,
+        queued_person_user_ids, require_queued_permission,
+        require_queued_permission_in_edition,
     };
 }
 

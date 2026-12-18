@@ -5,6 +5,7 @@ use crate::{
     application::work_context::inspect_current_work_selection,
     domain::{effective_authority::*, work_context::WorkContextRequest},
 };
+use crate::domain::permission_catalog::PermissionEdition;
 use erpx_manage_erpx_server::public::{
     BetaPolicyReadPort, PgBetaPolicyReader, lock_beta_policy_sources,
 };
@@ -102,6 +103,7 @@ pub(crate) async fn current_authority_facts(
         selection,
         iam,
         beta: beta.enabled,
+        edition: PermissionEdition::Community,
     })
 }
 /// Current IAM facts only, with no selected Work context or business actor.

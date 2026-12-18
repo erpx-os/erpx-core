@@ -1,3 +1,4 @@
+use crate::domain::permission_catalog::PermissionEdition;
 use crate::domain::work_context::CurrentWorkSelection;
 use erpx_platform_shared_server::public::{
     BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
@@ -106,6 +107,7 @@ pub(crate) struct EffectiveAuthorityFacts {
     pub selection: CurrentWorkSelection,
     pub iam: CurrentIamAuthorityFacts,
     pub beta: bool,
+    pub edition: PermissionEdition,
 }
 /// Current audit/receipt metadata only. A copied snapshot is never a permission
 /// proof and cannot reconstruct a sealed AuthorizedWorkContext.

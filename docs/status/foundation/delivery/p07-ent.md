@@ -181,3 +181,123 @@ Core-isolation assertion. Explicitly unproven: literal I8 byte-identical
 Core lifecycle (no menu runtime), and any Enterprise/Community edition
 gate (no edition runtime). No production authorization gap was proven; no
 production code was changed.
+
+## Correction at 7e4d46f940 (append-only)
+
+Writer completion pass at checkout HEAD `7e4d46f940`, scope
+`modules/identity-access/server/**` plus this file. No cargo was run by
+the writer (lead verifies); nothing below claims an executed pass until
+the lead runs the commands listed under Lead verification.
+
+### Leg A · Central commands by app, module, and field — already implemented
+
+Verdict (b), proven by the pre-existing matrix plus the new edition
+tests below. `authorize_effective_work_tagged`
+(`application/effective_authority.rs:209`) gates, in order: beta
+destination/app (`BETA_CAPABILITY_UNAVAILABLE` :237, allowlist
+`beta_destination_allowed` in `domain/work_admission.rs:81`), effective
+module (`MODULE_UNAVAILABLE` :248, derivation
+`effective_modules` in `domain/work_admission.rs:37`), then the
+catalogue-filtered permission set (`PERMISSION_REQUIRED` :278). Field
+granularity in this authorizer is permission-id granularity: a distinct
+field-level permission id (for example `inventory.cost_price.read` in
+the new tests) is checked exactly like any other permission, and no
+destination string or module-free leg can substitute for it. The
+recorded non-cross-check of `PermissionMetadata.module` against the
+requested module is unchanged by design (trusted router owns pairing,
+see the independence note above); this pass did not add a cross-check,
+because auditing every composition pairing blind would risk retained
+callers for a contract the router already owns.
+
+### Leg B · Enterprise vs Community separation — gate implemented, entitlement source is a lead leg
+
+Verdict (a) for the check, STOP for production entitlement wiring.
+`PermissionMetadata` now carries `edition`
+(`domain/permission_catalog.rs:51`) of the new `PermissionEdition`
+(`Community|Enterprise`, :18), serde-defaulted to `Community` so the
+shipped catalogue (201 entries, no `edition` key in
+`resources/permissions.v1.json`) and its exported JSON are unchanged.
+`allows_current_permissions_in_edition` (:122) admits a definition only
+when `edition.admits(deployment)` (:132): a Community deployment admits
+Community definitions only; an Enterprise deployment admits both. The
+legacy `allows_current_permissions` signature is preserved and delegates
+with `Community` (:107), so existing callers fail closed and compile
+unchanged. `EffectiveAuthorityFacts.edition`
+(`domain/effective_authority.rs:110`) carries the deployment edition
+into the sealed authorizer filter
+(`application/effective_authority.rs:265-270`), and the queued
+re-check mirrors it fail-closed
+(`has_queued_permission_in_edition` in
+`domain/queued_iam_authority.rs:227`, check :241; legacy
+`has_queued_permission`/`require_queued_permission` delegate with
+`Community`). `same_selected_work` now also compares edition
+(`application/effective_authority.rs:110`).
+
+Production entitlement is deliberately not invented here: the
+Postgres facts loader sets `PermissionEdition::Community`
+(`adapters/postgres_effective_authority.rs:106`), which is the
+fail-closed default and matches today's all-Community catalogue. Where
+a real deployment/holding edition entitlement must be read, and which
+queued callers should pass `Enterprise` to the new `_in_edition`
+variants, is a composition/owner decision for the lead (below).
+
+### Tests added (not yet executed by writer)
+
+- `permission_catalog::enterprise_permission_denied_in_community_and_admitted_in_enterprise`
+  (`domain/permission_catalog.rs:219`)
+- `permission_catalog::missing_edition_deserializes_as_community`
+  (`domain/permission_catalog.rs:259`)
+- `effective_authority::community_denies_enterprise_field_permission_per_app_module_and_field`
+  (`application/effective_authority.rs:1106`) — Enterprise field
+  permission denied across destination (app) and module-present /
+  module-free legs in Community; Community field permission admitted.
+- `effective_authority::enterprise_admits_enterprise_and_community_field_permissions`
+  (`application/effective_authority.rs:1140`)
+- `effective_authority::enterprise_permission_still_requires_granted_module`
+  (`application/effective_authority.rs:1170`) — edition never bypasses
+  the module gate; Community denies despite the granted module.
+- `queued_iam_authority::step7_enterprise_permission_denied_in_community_admitted_in_enterprise`
+  (`domain/queued_iam_authority.rs:711`)
+
+### Lead diffs required (outside writer scope, not edited)
+
+1. Three external `PermissionMetadata` literals must gain one line
+   each (`edition: PermissionEdition::Community,` after
+   `identity_based: false,`) plus `PermissionEdition` in their
+   `public::permission_catalog` import: `tests/integration/identity_access/rust-field-sharing-postgres.test.rs:69`,
+   `tests/integration/identity_access/rust-field-sharing-command-postgres.test.rs:70`,
+   `tests/integration/pms/rust-pms-pair-room-charge-postgres.test.rs:75`.
+   Until applied, those test targets will not compile.
+2. Entitlement wiring: replace the fail-closed `Community` at
+   `adapters/postgres_effective_authority.rs:106` with the reviewed
+   deployment-edition source, and pass that edition to
+   `*_in_edition` queued variants where Enterprise queued execution is
+   intended. No other production change is needed: the shipped
+   catalogue has no Enterprise definitions to admit or deny today.
+
+### Retained callers and risks
+
+`WorkAuthorizationRequest` is untouched (every composition and module
+construction site compiles unchanged); `allows_current_permissions` and
+`has/require_queued_permission` keep their signatures and Community
+semantics; `EffectiveAuthorityFacts` is `pub(crate)` with all literal
+sites inside this crate updated. Presentation reads (IAM console,
+front authority, people snapshot) do not apply the edition filter —
+they are not the sealed authorizer. Risks: the three external literals
+above break compilation until the lead applies diff 1; Enterprise
+entitlement remains unwired (safe direction: denied); exported
+permission JSON must stay byte-identical for Community entries via
+`skip_serializing_if` — verify in the lead run.
+
+### Lead verification
+
+```text
+cargo test --locked -p erpx-identity-access-server --lib effective_authority
+cargo test --locked -p erpx-identity-access-server --lib permission_catalog
+cargo test --locked -p erpx-identity-access-server --lib queued_iam_authority
+cargo test --locked -p erpx-identity-access-server --test permission_catalog
+cargo test --locked -p erpx-identity-access-server --lib
+```
+
+Plus lead diff 1, then the three affected integration targets, and a
+no-diff check on the permission-contracts export.

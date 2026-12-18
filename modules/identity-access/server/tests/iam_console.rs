@@ -15,7 +15,7 @@ use erpx_identity_access_server::public::iam_console_http::{
     IamConsoleHttpResponse, IamConsoleHttpTarget, iam_console_http_router,
 };
 use erpx_identity_access_server::public::permission_catalog::{
-    PermissionAvailability, PermissionMetadata, PermissionNamespace,
+    PermissionAvailability, PermissionEdition, PermissionMetadata, PermissionNamespace,
 };
 use erpx_platform_runtime_server::public::http_support::{serde_json, serve};
 use erpx_platform_shared_server::public::BusinessError;
@@ -39,6 +39,7 @@ fn def(
         namespace,
         permitted_scopes: None,
         identity_based,
+        edition: PermissionEdition::Community,
     }
 }
 

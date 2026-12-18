@@ -1498,6 +1498,7 @@ mod tests {
             EffectiveRoleFact, PreparedHoldingToken, WorkAuthorizationRequest,
             WorkPermissionRequirement,
         },
+        permission_catalog::PermissionEdition,
         work_context::{
             CurrentWorkSelection, WorkAssignmentFact, WorkContextRequest, WorkScopeKind,
             WorkspaceLineageFact,
@@ -1560,6 +1561,7 @@ mod tests {
                 emergency_until: None,
             },
             beta: false,
+            edition: PermissionEdition::Community,
         }
     }
 

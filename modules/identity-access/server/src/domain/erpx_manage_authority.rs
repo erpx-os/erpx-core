@@ -313,7 +313,7 @@ pub fn evaluate_manage_erpx(
 mod tests {
     use super::*;
     use crate::domain::permission_catalog::{
-        PermissionAvailability, PermissionMetadata, PermissionNamespace,
+        PermissionAvailability, PermissionEdition, PermissionMetadata, PermissionNamespace,
     };
 
     fn work() -> WorkFacts {
@@ -636,6 +636,7 @@ mod tests {
             namespace: PermissionNamespace::Customer,
             permitted_scopes: scopes,
             identity_based: false,
+            edition: PermissionEdition::Community,
         }])
         .expect("catalog")
     }

@@ -949,7 +949,7 @@ pub fn front_has_permission(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::permission_catalog::{PermissionMetadata, PermissionNamespace};
+    use crate::domain::permission_catalog::{PermissionEdition, PermissionMetadata, PermissionNamespace};
 
     fn meta(
         id: &str,
@@ -970,6 +970,7 @@ mod tests {
             permitted_scopes: permitted_scopes
                 .map(|scopes| scopes.iter().map(|s| (*s).to_owned()).collect()),
             identity_based,
+            edition: PermissionEdition::Community,
         }
     }
 

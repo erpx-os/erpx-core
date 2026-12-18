@@ -107,6 +107,7 @@ pub(crate) fn same_selected_work(a: &EffectiveAuthorityFacts, b: &EffectiveAutho
         _ => false,
     };
     a.beta == b.beta
+        && a.edition == b.edition
         && x.company_id == y.company_id
         && x.branch_id == y.branch_id
         && x.department_id == y.department_id
@@ -260,7 +261,15 @@ pub(crate) fn authorize_effective_work_tagged(
     let permissions = catalog
         .definitions()
         .iter()
-        .filter(|p| catalog.allows_current_permissions(&p.id, scope, true, &raw_permissions))
+        .filter(|p| {
+            catalog.allows_current_permissions_in_edition(
+                &p.id,
+                scope,
+                true,
+                &raw_permissions,
+                facts.edition,
+            )
+        })
         .map(|p| p.id.clone())
         .collect::<BTreeSet<_>>();
     if !access.permission.is_satisfied_by(&permissions) {
@@ -409,7 +418,9 @@ pub(crate) fn evaluate_current_iam_authority(
 mod tests {
     use super::*;
     use crate::domain::{
-        permission_catalog::{PermissionAvailability, PermissionMetadata, PermissionNamespace},
+        permission_catalog::{
+            PermissionAvailability, PermissionEdition, PermissionMetadata, PermissionNamespace,
+        },
         work_admission::BusinessRoleModules,
         work_context::{CurrentWorkSelection, WorkAssignmentFact, WorkScopeKind, WorkspaceLineageFact},
     };
@@ -537,7 +548,14 @@ mod tests {
             permitted_scopes: scopes
                 .map(|values| values.iter().map(|value| value.to_string()).collect()),
             identity_based: false,
+            edition: PermissionEdition::Community,
         }
+    }
+
+    fn enterprise_meta(id: &str, module: &str) -> PermissionMetadata {
+        let mut definition = meta(id, module, None, PermissionAvailability::Live);
+        definition.edition = PermissionEdition::Enterprise;
+        definition
     }
 
     fn catalog() -> PermissionCatalog {
@@ -569,6 +587,8 @@ mod tests {
                 None,
                 PermissionAvailability::Live,
             ),
+            enterprise_meta("inventory.cost_price.read", "inventory"),
+            enterprise_meta("enterprise_reports.read", "enterprise_reports"),
         ])
         .unwrap()
     }
@@ -576,7 +596,12 @@ mod tests {
     fn modules() -> WorkModuleCatalog {
         WorkModuleCatalog::new(vec![BusinessRoleModules {
             id: "counter".into(),
-            modules: vec!["inventory".into(), "finance".into(), "extension".into()],
+            modules: vec![
+                "inventory".into(),
+                "finance".into(),
+                "extension".into(),
+                "enterprise_reports".into(),
+            ],
         }])
         .unwrap()
     }
@@ -653,6 +678,7 @@ mod tests {
                 emergency_until: None,
             },
             beta,
+            edition: PermissionEdition::Community,
         }
     }
 
@@ -1074,5 +1100,105 @@ mod tests {
             true,
         );
         assert!(authorize(facts, &access).is_ok());
+    }
+
+    #[test]
+    fn community_denies_enterprise_field_permission_per_app_module_and_field() {
+        let facts = || {
+            authority(
+                "counter",
+                2,
+                vec!["inventory.read", "inventory.cost_price.read"],
+                selection("counter", vec!["inventory"], None, None),
+                false,
+            )
+        };
+        for (module, destination) in [
+            (Some("inventory"), "/inventory"),
+            (Some("inventory"), "unlisted/route"),
+            (None, "/inventory"),
+            (None, "unlisted/route"),
+        ] {
+            let access = access_req(
+                WorkPermissionRequirement::Exact("inventory.cost_price.read".into()),
+                module,
+                destination,
+                true,
+            );
+            assert_eq!(denied(facts(), &access), "PERMISSION_REQUIRED");
+        }
+        let community = access_req(
+            WorkPermissionRequirement::Exact("inventory.read".into()),
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        assert!(authorize(facts(), &community).is_ok());
+    }
+
+    #[test]
+    fn enterprise_admits_enterprise_and_community_field_permissions() {
+        let facts = || {
+            let mut facts = authority(
+                "counter",
+                2,
+                vec!["inventory.read", "inventory.cost_price.read"],
+                selection("counter", vec!["inventory"], None, None),
+                false,
+            );
+            facts.edition = PermissionEdition::Enterprise;
+            facts
+        };
+        let enterprise = access_req(
+            WorkPermissionRequirement::Exact("inventory.cost_price.read".into()),
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        let context = admitted(facts(), &enterprise);
+        assert!(context.has_permission("inventory.cost_price.read"));
+        let community = access_req(
+            WorkPermissionRequirement::Exact("inventory.read".into()),
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        assert!(authorize(facts(), &community).is_ok());
+    }
+
+    #[test]
+    fn enterprise_permission_still_requires_granted_module() {
+        let access = access_req(
+            WorkPermissionRequirement::Exact("enterprise_reports.read".into()),
+            Some("enterprise_reports"),
+            "/enterprise-reports",
+            true,
+        );
+        let mut ungranted = authority(
+            "counter",
+            2,
+            vec!["enterprise_reports.read"],
+            selection("counter", vec!["inventory"], None, None),
+            false,
+        );
+        ungranted.edition = PermissionEdition::Enterprise;
+        assert_eq!(denied(ungranted, &access), "MODULE_UNAVAILABLE");
+        let mut granted = authority(
+            "counter",
+            2,
+            vec!["enterprise_reports.read"],
+            selection("counter", vec!["enterprise_reports"], None, None),
+            false,
+        );
+        granted.edition = PermissionEdition::Enterprise;
+        assert!(authorize(granted, &access).is_ok());
+        let community = authority(
+            "counter",
+            2,
+            vec!["enterprise_reports.read"],
+            selection("counter", vec!["enterprise_reports"], None, None),
+            false,
+        );
+        assert_eq!(denied(community, &access), "PERMISSION_REQUIRED");
     }
 }

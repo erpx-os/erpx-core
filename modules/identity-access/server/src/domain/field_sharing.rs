@@ -2585,7 +2585,8 @@ pub fn transport_command_not_found() -> BusinessError {
 mod tests {
     use super::*;
     use crate::domain::permission_catalog::{
-        PermissionAvailability, PermissionCatalog, PermissionMetadata, PermissionNamespace,
+        PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
+        PermissionNamespace,
     };
 
     fn revision() -> String {
@@ -3544,6 +3545,7 @@ mod tests {
             namespace: PermissionNamespace::Customer,
             permitted_scopes: None,
             identity_based: false,
+            edition: PermissionEdition::Community,
         }
     }
 

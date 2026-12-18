@@ -1551,7 +1551,8 @@ mod tests {
         TransportReply, command_payload_hash, pair_app_grant_revision, propose_pair,
     };
     use crate::domain::permission_catalog::{
-        PermissionAvailability, PermissionCatalog, PermissionMetadata, PermissionNamespace,
+        PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
+        PermissionNamespace,
     };
     use erpx_platform_shared_server::public::{CompanyId, HoldingId, RecordId, UserId};
 
@@ -2082,6 +2083,7 @@ mod tests {
             namespace: PermissionNamespace::Customer,
             permitted_scopes: None,
             identity_based: false,
+            edition: PermissionEdition::Community,
         }])
         .unwrap()
     }

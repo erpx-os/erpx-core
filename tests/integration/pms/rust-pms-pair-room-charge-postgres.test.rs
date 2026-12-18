@@ -11,7 +11,8 @@ use erpx_identity_access_server::public::field_sharing::{
     pair_app_grant_revision, propose_installation_pair,
 };
 use erpx_identity_access_server::public::permission_catalog::{
-    PermissionAvailability, PermissionCatalog, PermissionMetadata, PermissionNamespace,
+    PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
+    PermissionNamespace,
 };
 use erpx_platform_composition::pair_command_transport::{
     PairCommandOwner, PairInstallationIdentity, PairSenderIdentity,
@@ -80,6 +81,7 @@ fn catalog() -> PermissionCatalog {
         conditions: Vec::new(),
         risk: "normal".to_owned(),
         availability: PermissionAvailability::Live,
+        edition: PermissionEdition::Community,
         namespace: PermissionNamespace::Customer,
         permitted_scopes: None,
         identity_based: false,

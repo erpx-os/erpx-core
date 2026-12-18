@@ -9,7 +9,8 @@ use erpx_identity_access_server::public::field_sharing::{
     verify_pair_command,
 };
 use erpx_identity_access_server::public::permission_catalog::{
-    PermissionAvailability, PermissionCatalog, PermissionMetadata, PermissionNamespace,
+    PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
+    PermissionNamespace,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabaseConfig, DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, PoolLimits,
@@ -75,6 +76,7 @@ fn catalog() -> PermissionCatalog {
         conditions: Vec::new(),
         risk: "normal".to_owned(),
         availability: PermissionAvailability::Live,
+        edition: PermissionEdition::Community,
         namespace: PermissionNamespace::Customer,
         permitted_scopes: None,
         identity_based: false,
