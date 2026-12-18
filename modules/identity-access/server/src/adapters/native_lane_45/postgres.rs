@@ -17,7 +17,7 @@ use sqlx::Row;
 /// Executed statement (`$1` placeholder).
 pub const SQL_SESSION_LIST: &str = "SELECT id,\"createdAt\",\"expiresAt\",\"userAgent\" FROM session WHERE \"userId\"=$1 ORDER BY \"createdAt\" DESC";
 pub const SQL_SESSION_OWNER: &str =
-    "SELECT EXISTS(SELECT 1 FROM session WHERE id=$1 AND \"userId\"=$2)";
+    "SELECT EXISTS(SELECT 1 FROM session WHERE id=$1 AND \"userId\"=$2 AND \"expiresAt\"::timestamptz>clock_timestamp())";
 
 /// Pre-migration TypeScript statement (`?` placeholder), pinned only as the
 /// parity oracle for the retired authority.
@@ -107,8 +107,17 @@ impl SessionListRead for PgSessionListRead {
 }
 
 #[cfg(test)]
+#[path = "../../../../../../tests/support/rust-postgres.rs"]
+mod fixture;
+
+#[cfg(test)]
 mod tests {
+    use super::fixture;
     use super::*;
+    use crate::adapters::native_lane_45::domain::forbidden;
+    use erpx_platform_runtime_server::public::postgres::{
+        MigrationTrack, load_migrations, migrate_database,
+    };
 
     #[test]
     fn executed_statement_is_the_legacy_statement_with_bound_placeholder() {
@@ -117,5 +126,40 @@ mod tests {
         assert_eq!(TS_ORACLE_SQL.replacen('?', "$1", 1), SQL_SESSION_LIST);
         assert!(SQL_SESSION_LIST.contains("ORDER BY \"createdAt\" DESC"));
         assert!(!SQL_SESSION_LIST.contains('?'));
+        assert!(SQL_SESSION_OWNER.contains("\"expiresAt\"::timestamptz>clock_timestamp()"));
+    }
+
+    #[tokio::test]
+    async fn expired_session_is_not_owned() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            let root =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+            let files = load_migrations(&root, MigrationTrack::Control)
+                .await
+                .unwrap();
+            migrate_database(&pool, MigrationTrack::Control, &files)
+                .await
+                .unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO \"user\"(id,name,email,\"emailVerified\",\"createdAt\",\"updatedAt\") VALUES('u1','User','u1@example.test',1,'2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO session(id,token,\"userId\",\"createdAt\",\"updatedAt\",\"expiresAt\") VALUES('s-expired','t1','u1','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','2026-01-02T00:00:00.000Z'),('s-active','t2','u1','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','2999-01-01T00:00:00.000Z')",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let reader = PgSessionListRead::new(pool);
+            assert!(reader.session_owner("s-active", "u1").await.unwrap());
+            assert!(!reader.session_owner("s-expired", "u1").await.unwrap());
+            assert_eq!(forbidden().code, "IAM_SESSION_READ_ACTOR_FORBIDDEN");
+        })
+        .await;
     }
 }

@@ -19,6 +19,7 @@ pub struct ControlReadExecuteRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
     pub headers: &'a HeaderMap,
+    pub actor: &'a str,
     pub kind: &'a str,
     pub values: &'a [Value],
 }
@@ -122,13 +123,51 @@ pub fn placeholder_count(sql: &str) -> usize {
     convert(sql).1
 }
 
-fn declared_casts(sql: &str, count: usize) -> Vec<Option<String>> {
-    let mut casts: Vec<Option<String>> = vec![None; count];
+pub(crate) fn declared_casts(sql: &str, count: usize) -> Vec<Option<String>> {
     let bytes = sql.as_bytes();
-    let mut ordinal = 0usize;
+    let skip_quote = |mut index: usize| -> usize {
+        let quote = bytes[index];
+        index += 1;
+        while index < bytes.len() {
+            if bytes[index] == quote {
+                if bytes.get(index + 1) == Some(&quote) {
+                    index += 2;
+                    continue;
+                }
+                return index + 1;
+            }
+            index += 1;
+        }
+        index
+    };
+    let mut existing = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\'' | b'"' => index = skip_quote(index),
+            b'$' => {
+                let start = index + 1;
+                let mut end = start;
+                while end < bytes.len() && bytes[end].is_ascii_digit() {
+                    end += 1;
+                }
+                if end > start {
+                    existing = existing.max(sql[start..end].parse().unwrap_or(0));
+                }
+                index = end.max(index + 1);
+            }
+            _ => index += 1,
+        }
+    }
+    let mut casts: Vec<Option<String>> = vec![None; count];
+    let mut ordinal = existing;
     let mut index = 0usize;
     while index < bytes.len() {
         let position = match bytes[index] {
+            b'\'' | b'"' => {
+                index = skip_quote(index);
+                continue;
+            }
             b'?' => {
                 ordinal += 1;
                 Some(ordinal)
@@ -192,6 +231,15 @@ fn bind_typed(casts: &[Option<String>], values: &[Value]) -> Result<PgArguments,
         let cast = casts.get(index).and_then(Option::as_deref);
         match value {
             Value::Null => match cast {
+                Some(
+                    "bigint[]" | "integer[]" | "int[]" | "int4[]" | "int8[]" | "smallint[]"
+                    | "int2[]",
+                ) => arguments
+                    .add(Option::<Vec<i64>>::None)
+                    .map_err(|_| invalid())?,
+                Some("boolean[]" | "bool[]") => arguments
+                    .add(Option::<Vec<bool>>::None)
+                    .map_err(|_| invalid())?,
                 Some(kind) if kind.ends_with("[]") => arguments
                     .add(Option::<Vec<String>>::None)
                     .map_err(|_| invalid())?,
@@ -224,8 +272,49 @@ fn bind_typed(casts: &[Option<String>], values: &[Value]) -> Result<PgArguments,
                 }
                 arguments.add(text.clone()).map_err(|_| invalid())?;
             }
+            Value::Array(items) if matches!(cast, Some("jsonb" | "json")) => {
+                let text = value.to_string();
+                if text.chars().count() > MAX_TEXT {
+                    return Err(invalid());
+                }
+                arguments.add(text).map_err(|_| invalid())?;
+            }
             Value::Array(items) => {
-                if items.iter().all(|item| matches!(item, Value::String(_))) {
+                let kind = cast.filter(|kind| kind.ends_with("[]"));
+                if matches!(
+                    kind,
+                    Some(
+                        "bigint[]" | "integer[]" | "int[]" | "int4[]" | "int8[]" | "smallint[]"
+                            | "int2[]"
+                    )
+                ) {
+                    let integers = items
+                        .iter()
+                        .map(Value::as_i64)
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(invalid)?;
+                    arguments.add(integers).map_err(|_| invalid())?;
+                } else if matches!(kind, Some("boolean[]" | "bool[]")) {
+                    let flags = items
+                        .iter()
+                        .map(Value::as_bool)
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(invalid)?;
+                    arguments.add(flags).map_err(|_| invalid())?;
+                } else if kind.is_some() {
+                    if !items.iter().all(|item| matches!(item, Value::String(_))) {
+                        return Err(invalid());
+                    }
+                    let mut texts = Vec::with_capacity(items.len());
+                    for item in items {
+                        let text = item.as_str().unwrap_or_default();
+                        if text.chars().count() > MAX_TEXT {
+                            return Err(invalid());
+                        }
+                        texts.push(text.to_owned());
+                    }
+                    arguments.add(texts).map_err(|_| invalid())?;
+                } else if items.iter().all(|item| matches!(item, Value::String(_))) {
                     let mut texts = Vec::with_capacity(items.len());
                     for item in items {
                         let text = item.as_str().unwrap_or_default();
@@ -425,6 +514,8 @@ pub async fn execute_statement(
     }
 }
 
+pub const ACTOR_EXISTS_SQL: &str = "SELECT EXISTS(SELECT 1 FROM \"user\" WHERE id=$1)";
+
 pub struct PgControlReadExecutor {
     pool: DatabasePool,
 }
@@ -448,11 +539,25 @@ impl ControlReadExecutePort for PgControlReadExecutor {
             if classify(planned.sql) == PlanClass::CallerUnit {
                 return Ok(None);
             }
+            let actor = request.actor.to_owned();
             let unit = PgUnitOfWork::new(self.pool.clone());
             let outcome = unit
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let planned = planned.clone();
+                    let actor = actor.clone();
                     Box::pin(async move {
+                        let known = sqlx::query_scalar::<_, bool>(ACTOR_EXISTS_SQL)
+                            .bind(&actor)
+                            .fetch_one(&mut *connection)
+                            .await
+                            .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                        if !known {
+                            return Err(PgTransactionError::Business(BusinessError::new(
+                                FailureKind::Forbidden,
+                                "IDENTITY_CONTROL_READ_ACTOR_FORBIDDEN",
+                                "The actor is not a known account.",
+                            )));
+                        }
                         match execute_statement(connection, &planned).await {
                             Ok(Some(value)) => Ok(value),
                             Ok(None) => Err(unavailable()),
@@ -510,10 +615,16 @@ mod tests {
             &[Value::Null, json!(["a", "b"])]
         )
         .is_ok());
-        let casts = declared_casts("SELECT ?::bigint,?,$2::text[]", 3);
-        assert_eq!(casts[0].as_deref(), Some("bigint"));
-        assert_eq!(casts[1], None);
-        assert_eq!(casts[2].as_deref(), Some("text[]"));
+        let casts = declared_casts("SELECT ?::bigint,?,$2::text[]", 4);
+        assert_eq!(casts[0], None);
+        assert_eq!(casts[1].as_deref(), Some("text[]"));
+        assert_eq!(casts[2].as_deref(), Some("bigint"));
+        assert_eq!(casts[3], None);
+        let literal = declared_casts("SELECT '?::bigint', ?::int[]", 1);
+        assert_eq!(literal[0].as_deref(), Some("int[]"));
+        assert!(bind_values_typed("SELECT ?::bigint[]", &[json!([])]).is_ok());
+        assert!(bind_values_typed("SELECT ?::bool[]", &[json!([true, false])]).is_ok());
+        assert!(bind_values_typed("SELECT ?::bigint[]", &[json!(["a"])]).is_err());
         assert!(bind_values(&[json!({"k": "\u{00e9}".repeat(MAX_TEXT)})]).is_err());
     }
 

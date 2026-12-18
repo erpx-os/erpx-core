@@ -3557,7 +3557,6 @@ async fn read_plan(
                     "Sign in to read this plan.",
                 )
             })?;
-        let _ = actor;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -3573,6 +3572,7 @@ async fn read_plan(
                     host: &target.host,
                     holding_slug: &target.holding_slug,
                     headers: &headers,
+                    actor,
                     kind: &kind,
                     values: &values,
                 })
@@ -5458,12 +5458,13 @@ mod tests {
                     .unwrap_or_default()
                     .to_owned();
                 seen.lock().unwrap().push(format!(
-                    "{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{}|{}|{}",
                     request.host,
                     request.holding_slug,
                     request.kind,
                     serde_json::to_string(request.values).unwrap(),
-                    proof
+                    proof,
+                    request.actor
                 ));
                 if deny {
                     return Err(BusinessError::new(
@@ -5534,7 +5535,7 @@ mod tests {
         assert_eq!(reply["data"]["rows"][0]["company_id"], "c1");
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            ["acme.example.test|acme|pc_context_receipt|[\"key-1\"]|proof-1"]
+            ["acme.example.test|acme|pc_context_receipt|[\"key-1\"]|proof-1|user-1"]
         );
     }
 
