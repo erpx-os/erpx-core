@@ -4,20 +4,41 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_manufacturing_product_ui::port::{
-    Access, CalculateScenario, CompleteOperation, CreateSpec, Fut, HttpManufacturingPort,
-    ManufacturingError, ManufacturingPort, MaterialAllocation, OrderEvent, OrderEventPage,
-    OutputAllocation, Recommendation, RecommendationPage, ReportOrder, Scenario, ScenarioPage,
-    Spec, SpecLine, SpecOp, SpecPage,
+    Access, CalculateScenario, CalendarCommand, CalendarDay, CompleteOperation, CreateSpec,
+    ExistingConfirmInput, ExistingPreview, ExistingSales, ExistingView, FlowAssign, Fut,
+    HttpManufacturingPort, InitialBranch, InitialDecision, InitialFlow, InitialFlowStep,
+    InitialProduct, InitialReadiness, InitialReceipt, InitialRecord, InitialSelection,
+    InitialView, InitialWarehouse, ManufacturingError, ManufacturingPort, MasterProduct,
+    MasterWarehouse, MaterialAllocation, Order, OrderEvent, OrderEventPage, OrderPage,
+    OutputAllocation, PostingAccount, PostingChart, PostingCommand, PostingConfig,
+    PostingDefaults, PostingInput, PostingView, PrepAccountInput, PrepAccountReceipt,
+    PrepChartInput, PrepChartReceipt, PrepCommand, PrepDecisionInput, PrepPeriod, PrepPeriodInput,
+    PrepPeriodReceipt, PrepProfileInput, PrepRate, PrepRateInput, PrepRateReceipt, PrepView,
+    PrepareInitial, Profile, ProfileAccount, ProfileView, Recommendation, RecommendationPage,
+    ReportOrder, Resource, ResourceCommand, ResourceInput, ResourcePage, SaveCalendar, Scenario,
+    ScenarioPage, Spec, SpecLine, SpecOp, SpecPage,
 };
 use erpx_manufacturing_product_ui::screens::{
-    Pick, allowed_order_actions, approved_specs, can_cancel, can_cancel_order, can_scrap_order,
-    create_note, date_ok, draft_calculate, draft_complete, draft_material_allocations,
-    draft_output_allocations, draft_report, draft_spec, error_line, find_scenario, find_spec,
-    order_access_ok, order_action_label, order_actions, order_actions_for, order_current,
-    order_event_rows, order_expected_status, order_note, pick_scenario, pick_spec, proposed_count,
-    qty, qty_text_ok,
-    reason_ok, rec_review_actions, rec_review_note, reserve_expiry, retryable, review_actions,
-    scenario_cancel_note, scenario_rows, scenario_totals, spec_review_note, spec_rows,
+    Pick, POSTING_ROLES, PREP_CATEGORIES, PREP_CONTROLS, PrepDone, PrepIntent,
+    active_resource_count, allowed_order_actions, approved_specs, calendar_expected, calendar_for,
+    calendar_receipt_ok, can_cancel, can_cancel_order, can_scrap_order, create_note, date_ok,
+    draft_calculate, draft_calendar, draft_complete, draft_decide, draft_existing_confirm,
+    draft_flow_assign, draft_initial_allocations, draft_master_product, draft_master_warehouse,
+    draft_material_allocations, draft_output_allocations, draft_posting, draft_prep_account,
+    draft_prep_chart, draft_prep_decision, draft_prep_period, draft_prep_profile, draft_prep_rate,
+    draft_prepare, draft_report, draft_resource, draft_spec, error_line, existing_account_name,
+    existing_note, existing_receipt_ok, find_order, find_resource, find_scenario, find_spec,
+    initial_action_label, initial_actions, initial_decide_receipt_ok, initial_expected_status,
+    initial_flow_receipt_ok, initial_master_receipt_ok, initial_note, initial_prepare_note,
+    initial_prepare_receipt_ok, open_order_count, order_access_ok, order_action_label,
+    order_actions, order_actions_for, order_current, order_event_rows, order_expected_status,
+    order_note, order_rows, pick_order, pick_resource, pick_scenario, pick_spec,
+    posting_account_name, posting_config_value, posting_note, posting_options, posting_receipt_ok,
+    prep_note, prep_receipt_ok, profile_decision_actions, profile_options, profiles_note,
+    proposed_count, qty, qty_text_ok, reason_ok, rec_review_actions, rec_review_note,
+    reserve_expiry, resource_access_ok, resource_create_receipt_ok, resource_note, resource_rows,
+    resource_update_receipt_ok, retryable, review_actions, scenario_cancel_note, scenario_rows,
+    scenario_totals, selection_draft, spec_review_note, spec_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -119,9 +140,297 @@ struct Mock {
     specs: Vec<Spec>,
     scenarios: Vec<Scenario>,
     recommendations: Vec<Recommendation>,
+    orders: Vec<Order>,
     order_events: Vec<OrderEvent>,
+    posting: PostingView,
+    prep: PrepView,
+    profiles: ProfileView,
+    existing: ExistingView,
+    initial: InitialView,
+    flow: InitialFlow,
     access: Access,
     fail: Option<ManufacturingError>,
+}
+
+fn prep_sample() -> PrepView {
+    PrepView {
+        company_id: "co1".to_owned(),
+        available: true,
+        configured: Some(false),
+        functional_currency: "THB".to_owned(),
+        context_key: Some("a".repeat(64)),
+        unavailable_reason: None,
+        unsupported_existing_mapping: false,
+        can_create_chart: true,
+        can_create_account: true,
+        can_create_period: true,
+        can_confirm_rate: true,
+        charts: vec![
+            PostingChart {
+                id: "chart1".to_owned(),
+                name: "Main THB chart".to_owned(),
+                base_currency: "THB".to_owned(),
+            },
+            PostingChart {
+                id: "chart2".to_owned(),
+                name: "USD chart".to_owned(),
+                base_currency: "USD".to_owned(),
+            },
+        ],
+        accounts: vec![PostingAccount {
+            id: "acct1".to_owned(),
+            chart_id: "chart1".to_owned(),
+            code: "1001".to_owned(),
+            name: "Receivable".to_owned(),
+            category: "asset".to_owned(),
+            currency: "THB".to_owned(),
+            control_kind: "receivable".to_owned(),
+        }],
+        periods: vec![PrepPeriod {
+            id: "per1".to_owned(),
+            name: "2026".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-12-31".to_owned(),
+            state: "open".to_owned(),
+            version: 0,
+        }],
+        rates: vec![PrepRate {
+            id: "rate1".to_owned(),
+            currency: "EUR".to_owned(),
+            effective_date: "2026-01-01".to_owned(),
+            currency_per_usd: "36.50".to_owned(),
+            confirmed_at: 100,
+        }],
+        access: Access {
+            read: true,
+            write: true,
+            review: true,
+            role: Some("finance".to_owned()),
+        },
+    }
+}
+
+fn profile_account(id: &str, code: &str, name: &str, category: &str) -> ProfileAccount {
+    ProfileAccount {
+        id: id.to_owned(),
+        chart_id: "chart1".to_owned(),
+        code: code.to_owned(),
+        name: name.to_owned(),
+        category: category.to_owned(),
+        currency: "THB".to_owned(),
+        control_kind: "none".to_owned(),
+        status: "active".to_owned(),
+    }
+}
+
+fn profiles_sample() -> ProfileView {
+    ProfileView {
+        company_id: "co1".to_owned(),
+        available: true,
+        context_key: Some("a".repeat(64)),
+        can_prepare: true,
+        unsupported_existing_mapping: false,
+        currency: Some("THB".to_owned()),
+        chart_id: Some("chart1".to_owned()),
+        unavailable_reason: None,
+        charts: vec![PostingChart {
+            id: "chart1".to_owned(),
+            name: "Main THB chart".to_owned(),
+            base_currency: "THB".to_owned(),
+        }],
+        accounts: vec![
+            profile_account("acct-inv", "1101", "Inventory", "asset"),
+            profile_account("acct-wip", "1102", "WIP", "asset"),
+            profile_account("acct-labor", "2101", "Labor", "liability"),
+            profile_account("acct-overhead", "5101", "Overhead", "expense"),
+            profile_account("acct-scrap", "5102", "Scrap", "expense"),
+        ],
+        profiles: vec![Profile {
+            id: "prof1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            currency: "THB".to_owned(),
+            chart_id: "chart1".to_owned(),
+            inventory_account_id: "acct-inv".to_owned(),
+            wip_account_id: "acct-wip".to_owned(),
+            labor_account_id: "acct-labor".to_owned(),
+            overhead_account_id: "acct-overhead".to_owned(),
+            scrap_account_id: "acct-scrap".to_owned(),
+            can_approve: true,
+            can_reject: true,
+            can_retire: false,
+        }],
+        access: Access {
+            read: true,
+            write: true,
+            review: true,
+            role: Some("finance".to_owned()),
+        },
+    }
+}
+
+fn existing_sample() -> ExistingView {
+    ExistingView {
+        company_id: "co1".to_owned(),
+        available: true,
+        schema_available: true,
+        configured: Some(true),
+        confirmed: Some(false),
+        version: Some(0),
+        can_confirm: true,
+        context_key: Some("a".repeat(64)),
+        configuration: Some(PostingConfig {
+            chart_id: "chart1".to_owned(),
+            currency: "THB".to_owned(),
+            receivable_account_id: "acct1".to_owned(),
+            payable_account_id: "acct2".to_owned(),
+            revenue_account_id: "acct3".to_owned(),
+            inventory_account_id: "acct4".to_owned(),
+            clearing_account_id: "acct5".to_owned(),
+            cogs_account_id: "acct6".to_owned(),
+            input_tax_account_id: "acct7".to_owned(),
+            output_tax_account_id: "acct8".to_owned(),
+            cash_account_id: "acct9".to_owned(),
+        }),
+        preview_chart: Some(PostingChart {
+            id: "chart1".to_owned(),
+            name: "Main THB chart".to_owned(),
+            base_currency: "THB".to_owned(),
+        }),
+        preview_accounts: vec![ExistingPreview {
+            id: "acct1".to_owned(),
+            code: "1001".to_owned(),
+            name: "Receivable".to_owned(),
+            currency: "THB".to_owned(),
+        }],
+        effective_sales: Some(ExistingSales {
+            chart_id: "chart1".to_owned(),
+            currency: "THB".to_owned(),
+            receivable_account_id: "acct1".to_owned(),
+            revenue_account_id: "acct3".to_owned(),
+            output_tax_account_id: None,
+        }),
+        expected_sales_defaults: Some(PostingDefaults {
+            id: "defaults1".to_owned(),
+            version: 2,
+        }),
+        unavailable_reason: None,
+        access: Access {
+            read: true,
+            write: true,
+            review: false,
+            role: Some("finance".to_owned()),
+        },
+    }
+}
+
+fn initial_record_sample() -> InitialRecord {
+    InitialRecord {
+        id: "cnt1".to_owned(),
+        number: "IC-1".to_owned(),
+        status: "submitted".to_owned(),
+        version: 2,
+        count_date: "2026-09-01".to_owned(),
+        reason: "opening physical count".to_owned(),
+        warehouse_id: "wh1".to_owned(),
+        warehouse_name: "Main warehouse".to_owned(),
+        product_id: "prod1".to_owned(),
+        sku: "SKU-1".to_owned(),
+        product_name: "Widget A".to_owned(),
+        unit: "each".to_owned(),
+        tracking_mode: "none".to_owned(),
+        counted_quantity: "25".to_owned(),
+        counted_value: "250.00".to_owned(),
+        unit_cost: Some("10.00".to_owned()),
+        lots: Vec::new(),
+        journal_id: None,
+        can_submit: false,
+        can_approve: true,
+        can_post: false,
+        can_reject: true,
+        can_cancel: false,
+        decisions: vec![InitialDecision {
+            action: "submit".to_owned(),
+            reason: None,
+            actor_name: "Planner One".to_owned(),
+            created_at: 100,
+        }],
+    }
+}
+
+fn initial_sample() -> InitialView {
+    InitialView {
+        company_id: "co1".to_owned(),
+        available: true,
+        currency: Some("THB".to_owned()),
+        document_currency: Some("THB".to_owned()),
+        context_key: Some("a".repeat(64)),
+        unavailable_reason: None,
+        can_prepare: true,
+        can_create_warehouse: true,
+        can_create_product: true,
+        selection: InitialSelection {
+            warehouse_id: Some("wh1".to_owned()),
+            product_id: Some("prod1".to_owned()),
+            count_date: Some("2026-09-01".to_owned()),
+        },
+        readiness: InitialReadiness {
+            schema_available: true,
+            posting_configured: true,
+            variance_account_available: true,
+            posting_period_available: true,
+        },
+        warehouses: vec![InitialWarehouse {
+            id: "wh1".to_owned(),
+            name: "Main warehouse".to_owned(),
+            branch_id: "br1".to_owned(),
+        }],
+        branches: vec![InitialBranch {
+            id: "br1".to_owned(),
+            name: "Bangkok branch".to_owned(),
+        }],
+        products: vec![
+            InitialProduct {
+                id: "prod1".to_owned(),
+                sku: "SKU-1".to_owned(),
+                name: "Widget A".to_owned(),
+                unit: "each".to_owned(),
+                tracking_mode: "none".to_owned(),
+            },
+            InitialProduct {
+                id: "prod2".to_owned(),
+                sku: "SKU-2".to_owned(),
+                name: "Widget B".to_owned(),
+                unit: "each".to_owned(),
+                tracking_mode: "lot".to_owned(),
+            },
+        ],
+        record: None,
+        access: Access {
+            read: true,
+            write: true,
+            review: true,
+            role: Some("planner".to_owned()),
+        },
+    }
+}
+
+fn initial_flow_sample() -> InitialFlow {
+    InitialFlow {
+        kind: "stock_count".to_owned(),
+        record_id: "cnt1".to_owned(),
+        record_version: 2,
+        version: 1,
+        can_act: true,
+        can_manage: true,
+        blocker: None,
+        steps: vec![InitialFlowStep {
+            key: "review".to_owned(),
+            action: "Review count".to_owned(),
+            primary_name: Some("Reviewer One".to_owned()),
+            blocker: None,
+        }],
+    }
 }
 
 impl Mock {
@@ -186,6 +495,30 @@ impl Mock {
                     version: 1,
                 },
             ],
+            orders: vec![
+                Order {
+                    id: "ord1".to_owned(),
+                    specification_id: "spec1".to_owned(),
+                    specification_version: 3,
+                    specification_name: "Widget A".to_owned(),
+                    planned_quantity_milli: 25_000,
+                    status: "planned".to_owned(),
+                    version: 1,
+                    warehouse_id: "wh1".to_owned(),
+                    updated_at: 1_700_000_000_000,
+                },
+                Order {
+                    id: "ord2".to_owned(),
+                    specification_id: "spec2".to_owned(),
+                    specification_version: 1,
+                    specification_name: "Widget B".to_owned(),
+                    planned_quantity_milli: 5_000,
+                    status: "completed".to_owned(),
+                    version: 6,
+                    warehouse_id: "wh1".to_owned(),
+                    updated_at: 1_700_000_100_000,
+                },
+            ],
             order_events: vec![OrderEvent {
                 id: "e1".to_owned(),
                 order_id: "ord1".to_owned(),
@@ -196,6 +529,12 @@ impl Mock {
                 status: "planned".to_owned(),
                 created_at: 100,
             }],
+            posting: posting_sample(),
+            prep: prep_sample(),
+            profiles: profiles_sample(),
+            existing: existing_sample(),
+            initial: initial_sample(),
+            flow: initial_flow_sample(),
             access: Access {
                 read: true,
                 write: true,
@@ -205,6 +544,89 @@ impl Mock {
             fail: None,
         }
     }
+}
+
+fn posting_sample() -> PostingView {
+    let mut accounts = Vec::new();
+    for (index, (_, _, category, control)) in POSTING_ROLES.iter().enumerate() {
+        accounts.push(PostingAccount {
+            id: format!("acct{}", index + 1),
+            chart_id: "chart1".to_owned(),
+            code: format!("10{:02}", index + 1),
+            name: format!("Account {}", index + 1),
+            category: (*category).to_owned(),
+            currency: "THB".to_owned(),
+            control_kind: (*control).to_owned(),
+        });
+    }
+    accounts.push(PostingAccount {
+        id: "acct-eur".to_owned(),
+        chart_id: "chart1".to_owned(),
+        code: "1009".to_owned(),
+        name: "EUR receivable".to_owned(),
+        category: "asset".to_owned(),
+        currency: "EUR".to_owned(),
+        control_kind: "receivable".to_owned(),
+    });
+    accounts.push(PostingAccount {
+        id: "acct-other-chart".to_owned(),
+        chart_id: "chart2".to_owned(),
+        code: "1010".to_owned(),
+        name: "Other chart receivable".to_owned(),
+        category: "asset".to_owned(),
+        currency: "THB".to_owned(),
+        control_kind: "receivable".to_owned(),
+    });
+    PostingView {
+        company_id: "co1".to_owned(),
+        available: true,
+        configured: Some(false),
+        version: Some(0),
+        can_configure: true,
+        context_key: Some("a".repeat(64)),
+        configuration: None,
+        charts: vec![
+            PostingChart {
+                id: "chart1".to_owned(),
+                name: "Main THB chart".to_owned(),
+                base_currency: "THB".to_owned(),
+            },
+            PostingChart {
+                id: "chart2".to_owned(),
+                name: "USD chart".to_owned(),
+                base_currency: "USD".to_owned(),
+            },
+        ],
+        accounts,
+        expected_sales_defaults: Some(PostingDefaults {
+            id: "defaults1".to_owned(),
+            version: 2,
+        }),
+        requires_approved_defaults: true,
+        unsupported_existing_mapping: false,
+        unavailable_reason: None,
+        access: Access {
+            read: true,
+            write: true,
+            review: false,
+            role: Some("finance".to_owned()),
+        },
+    }
+}
+
+fn posting_account_ids() -> Vec<String> {
+    (1..=9).map(|index| format!("acct{index}")).collect()
+}
+
+fn posting_draft() -> PostingInput {
+    draft_posting(
+        &posting_sample(),
+        "chart1",
+        "THB",
+        "initial production posting",
+        &posting_account_ids(),
+    )
+    .expect("posting draft")
 }
 
 impl ManufacturingPort for Mock {
@@ -315,6 +737,386 @@ impl ManufacturingPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn list_orders<'a>(&'a self) -> Fut<'a, OrderPage> {
+        let page = OrderPage {
+            items: self.orders.clone(),
+            access: self.access.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_order<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Order>> {
+        let found = self.orders.iter().find(|order| order.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn posting_view<'a>(&'a self) -> Fut<'a, PostingView> {
+        let page = self.posting.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn init_posting<'a>(&'a self, input: &'a PostingInput, _key: &'a str) -> Fut<'a, PostingCommand> {
+        let done = PostingCommand {
+            id: input.company_id.clone(),
+            status: "configured".to_owned(),
+            version: 1,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(done),
+            }
+        })
+    }
+
+    fn prep_view<'a>(&'a self) -> Fut<'a, PrepView> {
+        let page = self.prep.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn create_prep_chart<'a>(
+        &'a self,
+        input: &'a PrepChartInput,
+        _key: &'a str,
+    ) -> Fut<'a, PrepChartReceipt> {
+        let done = PrepChartReceipt {
+            id: "chart9".to_owned(),
+            company_id: input.company_id.clone(),
+            name: input.name.trim().to_owned(),
+            base_currency: input.base_currency.trim().to_uppercase(),
+            accounting_basis: input.accounting_basis.trim().to_owned(),
+            version: 1,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(done),
+            }
+        })
+    }
+
+    fn create_prep_account<'a>(
+        &'a self,
+        input: &'a PrepAccountInput,
+        _key: &'a str,
+    ) -> Fut<'a, PrepAccountReceipt> {
+        let done = PrepAccountReceipt {
+            id: "acct9".to_owned(),
+            company_id: input.company_id.clone(),
+            chart_id: input.chart_id.trim().to_owned(),
+            code: input.code.trim().to_owned(),
+            name: input.name.trim().to_owned(),
+            category: input.category.clone(),
+            currency: input.currency.clone(),
+            is_control: input.is_control,
+            control_kind: input.control_kind.clone(),
+            version: 1,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(done),
+            }
+        })
+    }
+
+    fn create_prep_period<'a>(
+        &'a self,
+        input: &'a PrepPeriodInput,
+        _key: &'a str,
+    ) -> Fut<'a, PrepPeriodReceipt> {
+        let done = PrepPeriodReceipt {
+            id: "per9".to_owned(),
+            company_id: input.company_id.clone(),
+            name: input.name.trim().to_owned(),
+            start_date: input.start_date.trim().to_owned(),
+            end_date: input.end_date.trim().to_owned(),
+            state: "open".to_owned(),
+            version: 0,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(done),
+            }
+        })
+    }
+
+    fn confirm_prep_rate<'a>(
+        &'a self,
+        input: &'a PrepRateInput,
+        _key: &'a str,
+    ) -> Fut<'a, PrepRateReceipt> {
+        let done = PrepRateReceipt {
+            id: "rate9".to_owned(),
+            currency: input.currency.clone(),
+            effective_date: input.effective_date.trim().to_owned(),
+            currency_per_usd: input.currency_per_usd.trim().to_owned(),
+            confirmed_at: 200,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(done),
+            }
+        })
+    }
+
+    fn profiles_view<'a>(&'a self) -> Fut<'a, ProfileView> {
+        let page = self.profiles.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn create_prep_profile<'a>(
+        &'a self,
+        _input: &'a PrepProfileInput,
+        key: &'a str,
+    ) -> Fut<'a, PrepCommand> {
+        let done = PrepCommand {
+            id: format!("mfg-accounting-{key}"),
+            status: "draft".to_owned(),
+            version: 1,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(done),
+            }
+        })
+    }
+
+    fn decide_prep_profile<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a PrepDecisionInput,
+        _key: &'a str,
+    ) -> Fut<'a, PrepCommand> {
+        let done = PrepCommand {
+            id: id.to_owned(),
+            status: match input.action.as_str() {
+                "approve" => "approved",
+                "reject" => "rejected",
+                _ => "retired",
+            }
+            .to_owned(),
+            version: input.expected_version + 1,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(done),
+            }
+        })
+    }
+
+    fn existing_view<'a>(&'a self) -> Fut<'a, ExistingView> {
+        let page = self.existing.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn confirm_existing<'a>(
+        &'a self,
+        input: &'a ExistingConfirmInput,
+        _key: &'a str,
+    ) -> Fut<'a, PrepCommand> {
+        let done = PrepCommand {
+            id: input.company_id.clone(),
+            status: "confirmed-existing".to_owned(),
+            version: 1,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(done),
+            }
+        })
+    }
+
+    fn initial_view<'a>(&'a self, _selection: &'a InitialSelection) -> Fut<'a, InitialView> {
+        let page = self.initial.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn initial_record<'a>(&'a self, id: &'a str) -> Fut<'a, InitialView> {
+        let mut page = self.initial.clone();
+        if id == "cnt1" {
+            page.record = Some(initial_record_sample());
+        }
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn initial_flow<'a>(&'a self, _id: &'a str) -> Fut<'a, InitialFlow> {
+        let flow = self.flow.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(flow),
+            }
+        })
+    }
+
+    fn prepare_initial<'a>(
+        &'a self,
+        _input: &'a PrepareInitial,
+        key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        let done = InitialReceipt {
+            id: format!("count-{key}"),
+            status: Some("draft".to_owned()),
+            version: 1,
+            journal_id: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(done),
+            }
+        })
+    }
+
+    fn decide_initial<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        _reason: Option<&'a str>,
+        _attachments: &'a [String],
+        _key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        let done = InitialReceipt {
+            id: id.to_owned(),
+            status: initial_expected_status(action).map(str::to_owned),
+            version: expected_version + 1,
+            journal_id: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(done),
+            }
+        })
+    }
+
+    fn create_master_warehouse<'a>(
+        &'a self,
+        _input: &'a MasterWarehouse,
+        key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        let done = InitialReceipt {
+            id: format!("warehouses-{key}"),
+            status: None,
+            version: 1,
+            journal_id: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(done),
+            }
+        })
+    }
+
+    fn create_master_product<'a>(
+        &'a self,
+        _input: &'a MasterProduct,
+        key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        let done = InitialReceipt {
+            id: format!("products-{key}"),
+            status: None,
+            version: 1,
+            journal_id: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(done),
+            }
+        })
+    }
+
+    fn assign_initial_flow<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a FlowAssign,
+        _key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        let done = InitialReceipt {
+            id: id.to_owned(),
+            status: None,
+            version: input.expected_version + 1,
+            journal_id: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(done),
             }
         })
     }
@@ -3158,4 +3960,2174 @@ fn http_complete_order_operation_write_paths() {
         )
     );
     assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn mock_order_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_orders()).expect("order page");
+    let rows = order_rows(&page);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Widget A");
+    assert_eq!(rows[0].sub, "planned · spec1");
+    assert_eq!(rows[0].amount, "25.000");
+    assert_eq!(rows[1].title, "Widget B");
+    assert_eq!(rows[1].sub, "completed · spec2");
+    assert_eq!(open_order_count(&page), 1);
+    assert_eq!(pick_order(&page, "ord2"), Pick::Show("ord2".to_owned()));
+    assert_eq!(
+        pick_order(&page, "gone"),
+        Pick::Missing("gone".to_owned())
+    );
+    let found = run(mock.get_order("ord1")).expect("order read");
+    assert_eq!(
+        found.map(|order| order.specification_name),
+        Some("Widget A".to_owned())
+    );
+    let absent = run(mock.get_order("gone")).expect("missing read");
+    assert_eq!(absent, None);
+    assert!(find_order(&page, "ord1").is_some());
+    assert!(page.access.read && page.access.write && page.access.review);
+}
+
+#[test]
+fn mock_order_list_forbidden_role_gate() {
+    let mut mock = Mock::sample();
+    mock.access = Access::none();
+    let page = run(mock.list_orders()).expect("order page");
+    assert!(!page.access.can_write());
+    assert!(!page.access.can_review());
+    assert!(allowed_order_actions(&page.access, "planned").is_empty());
+    assert!(allowed_order_actions(&page.access, "awaiting_qc").is_empty());
+    mock.fail = Some(ManufacturingError::Forbidden);
+    let err = run(mock.list_orders()).expect_err("forbidden list must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert_eq!(
+        error_line(&err),
+        "You don't have permission to do this in this workspace. Ask an administrator if you need access."
+    );
+}
+
+#[test]
+fn http_list_orders_request_shape_and_parse_page() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1700000000000}]},"context":{"permissions":["records.read","records.write"],"role":"planner"}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_orders()).expect("page");
+    assert_eq!(page.items.len(), 1);
+    let order = &page.items[0];
+    assert_eq!(order.id, "ord1");
+    assert_eq!(order.specification_id, "spec1");
+    assert_eq!(order.specification_version, 3);
+    assert_eq!(order.specification_name, "Widget A");
+    assert_eq!(order.planned_quantity_milli, 25_000);
+    assert_eq!(order.status, "planned");
+    assert_eq!(order.version, 1);
+    assert_eq!(order.warehouse_id, "wh1");
+    assert_eq!(order.updated_at, 1_700_000_000_000);
+    assert!(page.access.read && page.access.write && !page.access.review);
+    assert_eq!(page.access.role.as_deref(), Some("planner"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+}
+
+#[test]
+fn http_list_orders_missing_orders_key_is_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"scenarios":[],"recommendations":[],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
+    ));
+    let err = run(port.list_orders()).expect_err("missing orders must fail closed");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("missing orders list".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    let err = run(port.list_orders()).expect_err("empty data must fail closed");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("missing orders list".to_owned())
+    );
+}
+
+#[test]
+fn http_list_orders_malformed_rows_are_unavailable() {
+    for body in [
+        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}]},"context":{}}"#,
+        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"mystery","version":1,"warehouse_id":"wh1","updated_at":1}]},"context":{}}"#,
+        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":0,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}]},"context":{}}"#,
+        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":0,"warehouse_id":"wh1","updated_at":1}]},"context":{}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.list_orders()).expect_err("malformed row must fail closed");
+        assert_eq!(
+            err,
+            ManufacturingError::Unavailable("malformed work order row".to_owned())
+        );
+    }
+}
+
+#[test]
+fn http_get_order_reads_from_list_and_missing_is_none() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1700000000000},{"id":"ord2","specification_id":"spec2","specification_version":1,"specification_name":"Widget B","planned_quantity_milli":5000,"status":"completed","version":6,"warehouse_id":"wh1","updated_at":1700000100000}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let found = run(port.get_order("ord2")).expect("order record");
+    let order = found.expect("picked order must be present");
+    assert_eq!(order.id, "ord2");
+    assert_eq!(order.status, "completed");
+    assert_eq!(order.version, 6);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}]},"context":{}}"#,
+    );
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_order("gone")).expect("missing order"),
+        None
+    );
+}
+
+#[test]
+fn http_get_order_duplicate_rows_are_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1},{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}]},"context":{}}"#,
+    ));
+    let err = run(port.get_order("ord1")).expect_err("duplicate order must fail closed");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("duplicate work order record".to_owned())
+    );
+}
+
+#[test]
+fn http_order_reads_validation_and_denial_stay_closed() {
+    let rec = Rec::new(200, r#"{"data":{"orders":[]},"context":{}}"#);
+    let port = http(rec.clone());
+    let err = run(port.get_order("")).expect_err("empty order id must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("work order id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::new(200, r#"{"data":{"orders":[]},"context":{}}"#);
+    let port = HttpManufacturingPort::new(
+        "http://127.0.0.1:4100",
+        "",
+        Vec::new(),
+        rec.clone(),
+    );
+    let err = run(port.list_orders()).expect_err("empty holding slug must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.list_orders()).expect_err("403 list must fail"),
+        ManufacturingError::Forbidden
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_order("ord1")).expect_err("403 order read must fail"),
+        ManufacturingError::Forbidden
+    );
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.list_orders()).expect_err("401 list must fail"),
+        ManufacturingError::Unauthorized
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.list_orders()).expect_err("down list must fail"),
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_order("ord1")).expect_err("down order read must fail"),
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+}
+
+fn posting_data(key: &str) -> String {
+    format!(
+        r#"{{"companyId":"co1","available":true,"configured":false,"version":0,"canConfigure":true,"contextKey":"{key}","configuration":null,"charts":[{{"id":"chart1","name":"Main THB chart","baseCurrency":"THB"}}],"accounts":[{{"id":"acct1","chartId":"chart1","code":"1001","name":"Receivable","category":"asset","currency":"THB","controlKind":"receivable"}}],"expectedSalesDefaults":{{"id":"defaults1","version":2}},"requiresApprovedDefaults":true,"unsupportedExistingMapping":false,"unavailableReason":null}}"#
+    )
+}
+
+fn posting_envelope(data: &str) -> String {
+    format!(r#"{{"data":{data}}}"#)
+}
+
+fn posting_configured_body() -> String {
+    let key = "a".repeat(64);
+    let data = posting_data(&key)
+        .replace(r#""configured":false,"version":0,"canConfigure":true"#, r#""configured":true,"version":1,"canConfigure":false"#)
+        .replace(
+            r#""configuration":null"#,
+            r#""configuration":{"chartId":"chart1","currency":"THB","receivableAccountId":"acct1","payableAccountId":"acct2","revenueAccountId":"acct3","inventoryAccountId":"acct4","clearingAccountId":"acct5","cogsAccountId":"acct6","inputTaxAccountId":"acct7","outputTaxAccountId":"acct8","cashAccountId":"acct9"}"#,
+        );
+    posting_envelope(&data)
+}
+
+#[test]
+fn http_posting_view_parses_unconfigured_page() {
+    let (port, rec) = ok_port(&posting_envelope(&posting_data(&"a".repeat(64))));
+    let page = run(port.posting_view()).expect("posting view");
+    assert_eq!(page.company_id, "co1");
+    assert!(page.available);
+    assert_eq!(page.configured, Some(false));
+    assert_eq!(page.version, Some(0));
+    assert!(page.can_configure);
+    assert_eq!(page.context_key.as_deref(), Some("a".repeat(64).as_str()));
+    assert!(page.configuration.is_none());
+    assert_eq!(page.charts.len(), 1);
+    assert_eq!(page.charts[0].base_currency, "THB");
+    assert_eq!(page.accounts[0].control_kind, "receivable");
+    assert_eq!(page.expected_sales_defaults.as_ref().map(|d| d.id.as_str()), Some("defaults1"));
+    assert_eq!(page.expected_sales_defaults.as_ref().map(|d| d.version), Some(2));
+    assert!(page.requires_approved_defaults);
+    assert!(page.access.read);
+    assert!(page.access.can_write());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/posting-setup"
+    );
+}
+
+#[test]
+fn http_posting_view_parses_configured_and_unavailable_pages() {
+    let (port, _) = ok_port(&posting_configured_body());
+    let page = run(port.posting_view()).expect("configured posting view");
+    assert_eq!(page.configured, Some(true));
+    assert_eq!(page.version, Some(1));
+    assert!(!page.can_configure);
+    assert!(!page.access.can_write());
+    let config = page.configuration.expect("saved configuration");
+    assert_eq!(config.chart_id, "chart1");
+    assert_eq!(config.currency, "THB");
+    assert_eq!(config.cash_account_id, "acct9");
+    let unavailable = posting_envelope(
+        r#"{"companyId":"co1","available":false,"configured":null,"version":null,"canConfigure":false,"contextKey":null,"configuration":null,"charts":[],"accounts":[],"expectedSalesDefaults":null,"requiresApprovedDefaults":false,"unsupportedExistingMapping":false,"unavailableReason":"authority-required"}"#,
+    );
+    let (port, _) = ok_port(&unavailable);
+    let page = run(port.posting_view()).expect("unavailable posting view");
+    assert!(!page.available);
+    assert_eq!(page.unavailable_reason.as_deref(), Some("authority-required"));
+    assert!(!page.access.read);
+    assert!(!page.access.can_write());
+}
+
+#[test]
+fn http_posting_view_malformed_is_unavailable() {
+    let key = "a".repeat(64);
+    let base = posting_data(&key);
+    let cases = vec![
+        "{}".to_owned(),
+        posting_envelope(&base.replace(&key, &"A".repeat(64))),
+        posting_envelope(&base.replace(r#""configured":false,"version":0"#, r#""configured":true,"version":0"#)),
+        posting_envelope(&base.replace(r#""unavailableReason":null"#, r#""unavailableReason":"history-requires-review""#)),
+        posting_envelope(&base.replace(r#""controlKind":"receivable""#, r#""controlKind":"""#)),
+        posting_envelope(
+            &base.replacen(
+                r#""charts":[{"id":"chart1","name":"Main THB chart","baseCurrency":"THB"}],"#,
+                "",
+                1,
+            ),
+        ),
+        posting_envelope(
+            r#"{"companyId":"co1","available":false,"configured":null,"version":null,"canConfigure":false,"contextKey":null,"configuration":null,"charts":[{"id":"chart1","name":"Main","baseCurrency":"THB"}],"accounts":[],"expectedSalesDefaults":null,"requiresApprovedDefaults":false,"unsupportedExistingMapping":false,"unavailableReason":"authority-required"}"#,
+        ),
+        posting_envelope(&base.replace(r#""expectedSalesDefaults":{"id":"defaults1","version":2}"#, r#""expectedSalesDefaults":{"id":"defaults1","version":0}"#)),
+    ];
+    for body in cases {
+        let (port, rec) = ok_port(&body);
+        let err = run(port.posting_view()).expect_err("malformed posting view must fail closed");
+        assert!(
+            matches!(err, ManufacturingError::Unavailable(_)),
+            "expected Unavailable, got {err:?} for {body}"
+        );
+        assert_eq!(rec.calls().len(), 1);
+    }
+    let (port, _) = ok_port(&posting_envelope(&base.replace(&key, &"A".repeat(64))));
+    let err = run(port.posting_view()).expect_err("uppercase context key must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("malformed manufacturing posting setup".to_owned())
+    );
+}
+
+#[test]
+fn http_posting_view_forbidden_unauthorized_and_down() {
+    let (port, rec) = err_port(403, "PERMISSION_REQUIRED", "finance authority required");
+    assert_eq!(
+        run(port.posting_view()).expect_err("403 posting view must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(401, "UNAUTHENTICATED", "sign in");
+    assert_eq!(
+        run(port.posting_view()).expect_err("401 posting view must fail"),
+        ManufacturingError::Unauthorized
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, _) = down_port();
+    assert_eq!(
+        run(port.posting_view()).expect_err("down posting view must fail"),
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_init_posting_posts_real_command_and_replay() {
+    let draft = posting_draft();
+    let (port, rec) = ok_port(r#"{"data":{"id":"co1","status":"configured","version":1}}"#);
+    let done = run(port.init_posting(&draft, "key-posting-1001")).expect("init posting");
+    assert_eq!(done.id, "co1");
+    assert_eq!(done.status, "configured");
+    assert_eq!(done.version, 1);
+    assert!(posting_receipt_ok(&draft, &done));
+    let replay = run(port.init_posting(&draft, "key-posting-1001")).expect("replay posting");
+    assert_eq!(replay, done);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert!(calls[0].0.starts_with("POST "));
+    for needle in [
+        r#""expectedVersion":0"#,
+        r#""chartId":"chart1""#,
+        r#""currency":"THB""#,
+        r#""reason":"initial production posting""#,
+        r#""receivableAccountId":"acct1""#,
+        r#""payableAccountId":"acct2""#,
+        r#""revenueAccountId":"acct3""#,
+        r#""inventoryAccountId":"acct4""#,
+        r#""clearingAccountId":"acct5""#,
+        r#""cogsAccountId":"acct6""#,
+        r#""inputTaxAccountId":"acct7""#,
+        r#""outputTaxAccountId":"acct8""#,
+        r#""cashAccountId":"acct9""#,
+        r#""expectedSalesDefaults":{"id":"defaults1","version":2}"#,
+    ] {
+        assert!(calls[0].0.contains(needle), "missing {needle} in {}", calls[0].0);
+    }
+    assert!(calls[0].0.contains(&format!(r#""contextKey":"{}""#, "a".repeat(64))));
+    assert!(!calls[0].0.contains("companyId"));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/posting-setup"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-posting-1001"));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+}
+
+#[test]
+fn http_init_posting_validation_stays_local() {
+    let receipt = r#"{"data":{"id":"co1","status":"configured","version":1}}"#;
+    let mut drafts = Vec::new();
+    let mut draft = posting_draft();
+    draft.company_id = String::new();
+    drafts.push(draft);
+    let mut draft = posting_draft();
+    draft.context_key = "xyz".to_owned();
+    drafts.push(draft);
+    let mut draft = posting_draft();
+    draft.currency = "thb".to_owned();
+    drafts.push(draft);
+    let mut draft = posting_draft();
+    draft.reason = "no".to_owned();
+    drafts.push(draft);
+    let mut draft = posting_draft();
+    draft.cash_account_id = String::new();
+    drafts.push(draft);
+    let mut draft = posting_draft();
+    draft.expected_sales_defaults = Some(PostingDefaults {
+        id: "defaults1".to_owned(),
+        version: 0,
+    });
+    drafts.push(draft);
+    for draft in &drafts {
+        let (port, rec) = ok_port(receipt);
+        let err = run(port.init_posting(draft, "key-posting-2001"))
+            .expect_err("invalid posting input must fail locally");
+        assert!(
+            matches!(err, ManufacturingError::Invalid(_)),
+            "expected Invalid, got {err:?}"
+        );
+        assert!(rec.calls().is_empty());
+    }
+    let (port, rec) = ok_port(receipt);
+    let err = run(port.init_posting(&posting_draft(), "bad key!"))
+        .expect_err("bad key must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("Use a valid Idempotency-Key for this action.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let (port, rec) = err_port(403, "PERMISSION_REQUIRED", "finance.write required");
+    assert_eq!(
+        run(port.init_posting(&posting_draft(), "key-posting-2002"))
+            .expect_err("403 init must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_init_posting_receipt_fail_closed() {
+    let draft = posting_draft();
+    for body in [
+        r#"{"data":{"id":"other","status":"configured","version":1}}"#,
+        r#"{"data":{"id":"co1","status":"pending","version":1}}"#,
+        r#"{"data":{"id":"co1","status":"configured","version":2}}"#,
+        r#"{"data":{"id":"co1","version":1}}"#,
+        r#"{}"#,
+    ] {
+        let (port, rec) = ok_port(body);
+        let err = run(port.init_posting(&draft, "key-posting-3001"))
+            .expect_err("mismatched receipt must fail closed");
+        assert!(
+            matches!(err, ManufacturingError::Unavailable(_)),
+            "expected Unavailable, got {err:?} for {body}"
+        );
+        assert_eq!(rec.calls().len(), 1);
+    }
+    let (port, _) = ok_port(r#"{"data":{"id":"other","status":"configured","version":1}}"#);
+    let err = run(port.init_posting(&draft, "key-posting-3002"))
+        .expect_err("foreign receipt must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable(
+            "manufacturing posting receipt does not match the submitted setup".to_owned()
+        )
+    );
+}
+
+#[test]
+fn draft_posting_validates_against_view() {
+    let view = posting_sample();
+    let draft = draft_posting(&view, "chart1", "THB", "initial production posting", &posting_account_ids())
+        .expect("valid draft");
+    assert_eq!(draft.company_id, "co1");
+    assert_eq!(draft.chart_id, "chart1");
+    assert_eq!(draft.currency, "THB");
+    assert_eq!(draft.receivable_account_id, "acct1");
+    assert_eq!(draft.cash_account_id, "acct9");
+    assert_eq!(
+        draft.expected_sales_defaults,
+        Some(PostingDefaults { id: "defaults1".to_owned(), version: 2 })
+    );
+    let ids = posting_account_ids();
+    let expect_err = |view: &PostingView, chart: &str, currency: &str, reason: &str, accounts: &[String]| {
+        draft_posting(view, chart, currency, reason, accounts).expect_err("draft must fail")
+    };
+    assert_eq!(
+        expect_err(&view, "chart2", "THB", "initial production posting", &ids),
+        "Choose an active THB chart."
+    );
+    assert_eq!(
+        expect_err(&view, "missing", "THB", "initial production posting", &ids),
+        "Choose an actual chart."
+    );
+    assert_eq!(
+        expect_err(&view, "chart1", "thb", "initial production posting", &ids),
+        "Document currency must be three uppercase letters."
+    );
+    assert_eq!(
+        expect_err(&view, "chart1", "THB", "no", &ids),
+        "Give a setup reason of at least 3 characters."
+    );
+    let mut wrong_role = ids.clone();
+    wrong_role[0] = "acct3".to_owned();
+    assert_eq!(
+        expect_err(&view, "chart1", "THB", "initial production posting", &wrong_role),
+        "Choose an actual Receivable account."
+    );
+    let mut wrong_chart = ids.clone();
+    wrong_chart[0] = "acct-other-chart".to_owned();
+    assert_eq!(
+        expect_err(&view, "chart1", "THB", "initial production posting", &wrong_chart),
+        "Choose an actual Receivable account."
+    );
+    assert_eq!(
+        expect_err(&view, "chart1", "THB", "initial production posting", &ids[..8]),
+        "Choose an actual account for every posting role."
+    );
+    let mut blocked = view.clone();
+    blocked.can_configure = false;
+    assert_eq!(
+        expect_err(&blocked, "chart1", "THB", "initial production posting", &ids),
+        "Reload the posting setup. This Company cannot be configured from here now."
+    );
+    let mut no_defaults = view.clone();
+    no_defaults.expected_sales_defaults = None;
+    no_defaults.requires_approved_defaults = true;
+    assert_eq!(
+        expect_err(&no_defaults, "chart1", "THB", "initial production posting", &ids),
+        "Restore or independently approve current Sales defaults before continuing."
+    );
+}
+
+#[test]
+fn posting_helpers_match_server_rules() {
+    let view = posting_sample();
+    let ids = |accounts: Vec<PostingAccount>| accounts.into_iter().map(|a| a.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(posting_options(&view, "chart1", "THB", "receivableAccountId")),
+        vec!["acct1".to_owned()]
+    );
+    assert_eq!(
+        ids(posting_options(&view, "chart1", "EUR", "receivableAccountId")),
+        vec!["acct1".to_owned(), "acct-eur".to_owned()]
+    );
+    assert_eq!(
+        ids(posting_options(&view, "chart1", "THB", "revenueAccountId")),
+        vec!["acct3".to_owned()]
+    );
+    assert!(posting_options(&view, "chart2", "THB", "receivableAccountId").is_empty());
+    assert!(posting_options(&view, "chart1", "THB", "unknownField").is_empty());
+    assert!(posting_note(&view).is_none());
+    let mut authority = view.clone();
+    authority.available = false;
+    authority.unavailable_reason = Some("authority-required".to_owned());
+    assert!(posting_note(&authority)
+        .expect("authority note")
+        .contains("finance.read"));
+    let mut purchase = view.clone();
+    purchase.available = false;
+    purchase.unavailable_reason = Some("purchase-required".to_owned());
+    assert!(posting_note(&purchase)
+        .expect("purchase note")
+        .contains("purchase is required"));
+    let mut history = view.clone();
+    history.can_configure = false;
+    history.unavailable_reason = Some("history-requires-review".to_owned());
+    assert!(posting_note(&history)
+        .expect("history note")
+        .contains("history requires owner review"));
+    let mut defaults = view.clone();
+    defaults.can_configure = false;
+    defaults.unavailable_reason = Some("sales-defaults-required".to_owned());
+    assert!(posting_note(&defaults)
+        .expect("defaults note")
+        .contains("Sales defaults"));
+    let config = PostingConfig {
+        chart_id: "chart1".to_owned(),
+        currency: "THB".to_owned(),
+        receivable_account_id: "acct1".to_owned(),
+        payable_account_id: "acct2".to_owned(),
+        revenue_account_id: "acct3".to_owned(),
+        inventory_account_id: "acct4".to_owned(),
+        clearing_account_id: "acct5".to_owned(),
+        cogs_account_id: "acct6".to_owned(),
+        input_tax_account_id: "acct7".to_owned(),
+        output_tax_account_id: "acct8".to_owned(),
+        cash_account_id: "acct9".to_owned(),
+    };
+    assert_eq!(posting_config_value(&config, "receivableAccountId"), "acct1");
+    assert_eq!(posting_config_value(&config, "outputTaxAccountId"), "acct8");
+    assert_eq!(posting_config_value(&config, "cashAccountId"), "acct9");
+    assert_eq!(posting_account_name(&view, "acct1"), "Account 1");
+    assert_eq!(posting_account_name(&view, "missing"), "missing");
+    let draft = posting_draft();
+    assert!(posting_receipt_ok(
+        &draft,
+        &PostingCommand { id: "co1".to_owned(), status: "configured".to_owned(), version: 1 }
+    ));
+    assert!(!posting_receipt_ok(
+        &draft,
+        &PostingCommand { id: "other".to_owned(), status: "configured".to_owned(), version: 1 }
+    ));
+    assert!(!posting_receipt_ok(
+        &draft,
+        &PostingCommand { id: "co1".to_owned(), status: "configured".to_owned(), version: 2 }
+    ));
+}
+
+#[test]
+fn mock_posting_view_and_init_paths() {
+    let mock = Mock::sample();
+    let page = run(mock.posting_view()).expect("mock posting view");
+    assert!(page.can_configure);
+    assert_eq!(page.charts.len(), 2);
+    let draft = posting_draft();
+    let done = run(mock.init_posting(&draft, "key-posting-4001")).expect("mock init posting");
+    assert!(posting_receipt_ok(&draft, &done));
+    let replay = run(mock.init_posting(&draft, "key-posting-4001")).expect("mock replay posting");
+    assert_eq!(replay, done);
+    let mut denied = Mock::sample();
+    denied.fail = Some(ManufacturingError::Forbidden);
+    assert_eq!(
+        run(denied.posting_view()).expect_err("denied posting view must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(
+        run(denied.init_posting(&draft, "key-posting-4002")).expect_err("denied init must fail"),
+        ManufacturingError::Forbidden
+    );
+}
+
+fn initial_envelope(data: &str) -> String {
+    format!(r#"{{"data":{data}}}"#)
+}
+
+fn initial_data() -> String {
+    let key = "a".repeat(64);
+    format!(
+        r#"{{"companyId":"co1","available":true,"currency":"THB","documentCurrency":"THB","contextKey":"{key}","unavailableReason":null,"canPrepare":true,"canCreateWarehouse":true,"canCreateProduct":true,"selection":{{"warehouseId":"wh1","productId":"prod1","countDate":"2026-09-01"}},"readiness":{{"schemaAvailable":true,"postingConfigured":true,"varianceAccountAvailable":true,"postingPeriodAvailable":true}},"warehouses":[{{"id":"wh1","name":"Main warehouse","branchId":"br1"}}],"branches":[{{"id":"br1","name":"Bangkok branch"}}],"products":[{{"id":"prod1","sku":"SKU-1","name":"Widget A","unit":"each","trackingMode":"none"}}],"record":null}}"#
+    )
+}
+
+fn initial_record_data() -> String {
+    let data = initial_data();
+    let record = r#"{"sourceKind":"manufacturing-initial-physical-stock-count","id":"cnt1","number":"IC-1","status":"submitted","version":2,"countDate":"2026-09-01","reason":"opening physical count","warehouseId":"wh1","warehouseName":"Main warehouse","productId":"prod1","sku":"SKU-1","productName":"Widget A","unit":"each","trackingMode":"none","countedQuantity":"25","countedValue":"250.00","unitCost":"10.00","lots":[],"journalId":null,"canSubmit":false,"canApprove":true,"canPost":false,"canReject":true,"canCancel":false,"decisions":[{"action":"submit","reason":null,"actorName":"Planner One","createdAt":100}]}"#;
+    data.replace(r#""record":null"#, &format!(r#""record":{record}"#))
+}
+
+fn prepare_draft() -> PrepareInitial {
+    draft_prepare(
+        &initial_sample(),
+        "wh1",
+        "prod1",
+        "2026-09-01",
+        "opening physical count",
+        "25",
+        "10.00",
+        "",
+    )
+    .expect("prepare draft")
+}
+
+#[test]
+fn http_initial_view_query_and_parse() {
+    let (port, rec) = ok_port(&initial_envelope(&initial_data()));
+    let selection = InitialSelection {
+        warehouse_id: Some("wh1".to_owned()),
+        product_id: Some("prod1".to_owned()),
+        count_date: Some("2026-09-01".to_owned()),
+    };
+    let page = run(port.initial_view(&selection)).expect("initial view");
+    assert_eq!(page.company_id, "co1");
+    assert!(page.available);
+    assert!(page.can_prepare);
+    assert_eq!(page.context_key.as_deref(), Some("a".repeat(64).as_str()));
+    assert_eq!(page.warehouses[0].name, "Main warehouse");
+    assert_eq!(page.products[0].sku, "SKU-1");
+    assert!(page.readiness.posting_configured);
+    assert!(page.record.is_none());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/initial-physical-stock?warehouseId=wh1&productId=prod1&countDate=2026-09-01"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+}
+
+#[test]
+fn http_initial_record_and_malformed_fail_closed() {
+    let (port, rec) = ok_port(&initial_envelope(&initial_record_data()));
+    let page = run(port.initial_record("cnt1")).expect("initial record view");
+    let record = page.record.expect("record present");
+    assert_eq!(record.number, "IC-1");
+    assert_eq!(record.status, "submitted");
+    assert!(record.can_approve);
+    assert!(!record.can_submit);
+    assert_eq!(record.decisions.len(), 1);
+    assert_eq!(rec.calls()[0].1, "http://127.0.0.1:4100/api/v1/holdings/acme/production/initial-physical-stock/cnt1");
+    let wrong_kind = initial_envelope(
+        &initial_record_data().replace(
+            "manufacturing-initial-physical-stock-count",
+            "initial-physical-stock-count",
+        ),
+    );
+    let (port, _) = ok_port(&wrong_kind);
+    assert!(matches!(
+        run(port.initial_record("cnt1")).expect_err("wrong source kind must fail"),
+        ManufacturingError::Unavailable(_)
+    ));
+    let bad_key = initial_envelope(&initial_data().replace(&"a".repeat(64), &"A".repeat(64)));
+    let (port, _) = ok_port(&bad_key);
+    assert!(matches!(
+        run(port.initial_view(&InitialSelection::default()))
+            .expect_err("uppercase context key must fail"),
+        ManufacturingError::Unavailable(_)
+    ));
+    let (port, rec) = err_port(403, "PERMISSION_REQUIRED", "inventory authority required");
+    assert_eq!(
+        run(port.initial_view(&InitialSelection::default())).expect_err("403 must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_initial_prepare_posts_and_replays() {
+    let draft = prepare_draft();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"count-key-initial-2001","status":"draft","version":1,"journalId":null}}"#,
+    );
+    let done = run(port.prepare_initial(&draft, "key-initial-2001")).expect("prepare initial");
+    assert_eq!(done.id, "count-key-initial-2001");
+    assert_eq!(done.status.as_deref(), Some("draft"));
+    assert_eq!(done.version, 1);
+    assert!(initial_prepare_receipt_ok(&draft, "key-initial-2001", &done));
+    let replay = run(port.prepare_initial(&draft, "key-initial-2001")).expect("replay prepare");
+    assert_eq!(replay, done);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    for needle in [
+        r#""expectedVersion":0"#,
+        r#""warehouseId":"wh1""#,
+        r#""countDate":"2026-09-01""#,
+        r#""reason":"opening physical count""#,
+        r#""productId":"prod1""#,
+        r#""countedQuantity":"25""#,
+        r#""unitCost":"10.00""#,
+        r#""allocations":[]"#,
+    ] {
+        assert!(calls[0].0.contains(needle), "missing {needle} in {}", calls[0].0);
+    }
+    assert!(calls[0].0.contains(&format!(r#""contextKey":"{}""#, "a".repeat(64))));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/initial-physical-stock"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-initial-2001"));
+    let (port, _) = ok_port(r#"{"data":{"id":"count-other","status":"draft","version":1}}"#);
+    assert!(matches!(
+        run(port.prepare_initial(&draft, "key-initial-2001"))
+            .expect_err("foreign receipt must fail closed"),
+        ManufacturingError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_initial_decide_submit_and_approve_bind_receipts() {
+    let attachments = vec!["set1".to_owned()];
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"cnt1","status":"submitted","version":3,"journalId":null}}"#,
+    );
+    let done = run(port.decide_initial("cnt1", "submit", 2, None, &attachments, "key-initial-2002"))
+        .expect("submit count");
+    assert_eq!(done.status.as_deref(), Some("submitted"));
+    assert_eq!(done.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert!(calls[0].0.contains(r#""attachmentSetIds":["set1"]"#));
+    assert!(!calls[0].0.contains(r#""reason":""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/initial-physical-stock/cnt1/submit"
+    );
+    let (port, rec) = ok_port(r#"{"data":{"id":"cnt1","status":"approved","version":2}}"#);
+    assert!(matches!(
+        run(port.decide_initial("cnt1", "approve", 2, Some("independent review"), &[], "key-initial-2003"))
+            .expect_err("stale receipt version must fail"),
+        ManufacturingError::Unavailable(_)
+    ));
+    let calls = rec.calls();
+    assert!(calls[0].0.contains(r#""reason":"independent review"#));
+    assert!(!calls[0].0.contains("attachmentSetIds"));
+}
+
+#[test]
+fn http_initial_masters_and_flow_paths() {
+    let warehouse = MasterWarehouse {
+        code: "WH2".to_owned(),
+        name: "Second warehouse".to_owned(),
+        branch_id: "br1".to_owned(),
+    };
+    let (port, rec) = ok_port(r#"{"data":{"id":"warehouses-key-initial-2004","version":1}}"#);
+    let done = run(port.create_master_warehouse(&warehouse, "key-initial-2004"))
+        .expect("create warehouse");
+    assert!(initial_master_receipt_ok("warehouses", "key-initial-2004", &done));
+    let calls = rec.calls();
+    assert!(calls[0].0.contains(r#""code":"WH2""#));
+    assert!(calls[0].0.contains(r#""status":"active""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/initial-physical-stock/masters/warehouses"
+    );
+    let product = MasterProduct {
+        sku: "SKU-9".to_owned(),
+        name: "Widget Nine".to_owned(),
+        unit: "each".to_owned(),
+        price: "12.50".to_owned(),
+        tracking_mode: "lot".to_owned(),
+        tax_bps: 700,
+    };
+    let (port, rec) = ok_port(r#"{"data":{"id":"products-key-initial-2005","version":1}}"#);
+    let done = run(port.create_master_product(&product, "key-initial-2005"))
+        .expect("create product");
+    assert!(initial_master_receipt_ok("products", "key-initial-2005", &done));
+    let calls = rec.calls();
+    assert!(calls[0].0.contains(r#""itemType":"stock""#));
+    assert!(calls[0].0.contains(r#""taxBps":700"#));
+    let flow_body = r#"{"data":{"kind":"stock_count","recordId":"cnt1","recordVersion":2,"version":1,"canAct":true,"canManage":true,"blocker":null,"steps":[{"key":"review","action":"Review count","primary":{"name":"Reviewer One"},"blocker":null}]}}"#;
+    let (port, rec) = ok_port(flow_body);
+    let flow = run(port.initial_flow("cnt1")).expect("initial flow");
+    assert_eq!(flow.version, 1);
+    assert!(flow.can_manage);
+    assert_eq!(flow.steps[0].primary_name.as_deref(), Some("Reviewer One"));
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/initial-physical-stock/cnt1/flow"
+    );
+    let assign = FlowAssign {
+        step_key: "review".to_owned(),
+        user_id: "user1".to_owned(),
+        expected_version: 1,
+        record_version: 2,
+        reason: "reviewer assigned".to_owned(),
+    };
+    let (port, rec) = ok_port(r#"{"data":{"id":"cnt1","version":2}}"#);
+    let done = run(port.assign_initial_flow("cnt1", &assign, "key-initial-2006"))
+        .expect("assign flow");
+    assert!(initial_flow_receipt_ok(1, "cnt1", &done));
+    let calls = rec.calls();
+    assert!(calls[0].0.contains(r#""stepKey":"review""#));
+    assert!(calls[0].0.contains(r#""saveDefault":false"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/initial-physical-stock/cnt1/flow"
+    );
+}
+
+#[test]
+fn http_initial_validation_stays_local() {
+    let receipt = r#"{"data":{"id":"count-key-initial-2007","status":"draft","version":1}}"#;
+    let mut draft = prepare_draft();
+    draft.context_key = "A".repeat(64);
+    let (port, rec) = ok_port(receipt);
+    assert!(matches!(
+        run(port.prepare_initial(&draft, "key-initial-2007")).expect_err("bad context key must fail"),
+        ManufacturingError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+    let mut two_lines = prepare_draft();
+    two_lines.lines.push(two_lines.lines[0].clone());
+    let (port, rec) = ok_port(receipt);
+    assert!(matches!(
+        run(port.prepare_initial(&two_lines, "key-initial-2007"))
+            .expect_err("two lines must fail"),
+        ManufacturingError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+    let (port, rec) = ok_port(receipt);
+    assert!(matches!(
+        run(port.decide_initial("cnt1", "approve", 0, Some("independent review"), &[], "key-initial-2007"))
+            .expect_err("zero expected version must fail"),
+        ManufacturingError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+    let product = MasterProduct {
+        sku: "SKU-9".to_owned(),
+        name: "Widget Nine".to_owned(),
+        unit: "each".to_owned(),
+        price: "12.50".to_owned(),
+        tracking_mode: "lot".to_owned(),
+        tax_bps: 10_001,
+    };
+    let (port, rec) = ok_port(receipt);
+    assert!(matches!(
+        run(port.create_master_product(&product, "key-initial-2007"))
+            .expect_err("bad tax must fail"),
+        ManufacturingError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn initial_drafts_and_role_gates_match_server() {
+    let view = initial_sample();
+    assert!(initial_note(&view).is_none());
+    assert!(initial_prepare_note(&view).is_none());
+    let draft = prepare_draft();
+    assert_eq!(draft.lines[0].counted_quantity, "25");
+    assert_eq!(draft.lines[0].unit_cost.as_deref(), Some("10.00"));
+    assert!(draft_prepare(
+        &view, "wh1", "prod1", "2026-09-02", "opening physical count", "25", "10.00", ""
+    )
+    .is_err());
+    assert!(draft_prepare(
+        &view, "wh1", "prod1", "2026-09-01", "tiny", "25", "10.00", ""
+    )
+    .is_err());
+    assert!(draft_prepare(
+        &view, "wh1", "prod1", "2026-09-01", "opening physical count", "25.0001", "10.00", ""
+    )
+    .is_err());
+    let mut readonly = initial_sample();
+    readonly.can_prepare = false;
+    readonly.context_key = None;
+    readonly.selection = InitialSelection::default();
+    assert_eq!(
+        initial_prepare_note(&readonly).as_deref(),
+        Some(
+            "Your role can review physical-count sources but cannot prepare one. Preparing needs the inventory.prepare permission."
+        )
+    );
+    assert!(draft_prepare(
+        &readonly, "wh1", "prod1", "2026-09-01", "opening physical count", "25", "10.00", ""
+    )
+    .is_err());
+    let mut unavailable = initial_sample();
+    unavailable.available = false;
+    unavailable.unavailable_reason = Some("prior-stock-history".to_owned());
+    assert_eq!(
+        initial_note(&unavailable).as_deref(),
+        Some("Use a current Stock assignment for the actual Company and branch scope.")
+    );
+    let mut history = initial_sample();
+    history.unavailable_reason = Some("prior-stock-history".to_owned());
+    assert!(initial_note(&history)
+        .expect("history note")
+        .contains("already has stock history"));
+}
+
+#[test]
+fn initial_tracked_prepare_sums_lots() {
+    let mut view = initial_sample();
+    view.selection.product_id = Some("prod2".to_owned());
+    let lots = "LOT-1,,2026-01-01,2027-01-01,2.5,10.00\nLOT-2,,2026-01-01,,1.25,10";
+    let draft = draft_prepare(
+        &view,
+        "wh1",
+        "prod2",
+        "2026-09-01",
+        "opening physical count",
+        "",
+        "",
+        lots,
+    )
+    .expect("tracked prepare draft");
+    assert_eq!(draft.lines[0].counted_quantity, "3.750");
+    assert_eq!(draft.lines[0].allocations.len(), 2);
+    assert_eq!(draft.lines[0].allocations[0].lot_code.as_deref(), Some("LOT-1"));
+    assert!(draft_prepare(
+        &view, "wh1", "prod2", "2026-09-01", "opening physical count", "", "", "LOT-1,only-two"
+    )
+    .is_err());
+    assert!(draft_prepare(
+        &view,
+        "wh1",
+        "prod2",
+        "2026-09-01",
+        "opening physical count",
+        "",
+        "",
+        ",SN-1,,,1,10"
+    )
+    .is_err());
+    let allocations = draft_initial_allocations(lots).expect("lot lines parse");
+    assert_eq!(allocations.len(), 2);
+    assert_eq!(allocations[1].expiry_date, "");
+}
+
+#[test]
+fn initial_decide_master_and_flow_drafts_gate_by_server_flags() {
+    let record = initial_record_sample();
+    assert_eq!(initial_actions(&record), vec!["approve", "reject"]);
+    assert_eq!(initial_action_label("approve"), "Approve count");
+    assert_eq!(initial_expected_status("post"), Some("posted"));
+    assert_eq!(initial_expected_status("bogus"), None);
+    let approve = draft_decide(&record, "approve", "independent review", "").expect("approve draft");
+    assert_eq!(approve.expected_version, 2);
+    assert_eq!(approve.reason.as_deref(), Some("independent review"));
+    assert!(draft_decide(&record, "submit", "", "set1").is_err());
+    assert!(draft_decide(&record, "approve", "no", "").is_err());
+    let mut draft_record = initial_record_sample();
+    draft_record.can_submit = true;
+    let submit = draft_decide(&draft_record, "submit", "", "set1, set2").expect("submit draft");
+    assert_eq!(submit.attachments, vec!["set1".to_owned(), "set2".to_owned()]);
+    assert!(initial_decide_receipt_ok(
+        &approve,
+        "cnt1",
+        &InitialReceipt {
+            id: "cnt1".to_owned(),
+            status: Some("approved".to_owned()),
+            version: 3,
+            journal_id: None,
+        }
+    ));
+    assert!(!initial_decide_receipt_ok(
+        &approve,
+        "cnt1",
+        &InitialReceipt {
+            id: "cnt1".to_owned(),
+            status: Some("approved".to_owned()),
+            version: 2,
+            journal_id: None,
+        }
+    ));
+    let warehouse = draft_master_warehouse("WH2", "Second warehouse", "br1").expect("warehouse draft");
+    assert_eq!(warehouse.branch_id, "br1");
+    assert!(draft_master_warehouse("W", "Second warehouse", "br1").is_err());
+    assert!(draft_master_warehouse("WH2", "Second warehouse", "").is_err());
+    let product = draft_master_product("SKU-9", "Widget Nine", "each", "12.50", "lot", "700")
+        .expect("product draft");
+    assert_eq!(product.tax_bps, 700);
+    assert!(draft_master_product("SKU-9", "Widget Nine", "each", "12.505", "lot", "700").is_err());
+    assert!(draft_master_product("SKU-9", "Widget Nine", "each", "12.50", "serial", "10001").is_err());
+    let flow = initial_flow_sample();
+    let assign = draft_flow_assign(&flow, "review", "user1", "reviewer assigned")
+        .expect("flow assign draft");
+    assert_eq!(assign.expected_version, 1);
+    assert_eq!(assign.record_version, 2);
+    let mut closed_flow = initial_flow_sample();
+    closed_flow.can_manage = false;
+    assert!(draft_flow_assign(&closed_flow, "review", "user1", "reviewer assigned").is_err());
+    let selection = selection_draft("wh1", "prod1", "2026-09-01").expect("selection draft");
+    assert_eq!(selection.count_date.as_deref(), Some("2026-09-01"));
+    assert!(selection_draft("wh1", "prod1", "2026-13-01").is_err());
+}
+
+#[test]
+fn mock_initial_paths_and_forbidden_gate() {
+    let mock = Mock::sample();
+    let page = run(mock.initial_view(&InitialSelection::default())).expect("mock initial view");
+    assert!(page.can_prepare);
+    assert_eq!(page.warehouses.len(), 1);
+    let record_page = run(mock.initial_record("cnt1")).expect("mock initial record");
+    assert_eq!(record_page.record.expect("record").number, "IC-1");
+    let draft = prepare_draft();
+    let done = run(mock.prepare_initial(&draft, "key-initial-3001")).expect("mock prepare");
+    assert!(initial_prepare_receipt_ok(&draft, "key-initial-3001", &done));
+    let replay = run(mock.prepare_initial(&draft, "key-initial-3001")).expect("mock replay prepare");
+    assert_eq!(replay, done);
+    let decided = run(mock.decide_initial("cnt1", "approve", 2, Some("independent review"), &[], "key-initial-3002"))
+        .expect("mock decide");
+    assert_eq!(decided.status.as_deref(), Some("approved"));
+    let mut denied = Mock::sample();
+    denied.fail = Some(ManufacturingError::Forbidden);
+    assert_eq!(
+        run(denied.initial_view(&InitialSelection::default())).expect_err("denied view must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(
+        run(denied.prepare_initial(&draft, "key-initial-3003")).expect_err("denied prepare must fail"),
+        ManufacturingError::Forbidden
+    );
+}
+
+fn resource_workspace_body() -> String {
+    r#"{"data":{"scenarios":[],"recommendations":[],"resources":[{"id":"res1","company_id":"co1","branch_id":"br1","code":"LINE-1","name":"Assembly line","daily_minutes":480,"work_weekdays":[1,2,3,4,5],"status":"active","version":2,"created_by":"u1","created_at":1,"updated_at":2},{"id":"res2","company_id":"co1","branch_id":"br1","code":"LINE-2","name":"Packing line","daily_minutes":300,"work_weekdays":[1,2,3,4,5,6],"status":"archived","version":1,"created_by":"u1","created_at":1,"updated_at":2}],"calendar":[{"resource_id":"res1","work_date":"2026-09-01","available_minutes":240,"reason":"public holiday","version":3,"updated_by":"u1","updated_at":5}],"allocations":[]},"context":{"permissions":["records.read","records.write","records.review"],"role":"planner"}}"#.to_owned()
+}
+
+fn resource_input_sample() -> ResourceInput {
+    draft_resource("br1", "LINE-3", "Finishing line", "360", "1,2,3,4,5", "active")
+        .expect("resource draft")
+}
+
+fn calendar_input_sample() -> SaveCalendar {
+    draft_calendar("2026-09-02", "200", "planned maintenance", 2, 0).expect("calendar draft")
+}
+
+#[test]
+fn http_list_resources_parse_populated_page() {
+    let rec = Rec::new(200, &resource_workspace_body());
+    let port = http(rec.clone());
+    let page = run(port.list_resources()).expect("resource page");
+    assert_eq!(page.items.len(), 2);
+    let first = &page.items[0];
+    assert_eq!(first.id, "res1");
+    assert_eq!(first.branch_id, "br1");
+    assert_eq!(first.code, "LINE-1");
+    assert_eq!(first.name, "Assembly line");
+    assert_eq!(first.daily_minutes, 480);
+    assert_eq!(first.work_weekdays, vec![1, 2, 3, 4, 5]);
+    assert_eq!(first.status, "active");
+    assert_eq!(first.version, 2);
+    assert_eq!(page.calendar.len(), 1);
+    assert_eq!(page.calendar[0].resource_id, "res1");
+    assert_eq!(page.calendar[0].work_date, "2026-09-01");
+    assert_eq!(page.calendar[0].available_minutes, 240);
+    assert_eq!(page.calendar[0].version, 3);
+    assert!(page.access.read);
+    assert!(resource_access_ok(&page.access));
+    assert!(resource_note(&page.access).is_none());
+    assert_eq!(active_resource_count(&page), 1);
+    assert_eq!(calendar_expected(&page, "res1", "2026-09-01"), 3);
+    assert_eq!(calendar_expected(&page, "res1", "2026-09-02"), 0);
+    assert_eq!(calendar_for(&page, "res2").len(), 0);
+    let rows = resource_rows(&page);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, "res1");
+    assert_eq!(rows[0].title, "Assembly line");
+    assert_eq!(rows[0].amount, "480 min/day");
+    assert_eq!(pick_resource(&page, "res2"), Pick::Show("res2".to_owned()));
+    assert_eq!(pick_resource(&page, "missing"), Pick::Missing("missing".to_owned()));
+    assert!(find_resource(&page, "res1").is_some());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace"
+    );
+}
+
+#[test]
+fn http_list_resources_missing_and_malformed_fail_closed() {
+    let (port, rec) = ok_port(r#"{"data":{"resources":[]},"context":{}}"#);
+    let err = run(port.list_resources()).expect_err("missing calendar key must fail");
+    assert!(matches!(err, ManufacturingError::Unavailable(_)));
+    assert_eq!(rec.calls().len(), 1);
+    let (port, _) = ok_port(
+        r#"{"data":{"resources":[{"id":"res1","branch_id":"br1","code":"L1","name":"Line","daily_minutes":0,"work_weekdays":[1],"status":"active","version":1}],"calendar":[]},"context":{}}"#,
+    );
+    let err = run(port.list_resources()).expect_err("zero daily minutes must fail");
+    assert!(matches!(err, ManufacturingError::Unavailable(_)));
+    let (port, _) = ok_port(
+        r#"{"data":{"resources":[],"calendar":[{"resource_id":"ghost","work_date":"2026-09-01","available_minutes":10,"reason":"holiday closure","version":1}]},"context":{}}"#,
+    );
+    let err = run(port.list_resources()).expect_err("orphan calendar row must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("planning calendar resource mismatch".to_owned())
+    );
+    let (port, rec) = err_port(403, "FORBIDDEN", "No access");
+    assert_eq!(
+        run(port.list_resources()).expect_err("403 list must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, _) = down_port();
+    assert!(matches!(
+        run(port.list_resources()).expect_err("down list must fail"),
+        ManufacturingError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_get_resource_reads_from_list_and_missing_is_none() {
+    let rec = Rec::new(200, &resource_workspace_body());
+    let port = http(rec.clone());
+    let found = run(port.get_resource("res1")).expect("resource record");
+    assert_eq!(found.expect("res1 present").code, "LINE-1");
+    let rec = Rec::new(200, &resource_workspace_body());
+    let port = http(rec);
+    assert!(run(port.get_resource("missing")).expect("missing record").is_none());
+    let (port, rec) = ok_port("{}");
+    let err = run(port.get_resource("")).expect_err("empty id must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("planning resource id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn draft_resource_and_calendar_validate_inputs() {
+    let draft = resource_input_sample();
+    assert_eq!(draft.branch_id, "br1");
+    assert_eq!(draft.code, "LINE-3");
+    assert_eq!(draft.daily_minutes, 360);
+    assert_eq!(draft.work_weekdays, vec![1, 2, 3, 4, 5]);
+    let shuffled = draft_resource("br1", "LINE-3", "Finishing line", "360", "5,1, 3,3", "archived")
+        .expect("shuffled weekdays draft");
+    assert_eq!(shuffled.work_weekdays, vec![1, 3, 5]);
+    assert!(draft_resource("", "LINE-3", "Finishing line", "360", "1,2", "active").is_err());
+    assert!(draft_resource("br1", "L", "Finishing line", "360", "1,2", "active").is_err());
+    assert!(draft_resource("br1", "LINE-3", "F", "360", "1,2", "active").is_err());
+    assert!(draft_resource("br1", "LINE-3", "Finishing line", "0", "1,2", "active").is_err());
+    assert!(draft_resource("br1", "LINE-3", "Finishing line", "1441", "1,2", "active").is_err());
+    assert!(draft_resource("br1", "LINE-3", "Finishing line", "abc", "1,2", "active").is_err());
+    assert!(draft_resource("br1", "LINE-3", "Finishing line", "360", "", "active").is_err());
+    assert!(draft_resource("br1", "LINE-3", "Finishing line", "360", "7", "active").is_err());
+    assert!(draft_resource("br1", "LINE-3", "Finishing line", "360", "1,,2", "active").is_err());
+    assert!(draft_resource("br1", "LINE-3", "Finishing line", "360", "1,2,3,4,5,6,0,1", "active").is_err());
+    assert!(draft_resource("br1", "LINE-3", "Finishing line", "360", "1,2", "paused").is_err());
+    let cal = calendar_input_sample();
+    assert_eq!(cal.work_date, "2026-09-02");
+    assert_eq!(cal.available_minutes, 200);
+    assert_eq!(cal.resource_version, 2);
+    assert_eq!(cal.expected_version, 0);
+    assert!(draft_calendar("2026-13-01", "200", "planned maintenance", 2, 0).is_err());
+    assert!(draft_calendar("2026-9-2", "200", "planned maintenance", 2, 0).is_err());
+    assert!(draft_calendar("2026-09-02", "-1", "planned maintenance", 2, 0).is_err());
+    assert!(draft_calendar("2026-09-02", "1441", "planned maintenance", 2, 0).is_err());
+    assert!(draft_calendar("2026-09-02", "200", "no", 2, 0).is_err());
+    assert!(draft_calendar("2026-09-02", "200", "planned maintenance", 0, 0).is_err());
+    assert!(draft_calendar("2026-09-02", "200", "planned maintenance", 2, -1).is_err());
+    let zero = draft_calendar("2026-09-02", "0", "planned shutdown", 2, 3).expect("zero minutes");
+    assert_eq!(zero.available_minutes, 0);
+    assert_eq!(zero.expected_version, 3);
+}
+
+#[test]
+fn resource_role_gate_needs_write_and_review() {
+    let both = Access {
+        read: true,
+        write: true,
+        review: true,
+        role: Some("planner".to_owned()),
+    };
+    assert!(resource_access_ok(&both));
+    assert!(resource_note(&both).is_none());
+    let write_only = Access {
+        read: true,
+        write: true,
+        review: false,
+        role: Some("planner".to_owned()),
+    };
+    assert!(!resource_access_ok(&write_only));
+    let note = resource_note(&write_only).expect("write-only note");
+    assert!(note.contains("records.write"));
+    assert!(note.contains("records.review"));
+    let review_only = Access {
+        read: true,
+        write: false,
+        review: true,
+        role: Some("reviewer".to_owned()),
+    };
+    assert!(!resource_access_ok(&review_only));
+    assert!(resource_note(&review_only).is_some());
+    assert!(!resource_access_ok(&Access::none()));
+    assert!(resource_note(&Access::none()).is_some());
+}
+
+#[test]
+fn http_create_resource_posts_real_command_and_replay() {
+    let draft = resource_input_sample();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"production-resource-key-resource-1001","status":"active","version":1},"context":{}}"#,
+    );
+    let done = run(port.create_resource(&draft, "key-resource-1001")).expect("create resource");
+    assert_eq!(done.id, "production-resource-key-resource-1001");
+    assert_eq!(done.status, "active");
+    assert_eq!(done.version, 1);
+    assert!(resource_create_receipt_ok(&draft, "key-resource-1001", &done));
+    let replay = run(port.create_resource(&draft, "key-resource-1001")).expect("replay create");
+    assert_eq!(replay, done);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert!(calls[0].0.starts_with("POST "));
+    for needle in [
+        r#""branchId":"br1""#,
+        r#""code":"LINE-3""#,
+        r#""name":"Finishing line""#,
+        r#""dailyMinutes":360"#,
+        r#""workWeekdays":[1,2,3,4,5]"#,
+        r#""status":"active""#,
+    ] {
+        assert!(calls[0].0.contains(needle), "missing {needle} in {}", calls[0].0);
+    }
+    assert!(!calls[0].0.contains("expectedVersion"));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/resources"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-resource-1001"));
+}
+
+#[test]
+fn http_create_resource_validation_and_denial_stay_closed() {
+    let good = resource_input_sample();
+    let mut drafts = Vec::new();
+    let mut draft = good.clone();
+    draft.branch_id = String::new();
+    drafts.push(draft);
+    let mut draft = good.clone();
+    draft.code = "L".to_owned();
+    drafts.push(draft);
+    let mut draft = good.clone();
+    draft.name = "F".to_owned();
+    drafts.push(draft);
+    let mut draft = good.clone();
+    draft.daily_minutes = 0;
+    drafts.push(draft);
+    let mut draft = good.clone();
+    draft.daily_minutes = 1441;
+    drafts.push(draft);
+    let mut draft = good.clone();
+    draft.work_weekdays = Vec::new();
+    drafts.push(draft);
+    let mut draft = good.clone();
+    draft.work_weekdays = vec![7];
+    drafts.push(draft);
+    let mut draft = good.clone();
+    draft.status = "paused".to_owned();
+    drafts.push(draft);
+    for draft in &drafts {
+        let (port, rec) = ok_port("{}");
+        let err = run(port.create_resource(draft, "key-resource-2001"))
+            .expect_err("invalid resource input must fail locally");
+        assert!(matches!(err, ManufacturingError::Invalid(_)), "got {err:?}");
+        assert!(rec.calls().is_empty());
+    }
+    let (port, rec) = ok_port("{}");
+    let err = run(port.create_resource(&good, "bad key!")).expect_err("bad key must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("Use a valid Idempotency-Key for this action.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let (port, rec) = err_port(403, "PLANNING_RESOURCE_SCOPE", "reviewer required");
+    assert_eq!(
+        run(port.create_resource(&good, "key-resource-2002")).expect_err("403 create must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(422, "VALIDATION", "resource code already exists");
+    assert_eq!(
+        run(port.create_resource(&good, "key-resource-2003")).expect_err("422 create must fail"),
+        ManufacturingError::Invalid("resource code already exists".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_create_resource_receipt_fail_closed() {
+    let draft = resource_input_sample();
+    for body in [
+        r#"{"data":{"id":"other","status":"active","version":1},"context":{}}"#,
+        r#"{"data":{"id":"production-resource-key-resource-3001","status":"archived","version":1},"context":{}}"#,
+        r#"{"data":{"id":"production-resource-key-resource-3001","status":"active","version":2},"context":{}}"#,
+        r#"{"data":{"id":"production-resource-key-resource-3001","version":1},"context":{}}"#,
+        r#"{}"#,
+    ] {
+        let (port, rec) = ok_port(body);
+        let err = run(port.create_resource(&draft, "key-resource-3001"))
+            .expect_err("mismatched receipt must fail closed");
+        assert!(matches!(err, ManufacturingError::Unavailable(_)), "got {err:?} for {body}");
+        assert_eq!(rec.calls().len(), 1);
+    }
+    let wrong = ResourceCommand {
+        id: "production-resource-key-resource-3001".to_owned(),
+        status: "archived".to_owned(),
+        version: 1,
+    };
+    assert!(!resource_create_receipt_ok(&draft, "key-resource-3001", &wrong));
+}
+
+#[test]
+fn http_update_resource_posts_bounded_command_and_replay() {
+    let draft = resource_input_sample();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"res1","status":"active","version":3},"context":{}}"#,
+    );
+    let done = run(port.update_resource("res1", &draft, 2, "key-resource-4001"))
+        .expect("update resource");
+    assert_eq!(done.id, "res1");
+    assert_eq!(done.status, "active");
+    assert_eq!(done.version, 3);
+    assert!(resource_update_receipt_ok("res1", &draft, 2, &done));
+    let replay = run(port.update_resource("res1", &draft, 2, "key-resource-4001"))
+        .expect("replay update");
+    assert_eq!(replay, done);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert!(calls[0].0.contains(r#""code":"LINE-3""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/resources/res1"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-resource-4001"));
+    let (port, rec) = ok_port("{}");
+    let err = run(port.update_resource("res1", &draft, 0, "key-resource-4002"))
+        .expect_err("zero version must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("reload the planning resource before updating".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let (port, rec) = err_port(409, "PLANNING_RESOURCE_CHANGED", "resource changed");
+    assert_eq!(
+        run(port.update_resource("res1", &draft, 2, "key-resource-4003"))
+            .expect_err("409 update must fail"),
+        ManufacturingError::Conflict("resource changed".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "PLANNING_ACCESS_CHANGED", "reviewer required");
+    assert_eq!(
+        run(port.update_resource("res1", &draft, 2, "key-resource-4004"))
+            .expect_err("403 update must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_update_resource_receipt_fail_closed() {
+    let draft = resource_input_sample();
+    for body in [
+        r#"{"data":{"id":"res2","status":"active","version":3},"context":{}}"#,
+        r#"{"data":{"id":"res1","status":"archived","version":3},"context":{}}"#,
+        r#"{"data":{"id":"res1","status":"active","version":2},"context":{}}"#,
+        r#"{"data":{"id":"res1","status":"active","version":4},"context":{}}"#,
+        r#"{}"#,
+    ] {
+        let (port, rec) = ok_port(body);
+        let err = run(port.update_resource("res1", &draft, 2, "key-resource-5001"))
+            .expect_err("mismatched receipt must fail closed");
+        assert!(
+            matches!(err, ManufacturingError::Unavailable(_)),
+            "expected Unavailable, got {err:?} for {body}"
+        );
+        assert_eq!(rec.calls().len(), 1);
+    }
+    let stale = ResourceCommand {
+        id: "res1".to_owned(),
+        status: "active".to_owned(),
+        version: 2,
+    };
+    assert!(!resource_update_receipt_ok("res1", &draft, 2, &stale));
+}
+
+#[test]
+fn http_save_calendar_posts_bounded_command_and_replay() {
+    let draft = calendar_input_sample();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"res1","workDate":"2026-09-02","version":1},"context":{}}"#,
+    );
+    let done = run(port.save_calendar("res1", &draft, "key-calendar-6001")).expect("save calendar");
+    assert_eq!(done.id, "res1");
+    assert_eq!(done.work_date, "2026-09-02");
+    assert_eq!(done.version, 1);
+    assert!(calendar_receipt_ok("res1", &draft, &done));
+    let replay = run(port.save_calendar("res1", &draft, "key-calendar-6001"))
+        .expect("replay calendar");
+    assert_eq!(replay, done);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert!(calls[0].0.starts_with("POST "));
+    for needle in [
+        r#""expectedVersion":0"#,
+        r#""resourceVersion":2"#,
+        r#""workDate":"2026-09-02""#,
+        r#""availableMinutes":200"#,
+        r#""reason":"planned maintenance""#,
+    ] {
+        assert!(calls[0].0.contains(needle), "missing {needle} in {}", calls[0].0);
+    }
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/resources/res1/calendar"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-calendar-6001"));
+    let existing = SaveCalendar {
+        expected_version: 3,
+        ..calendar_input_sample()
+    };
+    let (port, _) = ok_port(
+        r#"{"data":{"id":"res1","workDate":"2026-09-02","version":4},"context":{}}"#,
+    );
+    let done = run(port.save_calendar("res1", &existing, "key-calendar-6002"))
+        .expect("save existing calendar day");
+    assert_eq!(done.version, 4);
+    assert!(calendar_receipt_ok("res1", &existing, &done));
+}
+
+#[test]
+fn http_save_calendar_validation_denial_and_receipt_fail_closed() {
+    let good = calendar_input_sample();
+    let mut drafts = Vec::new();
+    let mut draft = good.clone();
+    draft.work_date = "2026-02-30".to_owned();
+    drafts.push(draft);
+    let mut draft = good.clone();
+    draft.available_minutes = -1;
+    drafts.push(draft);
+    let mut draft = good.clone();
+    draft.available_minutes = 1441;
+    drafts.push(draft);
+    let mut draft = good.clone();
+    draft.reason = "no".to_owned();
+    drafts.push(draft);
+    let mut draft = good.clone();
+    draft.resource_version = 0;
+    drafts.push(draft);
+    let mut draft = good.clone();
+    draft.expected_version = -1;
+    drafts.push(draft);
+    for draft in &drafts {
+        let (port, rec) = ok_port("{}");
+        let err = run(port.save_calendar("res1", draft, "key-calendar-7001"))
+            .expect_err("invalid calendar input must fail locally");
+        assert!(matches!(err, ManufacturingError::Invalid(_)), "got {err:?}");
+        assert!(rec.calls().is_empty());
+    }
+    let (port, rec) = err_port(403, "PLANNING_RESOURCE_SCOPE", "reviewer required");
+    assert_eq!(
+        run(port.save_calendar("res1", &good, "key-calendar-7002")).expect_err("403 must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(
+        409,
+        "PLANNING_CALENDAR_CAPACITY_EXCEEDED",
+        "released capacity exceeds the override",
+    );
+    assert_eq!(
+        run(port.save_calendar("res1", &good, "key-calendar-7003")).expect_err("409 must fail"),
+        ManufacturingError::Conflict("released capacity exceeds the override".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    for body in [
+        r#"{"data":{"id":"res2","workDate":"2026-09-02","version":1},"context":{}}"#,
+        r#"{"data":{"id":"res1","workDate":"2026-09-03","version":1},"context":{}}"#,
+        r#"{"data":{"id":"res1","workDate":"2026-09-02","version":2},"context":{}}"#,
+        r#"{"data":{"id":"res1","version":1},"context":{}}"#,
+        r#"{}"#,
+    ] {
+        let (port, rec) = ok_port(body);
+        let err = run(port.save_calendar("res1", &good, "key-calendar-7004"))
+            .expect_err("mismatched receipt must fail closed");
+        assert!(
+            matches!(err, ManufacturingError::Unavailable(_)),
+            "expected Unavailable, got {err:?} for {body}"
+        );
+        assert_eq!(rec.calls().len(), 1);
+    }
+    let wrong = CalendarCommand {
+        id: "res1".to_owned(),
+        work_date: "2026-09-02".to_owned(),
+        version: 2,
+    };
+    assert!(!calendar_receipt_ok("res1", &good, &wrong));
+}
+
+#[test]
+fn resource_page_samples_carry_calendar_rows() {
+    let page = ResourcePage {
+        items: vec![Resource {
+            id: "res1".to_owned(),
+            branch_id: "br1".to_owned(),
+            code: "LINE-1".to_owned(),
+            name: "Assembly line".to_owned(),
+            daily_minutes: 480,
+            work_weekdays: vec![1, 2, 3, 4, 5],
+            status: "active".to_owned(),
+            version: 2,
+        }],
+        calendar: vec![CalendarDay {
+            resource_id: "res1".to_owned(),
+            work_date: "2026-09-01".to_owned(),
+            available_minutes: 0,
+            reason: "planned shutdown".to_owned(),
+            version: 1,
+        }],
+        access: Access {
+            read: true,
+            write: true,
+            review: false,
+            role: Some("planner".to_owned()),
+        },
+    };
+    assert_eq!(calendar_for(&page, "res1").len(), 1);
+    assert_eq!(calendar_expected(&page, "res1", "2026-09-01"), 1);
+    assert!(!resource_access_ok(&page.access));
+    let mut full = page.clone();
+    full.access.review = true;
+    assert!(resource_access_ok(&full.access));
+}
+
+fn prep_data() -> String {
+    let key = "a".repeat(64);
+    format!(
+        r#"{{"companyId":"co1","available":true,"configured":false,"contextKey":"{key}","canCreateChart":true,"canCreateAccount":true,"canCreatePeriod":true,"canConfirmRate":true,"functionalCurrency":"THB","unsupportedExistingMapping":false,"charts":[{{"id":"chart1","name":"Main THB chart","baseCurrency":"THB"}}],"accounts":[{{"id":"acct1","chartId":"chart1","code":"1001","name":"Receivable","category":"asset","currency":"THB","controlKind":"receivable"}}],"periods":[{{"id":"per1","name":"2026","startDate":"2026-01-01","endDate":"2026-12-31","state":"open","version":0}}],"rates":[{{"id":"rate1","currency":"EUR","effectiveDate":"2026-01-01","currencyPerUsd":"36.50","confirmedAt":100}}],"unavailableReason":null}}"#
+    )
+}
+
+fn profiles_data() -> String {
+    let key = "a".repeat(64);
+    format!(
+        r#"{{"companyId":"co1","available":true,"contextKey":"{key}","canPrepare":true,"unsupportedExistingMapping":false,"currency":"THB","chartId":"chart1","unavailableReason":null,"charts":[{{"id":"chart1","name":"Main THB chart","baseCurrency":"THB"}}],"accounts":[{{"id":"acct-inv","chartId":"chart1","code":"1101","name":"Inventory","category":"asset","currency":"THB","controlKind":"none","status":"active"}},{{"id":"acct-wip","chartId":"chart1","code":"1102","name":"WIP","category":"asset","currency":"THB","controlKind":"none","status":"active"}},{{"id":"acct-labor","chartId":"chart1","code":"2101","name":"Labor","category":"liability","currency":"THB","controlKind":"none","status":"active"}},{{"id":"acct-overhead","chartId":"chart1","code":"5101","name":"Overhead","category":"expense","currency":"THB","controlKind":"none","status":"active"}},{{"id":"acct-scrap","chartId":"chart1","code":"5102","name":"Scrap","category":"expense","currency":"THB","controlKind":"none","status":"active"}}],"profiles":[{{"id":"prof1","status":"draft","version":1,"currency":"THB","chartId":"chart1","inventoryAccountId":"acct-inv","wipAccountId":"acct-wip","laborAccountId":"acct-labor","overheadAccountId":"acct-overhead","scrapAccountId":"acct-scrap","canApprove":true,"canReject":true,"canRetire":false}}]}}"#
+    )
+}
+
+fn existing_data() -> String {
+    let key = "a".repeat(64);
+    format!(
+        r#"{{"companyId":"co1","available":true,"schemaAvailable":true,"configured":true,"confirmed":false,"version":0,"canConfirm":true,"contextKey":"{key}","configuration":{{"chartId":"chart1","currency":"THB","receivableAccountId":"acct1","payableAccountId":"acct2","revenueAccountId":"acct3","inventoryAccountId":"acct4","clearingAccountId":"acct5","cogsAccountId":"acct6","inputTaxAccountId":"acct7","outputTaxAccountId":"acct8","cashAccountId":"acct9"}},"previewChart":{{"id":"chart1","name":"Main THB chart","baseCurrency":"THB"}},"previewAccounts":[{{"id":"acct1","code":"1001","name":"Receivable","currency":"THB"}}],"effectiveSalesConfiguration":{{"chartId":"chart1","currency":"THB","receivableAccountId":"acct1","revenueAccountId":"acct3","outputTaxAccountId":null}},"expectedSalesDefaults":{{"id":"defaults1","version":2}},"unavailableReason":null}}"#
+    )
+}
+
+fn prep_chart_draft() -> PrepChartInput {
+    draft_prep_chart(&prep_sample(), "New chart", "IFRS").expect("chart draft")
+}
+
+fn prep_account_draft() -> PrepAccountInput {
+    draft_prep_account(&prep_sample(), "chart1", "1009", "New account", "asset", "THB", "none")
+        .expect("account draft")
+}
+
+fn prep_period_draft() -> PrepPeriodInput {
+    draft_prep_period(&prep_sample(), "2027", "2027-01-01", "2027-12-31").expect("period draft")
+}
+
+fn prep_rate_draft() -> PrepRateInput {
+    draft_prep_rate(&prep_sample(), "EUR", "2026-02-01", "36.75", "reviewed").expect("rate draft")
+}
+
+fn prep_profile_draft() -> PrepProfileInput {
+    draft_prep_profile(
+        &profiles_sample(),
+        Some("acct-inv"),
+        "chart1",
+        "acct-inv",
+        "acct-wip",
+        "acct-labor",
+        "acct-overhead",
+        "acct-scrap",
+    )
+    .expect("profile draft")
+}
+
+#[test]
+fn http_prep_view_parses_populated_and_unavailable() {
+    let (port, rec) = ok_port(&posting_envelope(&prep_data()));
+    let page = run(port.prep_view()).expect("prep view");
+    assert_eq!(page.company_id, "co1");
+    assert!(page.available);
+    assert_eq!(page.configured, Some(false));
+    assert_eq!(page.functional_currency, "THB");
+    assert!(page.can_create_chart && page.can_create_account);
+    assert!(page.can_create_period && page.can_confirm_rate);
+    assert_eq!(page.charts.len(), 1);
+    assert_eq!(page.accounts[0].control_kind, "receivable");
+    assert_eq!(page.periods[0].state, "open");
+    assert_eq!(page.rates[0].currency_per_usd, "36.50");
+    assert!(page.access.can_write() && page.access.can_review());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/posting-setup/prerequisites"
+    );
+    let unavailable = posting_envelope(
+        r#"{"companyId":"co1","available":false,"configured":null,"contextKey":null,"canCreateChart":false,"canCreateAccount":false,"canCreatePeriod":false,"canConfirmRate":false,"functionalCurrency":"THB","unsupportedExistingMapping":false,"charts":[],"accounts":[],"periods":[],"rates":[],"unavailableReason":"purchase-required"}"#,
+    );
+    let (port, _) = ok_port(&unavailable);
+    let page = run(port.prep_view()).expect("unavailable prep view");
+    assert!(!page.available);
+    assert_eq!(page.unavailable_reason.as_deref(), Some("purchase-required"));
+    assert!(!page.access.can_write());
+}
+
+#[test]
+fn http_prep_and_profiles_views_malformed_and_denied_fail_closed() {
+    let base = prep_data();
+    let cases = vec![
+        "{}".to_owned(),
+        posting_envelope(&base.replace(&"a".repeat(64), &"A".repeat(64))),
+        posting_envelope(&base.replace(r#""functionalCurrency":"THB""#, r#""functionalCurrency":"USD""#)),
+        posting_envelope(&base.replace(r#""confirmedAt":100"#, r#""confirmedAt":"soon""#)),
+        posting_envelope(&base.replace(r#""unavailableReason":null"#, r#""unavailableReason":"bogus""#)),
+    ];
+    for body in cases {
+        let (port, rec) = ok_port(&body);
+        let err = run(port.prep_view()).expect_err("malformed prep view must fail closed");
+        assert!(
+            matches!(err, ManufacturingError::Unavailable(_)),
+            "expected Unavailable, got {err:?} for {body}"
+        );
+        assert_eq!(rec.calls().len(), 1);
+    }
+    let bad_profiles = posting_envelope(&profiles_data().replace(r#""status":"draft""#, r#""status":"pending""#));
+    let (port, _) = ok_port(&bad_profiles);
+    assert!(matches!(
+        run(port.profiles_view()).expect_err("bad profile status must fail"),
+        ManufacturingError::Unavailable(_)
+    ));
+    let (port, rec) = err_port(403, "PERMISSION_REQUIRED", "finance authority required");
+    assert_eq!(
+        run(port.prep_view()).expect_err("403 prep view must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, _) = err_port(401, "UNAUTHENTICATED", "sign in");
+    assert_eq!(
+        run(port.profiles_view()).expect_err("401 profiles view must fail"),
+        ManufacturingError::Unauthorized
+    );
+    let (port, _) = down_port();
+    assert_eq!(
+        run(port.existing_view()).expect_err("down existing view must fail"),
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_profiles_and_existing_views_parse_populated() {
+    let (port, rec) = ok_port(&posting_envelope(&profiles_data()));
+    let page = run(port.profiles_view()).expect("profiles view");
+    assert!(page.can_prepare);
+    assert_eq!(page.currency.as_deref(), Some("THB"));
+    assert_eq!(page.chart_id.as_deref(), Some("chart1"));
+    assert_eq!(page.accounts.len(), 5);
+    assert_eq!(page.profiles.len(), 1);
+    assert_eq!(page.profiles[0].status, "draft");
+    assert!(page.profiles[0].can_approve && !page.profiles[0].can_retire);
+    assert!(page.access.can_write() && page.access.can_review());
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/posting-setup/profiles"
+    );
+    let unavailable = posting_envelope(
+        r#"{"companyId":"co1","available":false,"contextKey":null,"canPrepare":false,"unsupportedExistingMapping":false,"currency":null,"chartId":null,"unavailableReason":"authority-required","charts":[],"accounts":[],"profiles":[]}"#,
+    );
+    let (port, _) = ok_port(&unavailable);
+    let page = run(port.profiles_view()).expect("unavailable profiles view");
+    assert!(!page.available && page.profiles.is_empty());
+    let (port, rec) = ok_port(&posting_envelope(&existing_data()));
+    let page = run(port.existing_view()).expect("existing view");
+    assert!(page.can_confirm);
+    assert_eq!(page.confirmed, Some(false));
+    assert_eq!(page.version, Some(0));
+    assert_eq!(page.configuration.expect("config").cash_account_id, "acct9");
+    assert_eq!(page.preview_accounts[0].code, "1001");
+    assert!(page.effective_sales.expect("sales").output_tax_account_id.is_none());
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/posting-setup/existing"
+    );
+    let bad_existing =
+        posting_envelope(&existing_data().replace(r#""confirmed":false,"version":0"#, r#""confirmed":true,"version":0"#));
+    let (port, _) = ok_port(&bad_existing);
+    assert!(matches!(
+        run(port.existing_view()).expect_err("confirmed version mismatch must fail"),
+        ManufacturingError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_prep_chart_account_period_rate_post_and_replay() {
+    let chart = prep_chart_draft();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"chart9","companyId":"co1","name":"New chart","baseCurrency":"THB","accountingBasis":"IFRS","version":1}}"#,
+    );
+    let done = run(port.create_prep_chart(&chart, "key-prep-7001")).expect("create chart");
+    assert_eq!(done.id, "chart9");
+    assert!(prep_receipt_ok(
+        &PrepIntent::Chart(chart.clone()),
+        "key-prep-7001",
+        &PrepDone::Chart(done.clone())
+    ));
+    let replay = run(port.create_prep_chart(&chart, "key-prep-7001")).expect("replay chart");
+    assert_eq!(replay, done);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    for needle in [
+        r#""expectedVersion":0"#,
+        r#""name":"New chart""#,
+        r#""baseCurrency":"THB""#,
+        r#""accountingBasis":"IFRS""#,
+    ] {
+        assert!(calls[0].0.contains(needle), "missing {needle} in {}", calls[0].0);
+    }
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/posting-setup/charts"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-prep-7001"));
+    let account = prep_account_draft();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"acct9","companyId":"co1","chartId":"chart1","code":"1009","name":"New account","category":"asset","currency":"THB","isControl":false,"controlKind":"none","version":1}}"#,
+    );
+    let done = run(port.create_prep_account(&account, "key-prep-7002")).expect("create account");
+    assert!(prep_receipt_ok(
+        &PrepIntent::Account(account.clone()),
+        "key-prep-7002",
+        &PrepDone::Account(done.clone())
+    ));
+    let replay = run(port.create_prep_account(&account, "key-prep-7002")).expect("replay account");
+    assert_eq!(replay, done);
+    assert!(rec.calls()[0].1.ends_with("/production/posting-setup/accounts"));
+    for needle in [r#""code":"1009""#, r#""isControl":false"#, r#""controlKind":"none""#] {
+        assert!(rec.calls()[0].0.contains(needle));
+    }
+    let period = prep_period_draft();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"per9","companyId":"co1","name":"2027","startDate":"2027-01-01","endDate":"2027-12-31","state":"open","version":0}}"#,
+    );
+    let done = run(port.create_prep_period(&period, "key-prep-7003")).expect("create period");
+    assert_eq!(done.version, 0);
+    let replay = run(port.create_prep_period(&period, "key-prep-7003")).expect("replay period");
+    assert_eq!(replay, done);
+    assert!(rec.calls()[0].1.ends_with("/production/posting-setup/periods"));
+    let rate = prep_rate_draft();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"rate9","currency":"EUR","effectiveDate":"2026-02-01","currencyPerUsd":"36.75","confirmedAt":200}}"#,
+    );
+    let done = run(port.confirm_prep_rate(&rate, "key-prep-7004")).expect("confirm rate");
+    assert_eq!(done.confirmed_at, 200);
+    let replay = run(port.confirm_prep_rate(&rate, "key-prep-7004")).expect("replay rate");
+    assert_eq!(replay, done);
+    assert!(rec.calls()[0].1.ends_with("/production/posting-setup/rates"));
+    for needle in [r#""currency":"EUR""#, r#""currencyPerUsd":"36.75""#, r#""note":"reviewed""#] {
+        assert!(rec.calls()[0].0.contains(needle));
+    }
+}
+
+#[test]
+fn http_prep_profile_decision_and_existing_post_and_replay() {
+    let profile = prep_profile_draft();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"mfg-accounting-key-profile-7101","status":"draft","version":1}}"#,
+    );
+    let done = run(port.create_prep_profile(&profile, "key-profile-7101")).expect("create profile");
+    assert!(prep_receipt_ok(
+        &PrepIntent::Profile(profile.clone()),
+        "key-profile-7101",
+        &PrepDone::Profile(done.clone())
+    ));
+    let replay = run(port.create_prep_profile(&profile, "key-profile-7101")).expect("replay profile");
+    assert_eq!(replay, done);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert!(calls[0].1.ends_with("/production/posting-setup/profiles"));
+    for needle in [
+        r#""chartId":"chart1""#,
+        r#""wipAccountId":"acct-wip""#,
+        r#""scrapAccountId":"acct-scrap""#,
+    ] {
+        assert!(calls[0].0.contains(needle), "missing {needle} in {}", calls[0].0);
+    }
+    assert!(!calls[0].0.contains("expectedVersion"));
+    let (id, decision) =
+        draft_prep_decision(&profiles_sample(), "prof1", "approve", "independent review").expect("decision draft");
+    let (port, rec) = ok_port(r#"{"data":{"id":"prof1","status":"approved","version":2}}"#);
+    let done = run(port.decide_prep_profile(&id, &decision, "key-decision-7102")).expect("decide profile");
+    assert!(prep_receipt_ok(
+        &PrepIntent::Decision(id.clone(), decision.clone()),
+        "key-decision-7102",
+        &PrepDone::Decision(done.clone())
+    ));
+    let replay = run(port.decide_prep_profile(&id, &decision, "key-decision-7102")).expect("replay decision");
+    assert_eq!(replay, done);
+    let calls = rec.calls();
+    assert!(calls[0].1.ends_with("/production/posting-setup/profiles/prof1/decide"));
+    for needle in [r#""expectedVersion":1"#, r#""action":"approve""#, r#""reason":"independent review""#] {
+        assert!(calls[0].0.contains(needle), "missing {needle} in {}", calls[0].0);
+    }
+    let existing =
+        draft_existing_confirm(&existing_sample(), "confirmed existing accounts").expect("existing draft");
+    let (port, rec) = ok_port(r#"{"data":{"id":"co1","status":"confirmed-existing","version":1}}"#);
+    let done = run(port.confirm_existing(&existing, "key-existing-7103")).expect("confirm existing");
+    assert!(existing_receipt_ok(&existing, &done));
+    let replay = run(port.confirm_existing(&existing, "key-existing-7103")).expect("replay existing");
+    assert_eq!(replay, done);
+    let calls = rec.calls();
+    assert_eq!(calls[0], calls[1]);
+    assert!(calls[0].1.ends_with("/production/posting-setup/existing/confirm"));
+    for needle in [r#""expectedVersion":0"#, r#""reason":"confirmed existing accounts""#] {
+        assert!(calls[0].0.contains(needle));
+    }
+}
+
+#[test]
+fn http_prep_writes_validation_and_denial_stay_local() {
+    let mut bad_chart = prep_chart_draft();
+    bad_chart.context_key = "xyz".to_owned();
+    let mut bad_account = prep_account_draft();
+    bad_account.is_control = true;
+    let mut bad_period = prep_period_draft();
+    bad_period.end_date = "2026-12-31".to_owned();
+    let mut bad_rate = prep_rate_draft();
+    bad_rate.currency = "USD".to_owned();
+    let mut bad_profile = prep_profile_draft();
+    bad_profile.wip_account_id = "acct-inv".to_owned();
+    let mut bad_decision = draft_prep_decision(&profiles_sample(), "prof1", "approve", "independent review")
+        .expect("decision draft")
+        .1;
+    bad_decision.reason = "no".to_owned();
+    let mut bad_existing =
+        draft_existing_confirm(&existing_sample(), "confirmed existing accounts").expect("existing draft");
+    bad_existing.reason = "no".to_owned();
+    let (port, rec) = ok_port(r#"{"data":{"id":"x","status":"draft","version":1}}"#);
+    assert!(matches!(
+        run(port.create_prep_chart(&bad_chart, "key-prep-7201")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.create_prep_account(&bad_account, "key-prep-7202")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.create_prep_period(&bad_period, "key-prep-7203")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.confirm_prep_rate(&bad_rate, "key-prep-7204")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.create_prep_profile(&bad_profile, "key-prep-7205")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.decide_prep_profile("prof1", &bad_decision, "key-prep-7206")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.confirm_existing(&bad_existing, "key-prep-7207")),
+        Err(ManufacturingError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let (port, rec) = err_port(403, "PERMISSION_REQUIRED", "finance.write required");
+    assert_eq!(
+        run(port.create_prep_chart(&prep_chart_draft(), "key-prep-7208")).expect_err("403 chart must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = err_port(403, "PERMISSION_REQUIRED", "finance.approve required");
+    assert_eq!(
+        run(port.confirm_prep_rate(&prep_rate_draft(), "key-prep-7209")).expect_err("403 rate must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_prep_receipts_fail_closed() {
+    let chart = prep_chart_draft();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"chart9","companyId":"other","name":"New chart","baseCurrency":"THB","accountingBasis":"IFRS","version":1}}"#,
+    );
+    let err = run(port.create_prep_chart(&chart, "key-prep-7301")).expect_err("foreign chart receipt must fail");
+    assert!(matches!(err, ManufacturingError::Unavailable(_)));
+    assert_eq!(rec.calls().len(), 1);
+    let account = prep_account_draft();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"acct9","companyId":"co1","chartId":"chart1","code":"1009","name":"New account","category":"liability","currency":"THB","isControl":false,"controlKind":"none","version":1}}"#,
+    );
+    let err = run(port.create_prep_account(&account, "key-prep-7302")).expect_err("wrong category receipt must fail");
+    assert!(matches!(err, ManufacturingError::Unavailable(_)));
+    assert_eq!(rec.calls().len(), 1);
+    let period = prep_period_draft();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"per9","companyId":"co1","name":"2027","startDate":"2027-01-01","endDate":"2027-12-31","state":"closed","version":0}}"#,
+    );
+    let err = run(port.create_prep_period(&period, "key-prep-7303")).expect_err("closed period receipt must fail");
+    assert!(matches!(err, ManufacturingError::Unavailable(_)));
+    assert_eq!(rec.calls().len(), 1);
+    let rate = prep_rate_draft();
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"rate9","currency":"EUR","effectiveDate":"2026-02-01","currencyPerUsd":"36.50","confirmedAt":200}}"#,
+    );
+    let err = run(port.confirm_prep_rate(&rate, "key-prep-7304")).expect_err("wrong amount receipt must fail");
+    assert!(matches!(err, ManufacturingError::Unavailable(_)));
+    assert_eq!(rec.calls().len(), 1);
+    let profile = prep_profile_draft();
+    let (port, rec) = ok_port(r#"{"data":{"id":"other-profile","status":"draft","version":1}}"#);
+    let err = run(port.create_prep_profile(&profile, "key-prep-7305")).expect_err("foreign profile receipt must fail");
+    assert!(matches!(err, ManufacturingError::Unavailable(_)));
+    assert_eq!(rec.calls().len(), 1);
+    let (_, decision) =
+        draft_prep_decision(&profiles_sample(), "prof1", "approve", "independent review").expect("draft");
+    let (port, rec) = ok_port(r#"{"data":{"id":"prof1","status":"approved","version":3}}"#);
+    let err = run(port.decide_prep_profile("prof1", &decision, "key-prep-7306")).expect_err("wrong version receipt must fail");
+    assert!(matches!(err, ManufacturingError::Unavailable(_)));
+    assert_eq!(rec.calls().len(), 1);
+    let draft = draft_existing_confirm(&existing_sample(), "confirmed existing accounts").expect("draft");
+    let (port, rec) = ok_port(r#"{"data":{"id":"co1","status":"configured","version":1}}"#);
+    let err = run(port.confirm_existing(&draft, "key-prep-7307")).expect_err("wrong status receipt must fail");
+    assert!(matches!(err, ManufacturingError::Unavailable(_)));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn prep_drafts_and_role_gates_match_server() {
+    let prep = prep_sample();
+    let chart = draft_prep_chart(&prep, "New chart", "IFRS").expect("chart draft");
+    assert_eq!(chart.base_currency, "THB");
+    assert_eq!(
+        draft_prep_chart(&prep, "   ", "IFRS").expect_err("blank chart name must fail"),
+        "Give the chart a name."
+    );
+    let mut no_chart = prep.clone();
+    no_chart.can_create_chart = false;
+    assert_eq!(
+        draft_prep_chart(&no_chart, "New chart", "IFRS").expect_err("denied chart must fail"),
+        "Reload the posting preparation. This Company cannot create a chart from here now."
+    );
+    let account = draft_prep_account(&prep, "chart1", "1009", "New account", "expense", "eur", "bank")
+        .expect("account draft");
+    assert!(account.is_control);
+    assert_eq!(account.currency, "EUR");
+    assert_eq!(
+        draft_prep_account(&prep, "chart2", "1009", "New account", "asset", "THB", "none")
+            .expect_err("USD chart must fail"),
+        "Choose an active THB chart."
+    );
+    assert_eq!(
+        draft_prep_account(&prep, "chart1", "1009", "New account", "bogus", "THB", "none")
+            .expect_err("bad category must fail"),
+        "Choose the actual account category."
+    );
+    assert_eq!(
+        draft_prep_period(&prep, "2027", "2027-12-31", "2027-01-01").expect_err("reversed period must fail"),
+        "Period start must be on or before its end date."
+    );
+    assert_eq!(
+        draft_prep_rate(&prep, "USD", "2026-02-01", "36.75", "").expect_err("USD rate must fail"),
+        "Choose a currency other than USD."
+    );
+    assert_eq!(
+        draft_prep_rate(&prep, "EUR", "2026-02-01", "36.75.", "").expect_err("trailing dot must fail"),
+        "Give the reviewed amount per USD."
+    );
+    let profiles = profiles_sample();
+    assert_eq!(profile_options(&profiles, "chart1", "wipAccountId").len(), 2);
+    assert_eq!(profile_options(&profiles, "chart1", "scrapAccountId").len(), 2);
+    assert!(profile_options(&profiles, "missing", "wipAccountId").is_empty());
+    let profile = draft_prep_profile(
+        &profiles,
+        Some("acct-inv"),
+        "chart1",
+        "acct-inv",
+        "acct-wip",
+        "acct-labor",
+        "acct-overhead",
+        "acct-scrap",
+    )
+    .expect("profile draft");
+    assert_eq!(profile.wip_account_id, "acct-wip");
+    assert_eq!(
+        draft_prep_profile(&profiles, Some("acct-inv"), "chart1", "acct-wip", "acct-wip", "acct-labor", "acct-overhead", "acct-scrap")
+            .expect_err("mapped inventory mismatch must fail"),
+        "Inventory must match the saved Company mapping."
+    );
+    assert_eq!(
+        draft_prep_profile(&profiles, None, "chart1", "acct-inv", "acct-labor", "acct-labor", "acct-overhead", "acct-scrap")
+            .expect_err("non-asset WIP must fail"),
+        "Choose an actual WIP account."
+    );
+    assert_eq!(
+        draft_prep_profile(&profiles, None, "chart1", "acct-inv", "acct-wip", "acct-wip", "acct-overhead", "acct-scrap")
+            .expect_err("WIP repeat must fail"),
+        "Choose an actual Labor account."
+    );
+    assert_eq!(
+        profile_decision_actions(&profiles.profiles[0]),
+        vec!["approve", "reject"]
+    );
+    let (id, decision) = draft_prep_decision(&profiles, "prof1", "reject", "needs another account")
+        .expect("decision draft");
+    assert_eq!(id, "prof1");
+    assert_eq!(decision.expected_version, 1);
+    assert_eq!(
+        draft_prep_decision(&profiles, "prof1", "retire", "independent review").expect_err("retire on draft must fail"),
+        "Reload the profile. This decision is not available for it."
+    );
+    let mut no_prepare = profiles.clone();
+    no_prepare.can_prepare = false;
+    assert_eq!(
+        draft_prep_profile(&no_prepare, None, "chart1", "acct-inv", "acct-wip", "acct-labor", "acct-overhead", "acct-scrap")
+            .expect_err("denied profile must fail"),
+        "Reload the production account profiles. This Company cannot prepare one from here now."
+    );
+    let existing = existing_sample();
+    let draft = draft_existing_confirm(&existing, "confirmed existing accounts").expect("existing draft");
+    assert_eq!(draft.company_id, "co1");
+    assert!(existing_receipt_ok(
+        &draft,
+        &PrepCommand {
+            id: "co1".to_owned(),
+            status: "confirmed-existing".to_owned(),
+            version: 1,
+        }
+    ));
+    assert_eq!(existing_account_name(&existing, "acct1"), "1001 · Receivable · THB");
+    assert_eq!(existing_account_name(&existing, "missing"), "missing");
+    let mut confirmed = existing.clone();
+    confirmed.confirmed = Some(true);
+    confirmed.can_confirm = false;
+    assert_eq!(
+        draft_existing_confirm(&confirmed, "confirmed existing accounts").expect_err("confirmed must fail"),
+        "Reload the existing posting setup. This mapping cannot be confirmed from here now."
+    );
+    let mut unavailable = prep.clone();
+    unavailable.available = false;
+    unavailable.unavailable_reason = Some("purchase-required".to_owned());
+    assert!(prep_note(&unavailable).expect("note").contains("purchases are required"));
+    let mut mapping = profiles.clone();
+    mapping.can_prepare = false;
+    mapping.unavailable_reason = Some("posting-mapping-required".to_owned());
+    assert!(profiles_note(&mapping).expect("note").contains("nine-role"));
+    let mut schema = existing.clone();
+    schema.can_confirm = false;
+    schema.unavailable_reason = Some("schema-required".to_owned());
+    assert!(existing_note(&schema).expect("note").contains("schema is missing"));
+    assert!(PREP_CATEGORIES.contains(&"asset"));
+    assert!(PREP_CONTROLS.contains(&"bank"));
+}
+
+#[test]
+fn mock_prep_profiles_existing_paths_and_forbidden_gate() {
+    let mock = Mock::sample();
+    let prep = run(mock.prep_view()).expect("mock prep view");
+    assert!(prep.can_create_chart);
+    assert_eq!(prep.periods.len(), 1);
+    let chart = prep_chart_draft();
+    let done = run(mock.create_prep_chart(&chart, "key-mock-7401")).expect("mock chart");
+    assert!(prep_receipt_ok(&PrepIntent::Chart(chart.clone()), "key-mock-7401", &PrepDone::Chart(done.clone())));
+    let replay = run(mock.create_prep_chart(&chart, "key-mock-7401")).expect("mock chart replay");
+    assert_eq!(replay, done);
+    let profiles = run(mock.profiles_view()).expect("mock profiles view");
+    assert_eq!(profiles.profiles.len(), 1);
+    let profile = prep_profile_draft();
+    let done = run(mock.create_prep_profile(&profile, "key-mock-7402")).expect("mock profile");
+    assert_eq!(done.id, "mfg-accounting-key-mock-7402");
+    let (id, decision) = draft_prep_decision(&profiles, "prof1", "approve", "independent review").expect("draft");
+    let done = run(mock.decide_prep_profile(&id, &decision, "key-mock-7403")).expect("mock decision");
+    assert_eq!(done.version, 2);
+    let existing_page = run(mock.existing_view()).expect("mock existing view");
+    assert!(existing_page.can_confirm);
+    let draft = draft_existing_confirm(&existing_sample(), "confirmed existing accounts").expect("draft");
+    let done = run(mock.confirm_existing(&draft, "key-mock-7404")).expect("mock existing");
+    assert!(existing_receipt_ok(&draft, &done));
+    let mut denied = Mock::sample();
+    denied.fail = Some(ManufacturingError::Forbidden);
+    assert_eq!(
+        run(denied.prep_view()).expect_err("denied prep must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(
+        run(denied.create_prep_chart(&chart, "key-mock-7405")).expect_err("denied chart must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(
+        run(denied.confirm_existing(&draft, "key-mock-7406")).expect_err("denied existing must fail"),
+        ManufacturingError::Forbidden
+    );
 }

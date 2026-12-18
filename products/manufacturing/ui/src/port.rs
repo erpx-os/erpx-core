@@ -130,6 +130,67 @@ pub struct ScenarioCommand {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resource {
+    pub id: String,
+    pub branch_id: String,
+    pub code: String,
+    pub name: String,
+    pub daily_minutes: i64,
+    pub work_weekdays: Vec<i64>,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CalendarDay {
+    pub resource_id: String,
+    pub work_date: String,
+    pub available_minutes: i64,
+    pub reason: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourcePage {
+    pub items: Vec<Resource>,
+    pub calendar: Vec<CalendarDay>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceInput {
+    pub branch_id: String,
+    pub code: String,
+    pub name: String,
+    pub daily_minutes: i64,
+    pub work_weekdays: Vec<i64>,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveCalendar {
+    pub resource_version: i64,
+    pub expected_version: i64,
+    pub work_date: String,
+    pub available_minutes: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceCommand {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CalendarCommand {
+    pub id: String,
+    pub work_date: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recommendation {
     pub id: String,
     pub scenario_id: String,
@@ -174,6 +235,25 @@ pub struct OrderEventPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Order {
+    pub id: String,
+    pub specification_id: String,
+    pub specification_version: i64,
+    pub specification_name: String,
+    pub planned_quantity_milli: i64,
+    pub status: String,
+    pub version: i64,
+    pub warehouse_id: String,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderPage {
+    pub items: Vec<Order>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrderCommand {
     pub id: String,
     pub status: String,
@@ -210,6 +290,514 @@ pub struct CompleteOperation {
     pub operation_id: String,
     pub labor_minutes: i64,
     pub machine_minutes: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingChart {
+    pub id: String,
+    pub name: String,
+    pub base_currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingAccount {
+    pub id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: String,
+    pub control_kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingConfig {
+    pub chart_id: String,
+    pub currency: String,
+    pub receivable_account_id: String,
+    pub payable_account_id: String,
+    pub revenue_account_id: String,
+    pub inventory_account_id: String,
+    pub clearing_account_id: String,
+    pub cogs_account_id: String,
+    pub input_tax_account_id: String,
+    pub output_tax_account_id: String,
+    pub cash_account_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingDefaults {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingView {
+    pub company_id: String,
+    pub available: bool,
+    pub configured: Option<bool>,
+    pub version: Option<i64>,
+    pub can_configure: bool,
+    pub context_key: Option<String>,
+    pub configuration: Option<PostingConfig>,
+    pub charts: Vec<PostingChart>,
+    pub accounts: Vec<PostingAccount>,
+    pub expected_sales_defaults: Option<PostingDefaults>,
+    pub requires_approved_defaults: bool,
+    pub unsupported_existing_mapping: bool,
+    pub unavailable_reason: Option<String>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingInput {
+    pub company_id: String,
+    pub context_key: String,
+    pub chart_id: String,
+    pub currency: String,
+    pub reason: String,
+    pub receivable_account_id: String,
+    pub payable_account_id: String,
+    pub revenue_account_id: String,
+    pub inventory_account_id: String,
+    pub clearing_account_id: String,
+    pub cogs_account_id: String,
+    pub input_tax_account_id: String,
+    pub output_tax_account_id: String,
+    pub cash_account_id: String,
+    pub expected_sales_defaults: Option<PostingDefaults>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingCommand {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepPeriod {
+    pub id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub state: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepRate {
+    pub id: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub confirmed_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepView {
+    pub company_id: String,
+    pub available: bool,
+    pub configured: Option<bool>,
+    pub functional_currency: String,
+    pub context_key: Option<String>,
+    pub unavailable_reason: Option<String>,
+    pub unsupported_existing_mapping: bool,
+    pub can_create_chart: bool,
+    pub can_create_account: bool,
+    pub can_create_period: bool,
+    pub can_confirm_rate: bool,
+    pub charts: Vec<PostingChart>,
+    pub accounts: Vec<PostingAccount>,
+    pub periods: Vec<PrepPeriod>,
+    pub rates: Vec<PrepRate>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileAccount {
+    pub id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: String,
+    pub control_kind: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub currency: String,
+    pub chart_id: String,
+    pub inventory_account_id: String,
+    pub wip_account_id: String,
+    pub labor_account_id: String,
+    pub overhead_account_id: String,
+    pub scrap_account_id: String,
+    pub can_approve: bool,
+    pub can_reject: bool,
+    pub can_retire: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileView {
+    pub company_id: String,
+    pub available: bool,
+    pub context_key: Option<String>,
+    pub can_prepare: bool,
+    pub unsupported_existing_mapping: bool,
+    pub currency: Option<String>,
+    pub chart_id: Option<String>,
+    pub unavailable_reason: Option<String>,
+    pub charts: Vec<PostingChart>,
+    pub accounts: Vec<ProfileAccount>,
+    pub profiles: Vec<Profile>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExistingPreview {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExistingSales {
+    pub chart_id: String,
+    pub currency: String,
+    pub receivable_account_id: String,
+    pub revenue_account_id: String,
+    pub output_tax_account_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExistingView {
+    pub company_id: String,
+    pub available: bool,
+    pub schema_available: bool,
+    pub configured: Option<bool>,
+    pub confirmed: Option<bool>,
+    pub version: Option<i64>,
+    pub can_confirm: bool,
+    pub context_key: Option<String>,
+    pub configuration: Option<PostingConfig>,
+    pub preview_chart: Option<PostingChart>,
+    pub preview_accounts: Vec<ExistingPreview>,
+    pub effective_sales: Option<ExistingSales>,
+    pub expected_sales_defaults: Option<PostingDefaults>,
+    pub unavailable_reason: Option<String>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepChartInput {
+    pub company_id: String,
+    pub context_key: String,
+    pub name: String,
+    pub base_currency: String,
+    pub accounting_basis: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepAccountInput {
+    pub company_id: String,
+    pub context_key: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: String,
+    pub is_control: bool,
+    pub control_kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepPeriodInput {
+    pub company_id: String,
+    pub context_key: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepRateInput {
+    pub company_id: String,
+    pub context_key: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepProfileInput {
+    pub company_id: String,
+    pub context_key: String,
+    pub chart_id: String,
+    pub inventory_account_id: String,
+    pub wip_account_id: String,
+    pub labor_account_id: String,
+    pub overhead_account_id: String,
+    pub scrap_account_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepDecisionInput {
+    pub company_id: String,
+    pub context_key: String,
+    pub expected_version: i64,
+    pub action: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExistingConfirmInput {
+    pub company_id: String,
+    pub context_key: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepChartReceipt {
+    pub id: String,
+    pub company_id: String,
+    pub name: String,
+    pub base_currency: String,
+    pub accounting_basis: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepAccountReceipt {
+    pub id: String,
+    pub company_id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: String,
+    pub is_control: bool,
+    pub control_kind: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepPeriodReceipt {
+    pub id: String,
+    pub company_id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub state: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepRateReceipt {
+    pub id: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub confirmed_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepCommand {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InitialSelection {
+    pub warehouse_id: Option<String>,
+    pub product_id: Option<String>,
+    pub count_date: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialReadiness {
+    pub schema_available: bool,
+    pub posting_configured: bool,
+    pub variance_account_available: bool,
+    pub posting_period_available: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialWarehouse {
+    pub id: String,
+    pub name: String,
+    pub branch_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialBranch {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialProduct {
+    pub id: String,
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialLot {
+    pub lot_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub manufactured_date: Option<String>,
+    pub expiry_date: Option<String>,
+    pub counted_quantity: String,
+    pub unit_cost: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialDecision {
+    pub action: String,
+    pub reason: Option<String>,
+    pub actor_name: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialRecord {
+    pub id: String,
+    pub number: String,
+    pub status: String,
+    pub version: i64,
+    pub count_date: String,
+    pub reason: String,
+    pub warehouse_id: String,
+    pub warehouse_name: String,
+    pub product_id: String,
+    pub sku: String,
+    pub product_name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+    pub counted_quantity: String,
+    pub counted_value: String,
+    pub unit_cost: Option<String>,
+    pub lots: Vec<InitialLot>,
+    pub journal_id: Option<String>,
+    pub can_submit: bool,
+    pub can_approve: bool,
+    pub can_post: bool,
+    pub can_reject: bool,
+    pub can_cancel: bool,
+    pub decisions: Vec<InitialDecision>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialView {
+    pub company_id: String,
+    pub available: bool,
+    pub currency: Option<String>,
+    pub document_currency: Option<String>,
+    pub context_key: Option<String>,
+    pub unavailable_reason: Option<String>,
+    pub can_prepare: bool,
+    pub can_create_warehouse: bool,
+    pub can_create_product: bool,
+    pub selection: InitialSelection,
+    pub readiness: InitialReadiness,
+    pub warehouses: Vec<InitialWarehouse>,
+    pub branches: Vec<InitialBranch>,
+    pub products: Vec<InitialProduct>,
+    pub record: Option<InitialRecord>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialAllocation {
+    pub lot_id: Option<String>,
+    pub lot_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub manufactured_date: String,
+    pub expiry_date: String,
+    pub counted_quantity: String,
+    pub unit_cost: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialLine {
+    pub product_id: String,
+    pub counted_quantity: String,
+    pub unit_cost: Option<String>,
+    pub allocations: Vec<InitialAllocation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepareInitial {
+    pub warehouse_id: String,
+    pub count_date: String,
+    pub reason: String,
+    pub lines: Vec<InitialLine>,
+    pub context_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialReceipt {
+    pub id: String,
+    pub status: Option<String>,
+    pub version: i64,
+    pub journal_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MasterWarehouse {
+    pub code: String,
+    pub name: String,
+    pub branch_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MasterProduct {
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub price: String,
+    pub tracking_mode: String,
+    pub tax_bps: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialFlowStep {
+    pub key: String,
+    pub action: String,
+    pub primary_name: Option<String>,
+    pub blocker: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialFlow {
+    pub kind: String,
+    pub record_id: String,
+    pub record_version: i64,
+    pub version: i64,
+    pub can_act: bool,
+    pub can_manage: bool,
+    pub blocker: Option<String>,
+    pub steps: Vec<InitialFlowStep>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlowAssign {
+    pub step_key: String,
+    pub user_id: String,
+    pub expected_version: i64,
+    pub record_version: i64,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -348,6 +936,22 @@ pub trait ManufacturingPort: Send + Sync {
         })
     }
 
+    fn list_orders<'a>(&'a self) -> Fut<'a, OrderPage> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "work order list is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn get_order<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Order>> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "work order read is unavailable here".to_owned(),
+            ))
+        })
+    }
+
     fn cancel_order<'a>(
         &'a self,
         _id: &'a str,
@@ -482,6 +1086,280 @@ pub trait ManufacturingPort: Send + Sync {
         Box::pin(async {
             Err(ManufacturingError::Invalid(
                 "work order operation completion is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn posting_view<'a>(&'a self) -> Fut<'a, PostingView> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "manufacturing posting setup is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn init_posting<'a>(
+        &'a self,
+        _input: &'a PostingInput,
+        _key: &'a str,
+    ) -> Fut<'a, PostingCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "manufacturing posting setup is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn prep_view<'a>(&'a self) -> Fut<'a, PrepView> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "manufacturing posting preparation is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn create_prep_chart<'a>(
+        &'a self,
+        _input: &'a PrepChartInput,
+        _key: &'a str,
+    ) -> Fut<'a, PrepChartReceipt> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "manufacturing posting chart creation is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn create_prep_account<'a>(
+        &'a self,
+        _input: &'a PrepAccountInput,
+        _key: &'a str,
+    ) -> Fut<'a, PrepAccountReceipt> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "manufacturing posting account creation is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn create_prep_period<'a>(
+        &'a self,
+        _input: &'a PrepPeriodInput,
+        _key: &'a str,
+    ) -> Fut<'a, PrepPeriodReceipt> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "manufacturing posting period creation is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn confirm_prep_rate<'a>(
+        &'a self,
+        _input: &'a PrepRateInput,
+        _key: &'a str,
+    ) -> Fut<'a, PrepRateReceipt> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "manufacturing posting rate confirmation is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn profiles_view<'a>(&'a self) -> Fut<'a, ProfileView> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "manufacturing production account profiles are unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn create_prep_profile<'a>(
+        &'a self,
+        _input: &'a PrepProfileInput,
+        _key: &'a str,
+    ) -> Fut<'a, PrepCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "manufacturing production account profile preparation is unavailable here"
+                    .to_owned(),
+            ))
+        })
+    }
+
+    fn decide_prep_profile<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a PrepDecisionInput,
+        _key: &'a str,
+    ) -> Fut<'a, PrepCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "manufacturing production account profile review is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn existing_view<'a>(&'a self) -> Fut<'a, ExistingView> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "manufacturing existing posting setup is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn confirm_existing<'a>(
+        &'a self,
+        _input: &'a ExistingConfirmInput,
+        _key: &'a str,
+    ) -> Fut<'a, PrepCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "manufacturing existing posting confirmation is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn initial_view<'a>(&'a self, _selection: &'a InitialSelection) -> Fut<'a, InitialView> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "initial physical stock read is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn initial_record<'a>(&'a self, _id: &'a str) -> Fut<'a, InitialView> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "initial physical stock read is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn initial_flow<'a>(&'a self, _id: &'a str) -> Fut<'a, InitialFlow> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "initial physical stock flow read is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn prepare_initial<'a>(
+        &'a self,
+        _input: &'a PrepareInitial,
+        _key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "initial physical stock preparation is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn decide_initial<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: &'a str,
+        _expected_version: i64,
+        _reason: Option<&'a str>,
+        _attachments: &'a [String],
+        _key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "initial physical stock decision is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn create_master_warehouse<'a>(
+        &'a self,
+        _input: &'a MasterWarehouse,
+        _key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "initial physical stock warehouse creation is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn create_master_product<'a>(
+        &'a self,
+        _input: &'a MasterProduct,
+        _key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "initial physical stock product creation is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn assign_initial_flow<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a FlowAssign,
+        _key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "initial physical stock flow assignment is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn list_resources<'a>(&'a self) -> Fut<'a, ResourcePage> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "planning resource read is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn get_resource<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Resource>> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "planning resource read is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn create_resource<'a>(
+        &'a self,
+        _input: &'a ResourceInput,
+        _key: &'a str,
+    ) -> Fut<'a, ResourceCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "planning resource creation is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn update_resource<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a ResourceInput,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, ResourceCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "planning resource update is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn save_calendar<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a SaveCalendar,
+        _key: &'a str,
+    ) -> Fut<'a, CalendarCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "planning resource calendar is unavailable here".to_owned(),
             ))
         })
     }
@@ -936,6 +1814,170 @@ fn scenario_command_of(body: &str) -> Result<ScenarioCommand, ManufacturingError
     })
 }
 
+fn weekdays_of(row: &Value) -> Option<Vec<i64>> {
+    let raw = row
+        .get("work_weekdays")
+        .or_else(|| row.get("workWeekdays"))?
+        .as_array()?;
+    if raw.is_empty() || raw.len() > 7 {
+        return None;
+    }
+    let mut days = Vec::with_capacity(raw.len());
+    for day in raw {
+        let value = day.as_i64()?;
+        if !(0..=6).contains(&value) {
+            return None;
+        }
+        days.push(value);
+    }
+    Some(days)
+}
+
+fn resource_of(row: &Value) -> Option<Resource> {
+    let resource = Resource {
+        id: row.get("id")?.as_str()?.to_owned(),
+        branch_id: text_req(row, &["branch_id", "branchId"])?,
+        code: text_req(row, &["code"])?,
+        name: text_req(row, &["name"])?,
+        daily_minutes: num_req(row, &["daily_minutes", "dailyMinutes"])?,
+        work_weekdays: weekdays_of(row)?,
+        status: text_req(row, &["status", "state"])?,
+        version: num_req(row, &["version"])?,
+    };
+    let clean = |value: &str| {
+        let trimmed = value.trim();
+        !trimmed.is_empty() && trimmed.len() <= 200 && !trimmed.chars().any(char::is_control)
+    };
+    if !clean(&resource.id)
+        || !clean(&resource.branch_id)
+        || !(2..=64).contains(&resource.code.trim().chars().count())
+        || !(2..=160).contains(&resource.name.trim().chars().count())
+        || !(1..=1440).contains(&resource.daily_minutes)
+        || !matches!(resource.status.as_str(), "active" | "archived")
+        || resource.version < 1
+    {
+        return None;
+    }
+    Some(resource)
+}
+
+fn calendar_of(row: &Value) -> Option<CalendarDay> {
+    let day = CalendarDay {
+        resource_id: text_req(row, &["resource_id", "resourceId"])?,
+        work_date: text_req(row, &["work_date", "workDate"])?,
+        available_minutes: num_req(row, &["available_minutes", "availableMinutes"])?,
+        reason: text_req(row, &["reason"])?,
+        version: num_req(row, &["version"])?,
+    };
+    if day.resource_id.trim().is_empty()
+        || !valid_entry_date(day.work_date.trim())
+        || !(0..=1440).contains(&day.available_minutes)
+        || !reason_ok(&day.reason)
+        || day.version < 1
+    {
+        return None;
+    }
+    Some(day)
+}
+
+fn resources_of(rows: &[Value]) -> Result<Vec<Resource>, ManufacturingError> {
+    rows.iter()
+        .map(|row| {
+            resource_of(row).ok_or_else(|| {
+                ManufacturingError::Unavailable("malformed planning resource row".to_owned())
+            })
+        })
+        .collect()
+}
+
+fn calendars_of(rows: &[Value]) -> Result<Vec<CalendarDay>, ManufacturingError> {
+    rows.iter()
+        .map(|row| {
+            calendar_of(row).ok_or_else(|| {
+                ManufacturingError::Unavailable("malformed planning calendar row".to_owned())
+            })
+        })
+        .collect()
+}
+
+fn resource_command_of(body: &str) -> Result<ResourceCommand, ManufacturingError> {
+    let data = data_of(body)?;
+    let malformed =
+        || ManufacturingError::Unavailable("malformed planning resource command result".to_owned());
+    Ok(ResourceCommand {
+        id: data
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?
+            .to_owned(),
+        status: data
+            .get("status")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?
+            .to_owned(),
+        version: data.get("version").and_then(Value::as_i64).ok_or_else(malformed)?,
+    })
+}
+
+fn calendar_command_of(body: &str) -> Result<CalendarCommand, ManufacturingError> {
+    let data = data_of(body)?;
+    let malformed =
+        || ManufacturingError::Unavailable("malformed planning calendar command result".to_owned());
+    Ok(CalendarCommand {
+        id: data
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?
+            .to_owned(),
+        work_date: data
+            .get("workDate")
+            .or_else(|| data.get("work_date"))
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?
+            .to_owned(),
+        version: data.get("version").and_then(Value::as_i64).ok_or_else(malformed)?,
+    })
+}
+
+fn check_resource_input(input: &ResourceInput) -> Result<(), ManufacturingError> {
+    let branch = input.branch_id.trim();
+    let code = input.code.trim();
+    let name = input.name.trim();
+    let valid = !branch.is_empty()
+        && branch.chars().count() <= 200
+        && !branch.chars().any(char::is_control)
+        && (2..=64).contains(&code.chars().count())
+        && !code.chars().any(char::is_control)
+        && (2..=160).contains(&name.chars().count())
+        && !name.chars().any(char::is_control)
+        && (1..=1440).contains(&input.daily_minutes)
+        && (1..=7).contains(&input.work_weekdays.len())
+        && input.work_weekdays.iter().all(|day| (0..=6).contains(day))
+        && matches!(input.status.as_str(), "active" | "archived");
+    if valid {
+        Ok(())
+    } else {
+        Err(ManufacturingError::Invalid(
+            "give the resource a branch, a code and name of at least 2 characters, daily minutes from 1 to 1440 and working weekdays".to_owned(),
+        ))
+    }
+}
+
+fn resource_body(input: &ResourceInput) -> Value {
+    serde_json::json!({
+        "branchId": input.branch_id.trim(),
+        "code": input.code.trim(),
+        "name": input.name.trim(),
+        "dailyMinutes": input.daily_minutes,
+        "workWeekdays": input.work_weekdays,
+        "status": input.status,
+    })
+}
+
 fn order_event_of(row: &Value) -> Option<OrderEvent> {
     Some(OrderEvent {
         id: row.get("id")?.as_str()?.to_owned(),
@@ -954,6 +1996,48 @@ fn order_events_of(rows: &[Value]) -> Result<Vec<OrderEvent>, ManufacturingError
         .map(|row| {
             order_event_of(row).ok_or_else(|| {
                 ManufacturingError::Unavailable("malformed production event row".to_owned())
+            })
+        })
+        .collect()
+}
+
+fn order_of(row: &Value) -> Option<Order> {
+    let order = Order {
+        id: row.get("id")?.as_str()?.to_owned(),
+        specification_id: text_req(row, &["specification_id", "specificationId"])?,
+        specification_version: num_req(row, &["specification_version", "specificationVersion"])?,
+        specification_name: text_req(row, &["specification_name", "specificationName"])?,
+        planned_quantity_milli: num_req(row, &["planned_quantity_milli", "plannedQuantityMilli"])?,
+        status: text_req(row, &["status", "state"])?,
+        version: num_req(row, &["version"])?,
+        warehouse_id: text_req(row, &["warehouse_id", "warehouseId"])?,
+        updated_at: num_req(row, &["updated_at", "updatedAt"])?,
+    };
+    let status_ok = matches!(
+        order.status.as_str(),
+        "planned" | "reserved" | "in_progress" | "awaiting_qc" | "qc_failed" | "completed"
+            | "cancelled"
+    );
+    if !status_ok
+        || order.id.trim().is_empty()
+        || order.specification_id.trim().is_empty()
+        || order.specification_name.trim().is_empty()
+        || order.specification_version < 1
+        || order.planned_quantity_milli < 1
+        || order.version < 1
+        || order.warehouse_id.trim().is_empty()
+        || order.updated_at < 0
+    {
+        return None;
+    }
+    Some(order)
+}
+
+fn orders_of(rows: &[Value]) -> Result<Vec<Order>, ManufacturingError> {
+    rows.iter()
+        .map(|row| {
+            order_of(row).ok_or_else(|| {
+                ManufacturingError::Unavailable("malformed work order row".to_owned())
             })
         })
         .collect()
@@ -1209,6 +2293,1354 @@ fn reason_ok(reason: &str) -> bool {
     (3..=3000).contains(&trimmed.chars().count())
         && trimmed.len() <= 3000
         && !trimmed.chars().any(char::is_control)
+}
+
+fn posting_bad() -> ManufacturingError {
+    ManufacturingError::Unavailable("malformed manufacturing posting setup".to_owned())
+}
+
+fn posting_text(row: &Value, key: &str) -> Result<String, ManufacturingError> {
+    row.get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(posting_bad)
+}
+
+fn posting_config_of(row: &Value) -> Result<PostingConfig, ManufacturingError> {
+    Ok(PostingConfig {
+        chart_id: posting_text(row, "chartId")?,
+        currency: posting_text(row, "currency")?,
+        receivable_account_id: posting_text(row, "receivableAccountId")?,
+        payable_account_id: posting_text(row, "payableAccountId")?,
+        revenue_account_id: posting_text(row, "revenueAccountId")?,
+        inventory_account_id: posting_text(row, "inventoryAccountId")?,
+        clearing_account_id: posting_text(row, "clearingAccountId")?,
+        cogs_account_id: posting_text(row, "cogsAccountId")?,
+        input_tax_account_id: posting_text(row, "inputTaxAccountId")?,
+        output_tax_account_id: posting_text(row, "outputTaxAccountId")?,
+        cash_account_id: posting_text(row, "cashAccountId")?,
+    })
+}
+
+fn posting_view_of(body: &str) -> Result<PostingView, ManufacturingError> {
+    let data = data_of(body)?;
+    let company_id = posting_text(&data, "companyId")?;
+    let available = data
+        .get("available")
+        .and_then(Value::as_bool)
+        .ok_or_else(posting_bad)?;
+    let can_configure = data
+        .get("canConfigure")
+        .and_then(Value::as_bool)
+        .ok_or_else(posting_bad)?;
+    let configured = match data.get("configured") {
+        Some(Value::Null) => None,
+        Some(Value::Bool(value)) => Some(*value),
+        _ => return Err(posting_bad()),
+    };
+    let version = match data.get("version") {
+        Some(Value::Null) => None,
+        Some(Value::Number(value)) => Some(value.as_i64().ok_or_else(posting_bad)?),
+        _ => return Err(posting_bad()),
+    };
+    let context_key = match data.get("contextKey") {
+        Some(Value::Null) => None,
+        Some(Value::String(value)) if valid_context_key(value) => Some(value.clone()),
+        _ => return Err(posting_bad()),
+    };
+    let configuration = match data.get("configuration") {
+        Some(Value::Null) => None,
+        Some(row) if row.is_object() => Some(posting_config_of(row)?),
+        _ => return Err(posting_bad()),
+    };
+    let chart_rows = data
+        .get("charts")
+        .and_then(Value::as_array)
+        .ok_or_else(posting_bad)?;
+    let mut charts = Vec::new();
+    for row in chart_rows {
+        if !row.is_object() {
+            return Err(posting_bad());
+        }
+        charts.push(PostingChart {
+            id: posting_text(row, "id")?,
+            name: posting_text(row, "name")?,
+            base_currency: posting_text(row, "baseCurrency")?,
+        });
+    }
+    let account_rows = data
+        .get("accounts")
+        .and_then(Value::as_array)
+        .ok_or_else(posting_bad)?;
+    let mut accounts = Vec::new();
+    for row in account_rows {
+        if !row.is_object() {
+            return Err(posting_bad());
+        }
+        accounts.push(PostingAccount {
+            id: posting_text(row, "id")?,
+            chart_id: posting_text(row, "chartId")?,
+            code: posting_text(row, "code")?,
+            name: posting_text(row, "name")?,
+            category: posting_text(row, "category")?,
+            currency: posting_text(row, "currency")?,
+            control_kind: posting_text(row, "controlKind")?,
+        });
+    }
+    let expected_sales_defaults = match data.get("expectedSalesDefaults") {
+        Some(Value::Null) => None,
+        Some(row) if row.is_object() => {
+            let defaults_version =
+                row.get("version").and_then(Value::as_i64).filter(|v| *v >= 1);
+            match (row.get("id").and_then(Value::as_str), defaults_version) {
+                (Some(id), Some(edition)) if !id.is_empty() => Some(PostingDefaults {
+                    id: id.to_owned(),
+                    version: edition,
+                }),
+                _ => return Err(posting_bad()),
+            }
+        }
+        _ => return Err(posting_bad()),
+    };
+    let requires_approved_defaults =
+        data.get("requiresApprovedDefaults")
+            .and_then(Value::as_bool)
+            .ok_or_else(posting_bad)?;
+    let unsupported_existing_mapping = data
+        .get("unsupportedExistingMapping")
+        .and_then(Value::as_bool)
+        .ok_or_else(posting_bad)?;
+    let unavailable_reason = match data.get("unavailableReason") {
+        Some(Value::Null) => None,
+        Some(Value::String(value))
+            if matches!(
+                value.as_str(),
+                "authority-required"
+                    | "purchase-required"
+                    | "history-requires-review"
+                    | "sales-defaults-required"
+            ) =>
+        {
+            Some(value.clone())
+        }
+        _ => return Err(posting_bad()),
+    };
+    let shape_ok = if !available {
+        context_key.is_none()
+            && configuration.is_none()
+            && configured.is_none()
+            && version.is_none()
+            && !can_configure
+            && expected_sales_defaults.is_none()
+            && charts.is_empty()
+            && accounts.is_empty()
+            && matches!(
+                unavailable_reason.as_deref(),
+                Some("authority-required" | "purchase-required")
+            )
+    } else if configured == Some(true) {
+        version == Some(1) && configuration.is_some() && !can_configure
+    } else if configured == Some(false) {
+        version == Some(0) && configuration.is_none()
+    } else {
+        false
+    };
+    let configure_ok = !can_configure
+        || (unavailable_reason.is_none()
+            && (!requires_approved_defaults || expected_sales_defaults.is_some()));
+    if !shape_ok || !configure_ok {
+        return Err(posting_bad());
+    }
+    let access = access_of_body(body).unwrap_or(Access {
+        read: available,
+        write: can_configure,
+        review: false,
+        role: None,
+    });
+    Ok(PostingView {
+        company_id,
+        available,
+        configured,
+        version,
+        can_configure,
+        context_key,
+        configuration,
+        charts,
+        accounts,
+        expected_sales_defaults,
+        requires_approved_defaults,
+        unsupported_existing_mapping,
+        unavailable_reason,
+        access,
+    })
+}
+
+fn posting_command_of(body: &str, company_id: &str) -> Result<PostingCommand, ManufacturingError> {
+    let data = data_of(body)?;
+    let bad = || {
+        ManufacturingError::Unavailable(
+            "manufacturing posting receipt does not match the submitted setup".to_owned(),
+        )
+    };
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(bad)?
+        .to_owned();
+    let status = data
+        .get("status")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(bad)?
+        .to_owned();
+    let version = data.get("version").and_then(Value::as_i64).ok_or_else(bad)?;
+    if id != company_id || status != "configured" || version != 1 {
+        return Err(bad());
+    }
+    Ok(PostingCommand { id, status, version })
+}
+
+fn prep_bad() -> ManufacturingError {
+    ManufacturingError::Unavailable("malformed manufacturing posting preparation".to_owned())
+}
+
+fn prep_bool(row: &Value, key: &str) -> Result<bool, ManufacturingError> {
+    row.get(key).and_then(Value::as_bool).ok_or_else(prep_bad)
+}
+
+fn prep_opt_bool(row: &Value, key: &str) -> Result<Option<bool>, ManufacturingError> {
+    match row.get(key) {
+        Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        _ => Err(prep_bad()),
+    }
+}
+
+fn prep_opt_key(row: &Value) -> Result<Option<String>, ManufacturingError> {
+    match row.get("contextKey") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) if valid_context_key(value) => Ok(Some(value.clone())),
+        _ => Err(prep_bad()),
+    }
+}
+
+fn prep_charts(data: &Value) -> Result<Vec<PostingChart>, ManufacturingError> {
+    let rows = data
+        .get("charts")
+        .and_then(Value::as_array)
+        .ok_or_else(prep_bad)?;
+    let mut charts = Vec::new();
+    for row in rows {
+        if !row.is_object() {
+            return Err(prep_bad());
+        }
+        charts.push(PostingChart {
+            id: posting_text(row, "id").map_err(|_| prep_bad())?,
+            name: posting_text(row, "name").map_err(|_| prep_bad())?,
+            base_currency: posting_text(row, "baseCurrency").map_err(|_| prep_bad())?,
+        });
+    }
+    Ok(charts)
+}
+
+fn prep_accounts(data: &Value) -> Result<Vec<PostingAccount>, ManufacturingError> {
+    let rows = data
+        .get("accounts")
+        .and_then(Value::as_array)
+        .ok_or_else(prep_bad)?;
+    let mut accounts = Vec::new();
+    for row in rows {
+        if !row.is_object() {
+            return Err(prep_bad());
+        }
+        accounts.push(PostingAccount {
+            id: posting_text(row, "id").map_err(|_| prep_bad())?,
+            chart_id: posting_text(row, "chartId").map_err(|_| prep_bad())?,
+            code: posting_text(row, "code").map_err(|_| prep_bad())?,
+            name: posting_text(row, "name").map_err(|_| prep_bad())?,
+            category: posting_text(row, "category").map_err(|_| prep_bad())?,
+            currency: posting_text(row, "currency").map_err(|_| prep_bad())?,
+            control_kind: posting_text(row, "controlKind").map_err(|_| prep_bad())?,
+        });
+    }
+    Ok(accounts)
+}
+
+fn prep_periods(data: &Value) -> Result<Vec<PrepPeriod>, ManufacturingError> {
+    let rows = data
+        .get("periods")
+        .and_then(Value::as_array)
+        .ok_or_else(prep_bad)?;
+    let mut periods = Vec::new();
+    for row in rows {
+        if !row.is_object() {
+            return Err(prep_bad());
+        }
+        periods.push(PrepPeriod {
+            id: posting_text(row, "id").map_err(|_| prep_bad())?,
+            name: posting_text(row, "name").map_err(|_| prep_bad())?,
+            start_date: posting_text(row, "startDate").map_err(|_| prep_bad())?,
+            end_date: posting_text(row, "endDate").map_err(|_| prep_bad())?,
+            state: posting_text(row, "state").map_err(|_| prep_bad())?,
+            version: row.get("version").and_then(Value::as_i64).ok_or_else(prep_bad)?,
+        });
+    }
+    Ok(periods)
+}
+
+fn prep_rates(data: &Value) -> Result<Vec<PrepRate>, ManufacturingError> {
+    let rows = data
+        .get("rates")
+        .and_then(Value::as_array)
+        .ok_or_else(prep_bad)?;
+    let mut rates = Vec::new();
+    for row in rows {
+        if !row.is_object() {
+            return Err(prep_bad());
+        }
+        rates.push(PrepRate {
+            id: posting_text(row, "id").map_err(|_| prep_bad())?,
+            currency: posting_text(row, "currency").map_err(|_| prep_bad())?,
+            effective_date: posting_text(row, "effectiveDate").map_err(|_| prep_bad())?,
+            currency_per_usd: posting_text(row, "currencyPerUsd").map_err(|_| prep_bad())?,
+            confirmed_at: row
+                .get("confirmedAt")
+                .and_then(Value::as_i64)
+                .ok_or_else(prep_bad)?,
+        });
+    }
+    Ok(rates)
+}
+
+fn prep_view_of(body: &str) -> Result<PrepView, ManufacturingError> {
+    let data = data_of(body)?;
+    let company_id = posting_text(&data, "companyId").map_err(|_| prep_bad())?;
+    let available = prep_bool(&data, "available")?;
+    let configured = prep_opt_bool(&data, "configured")?;
+    let functional_currency =
+        posting_text(&data, "functionalCurrency").map_err(|_| prep_bad())?;
+    let context_key = prep_opt_key(&data)?;
+    let unsupported_existing_mapping = prep_bool(&data, "unsupportedExistingMapping")?;
+    let can_create_chart = prep_bool(&data, "canCreateChart")?;
+    let can_create_account = prep_bool(&data, "canCreateAccount")?;
+    let can_create_period = prep_bool(&data, "canCreatePeriod")?;
+    let can_confirm_rate = prep_bool(&data, "canConfirmRate")?;
+    let charts = prep_charts(&data)?;
+    let accounts = prep_accounts(&data)?;
+    let periods = prep_periods(&data)?;
+    let rates = prep_rates(&data)?;
+    let unavailable_reason = match data.get("unavailableReason") {
+        Some(Value::Null) => None,
+        Some(Value::String(value))
+            if matches!(
+                value.as_str(),
+                "authority-required" | "purchase-required" | "history-requires-review"
+            ) =>
+        {
+            Some(value.clone())
+        }
+        _ => return Err(prep_bad()),
+    };
+    let flags_off = !can_create_chart
+        && !can_create_account
+        && !can_create_period
+        && !can_confirm_rate;
+    let shape_ok = if !available {
+        configured.is_none()
+            && context_key.is_none()
+            && flags_off
+            && charts.is_empty()
+            && accounts.is_empty()
+            && periods.is_empty()
+            && rates.is_empty()
+            && matches!(
+                unavailable_reason.as_deref(),
+                Some("authority-required" | "purchase-required" | "history-requires-review")
+            )
+    } else {
+        functional_currency == "THB"
+            && configured.is_some()
+            && context_key.is_some()
+            && matches!(
+                unavailable_reason.as_deref(),
+                None | Some("history-requires-review")
+            )
+    };
+    if !shape_ok {
+        return Err(prep_bad());
+    }
+    let access = access_of_body(body).unwrap_or(Access {
+        read: available,
+        write: can_create_chart || can_create_account || can_create_period || can_confirm_rate,
+        review: can_confirm_rate,
+        role: None,
+    });
+    Ok(PrepView {
+        company_id,
+        available,
+        configured,
+        functional_currency,
+        context_key,
+        unavailable_reason,
+        unsupported_existing_mapping,
+        can_create_chart,
+        can_create_account,
+        can_create_period,
+        can_confirm_rate,
+        charts,
+        accounts,
+        periods,
+        rates,
+        access,
+    })
+}
+
+fn profiles_view_of(body: &str) -> Result<ProfileView, ManufacturingError> {
+    let data = data_of(body)?;
+    let company_id = posting_text(&data, "companyId").map_err(|_| prep_bad())?;
+    let available = prep_bool(&data, "available")?;
+    let can_prepare = prep_bool(&data, "canPrepare")?;
+    let unsupported_existing_mapping = prep_bool(&data, "unsupportedExistingMapping")?;
+    let context_key = prep_opt_key(&data)?;
+    let currency = match data.get("currency") {
+        Some(Value::Null) => None,
+        Some(Value::String(value)) if value == "THB" => Some(value.clone()),
+        _ => return Err(prep_bad()),
+    };
+    let chart_id = match data.get("chartId") {
+        Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        _ => return Err(prep_bad()),
+    };
+    let unavailable_reason = match data.get("unavailableReason") {
+        Some(Value::Null) => None,
+        Some(Value::String(value))
+            if matches!(
+                value.as_str(),
+                "authority-required"
+                    | "purchase-required"
+                    | "posting-mapping-required"
+                    | "unsupported-existing-mapping"
+            ) =>
+        {
+            Some(value.clone())
+        }
+        _ => return Err(prep_bad()),
+    };
+    let charts = prep_charts(&data)?;
+    let account_rows = data
+        .get("accounts")
+        .and_then(Value::as_array)
+        .ok_or_else(prep_bad)?;
+    let mut accounts = Vec::new();
+    for row in account_rows {
+        if !row.is_object() {
+            return Err(prep_bad());
+        }
+        accounts.push(ProfileAccount {
+            id: posting_text(row, "id").map_err(|_| prep_bad())?,
+            chart_id: posting_text(row, "chartId").map_err(|_| prep_bad())?,
+            code: posting_text(row, "code").map_err(|_| prep_bad())?,
+            name: posting_text(row, "name").map_err(|_| prep_bad())?,
+            category: posting_text(row, "category").map_err(|_| prep_bad())?,
+            currency: posting_text(row, "currency").map_err(|_| prep_bad())?,
+            control_kind: posting_text(row, "controlKind").map_err(|_| prep_bad())?,
+            status: posting_text(row, "status").map_err(|_| prep_bad())?,
+        });
+    }
+    let profile_rows = data
+        .get("profiles")
+        .and_then(Value::as_array)
+        .ok_or_else(prep_bad)?;
+    let mut profiles = Vec::new();
+    for row in profile_rows {
+        if !row.is_object() {
+            return Err(prep_bad());
+        }
+        let version = row.get("version").and_then(Value::as_i64).ok_or_else(prep_bad)?;
+        let status = posting_text(row, "status").map_err(|_| prep_bad())?;
+        if version < 1 || !matches!(status.as_str(), "draft" | "approved" | "rejected" | "retired") {
+            return Err(prep_bad());
+        }
+        profiles.push(Profile {
+            id: posting_text(row, "id").map_err(|_| prep_bad())?,
+            status,
+            version,
+            currency: posting_text(row, "currency").map_err(|_| prep_bad())?,
+            chart_id: posting_text(row, "chartId").map_err(|_| prep_bad())?,
+            inventory_account_id: posting_text(row, "inventoryAccountId").map_err(|_| prep_bad())?,
+            wip_account_id: posting_text(row, "wipAccountId").map_err(|_| prep_bad())?,
+            labor_account_id: posting_text(row, "laborAccountId").map_err(|_| prep_bad())?,
+            overhead_account_id: posting_text(row, "overheadAccountId").map_err(|_| prep_bad())?,
+            scrap_account_id: posting_text(row, "scrapAccountId").map_err(|_| prep_bad())?,
+            can_approve: prep_bool(row, "canApprove")?,
+            can_reject: prep_bool(row, "canReject")?,
+            can_retire: prep_bool(row, "canRetire")?,
+        });
+    }
+    let shape_ok = if !available {
+        context_key.is_none()
+            && !can_prepare
+            && currency.is_none()
+            && chart_id.is_none()
+            && charts.is_empty()
+            && accounts.is_empty()
+            && profiles.is_empty()
+            && matches!(
+                unavailable_reason.as_deref(),
+                Some("authority-required" | "purchase-required")
+            )
+    } else {
+        context_key.is_some()
+            && matches!(
+                unavailable_reason.as_deref(),
+                None | Some("posting-mapping-required" | "unsupported-existing-mapping")
+            )
+            && (!can_prepare
+                || (unavailable_reason.is_none()
+                    && !unsupported_existing_mapping
+                    && currency.as_deref() == Some("THB")
+                    && chart_id.is_some()))
+    };
+    if !shape_ok {
+        return Err(prep_bad());
+    }
+    let access = access_of_body(body).unwrap_or(Access {
+        read: available,
+        write: can_prepare,
+        review: profiles
+            .iter()
+            .any(|profile| profile.can_approve || profile.can_reject || profile.can_retire),
+        role: None,
+    });
+    Ok(ProfileView {
+        company_id,
+        available,
+        context_key,
+        can_prepare,
+        unsupported_existing_mapping,
+        currency,
+        chart_id,
+        unavailable_reason,
+        charts,
+        accounts,
+        profiles,
+        access,
+    })
+}
+
+fn existing_view_of(body: &str) -> Result<ExistingView, ManufacturingError> {
+    let data = data_of(body)?;
+    let company_id = posting_text(&data, "companyId").map_err(|_| prep_bad())?;
+    let available = prep_bool(&data, "available")?;
+    let schema_available = prep_bool(&data, "schemaAvailable")?;
+    let configured = prep_opt_bool(&data, "configured")?;
+    let confirmed = prep_opt_bool(&data, "confirmed")?;
+    let can_confirm = prep_bool(&data, "canConfirm")?;
+    let version = match data.get("version") {
+        Some(Value::Null) => None,
+        Some(Value::Number(value)) => Some(value.as_i64().ok_or_else(prep_bad)?),
+        _ => return Err(prep_bad()),
+    };
+    let context_key = prep_opt_key(&data)?;
+    let configuration = match data.get("configuration") {
+        Some(Value::Null) => None,
+        Some(row) if row.is_object() => Some(posting_config_of(row).map_err(|_| prep_bad())?),
+        _ => return Err(prep_bad()),
+    };
+    let preview_chart = match data.get("previewChart") {
+        Some(Value::Null) => None,
+        Some(row) if row.is_object() => Some(PostingChart {
+            id: posting_text(row, "id").map_err(|_| prep_bad())?,
+            name: posting_text(row, "name").map_err(|_| prep_bad())?,
+            base_currency: posting_text(row, "baseCurrency").map_err(|_| prep_bad())?,
+        }),
+        _ => return Err(prep_bad()),
+    };
+    let preview_rows = data
+        .get("previewAccounts")
+        .and_then(Value::as_array)
+        .ok_or_else(prep_bad)?;
+    let mut preview_accounts = Vec::new();
+    for row in preview_rows {
+        if !row.is_object() {
+            return Err(prep_bad());
+        }
+        preview_accounts.push(ExistingPreview {
+            id: posting_text(row, "id").map_err(|_| prep_bad())?,
+            code: posting_text(row, "code").map_err(|_| prep_bad())?,
+            name: posting_text(row, "name").map_err(|_| prep_bad())?,
+            currency: posting_text(row, "currency").map_err(|_| prep_bad())?,
+        });
+    }
+    let effective_sales = match data.get("effectiveSalesConfiguration") {
+        Some(Value::Null) => None,
+        Some(row) if row.is_object() => Some(ExistingSales {
+            chart_id: posting_text(row, "chartId").map_err(|_| prep_bad())?,
+            currency: posting_text(row, "currency").map_err(|_| prep_bad())?,
+            receivable_account_id: posting_text(row, "receivableAccountId").map_err(|_| prep_bad())?,
+            revenue_account_id: posting_text(row, "revenueAccountId").map_err(|_| prep_bad())?,
+            output_tax_account_id: match row.get("outputTaxAccountId") {
+                Some(Value::Null) => None,
+                Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+                _ => return Err(prep_bad()),
+            },
+        }),
+        _ => return Err(prep_bad()),
+    };
+    let expected_sales_defaults = match data.get("expectedSalesDefaults") {
+        Some(Value::Null) => None,
+        Some(row) if row.is_object() => {
+            let edition = row.get("version").and_then(Value::as_i64).filter(|v| *v >= 1);
+            match (row.get("id").and_then(Value::as_str), edition) {
+                (Some(id), Some(edition)) if !id.is_empty() => Some(PostingDefaults {
+                    id: id.to_owned(),
+                    version: edition,
+                }),
+                _ => return Err(prep_bad()),
+            }
+        }
+        _ => return Err(prep_bad()),
+    };
+    let unavailable_reason = match data.get("unavailableReason") {
+        Some(Value::Null) => None,
+        Some(Value::String(value))
+            if matches!(
+                value.as_str(),
+                "authority-required"
+                    | "purchase-required"
+                    | "schema-required"
+                    | "mapping-required"
+                    | "invalid-existing-mapping"
+                    | "already-manufacturing-configured"
+            ) =>
+        {
+            Some(value.clone())
+        }
+        _ => return Err(prep_bad()),
+    };
+    let shape_ok = if !available {
+        context_key.is_none()
+            && configuration.is_none()
+            && configured.is_none()
+            && confirmed.is_none()
+            && version.is_none()
+            && !can_confirm
+            && expected_sales_defaults.is_none()
+            && preview_chart.is_none()
+            && preview_accounts.is_empty()
+            && effective_sales.is_none()
+            && matches!(
+                unavailable_reason.as_deref(),
+                Some("authority-required" | "purchase-required")
+            )
+    } else {
+        confirmed.is_some()
+            && context_key.is_some()
+            && configured.is_some()
+            && matches!(
+                unavailable_reason.as_deref(),
+                None | Some(
+                    "schema-required"
+                        | "mapping-required"
+                        | "invalid-existing-mapping"
+                        | "already-manufacturing-configured"
+                )
+            )
+            && ((confirmed == Some(true) && version == Some(1))
+                || (confirmed == Some(false) && version == Some(0)))
+            && ((configured == Some(true) && configuration.is_some())
+                || (configured == Some(false) && configuration.is_none()))
+            && (!can_confirm
+                || (schema_available
+                    && configured == Some(true)
+                    && confirmed == Some(false)
+                    && unavailable_reason.is_none()))
+    };
+    if !shape_ok {
+        return Err(prep_bad());
+    }
+    let access = access_of_body(body).unwrap_or(Access {
+        read: available,
+        write: can_confirm,
+        review: false,
+        role: None,
+    });
+    Ok(ExistingView {
+        company_id,
+        available,
+        schema_available,
+        configured,
+        confirmed,
+        version,
+        can_confirm,
+        context_key,
+        configuration,
+        preview_chart,
+        preview_accounts,
+        effective_sales,
+        expected_sales_defaults,
+        unavailable_reason,
+        access,
+    })
+}
+
+fn prep_receipt_bad() -> ManufacturingError {
+    ManufacturingError::Unavailable(
+        "manufacturing posting preparation receipt does not match the submitted change".to_owned(),
+    )
+}
+
+fn prep_command_of(body: &str) -> Result<PrepCommand, ManufacturingError> {
+    let data = data_of(body)?;
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(prep_receipt_bad)?
+        .to_owned();
+    let status = data
+        .get("status")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(prep_receipt_bad)?
+        .to_owned();
+    let version = data.get("version").and_then(Value::as_i64).ok_or_else(prep_receipt_bad)?;
+    Ok(PrepCommand { id, status, version })
+}
+
+fn check_prep_base(company_id: &str, context_key: &str) -> Result<(), ManufacturingError> {
+    let invalid = |message: &str| ManufacturingError::Invalid(message.to_owned());
+    if !clean_alloc_id(company_id) {
+        return Err(invalid("reload the posting preparation before continuing"));
+    }
+    if !valid_context_key(context_key) {
+        return Err(invalid(
+            "review the current manufacturing posting references before submitting",
+        ));
+    }
+    Ok(())
+}
+
+fn check_prep_chart(input: &PrepChartInput) -> Result<(), ManufacturingError> {
+    let invalid = |message: &str| ManufacturingError::Invalid(message.to_owned());
+    check_prep_base(&input.company_id, &input.context_key)?;
+    let name = input.name.trim();
+    if !(1..=160).contains(&name.chars().count()) || name.len() > 160 {
+        return Err(invalid("give the chart a name"));
+    }
+    if input.base_currency.trim().to_uppercase() != "THB" {
+        return Err(invalid("choose the THB functional currency"));
+    }
+    if input.accounting_basis.trim().chars().count() > 40 {
+        return Err(invalid("accounting basis must be at most 40 characters"));
+    }
+    Ok(())
+}
+
+fn check_prep_account(input: &PrepAccountInput) -> Result<(), ManufacturingError> {
+    let invalid = |message: &str| ManufacturingError::Invalid(message.to_owned());
+    check_prep_base(&input.company_id, &input.context_key)?;
+    if !clean_alloc_id(&input.chart_id) {
+        return Err(invalid("choose an actual chart"));
+    }
+    let code = input.code.trim();
+    let name = input.name.trim();
+    if !(1..=40).contains(&code.chars().count()) || code.len() > 40 {
+        return Err(invalid("give the account a code"));
+    }
+    if !(1..=160).contains(&name.chars().count()) || name.len() > 160 {
+        return Err(invalid("give the account a name"));
+    }
+    if !matches!(
+        input.category.as_str(),
+        "asset" | "liability" | "equity" | "revenue" | "expense" | "other_income" | "other_expense"
+    ) {
+        return Err(invalid("choose the actual account category"));
+    }
+    if !valid_currency(&input.currency) {
+        return Err(invalid("account currency must be three uppercase letters"));
+    }
+    if !matches!(input.control_kind.as_str(), "none" | "receivable" | "payable" | "bank") {
+        return Err(invalid("choose the actual account control role"));
+    }
+    if input.is_control != (input.control_kind != "none") {
+        return Err(invalid("account control role does not match its control flag"));
+    }
+    Ok(())
+}
+
+fn check_prep_period(input: &PrepPeriodInput) -> Result<(), ManufacturingError> {
+    let invalid = |message: &str| ManufacturingError::Invalid(message.to_owned());
+    check_prep_base(&input.company_id, &input.context_key)?;
+    let name = input.name.trim();
+    if !(1..=100).contains(&name.chars().count()) || name.len() > 100 {
+        return Err(invalid("give the period a name"));
+    }
+    if !valid_entry_date(input.start_date.trim()) || !valid_entry_date(input.end_date.trim()) {
+        return Err(invalid("give valid period start and end dates"));
+    }
+    if input.start_date.trim() > input.end_date.trim() {
+        return Err(invalid("period start must be on or before its end date"));
+    }
+    Ok(())
+}
+
+fn rate_quote_ok(text: &str) -> bool {
+    let trimmed = text.trim();
+    let (whole, fraction) = match trimmed.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (trimmed, None),
+    };
+    (1..=20).contains(&whole.len())
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && match fraction {
+            None => true,
+            Some(fraction) => {
+                (1..=18).contains(&fraction.len())
+                    && !fraction.is_empty()
+                    && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            }
+        }
+}
+
+fn check_prep_rate(input: &PrepRateInput) -> Result<(), ManufacturingError> {
+    let invalid = |message: &str| ManufacturingError::Invalid(message.to_owned());
+    check_prep_base(&input.company_id, &input.context_key)?;
+    if !valid_currency(&input.currency) || input.currency == "USD" {
+        return Err(invalid("choose a currency other than USD"));
+    }
+    if !valid_entry_date(input.effective_date.trim()) {
+        return Err(invalid("give a valid rate effective date"));
+    }
+    if !rate_quote_ok(&input.currency_per_usd) {
+        return Err(invalid("give the reviewed amount per USD"));
+    }
+    if input.note.trim().chars().count() > 500 || input.note.len() > 500 {
+        return Err(invalid("rate note must be at most 500 characters"));
+    }
+    Ok(())
+}
+
+fn check_prep_profile(input: &PrepProfileInput) -> Result<(), ManufacturingError> {
+    let invalid = |message: &str| ManufacturingError::Invalid(message.to_owned());
+    check_prep_base(&input.company_id, &input.context_key)?;
+    let ids = [
+        &input.chart_id,
+        &input.inventory_account_id,
+        &input.wip_account_id,
+        &input.labor_account_id,
+        &input.overhead_account_id,
+        &input.scrap_account_id,
+    ];
+    if ids.iter().any(|id| !clean_alloc_id(id)) {
+        return Err(invalid("choose an actual account for every production profile role"));
+    }
+    if input.wip_account_id.trim() == input.inventory_account_id.trim()
+        || input.wip_account_id.trim() == input.labor_account_id.trim()
+        || input.wip_account_id.trim() == input.overhead_account_id.trim()
+        || input.wip_account_id.trim() == input.scrap_account_id.trim()
+    {
+        return Err(invalid("WIP must be separate from the other profile accounts"));
+    }
+    Ok(())
+}
+
+fn prep_decision_status(action: &str) -> Option<&'static str> {
+    match action {
+        "approve" => Some("approved"),
+        "reject" => Some("rejected"),
+        "retire" => Some("retired"),
+        _ => None,
+    }
+}
+
+fn check_prep_decision(input: &PrepDecisionInput) -> Result<(), ManufacturingError> {
+    let invalid = |message: &str| ManufacturingError::Invalid(message.to_owned());
+    check_prep_base(&input.company_id, &input.context_key)?;
+    if input.expected_version < 1 {
+        return Err(invalid("reload the production account profile before reviewing"));
+    }
+    if prep_decision_status(input.action.trim()).is_none() {
+        return Err(invalid("choose a production profile decision"));
+    }
+    let reason = input.reason.trim();
+    if !(3..=3000).contains(&reason.chars().count()) || reason.len() > 3000 {
+        return Err(invalid("give a review reason of at least 3 characters"));
+    }
+    Ok(())
+}
+
+fn check_existing_confirm(input: &ExistingConfirmInput) -> Result<(), ManufacturingError> {
+    let invalid = |message: &str| ManufacturingError::Invalid(message.to_owned());
+    check_prep_base(&input.company_id, &input.context_key)?;
+    let reason = input.reason.trim();
+    if !(3..=1000).contains(&reason.chars().count()) || reason.len() > 1000 {
+        return Err(invalid("give a confirmation reason of at least 3 characters"));
+    }
+    Ok(())
+}
+
+fn initial_bad() -> ManufacturingError {
+    ManufacturingError::Unavailable("malformed initial physical stock".to_owned())
+}
+
+fn initial_text(row: &Value, key: &str) -> Result<String, ManufacturingError> {
+    row.get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(initial_bad)
+}
+
+fn initial_nullable(row: &Value, key: &str) -> Result<Option<String>, ManufacturingError> {
+    match row.get(key) {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) if !value.is_empty() => Ok(Some(value.clone())),
+        _ => Err(initial_bad()),
+    }
+}
+
+fn initial_bool(row: &Value, key: &str) -> Result<bool, ManufacturingError> {
+    row.get(key).and_then(Value::as_bool).ok_or_else(initial_bad)
+}
+
+fn initial_rows<'a>(row: &'a Value, key: &str) -> Result<&'a Vec<Value>, ManufacturingError> {
+    row.get(key).and_then(Value::as_array).ok_or_else(initial_bad)
+}
+
+fn initial_lot_of(row: &Value) -> Result<InitialLot, ManufacturingError> {
+    if !row.is_object() {
+        return Err(initial_bad());
+    }
+    Ok(InitialLot {
+        lot_code: initial_nullable(row, "lotCode")?,
+        serial_number: initial_nullable(row, "serialNumber")?,
+        manufactured_date: initial_nullable(row, "manufacturedDate")?,
+        expiry_date: initial_nullable(row, "expiryDate")?,
+        counted_quantity: initial_text(row, "countedQuantity")?,
+        unit_cost: initial_nullable(row, "unitCost")?,
+    })
+}
+
+fn initial_decision_of(row: &Value) -> Result<InitialDecision, ManufacturingError> {
+    if !row.is_object() {
+        return Err(initial_bad());
+    }
+    Ok(InitialDecision {
+        action: initial_text(row, "action")?,
+        reason: initial_nullable(row, "reason")?,
+        actor_name: initial_text(row, "actorName")?,
+        created_at: row.get("createdAt").and_then(Value::as_i64).ok_or_else(initial_bad)?,
+    })
+}
+
+fn initial_record_of(row: &Value) -> Result<InitialRecord, ManufacturingError> {
+    if !row.is_object() || row.get("sourceKind").and_then(Value::as_str) != Some("manufacturing-initial-physical-stock-count") {
+        return Err(initial_bad());
+    }
+    let version = row.get("version").and_then(Value::as_i64).ok_or_else(initial_bad)?;
+    if version < 1 {
+        return Err(initial_bad());
+    }
+    let mut lots = Vec::new();
+    for item in initial_rows(row, "lots")? {
+        lots.push(initial_lot_of(item)?);
+    }
+    let mut decisions = Vec::new();
+    for item in initial_rows(row, "decisions")? {
+        decisions.push(initial_decision_of(item)?);
+    }
+    Ok(InitialRecord {
+        id: initial_text(row, "id")?,
+        number: initial_text(row, "number")?,
+        status: initial_text(row, "status")?,
+        version,
+        count_date: initial_text(row, "countDate")?,
+        reason: initial_text(row, "reason")?,
+        warehouse_id: initial_text(row, "warehouseId")?,
+        warehouse_name: initial_text(row, "warehouseName")?,
+        product_id: initial_text(row, "productId")?,
+        sku: initial_text(row, "sku")?,
+        product_name: initial_text(row, "productName")?,
+        unit: initial_text(row, "unit")?,
+        tracking_mode: initial_text(row, "trackingMode")?,
+        counted_quantity: initial_text(row, "countedQuantity")?,
+        counted_value: initial_text(row, "countedValue")?,
+        unit_cost: initial_nullable(row, "unitCost")?,
+        lots,
+        journal_id: initial_nullable(row, "journalId")?,
+        can_submit: initial_bool(row, "canSubmit")?,
+        can_approve: initial_bool(row, "canApprove")?,
+        can_post: initial_bool(row, "canPost")?,
+        can_reject: initial_bool(row, "canReject")?,
+        can_cancel: initial_bool(row, "canCancel")?,
+        decisions,
+    })
+}
+
+const INITIAL_REASONS: [&str; 9] = [
+    "purchase-required",
+    "stock-authority-required",
+    "manufacturing-posting-required",
+    "selection-required",
+    "selection-unavailable",
+    "variance-account-required",
+    "period-required",
+    "prior-stock-history",
+    "schema-required",
+];
+
+fn initial_view_of(body: &str, company: Option<&str>) -> Result<InitialView, ManufacturingError> {
+    let data = data_of(body)?;
+    if !data.is_object() {
+        return Err(initial_bad());
+    }
+    let company_id = initial_text(&data, "companyId")?;
+    if let Some(want) = company {
+        if company_id != want {
+            return Err(initial_bad());
+        }
+    }
+    let available = initial_bool(&data, "available")?;
+    let can_prepare = initial_bool(&data, "canPrepare")?;
+    let can_create_warehouse = initial_bool(&data, "canCreateWarehouse")?;
+    let can_create_product = initial_bool(&data, "canCreateProduct")?;
+    let currency = initial_nullable(&data, "currency")?;
+    let document_currency = initial_nullable(&data, "documentCurrency")?;
+    let context_key = match data.get("contextKey") {
+        Some(Value::Null) => None,
+        Some(Value::String(value)) if valid_context_key(value) => Some(value.clone()),
+        _ => return Err(initial_bad()),
+    };
+    let unavailable_reason = match &data["unavailableReason"] {
+        Value::Null => None,
+        Value::String(value) if INITIAL_REASONS.contains(&value.as_str()) => {
+            Some(value.clone())
+        }
+        _ => return Err(initial_bad()),
+    };
+    let selection_row = data.get("selection").ok_or_else(initial_bad)?;
+    if !selection_row.is_object() {
+        return Err(initial_bad());
+    }
+    let selection = InitialSelection {
+        warehouse_id: initial_nullable(selection_row, "warehouseId")?,
+        product_id: initial_nullable(selection_row, "productId")?,
+        count_date: initial_nullable(selection_row, "countDate")?,
+    };
+    let readiness_row = data.get("readiness").ok_or_else(initial_bad)?;
+    if !readiness_row.is_object() {
+        return Err(initial_bad());
+    }
+    let readiness = InitialReadiness {
+        schema_available: initial_bool(readiness_row, "schemaAvailable")?,
+        posting_configured: initial_bool(readiness_row, "postingConfigured")?,
+        variance_account_available: initial_bool(readiness_row, "varianceAccountAvailable")?,
+        posting_period_available: initial_bool(readiness_row, "postingPeriodAvailable")?,
+    };
+    let mut warehouses = Vec::new();
+    for row in initial_rows(&data, "warehouses")? {
+        if !row.is_object() {
+            return Err(initial_bad());
+        }
+        warehouses.push(InitialWarehouse {
+            id: initial_text(row, "id")?,
+            name: initial_text(row, "name")?,
+            branch_id: initial_text(row, "branchId")?,
+        });
+    }
+    let mut branches = Vec::new();
+    for row in initial_rows(&data, "branches")? {
+        if !row.is_object() {
+            return Err(initial_bad());
+        }
+        branches.push(InitialBranch {
+            id: initial_text(row, "id")?,
+            name: initial_text(row, "name")?,
+        });
+    }
+    let mut products = Vec::new();
+    for row in initial_rows(&data, "products")? {
+        if !row.is_object() {
+            return Err(initial_bad());
+        }
+        products.push(InitialProduct {
+            id: initial_text(row, "id")?,
+            sku: initial_text(row, "sku")?,
+            name: initial_text(row, "name")?,
+            unit: initial_text(row, "unit")?,
+            tracking_mode: initial_text(row, "trackingMode")?,
+        });
+    }
+    let record = match data.get("record") {
+        Some(Value::Null) => None,
+        Some(row) => Some(initial_record_of(row)?),
+        None => return Err(initial_bad()),
+    };
+    if !available
+        && (context_key.is_some()
+            || record.is_some()
+            || currency.is_some()
+            || can_prepare
+            || can_create_warehouse
+            || can_create_product
+            || !warehouses.is_empty()
+            || !branches.is_empty()
+            || !products.is_empty())
+    {
+        return Err(initial_bad());
+    }
+    if record.is_none()
+        && can_prepare
+        && !(context_key.is_some()
+            && selection.warehouse_id.is_some()
+            && selection.product_id.is_some()
+            && selection.count_date.is_some())
+    {
+        return Err(initial_bad());
+    }
+    let access = access_of_body(body).unwrap_or_default();
+    Ok(InitialView {
+        company_id,
+        available,
+        currency,
+        document_currency,
+        context_key,
+        unavailable_reason,
+        can_prepare,
+        can_create_warehouse,
+        can_create_product,
+        selection,
+        readiness,
+        warehouses,
+        branches,
+        products,
+        record,
+        access,
+    })
+}
+
+fn initial_flow_of(body: &str, id: &str) -> Result<InitialFlow, ManufacturingError> {
+    let data = data_of(body)?;
+    if !data.is_object() || data.get("kind").and_then(Value::as_str) != Some("stock_count") {
+        return Err(initial_bad());
+    }
+    let record_version = data
+        .get("recordVersion")
+        .and_then(Value::as_i64)
+        .ok_or_else(initial_bad)?;
+    let version = data.get("version").and_then(Value::as_i64).ok_or_else(initial_bad)?;
+    if record_version < 1 || version < 0 {
+        return Err(initial_bad());
+    }
+    if initial_text(&data, "recordId")? != id {
+        return Err(initial_bad());
+    }
+    let mut steps = Vec::new();
+    for row in initial_rows(&data, "steps")? {
+        if !row.is_object() {
+            return Err(initial_bad());
+        }
+        let primary_name = match row.get("primary") {
+            Some(Value::Null) => None,
+            Some(person) if person.is_object() => Some(initial_text(person, "name")?),
+            _ => return Err(initial_bad()),
+        };
+        steps.push(InitialFlowStep {
+            key: initial_text(row, "key")?,
+            action: initial_text(row, "action")?,
+            primary_name,
+            blocker: initial_nullable(row, "blocker")?,
+        });
+    }
+    Ok(InitialFlow {
+        kind: "stock_count".to_owned(),
+        record_id: id.to_owned(),
+        record_version,
+        version,
+        can_act: initial_bool(&data, "canAct")?,
+        can_manage: initial_bool(&data, "canManage")?,
+        blocker: initial_nullable(&data, "blocker")?,
+        steps,
+    })
+}
+
+fn initial_receipt_of(
+    body: &str,
+    want_status: Option<&str>,
+    want_version: i64,
+) -> Result<InitialReceipt, ManufacturingError> {
+    let data = data_of(body)?;
+    let bad = || ManufacturingError::Unavailable("malformed initial physical stock receipt".to_owned());
+    if !data.is_object() {
+        return Err(bad());
+    }
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(bad)?
+        .to_owned();
+    let status = match data.get("status") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        _ => return Err(bad()),
+    };
+    let version = data.get("version").and_then(Value::as_i64).ok_or_else(bad)?;
+    let journal_id = match data.get("journalId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        _ => return Err(bad()),
+    };
+    if version != want_version || (want_status.is_some() && status.as_deref() != want_status) {
+        return Err(bad());
+    }
+    Ok(InitialReceipt {
+        id,
+        status,
+        version,
+        journal_id,
+    })
+}
+
+fn wire_qty_ok(text: &str, places: usize) -> bool {
+    let trimmed = text.trim();
+    let (whole, fraction) = match trimmed.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (trimmed, ""),
+    };
+    (1..=12).contains(&whole.len())
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && (!trimmed.contains('.') || !fraction.is_empty())
+        && fraction.len() <= places
+        && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        && trimmed.len() <= 30
+}
+
+fn check_prepare(input: &PrepareInitial) -> Result<(), ManufacturingError> {
+    let invalid = |message: &str| ManufacturingError::Invalid(message.to_owned());
+    if !valid_context_key(&input.context_key) {
+        return Err(invalid("review the physical-count sources before preparing"));
+    }
+    if !clean_alloc_id(&input.warehouse_id) || !valid_entry_date(input.count_date.trim()) {
+        return Err(invalid("choose an actual warehouse and count date"));
+    }
+    let reason = input.reason.trim();
+    if !(5..=2000).contains(&reason.chars().count()) || reason.len() > 2000 {
+        return Err(invalid("give count evidence of at least 5 characters"));
+    }
+    if input.lines.len() != 1 {
+        return Err(invalid("prepare exactly one stock item"));
+    }
+    let line = &input.lines[0];
+    if !clean_alloc_id(&line.product_id) || !wire_qty_ok(&line.counted_quantity, 3) {
+        return Err(invalid("give the stock item and a positive counted quantity"));
+    }
+    if let Some(cost) = &line.unit_cost {
+        if !wire_qty_ok(cost, 2) {
+            return Err(invalid("give a valid unit cost"));
+        }
+    }
+    if line.allocations.len() > 500 {
+        return Err(invalid("select at most five hundred lots"));
+    }
+    for allocation in &line.allocations {
+        let lot_ok = match &allocation.lot_code {
+            None => true,
+            Some(text) => (1..=100).contains(&text.trim().chars().count()),
+        };
+        let serial_ok = match &allocation.serial_number {
+            None => true,
+            Some(text) => (1..=160).contains(&text.trim().chars().count()),
+        };
+        let lot_id_ok = match &allocation.lot_id {
+            None => true,
+            Some(text) => clean_alloc_id(text),
+        };
+        let date_ok = |text: &str| text.trim().is_empty() || valid_entry_date(text.trim());
+        if !lot_ok
+            || !serial_ok
+            || !lot_id_ok
+            || !date_ok(&allocation.manufactured_date)
+            || !date_ok(&allocation.expiry_date)
+            || !wire_qty_ok(&allocation.counted_quantity, 3)
+        {
+            return Err(invalid("give each lot a valid identity, dates and quantity"));
+        }
+        if let Some(cost) = &allocation.unit_cost {
+            if !wire_qty_ok(cost, 2) {
+                return Err(invalid("give a valid lot unit cost"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn initial_status(action: &str) -> Option<&'static str> {
+    Some(match action {
+        "submit" => "submitted",
+        "approve" => "approved",
+        "post" => "posted",
+        "reject" => "rejected",
+        "cancel" => "cancelled",
+        _ => return None,
+    })
+}
+
+fn valid_context_key(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn valid_currency(value: &str) -> bool {
+    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+fn check_posting_input(input: &PostingInput) -> Result<(), ManufacturingError> {
+    let invalid = |message: &str| ManufacturingError::Invalid(message.to_owned());
+    if !clean_alloc_id(&input.company_id) {
+        return Err(invalid("reload the posting setup before continuing"));
+    }
+    if !valid_context_key(&input.context_key) {
+        return Err(invalid(
+            "review the current manufacturing posting references before starting a new setup",
+        ));
+    }
+    if !clean_alloc_id(&input.chart_id) {
+        return Err(invalid("choose an actual chart"));
+    }
+    if !valid_currency(&input.currency) {
+        return Err(invalid("document currency must be three uppercase letters"));
+    }
+    let reason = input.reason.trim();
+    if !(3..=1000).contains(&reason.chars().count()) || reason.len() > 1000 {
+        return Err(invalid("give a setup reason of at least 3 characters"));
+    }
+    let accounts = [
+        &input.receivable_account_id,
+        &input.payable_account_id,
+        &input.revenue_account_id,
+        &input.inventory_account_id,
+        &input.clearing_account_id,
+        &input.cogs_account_id,
+        &input.input_tax_account_id,
+        &input.output_tax_account_id,
+        &input.cash_account_id,
+    ];
+    if accounts.iter().any(|id| !clean_alloc_id(id)) {
+        return Err(invalid("choose an actual account for every posting role"));
+    }
+    if let Some(defaults) = &input.expected_sales_defaults {
+        if !clean_alloc_id(&defaults.id) || defaults.version < 1 {
+            return Err(invalid("reload the approved sales defaults before continuing"));
+        }
+    }
+    Ok(())
 }
 
 fn access_of_body(body: &str) -> Option<Access> {
@@ -1563,6 +3995,31 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         })
     }
 
+    fn list_orders<'a>(&'a self) -> Fut<'a, OrderPage> {
+        Box::pin(async move {
+            let reply = self.get("/planning/workspace")?;
+            let access = access_of_body(&reply.body).unwrap_or_default();
+            let data = data_of(&reply.body)?;
+            let items = orders_of(rows_of(data.get("orders"), "orders")?)?;
+            Ok(OrderPage { items, access })
+        })
+    }
+
+    fn get_order<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Order>> {
+        Box::pin(async move {
+            self.check_record(id, "work order id is required")?;
+            let page = self.list_orders().await?;
+            let mut found = page.items.into_iter().filter(|order| order.id == id);
+            let first = found.next();
+            if found.next().is_some() {
+                return Err(ManufacturingError::Unavailable(
+                    "duplicate work order record".to_owned(),
+                ));
+            }
+            Ok(first)
+        })
+    }
+
     fn cancel_order<'a>(
         &'a self,
         id: &'a str,
@@ -1821,6 +4278,810 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             body["machineMinutes"] = Value::from(operation.machine_minutes);
             let reply = self.post("/production", key, &body)?;
             bound_order_status(&reply.body, id, expected_version, "in_progress")
+        })
+    }
+
+    fn posting_view<'a>(&'a self) -> Fut<'a, PostingView> {
+        Box::pin(async move {
+            let reply = self.get("/production/posting-setup")?;
+            posting_view_of(&reply.body)
+        })
+    }
+
+    fn init_posting<'a>(
+        &'a self,
+        input: &'a PostingInput,
+        key: &'a str,
+    ) -> Fut<'a, PostingCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            check_posting_input(input)?;
+            let defaults = match &input.expected_sales_defaults {
+                Some(edition) => serde_json::json!({
+                    "id": edition.id,
+                    "version": edition.version,
+                }),
+                None => Value::Null,
+            };
+            let body = serde_json::json!({
+                "expectedVersion": 0,
+                "contextKey": input.context_key,
+                "chartId": input.chart_id,
+                "currency": input.currency,
+                "reason": input.reason.trim(),
+                "receivableAccountId": input.receivable_account_id,
+                "payableAccountId": input.payable_account_id,
+                "revenueAccountId": input.revenue_account_id,
+                "inventoryAccountId": input.inventory_account_id,
+                "clearingAccountId": input.clearing_account_id,
+                "cogsAccountId": input.cogs_account_id,
+                "inputTaxAccountId": input.input_tax_account_id,
+                "outputTaxAccountId": input.output_tax_account_id,
+                "cashAccountId": input.cash_account_id,
+                "expectedSalesDefaults": defaults,
+            });
+            let reply = self.post("/production/posting-setup", key, &body)?;
+            posting_command_of(&reply.body, &input.company_id)
+        })
+    }
+
+    fn prep_view<'a>(&'a self) -> Fut<'a, PrepView> {
+        Box::pin(async move {
+            let reply = self.get("/production/posting-setup/prerequisites")?;
+            prep_view_of(&reply.body)
+        })
+    }
+
+    fn create_prep_chart<'a>(
+        &'a self,
+        input: &'a PrepChartInput,
+        key: &'a str,
+    ) -> Fut<'a, PrepChartReceipt> {
+        Box::pin(async move {
+            check_key(key)?;
+            check_prep_chart(input)?;
+            let body = serde_json::json!({
+                "expectedVersion": 0,
+                "contextKey": input.context_key,
+                "input": {
+                    "name": input.name.trim(),
+                    "baseCurrency": input.base_currency.trim().to_uppercase(),
+                    "accountingBasis": input.accounting_basis.trim(),
+                },
+            });
+            let reply = self.post("/production/posting-setup/charts", key, &body)?;
+            let data = data_of(&reply.body)?;
+            let done = PrepChartReceipt {
+                id: posting_text(&data, "id").map_err(|_| prep_receipt_bad())?,
+                company_id: posting_text(&data, "companyId").map_err(|_| prep_receipt_bad())?,
+                name: posting_text(&data, "name").map_err(|_| prep_receipt_bad())?,
+                base_currency: posting_text(&data, "baseCurrency").map_err(|_| prep_receipt_bad())?,
+                accounting_basis: data
+                    .get("accountingBasis")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(prep_receipt_bad)?,
+                version: data.get("version").and_then(Value::as_i64).ok_or_else(prep_receipt_bad)?,
+            };
+            if done.company_id != input.company_id
+                || done.version != 1
+                || done.name != input.name.trim()
+                || done.base_currency != input.base_currency.trim().to_uppercase()
+                || done.accounting_basis != input.accounting_basis.trim()
+            {
+                return Err(prep_receipt_bad());
+            }
+            Ok(done)
+        })
+    }
+
+    fn create_prep_account<'a>(
+        &'a self,
+        input: &'a PrepAccountInput,
+        key: &'a str,
+    ) -> Fut<'a, PrepAccountReceipt> {
+        Box::pin(async move {
+            check_key(key)?;
+            check_prep_account(input)?;
+            let body = serde_json::json!({
+                "expectedVersion": 0,
+                "contextKey": input.context_key,
+                "input": {
+                    "chartId": input.chart_id.trim(),
+                    "code": input.code.trim(),
+                    "name": input.name.trim(),
+                    "category": input.category,
+                    "currency": input.currency,
+                    "isControl": input.is_control,
+                    "controlKind": input.control_kind,
+                },
+            });
+            let reply = self.post("/production/posting-setup/accounts", key, &body)?;
+            let data = data_of(&reply.body)?;
+            let done = PrepAccountReceipt {
+                id: posting_text(&data, "id").map_err(|_| prep_receipt_bad())?,
+                company_id: posting_text(&data, "companyId").map_err(|_| prep_receipt_bad())?,
+                chart_id: posting_text(&data, "chartId").map_err(|_| prep_receipt_bad())?,
+                code: posting_text(&data, "code").map_err(|_| prep_receipt_bad())?,
+                name: posting_text(&data, "name").map_err(|_| prep_receipt_bad())?,
+                category: posting_text(&data, "category").map_err(|_| prep_receipt_bad())?,
+                currency: posting_text(&data, "currency").map_err(|_| prep_receipt_bad())?,
+                is_control: data
+                    .get("isControl")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(prep_receipt_bad)?,
+                control_kind: posting_text(&data, "controlKind").map_err(|_| prep_receipt_bad())?,
+                version: data.get("version").and_then(Value::as_i64).ok_or_else(prep_receipt_bad)?,
+            };
+            if done.company_id != input.company_id
+                || done.version != 1
+                || done.chart_id != input.chart_id.trim()
+                || done.code != input.code.trim()
+                || done.name != input.name.trim()
+                || done.category != input.category
+                || done.currency != input.currency
+                || done.is_control != input.is_control
+                || done.control_kind != input.control_kind
+            {
+                return Err(prep_receipt_bad());
+            }
+            Ok(done)
+        })
+    }
+
+    fn create_prep_period<'a>(
+        &'a self,
+        input: &'a PrepPeriodInput,
+        key: &'a str,
+    ) -> Fut<'a, PrepPeriodReceipt> {
+        Box::pin(async move {
+            check_key(key)?;
+            check_prep_period(input)?;
+            let body = serde_json::json!({
+                "expectedVersion": 0,
+                "contextKey": input.context_key,
+                "input": {
+                    "name": input.name.trim(),
+                    "startDate": input.start_date.trim(),
+                    "endDate": input.end_date.trim(),
+                },
+            });
+            let reply = self.post("/production/posting-setup/periods", key, &body)?;
+            let data = data_of(&reply.body)?;
+            let done = PrepPeriodReceipt {
+                id: posting_text(&data, "id").map_err(|_| prep_receipt_bad())?,
+                company_id: posting_text(&data, "companyId").map_err(|_| prep_receipt_bad())?,
+                name: posting_text(&data, "name").map_err(|_| prep_receipt_bad())?,
+                start_date: posting_text(&data, "startDate").map_err(|_| prep_receipt_bad())?,
+                end_date: posting_text(&data, "endDate").map_err(|_| prep_receipt_bad())?,
+                state: posting_text(&data, "state").map_err(|_| prep_receipt_bad())?,
+                version: data.get("version").and_then(Value::as_i64).ok_or_else(prep_receipt_bad)?,
+            };
+            if done.company_id != input.company_id
+                || done.version != 0
+                || done.state != "open"
+                || done.name != input.name.trim()
+                || done.start_date != input.start_date.trim()
+                || done.end_date != input.end_date.trim()
+            {
+                return Err(prep_receipt_bad());
+            }
+            Ok(done)
+        })
+    }
+
+    fn confirm_prep_rate<'a>(
+        &'a self,
+        input: &'a PrepRateInput,
+        key: &'a str,
+    ) -> Fut<'a, PrepRateReceipt> {
+        Box::pin(async move {
+            check_key(key)?;
+            check_prep_rate(input)?;
+            let body = serde_json::json!({
+                "expectedVersion": 0,
+                "contextKey": input.context_key,
+                "input": {
+                    "currency": input.currency,
+                    "effectiveDate": input.effective_date.trim(),
+                    "currencyPerUsd": input.currency_per_usd.trim(),
+                    "note": input.note.trim(),
+                },
+            });
+            let reply = self.post("/production/posting-setup/rates", key, &body)?;
+            let data = data_of(&reply.body)?;
+            let done = PrepRateReceipt {
+                id: posting_text(&data, "id").map_err(|_| prep_receipt_bad())?,
+                currency: posting_text(&data, "currency").map_err(|_| prep_receipt_bad())?,
+                effective_date: posting_text(&data, "effectiveDate").map_err(|_| prep_receipt_bad())?,
+                currency_per_usd: posting_text(&data, "currencyPerUsd").map_err(|_| prep_receipt_bad())?,
+                confirmed_at: data
+                    .get("confirmedAt")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(prep_receipt_bad)?,
+            };
+            if done.currency != input.currency
+                || done.effective_date != input.effective_date.trim()
+                || done.currency_per_usd != input.currency_per_usd.trim()
+            {
+                return Err(prep_receipt_bad());
+            }
+            Ok(done)
+        })
+    }
+
+    fn profiles_view<'a>(&'a self) -> Fut<'a, ProfileView> {
+        Box::pin(async move {
+            let reply = self.get("/production/posting-setup/profiles")?;
+            profiles_view_of(&reply.body)
+        })
+    }
+
+    fn create_prep_profile<'a>(
+        &'a self,
+        input: &'a PrepProfileInput,
+        key: &'a str,
+    ) -> Fut<'a, PrepCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            check_prep_profile(input)?;
+            let body = serde_json::json!({
+                "contextKey": input.context_key,
+                "input": {
+                    "chartId": input.chart_id.trim(),
+                    "inventoryAccountId": input.inventory_account_id.trim(),
+                    "wipAccountId": input.wip_account_id.trim(),
+                    "laborAccountId": input.labor_account_id.trim(),
+                    "overheadAccountId": input.overhead_account_id.trim(),
+                    "scrapAccountId": input.scrap_account_id.trim(),
+                },
+            });
+            let reply = self.post("/production/posting-setup/profiles", key, &body)?;
+            let done = prep_command_of(&reply.body)?;
+            if done.id != format!("mfg-accounting-{key}") || done.status != "draft" || done.version != 1
+            {
+                return Err(prep_receipt_bad());
+            }
+            Ok(done)
+        })
+    }
+
+    fn decide_prep_profile<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a PrepDecisionInput,
+        key: &'a str,
+    ) -> Fut<'a, PrepCommand> {
+        Box::pin(async move {
+            self.check_record(id, "production account profile id is required")?;
+            check_key(key)?;
+            check_prep_decision(input)?;
+            let action = input.action.trim();
+            let status = prep_decision_status(action).ok_or_else(|| {
+                ManufacturingError::Invalid("choose a production profile decision".to_owned())
+            })?;
+            let body = serde_json::json!({
+                "contextKey": input.context_key,
+                "input": {
+                    "expectedVersion": input.expected_version,
+                    "action": action,
+                    "reason": input.reason.trim(),
+                },
+            });
+            let suffix = format!(
+                "/production/posting-setup/profiles/{}/decide",
+                escape(id.trim())
+            );
+            let reply = self.post(&suffix, key, &body)?;
+            let done = prep_command_of(&reply.body)?;
+            let want = input.expected_version.checked_add(1).ok_or_else(|| {
+                ManufacturingError::Invalid(
+                    "reload the production account profile before reviewing".to_owned(),
+                )
+            })?;
+            if done.id != id.trim() || done.status != status || done.version != want {
+                return Err(prep_receipt_bad());
+            }
+            Ok(done)
+        })
+    }
+
+    fn existing_view<'a>(&'a self) -> Fut<'a, ExistingView> {
+        Box::pin(async move {
+            let reply = self.get("/production/posting-setup/existing")?;
+            existing_view_of(&reply.body)
+        })
+    }
+
+    fn confirm_existing<'a>(
+        &'a self,
+        input: &'a ExistingConfirmInput,
+        key: &'a str,
+    ) -> Fut<'a, PrepCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            check_existing_confirm(input)?;
+            let body = serde_json::json!({
+                "expectedVersion": 0,
+                "contextKey": input.context_key,
+                "reason": input.reason.trim(),
+            });
+            let reply = self.post("/production/posting-setup/existing/confirm", key, &body)?;
+            let done = prep_command_of(&reply.body)?;
+            if done.id != input.company_id || done.status != "confirmed-existing" || done.version != 1 {
+                return Err(prep_receipt_bad());
+            }
+            Ok(done)
+        })
+    }
+
+    fn initial_view<'a>(&'a self, selection: &'a InitialSelection) -> Fut<'a, InitialView> {
+        Box::pin(async move {
+            let mut query: Vec<String> = Vec::new();
+            if let Some(warehouse) = &selection.warehouse_id {
+                if !clean_alloc_id(warehouse) {
+                    return Err(ManufacturingError::Invalid(
+                        "choose an actual warehouse".to_owned(),
+                    ));
+                }
+                query.push(format!("warehouseId={}", escape(warehouse.trim())));
+            }
+            if let Some(product) = &selection.product_id {
+                if !clean_alloc_id(product) {
+                    return Err(ManufacturingError::Invalid(
+                        "choose an actual stock item".to_owned(),
+                    ));
+                }
+                query.push(format!("productId={}", escape(product.trim())));
+            }
+            if let Some(date) = &selection.count_date {
+                if !valid_entry_date(date.trim()) {
+                    return Err(ManufacturingError::Invalid(
+                        "use a valid count date such as 2026-12-31".to_owned(),
+                    ));
+                }
+                query.push(format!("countDate={}", escape(date.trim())));
+            }
+            let suffix = if query.is_empty() {
+                "/production/initial-physical-stock".to_owned()
+            } else {
+                format!("/production/initial-physical-stock?{}", query.join("&"))
+            };
+            let reply = self.get(&suffix)?;
+            let company = self.context.as_ref().map(|ctx| ctx.company().to_owned());
+            initial_view_of(&reply.body, company.as_deref())
+        })
+    }
+
+    fn initial_record<'a>(&'a self, id: &'a str) -> Fut<'a, InitialView> {
+        Box::pin(async move {
+            self.check_record(id, "initial physical stock count id is required")?;
+            let suffix = format!("/production/initial-physical-stock/{}", escape(id));
+            let reply = self.get(&suffix)?;
+            let company = self.context.as_ref().map(|ctx| ctx.company().to_owned());
+            let view = initial_view_of(&reply.body, company.as_deref())?;
+            match &view.record {
+                Some(record) if record.id == id => Ok(view),
+                _ => Err(ManufacturingError::Unavailable(
+                    "malformed initial physical stock record".to_owned(),
+                )),
+            }
+        })
+    }
+
+    fn initial_flow<'a>(&'a self, id: &'a str) -> Fut<'a, InitialFlow> {
+        Box::pin(async move {
+            self.check_record(id, "initial physical stock count id is required")?;
+            let suffix = format!("/production/initial-physical-stock/{}/flow", escape(id));
+            let reply = self.get(&suffix)?;
+            initial_flow_of(&reply.body, id)
+        })
+    }
+
+    fn prepare_initial<'a>(
+        &'a self,
+        input: &'a PrepareInitial,
+        key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        Box::pin(async move {
+            check_key(key)?;
+            check_prepare(input)?;
+            let line = &input.lines[0];
+            let allocations = line
+                .allocations
+                .iter()
+                .map(|allocation| {
+                    let mut row = serde_json::json!({
+                        "manufacturedDate": allocation.manufactured_date.trim(),
+                        "expiryDate": allocation.expiry_date.trim(),
+                        "countedQuantity": allocation.counted_quantity.trim(),
+                    });
+                    if let Some(lot_id) = &allocation.lot_id {
+                        row["lotId"] = Value::String(lot_id.trim().to_owned());
+                    }
+                    if let Some(lot_code) = &allocation.lot_code {
+                        row["lotCode"] = Value::String(lot_code.trim().to_owned());
+                    }
+                    if let Some(serial) = &allocation.serial_number {
+                        row["serialNumber"] = Value::String(serial.trim().to_owned());
+                    }
+                    if let Some(cost) = &allocation.unit_cost {
+                        row["unitCost"] = Value::String(cost.trim().to_owned());
+                    }
+                    row
+                })
+                .collect::<Vec<Value>>();
+            let mut line_row = serde_json::json!({
+                "productId": line.product_id.trim(),
+                "countedQuantity": line.counted_quantity.trim(),
+                "allocations": allocations,
+            });
+            if let Some(cost) = &line.unit_cost {
+                line_row["unitCost"] = Value::String(cost.trim().to_owned());
+            }
+            let body = serde_json::json!({
+                "expectedVersion": 0,
+                "contextKey": input.context_key,
+                "input": {
+                    "warehouseId": input.warehouse_id.trim(),
+                    "countDate": input.count_date.trim(),
+                    "reason": input.reason.trim(),
+                    "lines": [line_row],
+                },
+            });
+            let reply = self.post("/production/initial-physical-stock", key, &body)?;
+            let receipt = initial_receipt_of(&reply.body, Some("draft"), 1)?;
+            if receipt.id != format!("count-{key}") {
+                return Err(ManufacturingError::Unavailable(
+                    "malformed initial physical stock receipt".to_owned(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn decide_initial<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: Option<&'a str>,
+        attachments: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "initial physical stock count id is required")?;
+            check_key(key)?;
+            let Some(status) = initial_status(action) else {
+                return Err(ManufacturingError::Invalid(
+                    "choose a count action".to_owned(),
+                ));
+            };
+            if expected_version < 1 {
+                return Err(ManufacturingError::Invalid(
+                    "reload the initial physical stock count before continuing".to_owned(),
+                ));
+            }
+            let body = if action == "submit" {
+                if attachments.len() > 10
+                    || attachments.iter().any(|item| !clean_alloc_id(item))
+                {
+                    return Err(ManufacturingError::Invalid(
+                        "give at most ten attachment sets".to_owned(),
+                    ));
+                }
+                serde_json::json!({
+                    "expectedVersion": expected_version,
+                    "attachmentSetIds": attachments
+                        .iter()
+                        .map(|item| item.trim().to_owned())
+                        .collect::<Vec<String>>(),
+                })
+            } else {
+                let Some(reason) = reason else {
+                    return Err(ManufacturingError::Invalid(
+                        "give a decision reason of at least 3 characters".to_owned(),
+                    ));
+                };
+                let trimmed = reason.trim();
+                if !(3..=2000).contains(&trimmed.chars().count()) || trimmed.len() > 2000 {
+                    return Err(ManufacturingError::Invalid(
+                        "give a decision reason of at least 3 characters".to_owned(),
+                    ));
+                }
+                serde_json::json!({
+                    "expectedVersion": expected_version,
+                    "reason": trimmed,
+                })
+            };
+            let suffix = format!(
+                "/production/initial-physical-stock/{}/{}",
+                escape(id),
+                escape(action)
+            );
+            let reply = self.post(&suffix, key, &body)?;
+            let want_version = expected_version.checked_add(1).ok_or_else(|| {
+                ManufacturingError::Invalid("reload the initial physical stock count".to_owned())
+            })?;
+            let receipt = initial_receipt_of(&reply.body, Some(status), want_version)?;
+            if receipt.id != id {
+                return Err(ManufacturingError::Unavailable(
+                    "malformed initial physical stock receipt".to_owned(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn create_master_warehouse<'a>(
+        &'a self,
+        input: &'a MasterWarehouse,
+        key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        Box::pin(async move {
+            check_key(key)?;
+            let code = input.code.trim();
+            let name = input.name.trim();
+            if !(2..=40).contains(&code.chars().count())
+                || !(2..=160).contains(&name.chars().count())
+                || !clean_alloc_id(&input.branch_id)
+            {
+                return Err(ManufacturingError::Invalid(
+                    "give a warehouse code, name and actual branch".to_owned(),
+                ));
+            }
+            let body = serde_json::json!({
+                "code": code,
+                "name": name,
+                "branchId": input.branch_id.trim(),
+                "status": "active",
+            });
+            let reply = self.post(
+                "/production/initial-physical-stock/masters/warehouses",
+                key,
+                &body,
+            )?;
+            let receipt = initial_receipt_of(&reply.body, None, 1)?;
+            if receipt.id != format!("warehouses-{key}") {
+                return Err(ManufacturingError::Unavailable(
+                    "malformed warehouse receipt".to_owned(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn create_master_product<'a>(
+        &'a self,
+        input: &'a MasterProduct,
+        key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        Box::pin(async move {
+            check_key(key)?;
+            let sku = input.sku.trim();
+            let name = input.name.trim();
+            let unit = input.unit.trim();
+            if !(2..=40).contains(&sku.chars().count())
+                || !(2..=160).contains(&name.chars().count())
+                || !(1..=30).contains(&unit.chars().count())
+                || !wire_qty_ok(&input.price, 2)
+                || !matches!(input.tracking_mode.as_str(), "none" | "lot" | "serial")
+                || !(0..=10_000).contains(&input.tax_bps)
+            {
+                return Err(ManufacturingError::Invalid(
+                    "give a valid stock item, price, tracking mode and tax".to_owned(),
+                ));
+            }
+            let body = serde_json::json!({
+                "sku": sku,
+                "name": name,
+                "unit": unit,
+                "price": input.price.trim(),
+                "trackingMode": input.tracking_mode,
+                "itemType": "stock",
+                "taxBps": input.tax_bps,
+                "status": "active",
+            });
+            let reply = self.post(
+                "/production/initial-physical-stock/masters/products",
+                key,
+                &body,
+            )?;
+            let receipt = initial_receipt_of(&reply.body, None, 1)?;
+            if receipt.id != format!("products-{key}") {
+                return Err(ManufacturingError::Unavailable(
+                    "malformed product receipt".to_owned(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn assign_initial_flow<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a FlowAssign,
+        key: &'a str,
+    ) -> Fut<'a, InitialReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "initial physical stock count id is required")?;
+            check_key(key)?;
+            let step = input.step_key.trim();
+            let reason = input.reason.trim();
+            if !(1..=100).contains(&step.chars().count())
+                || !clean_alloc_id(&input.user_id)
+                || input.expected_version < 0
+                || input.record_version < 1
+                || !(3..=2000).contains(&reason.chars().count())
+                || reason.len() > 2000
+            {
+                return Err(ManufacturingError::Invalid(
+                    "give the flow step, responsible user and a reason".to_owned(),
+                ));
+            }
+            let body = serde_json::json!({
+                "stepKey": step,
+                "userId": input.user_id.trim(),
+                "expectedVersion": input.expected_version,
+                "recordVersion": input.record_version,
+                "reason": reason,
+                "saveDefault": false,
+            });
+            let suffix = format!("/production/initial-physical-stock/{}/flow", escape(id));
+            let reply = self.post(&suffix, key, &body)?;
+            let want_version = input.expected_version.checked_add(1).ok_or_else(|| {
+                ManufacturingError::Invalid("reload the initial physical stock count".to_owned())
+            })?;
+            let receipt = initial_receipt_of(&reply.body, None, want_version)?;
+            if receipt.id != id {
+                return Err(ManufacturingError::Unavailable(
+                    "malformed initial physical stock flow receipt".to_owned(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn list_resources<'a>(&'a self) -> Fut<'a, ResourcePage> {
+        Box::pin(async move {
+            let reply = self.get("/planning/workspace")?;
+            let access = access_of_body(&reply.body).unwrap_or_default();
+            let data = data_of(&reply.body)?;
+            let items = resources_of(rows_of(data.get("resources"), "resources")?)?;
+            let calendar = calendars_of(rows_of(data.get("calendar"), "calendar")?)?;
+            let mut seen = std::collections::HashSet::new();
+            if items.iter().any(|item| !seen.insert(item.id.clone())) {
+                return Err(ManufacturingError::Unavailable(
+                    "duplicate planning resource record".to_owned(),
+                ));
+            }
+            let mut days = std::collections::HashSet::new();
+            let orphan = calendar.iter().any(|day| {
+                !seen.contains(&day.resource_id)
+                    || !days.insert((day.resource_id.clone(), day.work_date.clone()))
+            });
+            if orphan {
+                return Err(ManufacturingError::Unavailable(
+                    "planning calendar resource mismatch".to_owned(),
+                ));
+            }
+            Ok(ResourcePage {
+                items,
+                calendar,
+                access,
+            })
+        })
+    }
+
+    fn get_resource<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Resource>> {
+        Box::pin(async move {
+            self.check_record(id, "planning resource id is required")?;
+            let page = self.list_resources().await?;
+            let mut found = page.items.into_iter().filter(|item| item.id == id);
+            let first = found.next();
+            if found.next().is_some() {
+                return Err(ManufacturingError::Unavailable(
+                    "duplicate planning resource record".to_owned(),
+                ));
+            }
+            Ok(first)
+        })
+    }
+
+    fn create_resource<'a>(
+        &'a self,
+        input: &'a ResourceInput,
+        key: &'a str,
+    ) -> Fut<'a, ResourceCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            check_resource_input(input)?;
+            let body = resource_body(input);
+            let reply = self.post("/planning/resources", key, &body)?;
+            let done = resource_command_of(&reply.body)?;
+            if done.id != format!("production-resource-{key}")
+                || done.version != 1
+                || done.status != input.status
+            {
+                return Err(ManufacturingError::Unavailable(
+                    "planning resource command result does not match the submitted change"
+                        .to_owned(),
+                ));
+            }
+            Ok(done)
+        })
+    }
+
+    fn update_resource<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a ResourceInput,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, ResourceCommand> {
+        Box::pin(async move {
+            self.check_record(id, "planning resource id is required")?;
+            check_key(key)?;
+            if expected_version < 1 {
+                return Err(ManufacturingError::Invalid(
+                    "reload the planning resource before updating".to_owned(),
+                ));
+            }
+            check_resource_input(input)?;
+            let mut body = resource_body(input);
+            body["expectedVersion"] = Value::from(expected_version);
+            let suffix = format!("/planning/resources/{}", escape(id));
+            let reply = self.post(&suffix, key, &body)?;
+            let done = resource_command_of(&reply.body)?;
+            let version_ok = expected_version.checked_add(1) == Some(done.version);
+            if done.id != id || !version_ok || done.status != input.status {
+                return Err(ManufacturingError::Unavailable(
+                    "planning resource command result does not match the submitted change"
+                        .to_owned(),
+                ));
+            }
+            Ok(done)
+        })
+    }
+
+    fn save_calendar<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a SaveCalendar,
+        key: &'a str,
+    ) -> Fut<'a, CalendarCommand> {
+        Box::pin(async move {
+            self.check_record(id, "planning resource id is required")?;
+            check_key(key)?;
+            let work_date = input.work_date.trim();
+            if input.expected_version < 0
+                || input.resource_version < 1
+                || !valid_entry_date(work_date)
+                || !(0..=1440).contains(&input.available_minutes)
+                || !reason_ok(&input.reason)
+            {
+                return Err(ManufacturingError::Invalid(
+                    "give a valid calendar date, available minutes and a reason of at least 3 characters".to_owned(),
+                ));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": input.expected_version,
+                "resourceVersion": input.resource_version,
+                "workDate": work_date,
+                "availableMinutes": input.available_minutes,
+                "reason": input.reason.trim(),
+            });
+            let suffix = format!("/planning/resources/{}/calendar", escape(id));
+            let reply = self.post(&suffix, key, &body)?;
+            let done = calendar_command_of(&reply.body)?;
+            let version_ok = input.expected_version.checked_add(1) == Some(done.version);
+            if done.id != id || done.work_date != work_date || !version_ok {
+                return Err(ManufacturingError::Unavailable(
+                    "planning calendar command result does not match the submitted change"
+                        .to_owned(),
+                ));
+            }
+            Ok(done)
         })
     }
 }

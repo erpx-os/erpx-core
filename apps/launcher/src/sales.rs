@@ -76,9 +76,108 @@ impl Screen {
     }
 }
 
-fn ready(text: &str) -> bool {
+fn id_ok(text: &str) -> bool {
     let text = text.trim();
-    !text.is_empty() && text.chars().count() <= 100
+    !text.is_empty()
+        && text.chars().count() <= 200
+        && !text.contains('/')
+        && !text.contains('\\')
+        && !text
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+}
+
+fn clean_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    id_ok(text).then(|| text.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Quote(String),
+    Order(String),
+    Price(String),
+    Followup(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/sales/") {
+        return Entry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "sales" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "sales" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || !id_ok(id) {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "quote" => Entry::Link(Link::Quote(id.to_owned())),
+        "order" => Entry::Link(Link::Order(id.to_owned())),
+        "price" => Entry::Link(Link::Price(id.to_owned())),
+        "followup" => Entry::Link(Link::Followup(id.to_owned())),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        let raw = format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        );
+        Some(raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_SALES_ROUTE") {
+            return Some(route);
+        }
+        synthesized_route(slug)
+    }
+}
+
+fn synthesized_route(slug: &str) -> Option<String> {
+    if slug.is_empty() {
+        return None;
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_SALES_QUOTE_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/sales/{slug}/quote/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_SALES_ORDER_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/sales/{slug}/order/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_SALES_PRICE_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/sales/{slug}/price/{id}"));
+    }
+    crate::select::setting("ERPX_SALES_FOLLOWUP_ID")
+        .and_then(|value| clean_id(&value))
+        .map(|id| format!("/sales/{slug}/followup/{id}"))
 }
 
 fn lookup(
@@ -101,8 +200,7 @@ fn lookup(
                     oninput: move |evt| text.set(evt.value()),
                     onkeydown: move |event| {
                         if event.key() == Key::Named(NamedKey::Enter) {
-                            let query = text.read().trim().to_owned();
-                            if ready(&query) {
+                            if let Some(query) = clean_id(&text.read()) {
                                 picked.set(Some(query));
                             }
                         }
@@ -111,10 +209,9 @@ fn lookup(
                 button {
                     class: "sal-btn sal-btn-ghost",
                     type: "button",
-                    disabled: !ready(&value),
+                    disabled: !id_ok(&value),
                     onclick: move |_| {
-                        let query = text.read().trim().to_owned();
-                        if ready(&query) {
+                        if let Some(query) = clean_id(&text.read()) {
                             picked.set(Some(query));
                         }
                     },
@@ -188,22 +285,56 @@ pub fn SalesStandalone() -> Element {
         http = http.with_context(context);
     }
     let port: Arc<dyn SalesPort> = Arc::new(http);
+    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let mut screen = use_signal(|| Screen::Home);
-    let quote_text = use_signal(String::new);
-    let quote_id = use_signal(|| None::<String>);
-    let order_text = use_signal(String::new);
-    let order_id = use_signal(|| None::<String>);
-    let price_text = use_signal(String::new);
-    let price_id = use_signal(|| None::<String>);
-    let followup_text = use_signal(String::new);
-    let followup_id = use_signal(|| None::<String>);
+    let linked_screen = match &entry {
+        Entry::Link(Link::Quote(_)) => Screen::Quote,
+        Entry::Link(Link::Order(_)) => Screen::Order,
+        Entry::Link(Link::Price(_)) => Screen::Price,
+        Entry::Link(Link::Followup(_)) => Screen::Followup,
+        Entry::Nav | Entry::Unavailable => Screen::Home,
+    };
+    let linked_quote = match &entry {
+        Entry::Link(Link::Quote(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_order = match &entry {
+        Entry::Link(Link::Order(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_price = match &entry {
+        Entry::Link(Link::Price(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_followup = match &entry {
+        Entry::Link(Link::Followup(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let mut screen = use_signal(|| linked_screen);
+    let quote_text = use_signal(|| linked_quote.clone().unwrap_or_default());
+    let quote_id = use_signal(|| linked_quote.clone());
+    let order_text = use_signal(|| linked_order.clone().unwrap_or_default());
+    let order_id = use_signal(|| linked_order.clone());
+    let price_text = use_signal(|| linked_price.clone().unwrap_or_default());
+    let price_id = use_signal(|| linked_price.clone());
+    let followup_text = use_signal(|| linked_followup.clone().unwrap_or_default());
+    let followup_id = use_signal(|| linked_followup.clone());
     let active = *screen.read();
     let open_quote = quote_id.read().clone();
     let open_order = order_id.read().clone();
     let open_price = price_id.read().clone();
     let open_followup = followup_id.read().clone();
     let view = Port(port.clone());
+    if entry == Entry::Unavailable {
+        return rsx! {
+            div { class: "sal-root",
+                section { class: "sal-card", aria_label: "Sales record link unavailable",
+                    h2 { class: "sal-h2", "Record link unavailable" }
+                    p { class: "sal-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                }
+            }
+        };
+    }
     let body = match active {
         Screen::Home => rsx! {
             div { key: "{active.key()}",
@@ -287,7 +418,7 @@ pub fn SalesStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Screen, ready};
+    use super::{Entry, Link, Screen, clean_id, entry_for, id_ok};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -301,11 +432,87 @@ mod tests {
     }
 
     #[test]
-    fn lookup_ready_needs_short_nonblank_text() {
-        assert!(ready("QT-1"));
-        assert!(ready("  QT-1  "));
-        assert!(!ready(""));
-        assert!(!ready("   "));
-        assert!(!ready(&"x".repeat(101)));
+    fn lookup_open_requires_a_bounded_valid_id() {
+        assert!(id_ok("QT-1"));
+        assert!(id_ok("  QT-1  "));
+        assert!(id_ok(&"x".repeat(200)));
+        assert!(!id_ok(""));
+        assert!(!id_ok("   "));
+        assert!(!id_ok("QT\n1"));
+        assert!(!id_ok("QT 1"));
+        assert!(!id_ok("QT/1"));
+        assert!(!id_ok("QT\\1"));
+        assert!(!id_ok(&"x".repeat(201)));
+        assert_eq!(clean_id("  QT-1  ").as_deref(), Some("QT-1"));
+        assert_eq!(clean_id(""), None);
+        assert_eq!(clean_id("   "), None);
+        assert_eq!(clean_id("QT 1"), None);
+        assert_eq!(clean_id(&"x".repeat(201)), None);
+    }
+
+    #[test]
+    fn entry_links_open_typed_records_in_the_matching_workspace() {
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/sales/acme/quote/q1".to_owned())),
+            Entry::Link(Link::Quote("q1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/sales/acme/order/o1".to_owned())),
+            Entry::Link(Link::Order("o1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/sales/acme/price/p1".to_owned())),
+            Entry::Link(Link::Price("p1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/sales/acme/followup/f1".to_owned())),
+            Entry::Link(Link::Followup("f1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/sales/acme/quote/q1?tab=lines".to_owned())),
+            Entry::Link(Link::Quote("q1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/sales/acme".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(entry_for("acme", Some("/nowhere".to_owned())), Entry::Nav);
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
+        assert_eq!(
+            entry_for("acme", Some("/sales/other/quote/q1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/sales/acme/quote/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/sales/acme/quote".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/sales/acme/bogus/record-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/sales//acme/quote/q1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/sales/acme/quote/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/sales/acme/order/{}", "x".repeat(201)))
+            ),
+            Entry::Unavailable
+        );
     }
 }
