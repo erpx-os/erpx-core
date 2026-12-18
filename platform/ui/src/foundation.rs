@@ -16757,6 +16757,81 @@ mod tests {
     }
 
     #[test]
+    fn ten_thousand_row_inbox_visible_step_filter_and_search_paths_complete_within_ten_seconds() {
+        let items: Vec<erpx_client::Item> = (1..=10_000u64)
+            .map(|id| erpx_client::Item {
+                id,
+                title: if id % 500 == 0 {
+                    format!("Approve payroll run {id}")
+                } else {
+                    format!("Review routine task {id}")
+                },
+                context: if id % 2 == 0 {
+                    "finance · invoice".to_owned()
+                } else {
+                    "work · queue".to_owned()
+                },
+                done: id % 10 == 9,
+                href: None,
+                source_id: None,
+                created_at: None,
+            })
+            .collect();
+        let inbox = erpx_client::Inbox::new(erpx_client::MemoryInbox::new(items));
+
+        let start = std::time::Instant::now();
+        let rows = snapshot(inbox.items());
+        let all = visible(&rows, Filter::All, "");
+        let open = visible(&rows, Filter::Open, "");
+        let done = visible(&rows, Filter::Done, "");
+        let payroll = visible(&rows, Filter::All, "PAYROLL");
+        let payroll_open = visible(&rows, Filter::Open, "payroll");
+        let payroll_done = visible(&rows, Filter::Done, "payroll");
+        let shown = area_rows(&visible(&rows, Filter::All, ""), Some("finance"));
+        let mut walked = Some(1u64);
+        for _ in 0..100 {
+            walked = step(&all, walked, true);
+        }
+        let elapsed = start.elapsed();
+        eprintln!("ten_thousand_row soak elapsed {elapsed:?}");
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "ten thousand row soak took {elapsed:?}"
+        );
+        assert_eq!(counts(&rows), (10_000, 9_000, 1_000));
+        assert_eq!(all.len(), 10_000);
+        assert!(all
+            .iter()
+            .enumerate()
+            .all(|(index, row)| row.id == index as u64 + 1));
+        assert_eq!(open.len(), 9_000);
+        assert_eq!(open.first().map(|row| row.id), Some(1));
+        assert_eq!(open.last().map(|row| row.id), Some(10_000));
+        assert_eq!(done.len(), 1_000);
+        assert!(done
+            .iter()
+            .enumerate()
+            .all(|(index, row)| row.id == index as u64 * 10 + 9));
+        assert_eq!(
+            ids(&payroll),
+            (1..=20u64).map(|index| index * 500).collect::<Vec<_>>()
+        );
+        assert_eq!(ids(&payroll_open), ids(&payroll));
+        assert!(payroll_done.is_empty());
+        assert_eq!(shown.len(), 5_000);
+        assert_eq!(shown.first().map(|row| row.id), Some(2));
+        assert_eq!(shown.last().map(|row| row.id), Some(10_000));
+        assert_eq!(walked, Some(101));
+        assert_eq!(step(&all, Some(9_999), true), Some(10_000));
+        assert_eq!(step(&all, Some(10_000), true), Some(1));
+        assert_eq!(step(&all, Some(1), false), Some(10_000));
+        assert_eq!(step(&open, Some(10_000), true), Some(1));
+        assert_eq!(step(&payroll, Some(9_500), true), Some(10_000));
+        assert_eq!(step(&payroll, Some(10_000), true), Some(500));
+    }
+
+    #[test]
     fn snapshot_copies_the_sample_rows_in_order() {
         let rows = sample_rows();
 
