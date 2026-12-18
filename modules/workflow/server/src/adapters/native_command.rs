@@ -432,6 +432,12 @@ pub(crate) fn exact_array(items: &[Value]) -> Result<ExactArray, Error> {
                     .collect(),
             ));
         }
+        if numbers.iter().any(|number| {
+            number.as_i64().is_some()
+                || number.as_u64().is_some_and(|unsigned| i64::try_from(unsigned).is_ok())
+        }) {
+            return Err(Error::Business(invalid()));
+        }
         let mut floats = Vec::with_capacity(numbers.len());
         for number in &numbers {
             match number.as_f64() {
@@ -550,6 +556,11 @@ pub async fn execute_native_command(
         );
     }
     verify_company_binds(&family, company)?;
+
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(key)
+        .execute(&mut *connection)
+        .await?;
 
     if let Some(row) = sqlx::query(
         "SELECT request_hash,result_json,actor_id FROM command_receipts WHERE command_id=$1 FOR SHARE",
@@ -706,7 +717,8 @@ mod tests {
     }
 
     fn actor() -> CommandActor {
-        use crate::application::commands::{AssignmentId, CommandField, CompanyId, UserId};
+        use crate::application::commands::CommandField;
+        use erpx_platform_shared_server::public::{AssignmentId, CompanyId, UserId};
         CommandActor {
             user_id: UserId::new("user-1").unwrap(),
             assignment_id: AssignmentId::new("assignment-1").unwrap(),
@@ -797,6 +809,8 @@ mod tests {
             exact_array(&[json!(1.5)]).unwrap(),
             ExactArray::Floats(_)
         ));
+        assert!(exact_array(&[json!(9007199254740993u64), json!(1.5)]).is_err());
+        assert!(exact_array(&[json!(1.5), json!(2)]).is_err());
     }
 
     #[test]

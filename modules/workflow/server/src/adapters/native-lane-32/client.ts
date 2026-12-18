@@ -240,7 +240,7 @@ function actorHeaders(selector?: HoldingSelector): Record<string, string> {
   const fail = () =>
     unavailable('WORKFLOW_FAILED_METRICS_AUTHORITY_INVALID', 'The native Workflow WorkContext is unavailable.');
   const bounded = (value: unknown): value is string =>
-    typeof value === 'string' && new TextEncoder().encode(value).length <= 200 && value.length > 0;
+    typeof value === 'string' && [...value].length > 0 && [...value].length <= 200;
   if (!selector || !bounded(selector.companyId) || !bounded(selector.userId) || !bounded(selector.assignmentId))
     return fail();
   return {

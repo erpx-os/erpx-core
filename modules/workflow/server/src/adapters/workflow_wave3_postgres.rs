@@ -128,6 +128,14 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
                             .collect();
                         arguments.add(ints).map_err(|_| invalid())?;
                     } else {
+                        if numbers.iter().any(|number| {
+                            number.as_i64().is_some()
+                                || number
+                                    .as_u64()
+                                    .is_some_and(|unsigned| i64::try_from(unsigned).is_ok())
+                        }) {
+                            return Err(invalid());
+                        }
                         let mut floats = Vec::with_capacity(numbers.len());
                         for number in &numbers {
                             match number.as_f64() {
@@ -310,7 +318,7 @@ fn unique_header(
     let mut values = headers.get_all(name).iter();
     let first = values
         .next()
-        .and_then(|value| value.to_str().ok())
+        .and_then(|value| std::str::from_utf8(value.as_bytes()).ok())
         .ok_or_else(invalid)?
         .to_owned();
     if values.next().is_some() {
@@ -365,6 +373,17 @@ fn verify_company_binds(
     Ok(())
 }
 
+fn company_header(request: &WorkflowWave3Request) -> Result<String, BusinessError> {
+    let company = unique_header(
+        request.headers,
+        header::HeaderName::from_static("x-erpx-context-company"),
+    )?;
+    if company.is_empty() || company.chars().count() > 200 {
+        return Err(invalid());
+    }
+    Ok(company)
+}
+
 fn scope_of(request: &WorkflowWave3Request) -> Result<String, BusinessError> {
     let name: &'static str = if request.holding_slug.is_empty() {
         "x-erpx-context-company"
@@ -394,7 +413,9 @@ impl WorkflowWave3Backend for PgWorkflowWave3Executor {
         Box::pin(async move {
             scope_of(&request)?;
             actor_context_of(&request)?;
-            plan_workflow_wave3(&command_of(&request))
+            let statement = plan_workflow_wave3(&command_of(&request))?;
+            verify_company_binds(&statement, &company_header(&request)?)?;
+            Ok(statement)
         })
     }
 
@@ -403,13 +424,11 @@ impl WorkflowWave3Backend for PgWorkflowWave3Executor {
         request: WorkflowWave3Request<'a>,
     ) -> WorkflowWave3ExecutePlanFuture<'a> {
         Box::pin(async move {
-            let scope = scope_of(&request)?;
+            scope_of(&request)?;
             actor_context_of(&request)?;
             let command = command_of(&request);
-            if request.holding_slug.is_empty() {
-                let statement = plan_workflow_wave3(&command)?;
-                verify_company_binds(&statement, &scope)?;
-            }
+            let statement = plan_workflow_wave3(&command)?;
+            verify_company_binds(&statement, &company_header(&request)?)?;
             self.execute(&command).await.map(Some)
         })
     }
@@ -484,6 +503,8 @@ mod tests {
     fn bind_values_rejects_unbindable_numbers_and_arrays() {
         assert!(bind_values(&[json!(u64::MAX)]).is_err());
         assert!(bind_values(&[json!([1, u64::MAX])]).is_err());
+        assert!(bind_values(&[json!([9007199254740993u64, 1.5])]).is_err());
+        assert!(bind_values(&[json!([1.5, 2])]).is_err());
         assert!(bind_values(&[json!([])]).is_err());
         assert!(bind_values(&[json!(["a", 1])]).is_err());
         assert!(bind_values(&[json!([true])]).is_err());
@@ -661,17 +682,42 @@ mod tests {
             ("x-erpx-context-assignment", "assignment-1"),
         ]);
         let other_company = vec![json!("company-2")];
-        let mut request = request(&scoped, "", &other_company);
-        request.kind = crate::domain::workflow_wave3::WF_NATIVE_FLOW_ROUTES_BY_COMPANY;
-        let error = executor.execute_plan(request).await.unwrap_err();
+        let mut scoped_request = request(&scoped, "", &other_company);
+        scoped_request.kind = crate::domain::workflow_wave3::WF_NATIVE_FLOW_ROUTES_BY_COMPANY;
+        let error = executor.execute_plan(scoped_request).await.unwrap_err();
         assert_eq!(error.kind, FailureKind::Forbidden);
         assert_eq!(error.code, "WORKFLOW_WAVE3_TENANT_MISMATCH");
         let unscoped = headers(&[("x-erpx-context-company", "company-1")]);
-        let mut request = request(&unscoped, "", &updater_command());
-        request.kind = crate::domain::workflow_wave3::WF_NATIVE_FLOW_ROUTES_BY_COMPANY;
-        let error = executor.execute_plan(request).await.unwrap_err();
+        let updater = updater_command();
+        let mut unscoped_request = request(&unscoped, "", &updater);
+        unscoped_request.kind = crate::domain::workflow_wave3::WF_NATIVE_FLOW_ROUTES_BY_COMPANY;
+        let error = executor.execute_plan(unscoped_request).await.unwrap_err();
         assert_eq!(error.kind, FailureKind::Unauthenticated);
         assert_eq!(error.code, "WORKFLOW_WAVE3_UNAUTHENTICATED");
+    }
+
+    #[tokio::test]
+    async fn statement_and_execute_plan_reject_company_bind_outside_company_header() {
+        let executor = dead_executor();
+        let scoped = headers(&[
+            ("x-erpx-context-holding", "acme"),
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+        ]);
+        let other_company = vec![json!("company-2")];
+        let mut statement_request = request(&scoped, "acme", &other_company);
+        statement_request.kind = crate::domain::workflow_wave3::WF_NATIVE_FLOW_ROUTES_BY_COMPANY;
+        let error = <PgWorkflowWave3Executor as WorkflowWave3Backend>::statement(
+            &executor, statement_request,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "WORKFLOW_WAVE3_TENANT_MISMATCH");
+        let mut second_request = request(&scoped, "acme", &other_company);
+        second_request.kind = crate::domain::workflow_wave3::WF_NATIVE_FLOW_ROUTES_BY_COMPANY;
+        let error = executor.execute_plan(second_request).await.unwrap_err();
+        assert_eq!(error.code, "WORKFLOW_WAVE3_TENANT_MISMATCH");
     }
 
     #[tokio::test]

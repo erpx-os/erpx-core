@@ -129,7 +129,7 @@ pub fn work_context_guards(
 
 #[cfg(test)]
 mod tests {
-    use super::super::domain::workflow_wave3::WF_NATIVE_COMMAND_ASSERTIONS_3;
+    use crate::domain::workflow_wave3::WF_NATIVE_COMMAND_ASSERTIONS_3;
     use super::*;
 
     fn actor() -> CommandActor {

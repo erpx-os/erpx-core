@@ -299,6 +299,11 @@ async fn browser_write(
     let result = async {
         let target = browser_target(&state, &headers, &slug)?;
         actor_context(&headers)?;
+        require_scope_equals(
+            &headers,
+            header::HeaderName::from_static("x-erpx-context-holding"),
+            &target.holding_slug,
+        )?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
             .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
@@ -702,7 +707,7 @@ mod tests {
         let response = browser_write(
             State(browser_state()),
             Path("acme".into()),
-            request(
+            browser_request(
                 Some("https://acme.example.test"),
                 Some("workflow-key-0001"),
                 COMMAND,
@@ -721,7 +726,7 @@ mod tests {
         let response = browser_write(
             State(state.clone()),
             Path("acme".into()),
-            request(
+            browser_request(
                 Some("https://evil.test"),
                 Some("workflow-key-0001"),
                 COMMAND,
@@ -735,7 +740,7 @@ mod tests {
         let response = browser_write(
             State(state.clone()),
             Path("acme".into()),
-            request(Some("https://acme.example.test"), None, COMMAND),
+            browser_request(Some("https://acme.example.test"), None, COMMAND),
         )
         .await;
         assert_eq!(
@@ -745,7 +750,7 @@ mod tests {
         let response = browser_write(
             State(state.clone()),
             Path("unknown".into()),
-            request(
+            browser_request(
                 Some("https://acme.example.test"),
                 Some("workflow-key-0001"),
                 COMMAND,
@@ -759,7 +764,7 @@ mod tests {
         let response = browser_write(
             State(state),
             Path("acme".into()),
-            request(
+            browser_request(
                 Some("https://acme.example.test"),
                 Some("workflow-key-0001"),
                 r#"{"kind":"not_a_kind","values":[1]}"#,
@@ -852,7 +857,7 @@ mod tests {
         let response = browser_write(
             State(state.clone()),
             Path("acme".into()),
-            request(
+            browser_request(
                 Some("https://acme.example.test"),
                 Some("workflow-key-0001"),
                 COMMAND,
@@ -873,7 +878,7 @@ mod tests {
         let response = browser_write(
             State(state.clone()),
             Path("unknown".into()),
-            request(
+            browser_request(
                 Some("https://acme.example.test"),
                 Some("workflow-key-0001"),
                 COMMAND,
@@ -887,7 +892,7 @@ mod tests {
         let response = browser_write(
             State(state.clone()),
             Path("acme".into()),
-            request(Some("https://evil.test"), Some("workflow-key-0001"), COMMAND),
+            browser_request(Some("https://evil.test"), Some("workflow-key-0001"), COMMAND),
         )
         .await;
         assert_eq!(
@@ -897,7 +902,7 @@ mod tests {
         let response = browser_write(
             State(state),
             Path("acme".into()),
-            request(
+            browser_request(
                 Some("https://acme.example.test"),
                 Some("workflow-key-0001"),
                 r#"{"kind":"not_a_kind","values":[1]}"#,
@@ -972,6 +977,15 @@ mod tests {
             ]
         );
         assert_eq!(*backend.statements.lock().unwrap(), 0);
+    }
+
+    fn browser_request(origin: Option<&str>, key: Option<&str>, body: &str) -> Request {
+        let mut browser = request(origin, key, body);
+        browser.headers_mut().insert(
+            "x-erpx-context-holding",
+            header::HeaderValue::from_static("acme"),
+        );
+        browser
     }
 
     fn bare_request(origin: Option<&str>, key: Option<&str>, body: &str) -> Request {
@@ -1103,7 +1117,7 @@ mod tests {
         let response = browser_write(
             State(state),
             Path("acme".into()),
-            request(
+            browser_request(
                 Some("https://acme.example.test"),
                 Some("workflow-key-0001"),
                 COMMAND,

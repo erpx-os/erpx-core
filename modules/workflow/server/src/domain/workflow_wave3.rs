@@ -142,7 +142,14 @@ pub fn company_bind_indices(sql: &str) -> Vec<usize> {
             None if byte == b'?' => {
                 bind += 1;
                 let prefix = lower[..position].trim_end();
-                if prefix.ends_with("company_id=") || prefix.ends_with("companyid'=") {
+                let lhs = prefix
+                    .strip_suffix('=')
+                    .map(str::trim_end)
+                    .unwrap_or(prefix);
+                if lhs.ends_with("company_id")
+                    || lhs.ends_with("companyid'")
+                    || lhs.ends_with("\"company_id\"")
+                {
                     indices.push(bind);
                 }
             }
@@ -1703,12 +1710,13 @@ mod tests {
                 "raw condition text must be rejected for {identifier}"
             );
         }
+        let oversized = "é".repeat(32768);
         for unknown in [
             "",
             "unknown-identifier",
             "EXISTS(SELECT 1 FROM t WHERE a=?)",
             "SELECT 1; DELETE FROM approval_instances",
-            "é".repeat(32768),
+            oversized.as_str(),
         ] {
             let values = vec![json!("command-1"), json!("step-0"), json!(unknown)];
             assert!(
@@ -1746,6 +1754,16 @@ mod tests {
         assert_eq!(
             company_bind_indices("SELECT '?' , ? WHERE company_id=?"),
             vec![2]
+        );
+        assert_eq!(
+            company_bind_indices("SELECT * FROM t WHERE \"company_id\"=? AND id=?"),
+            vec![1]
+        );
+        assert_eq!(
+            company_bind_indices(
+                "SELECT * FROM command_receipts WHERE authority_json::jsonb->>'companyId' = ?"
+            ),
+            vec![1]
         );
         assert!(company_bind_indices("SELECT * FROM t WHERE id=?").is_empty());
     }
