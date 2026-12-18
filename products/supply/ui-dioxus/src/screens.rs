@@ -4,7 +4,8 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Availability, Bill, BillAccount, BillCaptureInput, BillCaptureLine, BillDecisionInput,
-    BillDetail, BillPage, CaptureReceiptRef, CountStockOption, LandedAccount, LandedCost,
+    BillDetail, BillPage, BillPolicyEvent, BillPolicyInput, BillPolicyView, CaptureReceiptRef,
+    CountStockOption, LandedAccount, LandedCost,
     LandedCostDetail, LandedCreateInput, LandedOptions, LandedTransitionInput, Movement,
     PostingAccount, PostingSetupInput, PostingSetupView, PromiseDetail, PromiseHistory,
     PromiseLine, PromiseOpenLine, PromiseScheduleLine,
@@ -14,9 +15,11 @@ use crate::port::{
     PurchaseOrderTransitionInput, ReceiptAllocationInput, ReceiptInput,
     ReceiptLineInput, ReceiptSource, ReorderActionInput, ReorderPolicy,
     ReorderSaveInput,
-    QualityCancelInput, QualityDetail, QualityDispositionInput, QualityHoldCreateInput,
-    QualityHoldRow,
-    QualityInspectInput, QualityMeasurementInput, QualityReleaseInput, QualityWorkspace, Rfq,
+    QualityAlertAckInput, QualityAlertRow, QualityCancellationCursor, QualityCancellationPage,
+    QualityCancellationRow, QualityCancelInput, QualityDetail, QualityDispositionInput,
+    QualityHoldCreateInput, QualityHoldRow, QualityInspectInput, QualityMeasurementInput,
+    QualityProductOption, QualityReleaseInput, QualitySpec, QualitySpecActionInput,
+    QualitySpecMetricInput, QualitySpecSaveInput, QualityWorkspace, Rfq,
     RfqActInput, RfqCreateInput, RfqCreateLine, RfqDetail, RfqDetailLine, RfqOfferInput,
     RfqOfferLineInput, RfqPage, RfqSupplierOption, RfqTransitionInput, StockCount,
     StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountSaveAllocation,
@@ -270,6 +273,25 @@ pub fn register_lots_for(
         .lots
         .iter()
         .filter(|lot| lot.warehouse_id == warehouse_id && lot.product_id == product_id)
+        .cloned()
+        .collect()
+}
+
+pub fn register_lot_by_id<'a>(
+    register: &'a StockRegister,
+    id: &str,
+) -> Option<&'a StockRegisterLot> {
+    register.lots.iter().find(|lot| lot.id == id)
+}
+
+pub fn register_counts_for(
+    register: &StockRegister,
+    warehouse_id: &str,
+) -> Vec<StockRegisterCount> {
+    register
+        .counts
+        .iter()
+        .filter(|count| count.warehouse_id == warehouse_id)
         .cloned()
         .collect()
 }
@@ -630,6 +652,67 @@ fn mint_bill_key(attempt: u64) -> Option<String> {
         return None;
     }
     Some(format!("supply-bill-{nonce}-{attempt}"))
+}
+
+pub fn bill_policy_problems(view: &BillPolicyView, mode: &str, reason: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !view.can_manage {
+        problems.push("Only a company Finance approver can change this policy.".to_owned());
+        return problems;
+    }
+    let mode = mode.trim();
+    if mode != "optional" && mode != "required" {
+        problems.push("Choose whether matching is required.".to_owned());
+    } else if mode == view.matching_mode {
+        problems.push(format!("Supplier invoice matching is already {mode}."));
+    }
+    if !(3..=2000).contains(&reason.trim().chars().count()) {
+        problems.push("Enter a policy change reason between 3 and 2000 characters.".to_owned());
+    }
+    problems
+}
+
+pub fn bill_policy_input(view: &BillPolicyView, mode: &str, reason: &str) -> Option<BillPolicyInput> {
+    let mode = mode.trim();
+    if mode != "optional" && mode != "required" {
+        return None;
+    }
+    Some(BillPolicyInput {
+        matching_mode: mode.to_owned(),
+        expected_version: view.version,
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn bill_policy_row(event: &BillPolicyEvent) -> Row {
+    let actor = event
+        .actor_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(event.actor_id.as_str());
+    Row {
+        id: event.id.clone(),
+        title: format!("Version {} — {}", event.version, event.matching_mode),
+        sub: join_bits(&[actor, &event.reason]),
+        tag: event.previous_mode.clone(),
+    }
+}
+
+pub fn bill_policy_rows(events: &[BillPolicyEvent]) -> Vec<Row> {
+    events.iter().map(bill_policy_row).collect()
+}
+
+pub fn bill_policy_replay_held(held: bool, error: Option<&SupplyError>) -> bool {
+    held && error.is_some_and(retryable)
+}
+
+fn mint_bill_policy_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-bill-policy-{nonce}-{attempt}"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2307,6 +2390,51 @@ fn movement_detail_view(item: &Movement) -> Element {
             div { class: "sup-field", dt { "Source record" } dd { "{item.source_id}" } }
             div { class: "sup-field", dt { "Order" } dd { "{item.order_number}" } }
             div { class: "sup-field", dt { "Fulfilled" } dd { "{item.fulfillment_date}" } }
+        }
+    }
+}
+
+fn lot_detail_view(lot: &StockRegisterLot, currency: &str) -> Element {
+    let code = lot
+        .lot_code
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("—");
+    let serial = lot
+        .serial_number
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("—");
+    let manufactured = lot
+        .manufactured_date
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("—");
+    let expiry = lot
+        .expiry_date
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("—");
+    let quality = lot
+        .quality_status
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("—");
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "SKU" } dd { "{lot.sku}" } }
+            div { class: "sup-field", dt { "Warehouse" } dd { "{lot.warehouse_name}" } }
+            div { class: "sup-field", dt { "Tracking" } dd { "{lot.tracking_mode}" } }
+            div { class: "sup-field", dt { "Lot code" } dd { "{code}" } }
+            div { class: "sup-field", dt { "Serial" } dd { "{serial}" } }
+            div { class: "sup-field", dt { "Manufactured" } dd { "{manufactured}" } }
+            div { class: "sup-field", dt { "Expiry" } dd { "{expiry}" } }
+            div { class: "sup-field", dt { "Status" } dd { "{lot.status}" } }
+            div { class: "sup-field", dt { "Quality status" } dd { "{quality}" } }
+            div { class: "sup-field", dt { "On hand" } dd { "{qty_text(lot.quantity_milli, \"\")}" } }
+            div { class: "sup-field", dt { "Quality held" } dd { "{qty_text(lot.quality_hold_milli, \"\")}" } }
+            div { class: "sup-field", dt { "Value" } dd { "{money(lot.value_minor, currency)}" } }
+            div { class: "sup-field", dt { "Version" } dd { "{lot.version}" } }
         }
     }
 }
@@ -4255,6 +4383,368 @@ pub fn quality_cancel_input(action: &str, version: i64, reason: &str) -> Quality
         action: action.trim().to_owned(),
         reason: reason.trim().to_owned(),
     }
+}
+
+pub fn quality_alert_row(alert: &QualityAlertRow) -> Row {
+    Row {
+        id: alert.id.clone(),
+        title: if alert.product_name.trim().is_empty() {
+            alert.hold_id.clone()
+        } else {
+            alert.product_name.clone()
+        },
+        sub: join_bits(&[&alert.warehouse_name, &alert.status, &alert.phase]),
+        tag: alert.due_date.clone(),
+    }
+}
+
+pub fn quality_alert_rows(items: &[QualityAlertRow]) -> Vec<Row> {
+    items.iter().map(quality_alert_row).collect()
+}
+
+pub fn filter_quality_alerts(items: &[QualityAlertRow], query: &str) -> Vec<QualityAlertRow> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return items.to_vec();
+    }
+    items
+        .iter()
+        .filter(|item| {
+            item.product_name.to_lowercase().contains(&needle)
+                || item.warehouse_name.to_lowercase().contains(&needle)
+                || item.status.to_lowercase().contains(&needle)
+                || item.phase.to_lowercase().contains(&needle)
+                || item.id.to_lowercase().contains(&needle)
+                || item.hold_id.to_lowercase().contains(&needle)
+                || item.due_date.to_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn quality_alert_ack_ready(alert: &QualityAlertRow) -> bool {
+    alert.can_ack
+        && alert.acknowledged_by.is_none()
+        && !matches!(alert.status.as_str(), "released" | "cancelled" | "disposed")
+}
+
+pub fn quality_alert_ack_problems(
+    alert: &QualityAlertRow,
+    version: i64,
+    reason: &str,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if alert.acknowledged_by.is_some() {
+        problems.push("This escalation has already been acknowledged.".to_owned());
+    } else if matches!(alert.status.as_str(), "released" | "cancelled" | "disposed") {
+        problems.push("This escalation belongs to a closed quality hold.".to_owned());
+    } else if !alert.can_ack {
+        problems.push(
+            "A quality inspector or manager must acknowledge this escalation.".to_owned(),
+        );
+    }
+    if version < 1 || version != alert.version {
+        problems.push("Refresh the quality escalation before acknowledging.".to_owned());
+    }
+    if !(3..=2000).contains(&reason.trim().chars().count()) {
+        problems.push("Enter an acknowledgement reason between 3 and 2000 characters.".to_owned());
+    }
+    problems
+}
+
+pub fn quality_alert_ack_input(version: i64, reason: &str) -> QualityAlertAckInput {
+    QualityAlertAckInput {
+        expected_version: version,
+        reason: reason.trim().to_owned(),
+    }
+}
+
+pub fn quality_spec_metrics_for(
+    workspace: &QualityWorkspace,
+    spec_id: &str,
+) -> Vec<QualitySpecMetricInput> {
+    workspace
+        .spec_metrics
+        .iter()
+        .filter(|metric| metric.spec_id == spec_id)
+        .map(|metric| QualitySpecMetricInput {
+            code: metric.code.clone(),
+            label: metric.label.clone(),
+            unit: metric.unit.clone(),
+            minimum: metric.minimum.clone(),
+            maximum: metric.maximum.clone(),
+        })
+        .collect()
+}
+
+pub fn quality_spec_row(workspace: &QualityWorkspace, spec: &QualitySpec) -> Row {
+    let limits = workspace
+        .spec_metrics
+        .iter()
+        .filter(|metric| metric.spec_id == spec.id)
+        .map(|metric| {
+            format!(
+                "{} {}–{} {}",
+                metric.label,
+                metric.minimum.as_deref().unwrap_or("–"),
+                metric.maximum.as_deref().unwrap_or("–"),
+                metric.unit
+            )
+        })
+        .collect::<Vec<String>>()
+        .join("; ");
+    Row {
+        id: spec.id.clone(),
+        title: join_bits(&[&spec.product_name, &spec.name]),
+        sub: join_bits(&[&spec.status, &format!("version {}", spec.version), &limits]),
+        tag: spec.sku.clone(),
+    }
+}
+
+pub fn quality_spec_rows(workspace: &QualityWorkspace) -> Vec<Row> {
+    workspace
+        .specifications
+        .iter()
+        .map(|spec| quality_spec_row(workspace, spec))
+        .collect()
+}
+
+pub fn quality_spec_actions(spec: &QualitySpec) -> Vec<(String, String)> {
+    if spec.status == "draft" {
+        vec![
+            ("activate".to_owned(), "Activate for new holds".to_owned()),
+            ("cancel".to_owned(), "Cancel draft".to_owned()),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn quality_spec_metric_lines(text: &str) -> Result<Vec<QualitySpecMetricInput>, String> {
+    let mut metrics = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<String> = line.split('|').map(|part| part.trim().to_owned()).collect();
+        if parts.len() > 5 {
+            return Err(
+                "Use code | label | unit | minimum | maximum for every measurement.".to_owned(),
+            );
+        }
+        let mut fields = parts;
+        while fields.len() < 5 {
+            fields.push(String::new());
+        }
+        metrics.push(QualitySpecMetricInput {
+            code: fields[0].clone(),
+            label: fields[1].clone(),
+            unit: fields[2].clone(),
+            minimum: Some(fields[3].clone()),
+            maximum: Some(fields[4].clone()),
+        });
+    }
+    Ok(metrics)
+}
+
+pub fn quality_spec_metric_problems(metrics: &[QualitySpecMetricInput]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if metrics.is_empty() || metrics.len() > 50 {
+        problems.push("Add between one and fifty measurements.".to_owned());
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for metric in metrics {
+        let code = metric.code.trim();
+        if code.is_empty()
+            || code.chars().count() > 40
+            || !code
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            problems.push(
+                "Use a measurement code between 1 and 40 characters with letters, digits, underscore or hyphen."
+                    .to_owned(),
+            );
+        }
+        let lowered = code.to_ascii_lowercase();
+        if !lowered.is_empty() && seen.contains(&lowered) {
+            problems.push("Each measurement code must be unique.".to_owned());
+        } else if !lowered.is_empty() {
+            seen.push(lowered);
+        }
+        if !(2..=120).contains(&metric.label.trim().chars().count()) {
+            problems.push("Use a measurement label between 2 and 120 characters.".to_owned());
+        }
+        if !(1..=40).contains(&metric.unit.trim().chars().count()) {
+            problems.push("Use a measurement unit between 1 and 40 characters.".to_owned());
+        }
+        let low = metric.minimum.as_deref().map(str::trim).unwrap_or_default();
+        let high = metric.maximum.as_deref().map(str::trim).unwrap_or_default();
+        let low_ok = low.is_empty() || measured_value_ok(low);
+        let high_ok = high.is_empty() || measured_value_ok(high);
+        if !low_ok || !high_ok {
+            problems.push(
+                "Use a plain decimal inspection limit with at most six decimal places.".to_owned(),
+            );
+        } else if low.is_empty() && high.is_empty() {
+            problems.push("Every measurement needs a minimum or maximum.".to_owned());
+        } else if !low.is_empty() && !high.is_empty() {
+            let ordered = match (low.parse::<f64>(), high.parse::<f64>()) {
+                (Ok(low), Ok(high)) => low.is_finite() && high.is_finite() && low <= high,
+                _ => false,
+            };
+            if !ordered {
+                problems.push("A measurement minimum cannot exceed its maximum.".to_owned());
+            }
+        }
+    }
+    problems
+}
+
+pub fn quality_spec_save_problems(
+    products: &[QualityProductOption],
+    product_id: &str,
+    name: &str,
+    metrics: &[QualitySpecMetricInput],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !products.iter().any(|row| row.id == product_id.trim()) {
+        problems.push("Choose a product for the specification.".to_owned());
+    }
+    if !(3..=160).contains(&name.trim().chars().count()) {
+        problems.push("Enter a specification name between 3 and 160 characters.".to_owned());
+    }
+    problems.extend(quality_spec_metric_problems(metrics));
+    problems
+}
+
+pub fn quality_spec_save_input(
+    product_id: &str,
+    name: &str,
+    expected_version: Option<i64>,
+    metrics: &[QualitySpecMetricInput],
+) -> QualitySpecSaveInput {
+    let bound = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    QualitySpecSaveInput {
+        product_id: product_id.trim().to_owned(),
+        name: name.trim().to_owned(),
+        expected_version,
+        metrics: metrics
+            .iter()
+            .map(|metric| QualitySpecMetricInput {
+                code: metric.code.trim().to_owned(),
+                label: metric.label.trim().to_owned(),
+                unit: metric.unit.trim().to_owned(),
+                minimum: bound(&metric.minimum),
+                maximum: bound(&metric.maximum),
+            })
+            .collect(),
+    }
+}
+
+pub fn quality_spec_lines_text(metrics: &[QualitySpecMetricInput]) -> String {
+    metrics
+        .iter()
+        .map(|metric| {
+            format!(
+                "{} | {} | {} | {} | {}",
+                metric.code,
+                metric.label,
+                metric.unit,
+                metric.minimum.as_deref().unwrap_or_default(),
+                metric.maximum.as_deref().unwrap_or_default()
+            )
+        })
+        .collect::<Vec<String>>()
+        .join("\n")
+}
+
+pub fn quality_spec_action_problems(action: &str, version: i64, reason: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !matches!(action.trim(), "activate" | "cancel") {
+        problems.push(
+            "Choose whether to activate or cancel the draft specification.".to_owned(),
+        );
+    }
+    if version < 1 {
+        problems.push("Refresh the draft specification before editing.".to_owned());
+    }
+    if !(5..=2000).contains(&reason.trim().chars().count()) {
+        problems.push("Enter a specification decision reason between 5 and 2000 characters.".to_owned());
+    }
+    problems
+}
+
+pub fn quality_spec_action_input(
+    action: &str,
+    version: i64,
+    reason: &str,
+) -> QualitySpecActionInput {
+    QualitySpecActionInput {
+        expected_version: version,
+        action: action.trim().to_owned(),
+        reason: reason.trim().to_owned(),
+    }
+}
+
+pub fn quality_cancellation_row(row: &QualityCancellationRow) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: format!("Version {} · {}", row.version, row.action),
+        sub: row.reason.clone(),
+        tag: row.actor_id.clone(),
+    }
+}
+
+pub fn quality_cancellation_rows(items: &[QualityCancellationRow]) -> Vec<Row> {
+    items.iter().map(quality_cancellation_row).collect()
+}
+
+pub fn quality_cancellation_cursor(page: &QualityCancellationPage) -> Option<QualityCancellationCursor> {
+    page.next_before.map(|before| QualityCancellationCursor {
+        before,
+        head: page.head_version,
+        revision: page.history_revision.clone(),
+    })
+}
+
+pub fn quality_cancellation_merge(
+    current: &QualityCancellationPage,
+    next: &QualityCancellationPage,
+) -> Option<QualityCancellationPage> {
+    let before = current.next_before?;
+    if next.items.is_empty()
+        || next.head_version != current.head_version
+        || next.history_revision != current.history_revision
+        || next.items.iter().any(|item| item.version >= before)
+        || next
+            .items
+            .iter()
+            .any(|item| current.items.iter().any(|held| held.id == item.id))
+    {
+        return None;
+    }
+    let mut items = current.items.clone();
+    items.extend(next.items.iter().cloned());
+    Some(QualityCancellationPage {
+        items,
+        next_before: next.next_before,
+        head_version: next.head_version,
+        history_revision: next.history_revision.clone(),
+    })
+}
+
+pub fn quality_history_changed(error: &SupplyError) -> bool {
+    matches!(
+        error,
+        SupplyError::Conflict { code: Some(code), .. } if code == "QUALITY_HISTORY_CHANGED"
+    )
 }
 
 pub fn posting_ready(view: &PostingSetupView) -> bool {
@@ -6270,6 +6760,237 @@ pub fn BillCaptureJourney(port: Arc<dyn SupplyPort>, on_captured: Callback<Strin
 }
 
 #[allow(non_snake_case)]
+#[allow(non_snake_case)]
+pub fn BillPolicyJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let first = port.clone();
+    let view_src = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_bill_policy().await }
+    });
+    let mut draft = use_signal(|| None::<(BillPolicyInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => p.save_bill_policy(&input, &key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut mode_pick = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let got_view = view_src.read();
+    let view_now: Option<BillPolicyView> = match view((*got_view).as_ref()) {
+        View::Ready(view) => Some(view.clone()),
+        _ => None,
+    };
+    let view_error = match view((*got_view).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let saved = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt))
+            if matches!(&held_now, Some((_, key)) if !key.is_empty())
+                && receipt.id == view_now.as_ref().map(|view| view.company_id.clone()).unwrap_or_default()
+                && receipt.version == view_now.as_ref().map(|view| view.version.saturating_add(1)).unwrap_or(-1)
+                && matches!(&held_now, Some((input, _)) if receipt.matching_mode == input.matching_mode) =>
+        {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    let save_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && saved.is_none();
+    let replay_held = bill_policy_replay_held(draft.read().is_some(), save_error.as_ref());
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}:{}", receipt.id, receipt.version, receipt.matching_mode);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                let mut r = view_src;
+                r.restart();
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let retry_view = Callback::new(move |_: ()| {
+        let mut r = view_src;
+        r.restart();
+    });
+    let view_now_submit = view_now.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let Some(view) = &view_now_submit else {
+            problems.set(vec!["Wait for the matching policy to load.".to_owned()]);
+            return;
+        };
+        let picked = mode_pick.read().clone();
+        let mode = if picked.trim().is_empty() {
+            view.matching_mode.clone()
+        } else {
+            picked
+        };
+        let found = bill_policy_problems(view, &mode, &reason.read().clone());
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        let Some(input) = bill_policy_input(view, &mode, &reason.read().clone()) else {
+            problems.set(vec!["Choose whether matching is required.".to_owned()]);
+            return;
+        };
+        problems.set(Vec::new());
+        if let Some((held_input, _)) = &draft.read().clone() {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_bill_policy_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let problems_now = problems.read().clone();
+    let reason_now = reason.read().clone();
+    let blocked = view_now
+        .as_ref()
+        .and_then(|view| view.purchase.as_ref())
+        .is_some_and(|purchase| !purchase.new_work);
+    let mode_now = match &view_now {
+        Some(view) => {
+            let picked = mode_pick.read().clone();
+            if picked.trim().is_empty() {
+                view.matching_mode.clone()
+            } else {
+                picked
+            }
+        }
+        None => mode_pick.read().clone(),
+    };
+    rsx! {
+        section { class: "sup-card", aria_label: "Supplier invoice matching policy",
+            h2 { class: "sup-h2", "Supplier invoice matching policy" }
+            if (*got_view).is_none() {
+                p { class: "sup-muted", "Loading…" }
+            }
+            if let Some(error) = &view_error {
+                {fail_block(error, retry_view)}
+            }
+            if let Some(view) = &view_now {
+                p { class: "sup-muted",
+                    "Current policy: "
+                    strong { "{view.matching_mode}" }
+                    if let Some(name) = &view.updated_by_name {
+                        " · changed by {name}"
+                    }
+                    " · Version {view.version}"
+                }
+                p {
+                    if view.matching_mode == "required" {
+                        "Every purchase receipt must pass independent quantity and price matching before Finance can prepare AP."
+                    } else {
+                        "Finance may prepare AP directly from a posted receipt. Supplier matching remains available for invoices that need three-way review."
+                    }
+                }
+                if let Some(receipt) = &saved {
+                    div { class: "sup-created", role: "status",
+                        p { "Matching policy saved — {receipt.matching_mode} (version {receipt.version})." }
+                    }
+                } else if !view.can_manage {
+                    p { class: "sup-muted", "Only a company-level Finance approver can change this policy." }
+                } else {
+                    div { class: "sup-form-field",
+                        label { class: "sup-search-label", r#for: "sup-bill-policy-mode", "Required control" }
+                        select {
+                            id: "sup-bill-policy-mode",
+                            class: "sup-search-input",
+                            value: "{mode_now}",
+                            disabled: saving || blocked,
+                            onchange: move |evt| mode_pick.set(evt.value()),
+                            option { value: "required", "Require independent matching" }
+                            option { value: "optional", "Allow direct AP preparation" }
+                        }
+                    }
+                    div { class: "sup-form-field",
+                        label { class: "sup-search-label", r#for: "sup-bill-policy-reason", "Policy change reason" }
+                        textarea {
+                            id: "sup-bill-policy-reason",
+                            class: "sup-search-input",
+                            rows: "3",
+                            value: "{reason_now}",
+                            disabled: saving,
+                            placeholder: "Why is this matching control changing?",
+                            oninput: move |evt| reason.set(evt.value()),
+                        }
+                    }
+                    div { class: "sup-actions",
+                        button {
+                            class: "sup-btn",
+                            disabled: saving || blocked,
+                            onclick: move |_| submit.call(()),
+                            if saving { "Saving…" } else { "Save company policy" }
+                        }
+                    }
+                    if !problems_now.is_empty() {
+                        div { class: "sup-problems", role: "alert",
+                            for problem in problems_now.clone() {
+                                p { class: "sup-error", "{problem}" }
+                            }
+                        }
+                    }
+                    if saving {
+                        p { class: "sup-muted", "Saving the policy change…" }
+                    }
+                    if let Some(error) = &save_error {
+                        {fail_block(error, retry_made)}
+                    }
+                }
+                if view.can_manage && !view.events.is_empty() {
+                    h3 { class: "sup-h3", "Policy change history" }
+                    div { class: "sup-rows",
+                        for row in bill_policy_rows(&view.events) {
+                            div { key: "{row.id}", class: "sup-row",
+                                span {
+                                    span { class: "sup-row-title", "{row.title}" }
+                                    span { class: "sup-row-sub", "{row.sub}" }
+                                }
+                                span { class: "sup-row-tag", "{row.tag}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn BillList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
@@ -6320,6 +7041,7 @@ pub fn BillList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
         div { class: "sup-root",
             style { "{CSS}" }
             {head("Supplier bills", &holding_slug)}
+            {BillPolicyJourney(port.clone())}
             {BillCaptureJourney(port.clone(), on_captured)}
             section { class: "sup-card", aria_label: "Supplier bills",
                 h2 { class: "sup-h2", "Supplier bills" }
@@ -10150,6 +10872,98 @@ pub fn MovementRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: Strin
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(item)) => rsx! { {movement_detail_view(item)} },
                     View::Ready(None) => not_found("Inventory movement not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn InventoryLotRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_stock_register().await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Inventory lot", &holding_slug)}
+            section { class: "sup-card", aria_label: "Inventory lot record",
+                h2 { class: "sup-h2", "Inventory lot {id}" }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(register) => {
+                        match register_lot_by_id(register, &want) {
+                            Some(lot) => {
+                                let siblings = register_lots_for(
+                                    register,
+                                    &lot.warehouse_id,
+                                    &lot.product_id,
+                                )
+                                .into_iter()
+                                .filter(|other| other.id != lot.id)
+                                .collect::<Vec<StockRegisterLot>>();
+                                let counts = register_counts_for(register, &lot.warehouse_id);
+                                let currency = register.currency.clone();
+                                rsx! {
+                                    {lot_detail_view(lot, &currency)}
+                                    h3 { class: "sup-h3", "Other lots for this stock position" }
+                                    if siblings.is_empty() {
+                                        p { class: "sup-muted", "No other lots for this stock position." }
+                                    }
+                                    div { class: "sup-rows",
+                                        for sibling in siblings.clone() {
+                                            {
+                                                let row = register_lot_row(&sibling);
+                                                rsx! {
+                                                    div {
+                                                        key: "{row.id}",
+                                                        class: "sup-row",
+                                                        span {
+                                                            span { class: "sup-row-title", "{row.title}" }
+                                                            span { class: "sup-row-sub", "{row.sub}" }
+                                                        }
+                                                        span { class: "sup-row-tag", "{row.tag}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    h3 { class: "sup-h3", "Counts at this warehouse" }
+                                    if counts.is_empty() {
+                                        p { class: "sup-muted", "No counts recorded at this warehouse." }
+                                    }
+                                    div { class: "sup-rows",
+                                        for count in counts.clone() {
+                                            {
+                                                let row = register_count_row(&count, &currency);
+                                                rsx! {
+                                                    div {
+                                                        key: "{row.id}",
+                                                        class: "sup-row",
+                                                        span {
+                                                            span { class: "sup-row-title", "{row.title}" }
+                                                            span { class: "sup-row-sub", "{row.sub}" }
+                                                        }
+                                                        span { class: "sup-row-tag", "{row.tag}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            None => not_found("Inventory lot not found"),
+                        }
+                    }
                 }
             }
         }
@@ -14119,6 +14933,10 @@ pub fn QualityJourney(port: Arc<dyn SupplyPort>) -> Element {
         let mut r = workspace_src;
         r.restart();
     });
+    let on_spec_saved = Callback::new(move |_: String| {
+        let mut r = workspace_src;
+        r.restart();
+    });
     let on_acted = Callback::new(move |_: String| {
         let mut r = workspace_src;
         r.restart();
@@ -14195,6 +15013,12 @@ pub fn QualityJourney(port: Arc<dyn SupplyPort>) -> Element {
         }
         if let Some(workspace) = &workspace_now {
             {QualityHoldCreateJourney(port.clone(), workspace.clone(), on_created)}
+        }
+        {QualityAlertsJourney(port.clone())}
+        if let Some(workspace) = &workspace_now {
+            if workspace.can_manage_specs {
+                {QualitySpecJourney(port.clone(), workspace.clone(), on_spec_saved)}
+            }
         }
     }
 }
@@ -14958,11 +15782,1091 @@ fn quality_record_sections(
         {QualityInspectJourney(port.clone(), detail.clone(), on_acted.clone())}
         {QualityReleaseJourney(port.clone(), detail.clone(), on_acted.clone())}
         {QualityDispositionJourney(port.clone(), detail.clone(), on_acted.clone())}
-        {QualityCancelJourney(port.clone(), detail.clone(), on_acted)}
+        {QualityCancelJourney(port.clone(), detail.clone(), on_acted.clone())}
+        {QualityCancellationHistoryJourney(port.clone(), detail.hold.id.clone())}
     }
 }
 
 #[allow(non_snake_case)]
+#[allow(non_snake_case)]
+pub fn QualitySpecCreateJourney(
+    port: Arc<dyn SupplyPort>,
+    workspace: QualityWorkspace,
+    on_saved: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(QualitySpecSaveInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => p.save_quality_spec(None, &input, &key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut product_pick = use_signal(String::new);
+    let mut name = use_signal(String::new);
+    let mut metrics_text = use_signal(String::new);
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let created = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt))
+            if matches!(&held_now, Some((_, key)) if format!("quality-spec-{key}") == receipt.id)
+                && receipt.status == "draft"
+                && receipt.version == 1 =>
+        {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    let save_error = match view((*got_made).as_ref()) {
+        View::Fail(error) if held_now.is_some() => Some(error.clone()),
+        _ => None,
+    };
+    let saving = held_now.is_some() && (*got_made).is_none() && created.is_none();
+    let replay_held = held_now.is_some() && save_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            if format!(
+                "quality-spec-{}",
+                draft.read().as_ref().map(|(_, key)| key.clone()).unwrap_or_default()
+            ) == receipt.id
+            {
+                let tag = format!("{}:{}", receipt.id, receipt.version);
+                if announced.read().as_deref() != Some(tag.as_str()) {
+                    announced.set(Some(tag));
+                    on_saved.call(receipt.id.clone());
+                }
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let workspace_now = workspace.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let picked = product_pick.read().clone();
+        let name_now = name.read().clone();
+        let lines_now = metrics_text.read().clone();
+        let metrics = match quality_spec_metric_lines(&lines_now) {
+            Ok(metrics) => metrics,
+            Err(message) => {
+                problems.set(vec![message]);
+                return;
+            }
+        };
+        let found = quality_spec_save_problems(
+            &workspace_now.products,
+            &picked,
+            &name_now,
+            &metrics,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        let input = quality_spec_save_input(&picked, &name_now, None, &metrics);
+        problems.set(Vec::new());
+        if let Some((held_input, _)) = &draft.read().clone() {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_quality_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| draft.set(None));
+    let product_now = product_pick.read().clone();
+    let name_now = name.read().clone();
+    let metrics_now = metrics_text.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "New inspection specification" }
+            p { class: "sup-muted", "A different Company Quality manager must activate the measurable acceptance limits before new holds use them." }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-quality-spec-product", "Product" }
+                select {
+                    id: "sup-quality-spec-product",
+                    class: "sup-search-input",
+                    value: "{product_now}",
+                    disabled: saving,
+                    onchange: move |evt| product_pick.set(evt.value()),
+                    option { value: "", "Choose product" }
+                    for product in workspace.products.clone() {
+                        option { key: "{product.id}", value: "{product.id}", "{product.sku} · {product.name}" }
+                    }
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-quality-spec-name", "Specification name" }
+                input {
+                    id: "sup-quality-spec-name",
+                    class: "sup-search-input",
+                    value: "{name_now}",
+                    disabled: saving,
+                    placeholder: "Storage temperature control",
+                    oninput: move |evt| name.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-quality-spec-metrics", "Measurements" }
+                textarea {
+                    id: "sup-quality-spec-metrics",
+                    class: "sup-search-input",
+                    rows: "4",
+                    value: "{metrics_now}",
+                    disabled: saving,
+                    placeholder: "temperature | Storage temperature | °C | 2 | 8",
+                    oninput: move |evt| metrics_text.set(evt.value()),
+                }
+                p { class: "sup-muted", "One measurement per line: code | label | unit | minimum | maximum. Leave one limit blank for a one-sided check." }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn",
+                    disabled: saving,
+                    onclick: move |_| submit.call(()),
+                    if saving { "Saving…" } else { "Save draft specification" }
+                }
+            }
+            if !problems_now.is_empty() {
+                div { class: "sup-problems", role: "alert",
+                    for problem in problems_now.clone() {
+                        p { class: "sup-error", "{problem}" }
+                    }
+                }
+            }
+            if saving {
+                p { class: "sup-muted", "Saving your draft specification…" }
+            }
+            if let Some(error) = &save_error {
+                {fail_block(error, retry_made)}
+            }
+            if let Some(receipt) = &created {
+                div { class: "sup-created", role: "status",
+                    p { "Draft specification saved — {receipt.id} (version {receipt.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        onclick: move |_| dismiss.call(()),
+                        "Dismiss"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn QualitySpecReviseJourney(
+    port: Arc<dyn SupplyPort>,
+    spec: QualitySpec,
+    workspace: QualityWorkspace,
+    on_saved: Callback<String>,
+) -> Element {
+    let seed_name = spec.name.clone();
+    let seed_metrics = quality_spec_lines_text(&quality_spec_metrics_for(&workspace, &spec.id));
+    let mut draft = use_signal(|| None::<(String, QualitySpecSaveInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((spec_id, input, key)) => {
+                    p.save_quality_spec(Some(&spec_id), &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut name = use_signal(|| seed_name.clone());
+    let mut metrics_text = use_signal(|| seed_metrics.clone());
+    let spec_id_now = spec.id.clone();
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_for_spec = held_now.as_ref().map(|(held_id, _, _)| held_id.clone()) == Some(spec_id_now.clone());
+    let saved = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if held_for_spec => {
+            if receipt.id == spec_id_now
+                && receipt.status == "draft"
+                && receipt.version == spec.version + 1
+            {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let save_error = if held_for_spec {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_spec && (*got_made).is_none() && saved.is_none();
+    let replay_held = held_for_spec && save_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_saved.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let spec_now = spec.clone();
+    let products_now = workspace.products.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let name_now = name.read().clone();
+        let lines_now = metrics_text.read().clone();
+        let metrics = match quality_spec_metric_lines(&lines_now) {
+            Ok(metrics) => metrics,
+            Err(message) => {
+                problems.set(vec![message]);
+                return;
+            }
+        };
+        let mut found = quality_spec_save_problems(
+            &products_now,
+            &spec_now.product_id,
+            &name_now,
+            &metrics,
+        );
+        if spec_now.version < 1 {
+            found.push("Refresh the draft specification before editing.".to_owned());
+        }
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        let input = quality_spec_save_input(
+            &spec_now.product_id,
+            &name_now,
+            Some(spec_now.version),
+            &metrics,
+        );
+        problems.set(Vec::new());
+        if let Some((held_id, held_input, _)) = &draft.read().clone() {
+            if *held_id == spec_now.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_quality_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((spec_now.id.clone(), input, key)));
+    });
+    let name_now = name.read().clone();
+    let metrics_now = metrics_text.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Revise {spec.product_name} · {spec.name}" }
+            p { class: "sup-muted", "Only a draft specification can be revised. Its product cannot change; create a separate specification for another product." }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-quality-spec-revise-name", "Specification name" }
+                input {
+                    id: "sup-quality-spec-revise-name",
+                    class: "sup-search-input",
+                    value: "{name_now}",
+                    disabled: saving,
+                    oninput: move |evt| name.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-quality-spec-revise-metrics", "Measurements" }
+                textarea {
+                    id: "sup-quality-spec-revise-metrics",
+                    class: "sup-search-input",
+                    rows: "4",
+                    value: "{metrics_now}",
+                    disabled: saving,
+                    oninput: move |evt| metrics_text.set(evt.value()),
+                }
+                p { class: "sup-muted", "One measurement per line: code | label | unit | minimum | maximum. Leave one limit blank for a one-sided check." }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn",
+                    disabled: saving,
+                    onclick: move |_| submit.call(()),
+                    if saving { "Saving…" } else { "Save revised draft" }
+                }
+            }
+            if !problems_now.is_empty() {
+                div { class: "sup-problems", role: "alert",
+                    for problem in problems_now.clone() {
+                        p { class: "sup-error", "{problem}" }
+                    }
+                }
+            }
+            if saving {
+                p { class: "sup-muted", "Saving your revised draft…" }
+            }
+            if let Some(error) = &save_error {
+                {fail_block(error, retry_made)}
+            }
+            if let Some(receipt) = &saved {
+                div { class: "sup-created", role: "status",
+                    p { "Draft specification revised — version {receipt.version}." }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn QualitySpecTransitionJourney(
+    port: Arc<dyn SupplyPort>,
+    spec: QualitySpec,
+    on_saved: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, QualitySpecActionInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((spec_id, input, key)) => {
+                    p.transition_quality_spec(&spec_id, &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut action = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let spec_id_now = spec.id.clone();
+    let options_now = quality_spec_actions(&spec);
+    let action_raw = action.read().clone();
+    let effective_action = if options_now.iter().any(|(value, _)| value == &action_raw) {
+        action_raw.clone()
+    } else {
+        options_now.first().map(|(value, _)| value.clone()).unwrap_or_default()
+    };
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_for_spec = held_now.as_ref().map(|(held_id, _, _)| held_id.clone()) == Some(spec_id_now.clone());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if held_for_spec => {
+            let want_status = held_now
+                .as_ref()
+                .map(|(_, input, _)| if input.action == "activate" { "active" } else { "cancelled" })
+                .unwrap_or_default();
+            if receipt.id == spec_id_now
+                && receipt.version == spec.version + 1
+                && receipt.status == want_status
+            {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let act_error = if held_for_spec {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_spec && (*got_made).is_none() && decided.is_none();
+    let replay_held = held_for_spec && act_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_saved.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let spec_now = spec.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let options = quality_spec_actions(&spec_now);
+        let raw_action = action.read().clone();
+        let chosen = if options.iter().any(|(value, _)| value == &raw_action) {
+            raw_action
+        } else {
+            options.first().map(|(value, _)| value.clone()).unwrap_or_default()
+        };
+        let input = quality_spec_action_input(&chosen, spec_now.version, &reason.read().clone());
+        let found = quality_spec_action_problems(&input.action, input.expected_version, &input.reason);
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_id, held_input, _)) = &draft.read().clone() {
+            if *held_id == spec_now.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_quality_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((spec_now.id.clone(), input, key)));
+    });
+    let reason_now = reason.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Review specification" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Specification decision recorded — {receipt.status} (version {receipt.version})." }
+                }
+            } else if options_now.is_empty() {
+                p { class: "sup-muted", "Only a draft specification can be activated or cancelled." }
+            } else {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-quality-spec-action", "Decision" }
+                    select {
+                        id: "sup-quality-spec-action",
+                        class: "sup-search-input",
+                        value: "{effective_action}",
+                        disabled: saving,
+                        onchange: move |evt| action.set(evt.value()),
+                        for (value, label) in options_now.clone() {
+                            option { key: "{value}", value: "{value}", "{label}" }
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-quality-spec-reason", "Independent review reason" }
+                    textarea {
+                        id: "sup-quality-spec-reason",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{reason_now}",
+                        disabled: saving,
+                        placeholder: "Why is this specification being decided?",
+                        oninput: move |evt| reason.set(evt.value()),
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Recording…" } else { "Record specification decision" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Recording your specification decision…" }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn QualitySpecJourney(
+    port: Arc<dyn SupplyPort>,
+    workspace: QualityWorkspace,
+    on_saved: Callback<String>,
+) -> Element {
+    let revise_pick = use_signal(|| None::<String>);
+    let rows = quality_spec_rows(&workspace);
+    let want_revise = revise_pick.read().clone();
+    rsx! {
+        section { class: "sup-card", aria_label: "Inspection specifications",
+            h2 { class: "sup-h2", "Inspection specifications" }
+            {QualitySpecCreateJourney(port.clone(), workspace.clone(), on_saved.clone())}
+            if !workspace.specifications.is_empty() {
+                div { class: "sup-rows",
+                    for row in rows {
+                        div {
+                            key: "{row.id}",
+                            class: "sup-row",
+                            span {
+                                span { class: "sup-row-title", "{row.title}" }
+                                span { class: "sup-row-sub", "{row.sub}" }
+                            }
+                            span { class: "sup-row-tag", "{row.tag}" }
+                        }
+                    }
+                }
+                for spec in workspace.specifications.clone() {
+                    div {
+                        key: "spec-{spec.id}",
+                        class: "sup-spec-item",
+                        h3 { class: "sup-h3", "{spec.product_name} · {spec.name}" }
+                        p { class: "sup-muted", "{spec.status} · version {spec.version}" }
+                        if spec.status == "draft" {
+                            div { class: "sup-actions",
+                                button {
+                                    class: "sup-btn sup-btn-ghost",
+                                    aria_pressed: if want_revise.as_ref() == Some(&spec.id) { "true" } else { "false" },
+                                    onclick: move |_| {
+                                        let id = spec.id.clone();
+                                        let mut picked = revise_pick;
+                                        if picked.read().as_deref() == Some(id.as_str()) {
+                                            picked.set(None);
+                                        } else {
+                                            picked.set(Some(id));
+                                        }
+                                    },
+                                    if want_revise.as_ref() == Some(&spec.id) { "Close draft revision" } else { "Revise draft" }
+                                }
+                            }
+                            if want_revise.as_ref() == Some(&spec.id) {
+                                {QualitySpecReviseJourney(port.clone(), spec.clone(), workspace.clone(), on_saved.clone())}
+                            }
+                            {QualitySpecTransitionJourney(port.clone(), spec.clone(), on_saved.clone())}
+                        }
+                    }
+                }
+            } else {
+                p { class: "sup-muted", "No inspection specifications yet. Save a draft to measure quality holds against it." }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn QualityCancellationHistoryJourney(
+    port: Arc<dyn SupplyPort>,
+    hold_id: String,
+) -> Element {
+    let initial_hold = hold_id.clone();
+    let mut state = use_signal(|| (initial_hold.clone(), None::<QualityCancellationCursor>));
+    let mut accumulated = use_signal(|| None::<QualityCancellationPage>);
+    let mut applied = use_signal(|| None::<String>);
+    let mut changed = use_signal(|| false);
+    let second = port.clone();
+    let history = use_resource(move || {
+        let p = second.clone();
+        let wanted_hold = initial_hold.clone();
+        async move {
+            let (held_hold, cursor) = state.read().clone();
+            if held_hold != wanted_hold {
+                return Ok(None);
+            }
+            p.list_quality_cancellations(&wanted_hold, cursor.as_ref())
+                .await
+                .map(Some)
+        }
+    });
+    let hold_for_reset = hold_id.clone();
+    use_effect(move || {
+        let held = state.read().0.clone();
+        if held != hold_for_reset {
+            state.set((hold_for_reset.clone(), None));
+            accumulated.set(None);
+            applied.set(None);
+            changed.set(false);
+        }
+    });
+    let hold_for_apply = hold_id.clone();
+    use_effect(move || {
+        let got = history.read();
+        if let View::Ready(Some(Some(page))) = view((*got).as_ref()) {
+            let (held_hold, cursor) = state.read().clone();
+            if held_hold != hold_for_apply {
+                return;
+            }
+            let tag = format!(
+                "{}:{}:{}:{}:{}",
+                page.head_version,
+                page.history_revision,
+                page.items.len(),
+                page.items.first().map(|item| item.id.clone()).unwrap_or_default(),
+                page.items.last().map(|item| item.id.clone()).unwrap_or_default()
+            );
+            let already = applied.read().as_deref() == Some(tag.as_str());
+            if already {
+                return;
+            }
+            match &cursor {
+                None => {
+                    applied.set(Some(tag));
+                    accumulated.set(Some(page.clone()));
+                }
+                Some(_) => {
+                    let current = accumulated.read().clone();
+                    match current
+                        .and_then(|held| quality_cancellation_merge(&held, &page))
+                    {
+                        Some(merged) => {
+                            applied.set(Some(tag));
+                            accumulated.set(Some(merged));
+                        }
+                        None => {
+                            applied.set(Some(tag));
+                            changed.set(true);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    let retry_history = Callback::new(move |_: ()| {
+        let mut r = history;
+        r.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        let held_hold = state.read().0.clone();
+        changed.set(false);
+        applied.set(None);
+        accumulated.set(None);
+        state.set((held_hold, None));
+        let mut r = history;
+        r.restart();
+    });
+    let hold_for_more = hold_id.clone();
+    let load_more = Callback::new(move |_: ()| {
+        let current = accumulated.read().clone();
+        let Some(page) = current else { return };
+        let Some(cursor) = quality_cancellation_cursor(&page) else { return };
+        state.set((hold_for_more.clone(), Some(cursor)));
+    });
+    let got_history = history.read();
+    let page_error = match view((*got_history).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let waiting = (*got_history).is_none();
+    let current_hold_matches = state.read().0 == hold_id;
+    let shown = if current_hold_matches {
+        accumulated.read().clone()
+    } else {
+        None
+    };
+    let changed_now = current_hold_matches && changed.read().clone();
+    let rows = shown
+        .as_ref()
+        .map(|page| quality_cancellation_rows(&page.items))
+        .unwrap_or_default();
+    let has_more = shown.as_ref().is_some_and(|page| page.next_before.is_some());
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Cancellation history" }
+            if changed_now || page_error.as_ref().is_some_and(quality_history_changed) {
+                div { class: "sup-problems", role: "alert",
+                    p { class: "sup-error", "Cancellation history changed. Reload it to see the current history." }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        onclick: move |_| reload.call(()),
+                        "Reload history"
+                    }
+                }
+            } else if waiting && shown.is_none() {
+                p { class: "sup-muted", "Loading…" }
+            } else if let Some(error) = &page_error {
+                if shown.is_some() {
+                    {fail_block(error, retry_history)}
+                } else {
+                    match view((*got_history).as_ref()) {
+                        View::Ready(Some(None)) => not_found("Quality hold not found"),
+                        _ => rsx! { {fail_block(error, retry_history)} },
+                    }
+                }
+            } else if let Some(page) = &shown {
+                if page.items.is_empty() {
+                    p { class: "sup-muted", "No cancellation history for this hold yet." }
+                } else {
+                    div { class: "sup-rows",
+                        for row in rows.clone() {
+                            div {
+                                key: "{row.id}",
+                                class: "sup-row",
+                                span {
+                                    span { class: "sup-row-title", "{row.title}" }
+                                    span { class: "sup-row-sub", "{row.sub}" }
+                                }
+                                span { class: "sup-row-tag", "{row.tag}" }
+                            }
+                        }
+                    }
+                }
+                if waiting {
+                    p { class: "sup-muted", "Loading more…" }
+                }
+                if has_more {
+                    div { class: "sup-actions",
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            disabled: waiting,
+                            onclick: move |_| load_more.call(()),
+                            if waiting { "Loading…" } else { "Load more" }
+                        }
+                    }
+                }
+            } else {
+                match view((*got_history).as_ref()) {
+                    View::Ready(Some(None)) => not_found("Quality hold not found"),
+                    View::Ready(Some(Some(_))) => rsx! { p { class: "sup-muted", "Loading…" } },
+                    _ => rsx! { p { class: "sup-muted", "Loading…" } },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn QualityAlertAckJourney(
+    port: Arc<dyn SupplyPort>,
+    alert: QualityAlertRow,
+    on_acknowledged: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, QualityAlertAckInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((alert_id, input, key)) => p
+                    .acknowledge_quality_alert(&alert_id, &input, &key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut reason = use_signal(String::new);
+    let alert_id_now = alert.id.clone();
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_for_alert = held_now.as_ref().map(|(held_id, _, _)| held_id.clone()) == Some(alert_id_now.clone());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if held_for_alert => {
+            if receipt.id == alert_id_now && receipt.version == alert.version + 1 {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let act_error = if held_for_alert {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_alert && (*got_made).is_none() && decided.is_none();
+    let replay_held = held_for_alert && act_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_acknowledged.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let alert_now = alert.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let input = quality_alert_ack_input(alert_now.version, &reason.read().clone());
+        let found = quality_alert_ack_problems(&alert_now, input.expected_version, &input.reason);
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_id, held_input, _)) = &draft.read().clone() {
+            if *held_id == alert_now.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_quality_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((alert_now.id.clone(), input, key)));
+    });
+    let reason_now = reason.read().clone();
+    let problems_now = problems.read().clone();
+    let blocked = if let Some(by) = &alert.acknowledged_by {
+        Some(format!("This escalation was acknowledged by {by}."))
+    } else if matches!(alert.status.as_str(), "released" | "cancelled" | "disposed") {
+        Some("This escalation belongs to a closed quality hold.".to_owned())
+    } else if !alert.can_ack {
+        Some(
+            "A quality inspector or manager must acknowledge this escalation from your current assignment."
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Acknowledge escalation" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Escalation acknowledged — version {receipt.version} by {receipt.acknowledged_by}." }
+                }
+            } else if let Some(text) = &blocked {
+                p { class: "sup-muted", "{text}" }
+            } else {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-quality-alert-ack-reason", "Acknowledgement reason" }
+                    textarea {
+                        id: "sup-quality-alert-ack-reason",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{reason_now}",
+                        disabled: saving,
+                        placeholder: "Who is taking responsibility for this escalation?",
+                        oninput: move |evt| reason.set(evt.value()),
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Acknowledging…" } else { "Acknowledge escalation" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Acknowledging your quality escalation…" }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+fn quality_alert_detail_view(alert: &QualityAlertRow) -> Element {
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "Product" } dd {
+                if alert.product_name.trim().is_empty() {
+                    "{alert.hold_id}"
+                } else {
+                    "{alert.product_name}"
+                }
+            } }
+            div { class: "sup-field", dt { "Warehouse" } dd { "{alert.warehouse_name}" } }
+            div { class: "sup-field", dt { "Phase" } dd { "{alert.phase}" } }
+            div { class: "sup-field", dt { "Hold status" } dd { "{alert.status}" } }
+            div { class: "sup-field", dt { "Due date" } dd { "{alert.due_date}" } }
+            div { class: "sup-field", dt { "Version" } dd { "{alert.version}" } }
+            div { class: "sup-field", dt { "Hold" } dd { "{alert.hold_id}" } }
+            if let Some(by) = &alert.acknowledged_by {
+                div { class: "sup-field", dt { "Acknowledged by" } dd { "{by}" } }
+            }
+            if let Some(text) = &alert.reason {
+                div { class: "sup-field", dt { "Acknowledgement reason" } dd { "{text}" } }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn QualityAlertsJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_quality_alerts().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut query = use_signal(String::new);
+    let got = list.read();
+    let (page_items, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let picked_alert = want.as_ref().and_then(|id| {
+        page_items.iter().find(|item| &item.id == id).cloned()
+    });
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let on_acknowledged = Callback::new(move |_: String| {
+        let mut r = list;
+        r.restart();
+    });
+    let search_text = query.read().clone();
+    let visible = filter_quality_alerts(&page_items, &search_text);
+    let rows = quality_alert_rows(&visible);
+    rsx! {
+        section { class: "sup-card", aria_label: "Quality escalations",
+            h2 { class: "sup-h2", "Quality escalations" }
+            div { class: "sup-search",
+                label { class: "sup-search-label", "Search quality escalations" }
+                input {
+                    id: "sup-quality-alert-search",
+                    class: "sup-search-input",
+                    aria_label: "Search quality escalations",
+                    r#type: "search",
+                    value: "{search_text}",
+                    placeholder: "Product, warehouse, phase or status",
+                    oninput: move |evt| query.set(evt.value()),
+                }
+            }
+            if waiting {
+                p { class: "sup-muted", "Loading…" }
+            }
+            if let Some(error) = &list_error {
+                {fail_block(error, retry_list)}
+            }
+            if !waiting && list_error.is_none() && page_items.is_empty() {
+                div { class: "sup-empty",
+                    p { class: "sup-empty-title", "No quality escalations" }
+                    p { class: "sup-muted", "Due-soon and overdue quality holds will appear here for acknowledgement." }
+                }
+            }
+            if !waiting && list_error.is_none() && !page_items.is_empty() && visible.is_empty() {
+                p { class: "sup-muted", "No quality escalations match your search." }
+            }
+            div { class: "sup-rows",
+                for row in rows.clone() {
+                    button {
+                        key: "{row.id}",
+                        class: if want.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                        aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                        onclick: move |_| picked.set(Some(row.id.clone())),
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
+        if let Some(id) = &want {
+            section { class: "sup-card", aria_label: "Quality escalation record",
+                h2 { class: "sup-h2", "Escalation {id}" }
+                if let Some(alert) = &picked_alert {
+                    {quality_alert_detail_view(alert)}
+                    {QualityAlertAckJourney(port.clone(), alert.clone(), on_acknowledged)}
+                } else if !waiting && list_error.is_none() {
+                    {not_found("Quality escalation not found")}
+                } else {
+                    p { class: "sup-muted", "Loading…" }
+                }
+            }
+        }
+    }
+}
+
 pub fn QualityHoldList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "sup-root",
@@ -16573,8 +18477,9 @@ mod tests {
     use super::*;
     use crate::port::{
         LandedCost, PostingAccount, PostingChart, PromiseHistory, PromiseHistoryEntry,
-        PromiseOpenLine, PromiseScheduleLine, PurchaseOrderDetailLine, QualityDecision,
-        QualityLotOption, QualityMetric, QualityStockOption,
+        PromiseOpenLine, PromiseScheduleLine, PurchaseOrderDetailLine, QualityAlertRow,
+        QualityDecision, QualityLotOption, QualityMetric, QualityStockOption,
+        StockRegisterTotals,
     };
 
     fn landed(status: &str) -> LandedCost {
@@ -17374,7 +19279,7 @@ mod tests {
         assert!(!quality_inspect_problems(&plain, None, "Seal intact and dry", &[]).is_empty());
         let measured = QualityDetail {
             spec_metrics: vec![QualityMetric {
-                id: "metric-1".to_owned(), code: "temp".to_owned(), label: "Temperature".to_owned(),
+                id: "metric-1".to_owned(), spec_id: "spec-1".to_owned(), code: "temp".to_owned(), label: "Temperature".to_owned(),
                 unit: "C".to_owned(), minimum: Some("2".to_owned()), maximum: Some("8".to_owned()),
                 ordinal: 1,
             }],
@@ -17385,6 +19290,197 @@ mod tests {
         assert!(!quality_inspect_problems(&measured, None, "Probe reading recorded", &[("metric-1".to_owned(), "hot".to_owned())]).is_empty());
         assert!(measured_value_ok("-0.5"));
         assert!(!measured_value_ok("1.1234567"));
+    }
+
+    fn spec_workspace() -> QualityWorkspace {
+        let mut ws = workspace();
+        ws.products = vec![QualityProductOption {
+            id: "prod-1".to_owned(),
+            sku: "W-1".to_owned(),
+            name: "Widget".to_owned(),
+        }];
+        ws.specifications = vec![
+            QualitySpec {
+                id: "spec-1".to_owned(),
+                product_id: "prod-1".to_owned(),
+                name: "Storage limits".to_owned(),
+                status: "draft".to_owned(),
+                version: 2,
+                sku: "W-1".to_owned(),
+                product_name: "Widget".to_owned(),
+            },
+            QualitySpec {
+                id: "spec-2".to_owned(),
+                product_id: "prod-1".to_owned(),
+                name: "Old limits".to_owned(),
+                status: "active".to_owned(),
+                version: 3,
+                sku: "W-1".to_owned(),
+                product_name: "Widget".to_owned(),
+            },
+        ];
+        ws.spec_metrics = vec![
+            QualityMetric {
+                id: "metric-1".to_owned(),
+                spec_id: "spec-1".to_owned(),
+                code: "temp".to_owned(),
+                label: "Temperature".to_owned(),
+                unit: "C".to_owned(),
+                minimum: Some("2".to_owned()),
+                maximum: Some("8".to_owned()),
+                ordinal: 1,
+            },
+            QualityMetric {
+                id: "metric-2".to_owned(),
+                spec_id: "spec-2".to_owned(),
+                code: "weight".to_owned(),
+                label: "Net weight".to_owned(),
+                unit: "kg".to_owned(),
+                minimum: Some("9.9".to_owned()),
+                maximum: None,
+                ordinal: 1,
+            },
+        ];
+        ws.can_manage_specs = true;
+        ws
+    }
+
+    #[test]
+    fn quality_spec_helpers_mirror_server_rules() {
+        let ws = spec_workspace();
+        let draft = &ws.specifications[0];
+        let active = &ws.specifications[1];
+        assert_eq!(quality_spec_actions(draft).len(), 2);
+        assert_eq!(quality_spec_actions(draft)[0].0, "activate");
+        assert_eq!(quality_spec_actions(draft)[1].0, "cancel");
+        assert!(quality_spec_actions(active).is_empty());
+        let rows = quality_spec_rows(&ws);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].title.contains("Storage limits"));
+        assert!(rows[0].sub.contains("Temperature 2–8 C"));
+        assert_eq!(rows[0].tag, "W-1");
+        let mine = quality_spec_metrics_for(&ws, "spec-1");
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].code, "temp");
+        let text = quality_spec_lines_text(&mine);
+        assert_eq!(text, "temp | Temperature | C | 2 | 8");
+        assert_eq!(quality_spec_metric_lines(&text).expect("lines"), mine);
+        let parsed = quality_spec_metric_lines("\nweight | Net weight | kg | 9.9 |\n\n")
+            .expect("lines");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].minimum.as_deref(), Some("9.9"));
+        assert_eq!(parsed[0].maximum.as_deref(), Some(""));
+        assert!(quality_spec_metric_lines("a | b | c | 1 | 2 | 3").is_err());
+        let good = quality_spec_save_problems(&ws.products, "prod-1", "Storage limits", &mine);
+        assert!(good.is_empty(), "{good:?}");
+        assert!(quality_spec_save_problems(&ws.products, "prod-9", "Storage limits", &mine)
+            .iter()
+            .any(|p| p.contains("Choose a product")));
+        assert!(quality_spec_save_problems(&ws.products, "prod-1", "No", &mine)
+            .iter()
+            .any(|p| p.contains("specification name")));
+        let mut dup = mine.clone();
+        dup.push(mine[0].clone());
+        assert!(quality_spec_save_problems(&ws.products, "prod-1", "Storage limits", &dup)
+            .iter()
+            .any(|p| p.contains("unique")));
+        let mut flipped = mine.clone();
+        flipped[0].minimum = Some("9".to_owned());
+        assert!(quality_spec_save_problems(&ws.products, "prod-1", "Storage limits", &flipped)
+            .iter()
+            .any(|p| p.contains("minimum cannot exceed")));
+        let mut unbounded = mine.clone();
+        unbounded[0].minimum = None;
+        unbounded[0].maximum = None;
+        assert!(quality_spec_save_problems(&ws.products, "prod-1", "Storage limits", &unbounded)
+            .iter()
+            .any(|p| p.contains("needs a minimum or maximum")));
+        assert!(quality_spec_metric_problems(&[]).iter().any(|p| p.contains("one and fifty")));
+        let input = quality_spec_save_input(" prod-1 ", " Storage limits ", Some(2), &parsed);
+        assert_eq!(input.product_id, "prod-1");
+        assert_eq!(input.name, "Storage limits");
+        assert_eq!(input.expected_version, Some(2));
+        assert_eq!(input.metrics[0].maximum, None);
+        assert!(quality_spec_action_problems("activate", 2, "Limits reviewed against plan").is_empty());
+        assert!(quality_spec_action_problems("publish", 2, "Limits reviewed against plan")
+            .iter()
+            .any(|p| p.contains("activate or cancel")));
+        assert!(quality_spec_action_problems("cancel", 0, "Limits reviewed against plan")
+            .iter()
+            .any(|p| p.contains("Refresh the draft")));
+        assert!(quality_spec_action_problems("cancel", 2, "No")
+            .iter()
+            .any(|p| p.contains("decision reason")));
+        let action = quality_spec_action_input(" cancel ", 2, " Draft abandoned after review ");
+        assert_eq!(action.action, "cancel");
+        assert_eq!(action.reason, "Draft abandoned after review");
+    }
+
+    #[test]
+    fn quality_cancellation_helpers_merge_pages() {
+        let revision = format!("qch1:{}", "b".repeat(64));
+        let row = |id: &str, version: i64, action: &str| QualityCancellationRow {
+            id: id.to_owned(),
+            hold_id: "hold-1".to_owned(),
+            version,
+            action: action.to_owned(),
+            reason: "Duplicate hold placed in error".to_owned(),
+            actor_id: "user-1".to_owned(),
+            created_at: 1766000000000,
+        };
+        let first = QualityCancellationPage {
+            items: vec![row("cancel-3", 3, "approve"), row("cancel-2", 2, "request")],
+            next_before: Some(2),
+            head_version: 5,
+            history_revision: revision.clone(),
+        };
+        let second = QualityCancellationPage {
+            items: vec![row("cancel-1", 1, "reject")],
+            next_before: None,
+            head_version: 5,
+            history_revision: revision.clone(),
+        };
+        let rows = quality_cancellation_rows(&first.items);
+        assert_eq!(rows[0].title, "Version 3 · approve");
+        assert_eq!(rows[0].tag, "user-1");
+        let cursor = quality_cancellation_cursor(&first).expect("cursor");
+        assert_eq!(cursor.before, 2);
+        assert_eq!(cursor.head, 5);
+        assert_eq!(cursor.revision, revision);
+        assert!(quality_cancellation_cursor(&second).is_none());
+        let merged = quality_cancellation_merge(&first, &second).expect("merge");
+        assert_eq!(merged.items.len(), 3);
+        assert_eq!(merged.items[2].id, "cancel-1");
+        assert_eq!(merged.next_before, None);
+        assert!(quality_cancellation_merge(&second, &first).is_none());
+        let mut overlap = second.clone();
+        overlap.items = vec![row("cancel-2", 1, "reject")];
+        assert!(quality_cancellation_merge(&first, &overlap).is_none());
+        let mut changed_head = second.clone();
+        changed_head.head_version = 6;
+        assert!(quality_cancellation_merge(&first, &changed_head).is_none());
+        let mut changed_revision = second.clone();
+        changed_revision.history_revision = format!("qch1:{}", "c".repeat(64));
+        assert!(quality_cancellation_merge(&first, &changed_revision).is_none());
+        let mut too_new = second.clone();
+        too_new.items = vec![row("cancel-9", 2, "reject")];
+        assert!(quality_cancellation_merge(&first, &too_new).is_none());
+        let empty = QualityCancellationPage {
+            items: Vec::new(),
+            next_before: None,
+            head_version: 5,
+            history_revision: revision,
+        };
+        assert!(quality_cancellation_merge(&first, &empty).is_none());
+        assert!(quality_history_changed(&SupplyError::Conflict {
+            code: Some("QUALITY_HISTORY_CHANGED".to_owned()),
+            message: "Changed.".to_owned(),
+        }));
+        assert!(!quality_history_changed(&SupplyError::Conflict {
+            code: Some("QUALITY_SPEC_CHANGED".to_owned()),
+            message: "Changed.".to_owned(),
+        }));
+        assert!(!quality_history_changed(&SupplyError::Unavailable("down".to_owned())));
     }
 
     #[test]
@@ -18178,5 +20274,220 @@ mod tests {
             open: Vec::new(),
         };
         assert!(promise_open_lines(&empty).is_empty());
+    }
+
+    fn alert() -> QualityAlertRow {
+        QualityAlertRow {
+            id: "alert-1".to_owned(),
+            hold_id: "hold-1".to_owned(),
+            phase: "overdue".to_owned(),
+            source_version: 2,
+            hold_version: 4,
+            due_date: "2026-12-18".to_owned(),
+            detected_at: 1766000000000,
+            version: 2,
+            acknowledged_by: None,
+            acknowledged_at: None,
+            reason: None,
+            company_id: "co-1".to_owned(),
+            branch_id: "bkk".to_owned(),
+            status: "held".to_owned(),
+            product_name: "Widget".to_owned(),
+            warehouse_name: "Main".to_owned(),
+            can_ack: true,
+            recipients: 2,
+        }
+    }
+
+    #[test]
+    fn quality_alert_ack_helpers_cover_server_rules() {
+        let ready = alert();
+        assert!(quality_alert_ack_ready(&ready));
+        let row = quality_alert_row(&ready);
+        assert_eq!(row.id, "alert-1");
+        assert_eq!(row.title, "Widget");
+        assert_eq!(row.sub, "Main · held · overdue");
+        assert_eq!(row.tag, "2026-12-18");
+        let renamed = QualityAlertRow {
+            product_name: String::new(),
+            ..ready.clone()
+        };
+        assert_eq!(quality_alert_row(&renamed).title, "hold-1");
+        assert_eq!(quality_alert_rows(&[ready.clone()]).len(), 1);
+        assert_eq!(filter_quality_alerts(&[ready.clone()], "widget").len(), 1);
+        assert_eq!(filter_quality_alerts(&[ready.clone()], "overdue").len(), 1);
+        assert!(filter_quality_alerts(&[ready.clone()], "missing").is_empty());
+        assert_eq!(filter_quality_alerts(&[ready.clone()], "  ").len(), 1);
+        assert!(quality_alert_ack_problems(&ready, 2, "Taking responsibility").is_empty());
+        assert_eq!(quality_alert_ack_input(2, "  Taking responsibility  ").reason, "Taking responsibility");
+        assert_eq!(quality_alert_ack_input(2, "Taking responsibility").expected_version, 2);
+        assert!(!quality_alert_ack_problems(&ready, 1, "Taking responsibility").is_empty());
+        assert!(!quality_alert_ack_problems(&ready, 0, "Taking responsibility").is_empty());
+        assert!(!quality_alert_ack_problems(&ready, 2, "No").is_empty());
+        assert!(!quality_alert_ack_problems(&ready, 2, &"x".repeat(2001)).is_empty());
+        let mut denied = ready.clone();
+        denied.can_ack = false;
+        assert!(!quality_alert_ack_ready(&denied));
+        assert!(quality_alert_ack_problems(&denied, 2, "Taking responsibility")
+            .iter()
+            .any(|problem| problem.contains("inspector or manager")));
+        let mut done = ready.clone();
+        done.acknowledged_by = Some("user-9".to_owned());
+        assert!(!quality_alert_ack_ready(&done));
+        assert!(quality_alert_ack_problems(&done, 2, "Taking responsibility")
+            .iter()
+            .any(|problem| problem.contains("already been acknowledged")));
+        for status in ["released", "cancelled", "disposed"] {
+            let mut closed = ready.clone();
+            closed.status = status.to_owned();
+            assert!(!quality_alert_ack_ready(&closed));
+            assert!(quality_alert_ack_problems(&closed, 2, "Taking responsibility")
+                .iter()
+                .any(|problem| problem.contains("closed quality hold")));
+        }
+        let mut pending = ready;
+        pending.status = "awaiting_release".to_owned();
+        assert!(quality_alert_ack_ready(&pending));
+    }
+
+    fn bill_policy(can_manage: bool) -> BillPolicyView {
+        BillPolicyView {
+            matching_mode: "optional".to_owned(),
+            version: 2,
+            updated_by_name: Some("Nida".to_owned()),
+            updated_at: Some(1766000000000),
+            can_manage,
+            events: vec![BillPolicyEvent {
+                id: "evt-1".to_owned(),
+                company_id: "co1".to_owned(),
+                version: 2,
+                previous_mode: "required".to_owned(),
+                matching_mode: "optional".to_owned(),
+                actor_id: "user-1".to_owned(),
+                reason: "Quarter-end close needs direct AP.".to_owned(),
+                created_at: 1766000000000,
+                actor_name: Some("Nida".to_owned()),
+            }],
+            company_id: "co1".to_owned(),
+            purchase: None,
+        }
+    }
+
+    #[test]
+    fn bill_policy_helpers_cover_server_rules() {
+        let view = bill_policy(true);
+        assert!(bill_policy_problems(&view, "required", "Require matching from January.").is_empty());
+        let unchanged = bill_policy_problems(&view, "optional", "Require matching from January.");
+        assert!(unchanged.iter().any(|problem| problem.contains("already optional")));
+        assert!(!bill_policy_problems(&view, "sometimes", "Require matching from January.").is_empty());
+        assert!(!bill_policy_problems(&view, "required", "No").is_empty());
+        assert!(!bill_policy_problems(&view, "required", &"x".repeat(2001)).is_empty());
+        let denied = bill_policy(false);
+        assert!(bill_policy_problems(&denied, "required", "Require matching from January.")
+            .iter()
+            .any(|problem| problem.contains("company Finance approver")));
+        let built = bill_policy_input(&view, " required ", "  Require matching from January.  ")
+            .expect("input");
+        assert_eq!(built.matching_mode, "required");
+        assert_eq!(built.expected_version, 2);
+        assert_eq!(built.reason, "Require matching from January.");
+        assert!(bill_policy_input(&view, "sometimes", "Require matching from January.").is_none());
+        let rows = bill_policy_rows(&view.events);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "evt-1");
+        assert!(rows[0].title.contains("Version 2"));
+        assert!(rows[0].sub.contains("Nida"));
+        assert_eq!(rows[0].tag, "required");
+        let unknown = SupplyError::Unavailable("down".to_owned());
+        assert!(bill_policy_replay_held(true, Some(&unknown)));
+        assert!(bill_policy_replay_held(true, Some(&SupplyError::Forbidden)));
+        assert!(!bill_policy_replay_held(
+            true,
+            Some(&SupplyError::Conflict {
+                code: None,
+                message: "stale".to_owned(),
+            })
+        ));
+        assert!(!bill_policy_replay_held(false, Some(&unknown)));
+        assert!(!bill_policy_replay_held(true, None));
+    }
+
+    fn register_lot(id: &str, warehouse_id: &str, product_id: &str) -> StockRegisterLot {
+        StockRegisterLot {
+            id: id.to_owned(),
+            warehouse_id: warehouse_id.to_owned(),
+            product_id: product_id.to_owned(),
+            sku: "SKU-1".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            warehouse_name: "Main".to_owned(),
+            lot_code: Some("LOT-1".to_owned()),
+            serial_number: None,
+            manufactured_date: Some("2027-01-01".to_owned()),
+            expiry_date: Some("2028-01-01".to_owned()),
+            status: "available".to_owned(),
+            quantity_milli: 10_000,
+            value_minor: 60_000,
+            version: 2,
+            quality_hold_milli: 0,
+            quality_status: None,
+        }
+    }
+
+    fn register_count(id: &str, warehouse_id: &str) -> StockRegisterCount {
+        StockRegisterCount {
+            id: id.to_owned(),
+            number: "SC-1".to_owned(),
+            status: "posted".to_owned(),
+            version: 1,
+            count_date: "2027-01-15".to_owned(),
+            reason: "Cycle count".to_owned(),
+            warehouse_id: warehouse_id.to_owned(),
+            warehouse_name: "Main".to_owned(),
+            net_value_minor: -500,
+            posted_at: Some(1),
+            journal_id: None,
+            initial_physical_source: false,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn register_lot_helpers_find_lot_and_warehouse_counts() {
+        let register = StockRegister {
+            stock: Vec::new(),
+            lots: vec![
+                register_lot("lot-1", "wh1", "prod1"),
+                register_lot("lot-2", "wh1", "prod1"),
+                register_lot("lot-3", "wh2", "prod1"),
+            ],
+            counts: vec![
+                register_count("cnt-1", "wh1"),
+                register_count("cnt-2", "wh2"),
+            ],
+            totals: StockRegisterTotals {
+                tracked_quantity_milli: 30_000,
+                tracked_value_minor: 180_000,
+                lot_quantity_milli: 30_000,
+                lot_value_minor: 180_000,
+                consistent: true,
+            },
+            currency: "THB".to_owned(),
+        };
+        let found = register_lot_by_id(&register, "lot-2").expect("lot");
+        assert_eq!(found.sku, "SKU-1");
+        assert_eq!(found.warehouse_id, "wh1");
+        assert!(register_lot_by_id(&register, "lot-gone").is_none());
+        assert!(register_lot_by_id(&register, "").is_none());
+        let counts = register_counts_for(&register, "wh1");
+        assert_eq!(counts.len(), 1);
+        assert_eq!(counts[0].id, "cnt-1");
+        assert!(register_counts_for(&register, "wh-gone").is_empty());
+        let siblings = register_lots_for(&register, "wh1", "prod1")
+            .into_iter()
+            .filter(|other| other.id != found.id)
+            .collect::<Vec<StockRegisterLot>>();
+        assert_eq!(siblings.len(), 1);
+        assert_eq!(siblings[0].id, "lot-1");
     }
 }

@@ -89,6 +89,53 @@ pub struct BillCaptureReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillPolicyEvent {
+    pub id: String,
+    pub company_id: String,
+    pub version: i64,
+    pub previous_mode: String,
+    pub matching_mode: String,
+    pub actor_id: String,
+    pub reason: String,
+    pub created_at: i64,
+    pub actor_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillPolicyPurchase {
+    pub new_work: bool,
+    pub settle_existing: bool,
+    pub history: bool,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillPolicyView {
+    pub matching_mode: String,
+    pub version: i64,
+    pub updated_by_name: Option<String>,
+    pub updated_at: Option<i64>,
+    pub can_manage: bool,
+    pub events: Vec<BillPolicyEvent>,
+    pub company_id: String,
+    pub purchase: Option<BillPolicyPurchase>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillPolicyInput {
+    pub matching_mode: String,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillPolicyReceipt {
+    pub id: String,
+    pub version: i64,
+    pub matching_mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RfqPage {
     pub items: Vec<Rfq>,
 }
@@ -1293,6 +1340,7 @@ pub struct QualitySpec {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QualityMetric {
     pub id: String,
+    pub spec_id: String,
     pub code: String,
     pub label: String,
     pub unit: String,
@@ -1391,6 +1439,103 @@ pub struct QualityReceipt {
     pub result: Option<String>,
     pub hold_id: Option<String>,
     pub cancellation_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityAlertRow {
+    pub id: String,
+    pub hold_id: String,
+    pub phase: String,
+    pub source_version: i64,
+    pub hold_version: i64,
+    pub due_date: String,
+    pub detected_at: i64,
+    pub version: i64,
+    pub acknowledged_by: Option<String>,
+    pub acknowledged_at: Option<i64>,
+    pub reason: Option<String>,
+    pub company_id: String,
+    pub branch_id: String,
+    pub status: String,
+    pub product_name: String,
+    pub warehouse_name: String,
+    pub can_ack: bool,
+    pub recipients: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityAlertPage {
+    pub items: Vec<QualityAlertRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityAlertAckInput {
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityAlertAckReceipt {
+    pub id: String,
+    pub version: i64,
+    pub acknowledged_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualitySpecMetricInput {
+    pub code: String,
+    pub label: String,
+    pub unit: String,
+    pub minimum: Option<String>,
+    pub maximum: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualitySpecSaveInput {
+    pub product_id: String,
+    pub name: String,
+    pub expected_version: Option<i64>,
+    pub metrics: Vec<QualitySpecMetricInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualitySpecActionInput {
+    pub expected_version: i64,
+    pub action: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualitySpecReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityCancellationRow {
+    pub id: String,
+    pub hold_id: String,
+    pub version: i64,
+    pub action: String,
+    pub reason: String,
+    pub actor_id: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityCancellationPage {
+    pub items: Vec<QualityCancellationRow>,
+    pub next_before: Option<i64>,
+    pub head_version: i64,
+    pub history_revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityCancellationCursor {
+    pub before: i64,
+    pub head: i64,
+    pub revision: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1646,6 +1791,25 @@ pub trait SupplyPort: Send + Sync {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
                 "capturing supplier bills is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_bill_policy<'a>(&'a self) -> Fut<'a, BillPolicyView> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "supplier invoice matching policy is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn save_bill_policy<'a>(
+        &'a self,
+        _input: &'a BillPolicyInput,
+        _key: &'a str,
+    ) -> Fut<'a, BillPolicyReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "changing the supplier invoice matching policy is not supported by this port"
+                    .to_owned(),
             ))
         })
     }
@@ -2031,6 +2195,60 @@ pub trait SupplyPort: Send + Sync {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
                 "requesting quality disposition is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_quality_alerts<'a>(&'a self) -> Fut<'a, QualityAlertPage> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "quality alerts are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn acknowledge_quality_alert<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a QualityAlertAckInput,
+        _key: &'a str,
+    ) -> Fut<'a, QualityAlertAckReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "acknowledging quality alerts is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn save_quality_spec<'a>(
+        &'a self,
+        _id: Option<&'a str>,
+        _input: &'a QualitySpecSaveInput,
+        _key: &'a str,
+    ) -> Fut<'a, QualitySpecReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "saving quality specifications is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn transition_quality_spec<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a QualitySpecActionInput,
+        _key: &'a str,
+    ) -> Fut<'a, QualitySpecReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "deciding quality specifications is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_quality_cancellations<'a>(
+        &'a self,
+        _id: &'a str,
+        _cursor: Option<&'a QualityCancellationCursor>,
+    ) -> Fut<'a, Option<QualityCancellationPage>> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "quality cancellation history is not supported by this port".to_owned(),
             ))
         })
     }
@@ -5099,6 +5317,9 @@ fn landed_receipt_of(
         Some(Value::String(text)) if !text.is_empty() && text.len() <= 200 => Some(text.clone()),
         _ => return Err(bad()),
     };
+    if input.is_none() && (status != "submitted" || version != 1 || journal_id.is_some()) {
+        return Err(bad());
+    }
     Ok(LandedReceipt { id: rid, status, version, journal_id })
 }
 
@@ -6701,6 +6922,7 @@ fn quality_spec_of(row: &Value) -> Option<QualitySpec> {
 fn quality_metric_of(row: &Value) -> Option<QualityMetric> {
     let item = QualityMetric {
         id: req_text(row, "id")?,
+        spec_id: opt_num_text(row, "specId").unwrap_or_default(),
         code: req_text(row, "code")?,
         label: req_text(row, "label")?,
         unit: req_text(row, "unit")?,
@@ -6970,9 +7192,17 @@ fn quality_disposition_body(
     .to_string())
 }
 
+enum QualityOp<'a> {
+    Create(&'a str),
+    Inspect(Option<&'a str>),
+    Release,
+    Cancel(&'a str),
+}
+
 fn quality_disposition_receipt_of(
     data: &Value,
     hold_id: &str,
+    expected_version: i64,
 ) -> Result<QualityDispositionReceipt, SupplyError> {
     let bad = || SupplyError::Unavailable("malformed quality disposition receipt".into());
     let object = data.as_object().ok_or_else(bad)?;
@@ -6985,8 +7215,8 @@ fn quality_disposition_receipt_of(
     let count_id = req_text(data, "countId").ok_or_else(bad)?;
     if !valid_stock_id(&rid)
         || rid != hold_id
-        || status.is_empty()
-        || status.len() > 40
+        || status != "disposition_pending"
+        || expected_version.checked_add(1) != Some(version)
         || !(1..=MAX_SAFE).contains(&version)
         || !valid_stock_id(&count_id)
     {
@@ -7000,7 +7230,12 @@ fn quality_disposition_receipt_of(
     })
 }
 
-fn quality_receipt_of(data: &Value, hold_id: Option<&str>) -> Result<QualityReceipt, SupplyError> {
+fn quality_receipt_of(
+    data: &Value,
+    hold_id: Option<&str>,
+    expected: Option<i64>,
+    op: QualityOp<'_>,
+) -> Result<QualityReceipt, SupplyError> {
     let bad = || SupplyError::Unavailable("malformed quality receipt".into());
     let rid = req_text(data, "id").ok_or_else(bad)?;
     let status = req_text(data, "status").ok_or_else(bad)?;
@@ -7028,11 +7263,449 @@ fn quality_receipt_of(data: &Value, hold_id: Option<&str>) -> Result<QualityRece
     };
     if let Some(want) = hold_id {
         let owned = receipt.hold_id.as_deref().unwrap_or(&receipt.id);
-        if owned != want && receipt.cancellation_id.is_none() {
+        if owned != want {
             return Err(bad());
         }
     }
+    let next = expected.and_then(|value| value.checked_add(1));
+    match op {
+        QualityOp::Create(want_id) => {
+            if receipt.id != want_id || receipt.status != "held" || receipt.version != 1 {
+                return Err(bad());
+            }
+        }
+        QualityOp::Inspect(want_result) => {
+            let want_status = match receipt.result.as_deref() {
+                Some("pass") => "awaiting_release",
+                Some("fail") => "held",
+                _ => return Err(bad()),
+            };
+            if receipt.status != want_status
+                || next != Some(receipt.version)
+                || want_result.is_some_and(|want| receipt.result.as_deref() != Some(want))
+            {
+                return Err(bad());
+            }
+        }
+        QualityOp::Release => {
+            if receipt.status != "released" || next != Some(receipt.version) {
+                return Err(bad());
+            }
+        }
+        QualityOp::Cancel(action) => {
+            let want_status = match action {
+                "request" => "cancel_pending",
+                "approve" => "cancelled",
+                "reject" => "held",
+                _ => return Err(bad()),
+            };
+            if receipt.status != want_status || next != Some(receipt.version) {
+                return Err(bad());
+            }
+        }
+    }
     Ok(receipt)
+}
+
+fn quality_alert_of(row: &Value) -> Option<QualityAlertRow> {
+    let id = req_text(row, "id")?;
+    let hold_id = req_text(row, "hold_id")?;
+    let phase = req_text(row, "phase")?;
+    let status = req_text(row, "status")?;
+    if !valid_stock_id(&id)
+        || !valid_stock_id(&hold_id)
+        || !matches!(phase.as_str(), "due_soon" | "overdue")
+        || !matches!(
+            status.as_str(),
+            "held" | "awaiting_release" | "released" | "cancel_pending" | "cancelled"
+                | "disposition_pending" | "disposed"
+        )
+    {
+        return None;
+    }
+    let acknowledged_by = opt_text(row, "acknowledged_by")?;
+    if acknowledged_by
+        .as_ref()
+        .is_some_and(|value| value.is_empty() || value.len() > 200)
+    {
+        return None;
+    }
+    let reason = opt_text(row, "reason")?;
+    if reason.as_ref().is_some_and(|value| value.len() > 2000) {
+        return None;
+    }
+    let can_ack = match row.get("can_ack") {
+        Some(Value::Number(value)) => match value.as_i64()? {
+            0 => false,
+            1 => true,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let item = QualityAlertRow {
+        id,
+        hold_id,
+        phase,
+        source_version: req_minor(row, "source_version")?,
+        hold_version: req_minor(row, "hold_version")?,
+        due_date: req_text(row, "due_date")?,
+        detected_at: req_minor(row, "detected_at")?,
+        version: req_minor(row, "version")?,
+        acknowledged_by,
+        acknowledged_at: opt_minor(row, "acknowledged_at")?,
+        reason,
+        company_id: req_text(row, "company_id")?,
+        branch_id: req_text(row, "branch_id")?,
+        status,
+        product_name: opt_num_text(row, "product_name").unwrap_or_default(),
+        warehouse_name: opt_num_text(row, "warehouse_name").unwrap_or_default(),
+        can_ack,
+        recipients: req_minor(row, "recipients")?,
+    };
+    if !(1..=MAX_SAFE).contains(&item.source_version)
+        || !(1..=MAX_SAFE).contains(&item.hold_version)
+        || !valid_date(&item.due_date)
+        || !(0..=MAX_SAFE).contains(&item.detected_at)
+        || !(1..=MAX_SAFE).contains(&item.version)
+        || item
+            .acknowledged_at
+            .is_some_and(|value| !(0..=MAX_SAFE).contains(&value))
+        || !valid_stock_id(&item.company_id)
+        || !valid_stock_id(&item.branch_id)
+        || item.recipients < 0
+        || item.recipients > MAX_SAFE
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn quality_alerts_of(data: &Value) -> Result<QualityAlertPage, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed quality alerts".into());
+    let rows = data
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    if rows.len() > 1000 {
+        return Err(bad());
+    }
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(quality_alert_of(row).ok_or_else(bad)?);
+    }
+    let rank = |phase: &str| if phase == "overdue" { 0 } else { 1 };
+    if items.windows(2).any(|pair| {
+        (pair[0].due_date.as_str(), rank(&pair[0].phase), pair[0].id.as_str())
+            > (pair[1].due_date.as_str(), rank(&pair[1].phase), pair[1].id.as_str())
+    }) {
+        return Err(SupplyError::Conflict {
+            code: None,
+            message: "quality alert queue changed".to_owned(),
+        });
+    }
+    Ok(QualityAlertPage { items })
+}
+
+fn quality_alert_ack_body(input: &QualityAlertAckInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid(
+            "Refresh the quality escalation before acknowledging.",
+        ));
+    }
+    let reason = quality_reason(&input.reason, 3)
+        .ok_or_else(|| invalid("Enter an acknowledgement reason between 3 and 2000 characters."))?;
+    Ok(serde_json::json!({ "expectedVersion": input.expected_version, "reason": reason }).to_string())
+}
+
+fn quality_alert_ack_receipt_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+) -> Result<QualityAlertAckReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed quality alert receipt".into());
+    let object = data.as_object().ok_or_else(bad)?;
+    if object.len() != 3 {
+        return Err(bad());
+    }
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    let acknowledged_by = req_text(data, "acknowledgedBy").ok_or_else(bad)?;
+    if !valid_stock_id(&rid)
+        || rid != id
+        || version != expected_version.saturating_add(1)
+        || acknowledged_by.is_empty()
+        || acknowledged_by.len() > 200
+    {
+        return Err(bad());
+    }
+    Ok(QualityAlertAckReceipt {
+        id: rid,
+        version,
+        acknowledged_by,
+    })
+}
+
+fn quality_text_in(value: &str, min: usize, max: usize) -> Option<String> {
+    let trimmed = value.trim();
+    (min..=max)
+        .contains(&trimmed.chars().count())
+        .then(|| trimmed.to_owned())
+}
+
+fn quality_spec_metric_json(
+    input: &QualitySpecMetricInput,
+) -> Result<Value, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    let code = quality_text_in(&input.code, 1, 40)
+        .filter(|value| {
+            value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        })
+        .ok_or_else(|| {
+            invalid("Use a measurement code between 1 and 40 characters with letters, digits, underscore or hyphen.")
+        })?;
+    let label = quality_text_in(&input.label, 2, 120)
+        .ok_or_else(|| invalid("Use a measurement label between 2 and 120 characters."))?;
+    let unit = quality_text_in(&input.unit, 1, 40)
+        .ok_or_else(|| invalid("Use a measurement unit between 1 and 40 characters."))?;
+    let bound = |value: &Option<String>| -> Result<Option<String>, SupplyError> {
+        match value.as_deref().map(str::trim) {
+            None | Some("") => Ok(None),
+            Some(text) if measured_ok(text) => Ok(Some(text.to_owned())),
+            Some(_) => Err(invalid(
+                "Use a plain decimal inspection limit with at most six decimal places.",
+            )),
+        }
+    };
+    let minimum = bound(&input.minimum)?;
+    let maximum = bound(&input.maximum)?;
+    if minimum.is_none() && maximum.is_none() {
+        return Err(invalid("Every measurement needs a minimum or maximum."));
+    }
+    if let (Some(low), Some(high)) = (&minimum, &maximum) {
+        let ordered = match (low.parse::<f64>(), high.parse::<f64>()) {
+            (Ok(low), Ok(high)) => low.is_finite() && high.is_finite() && low <= high,
+            _ => false,
+        };
+        if !ordered {
+            return Err(invalid("A measurement minimum cannot exceed its maximum."));
+        }
+    }
+    Ok(serde_json::json!({
+        "code": code,
+        "label": label,
+        "unit": unit,
+        "minimum": minimum.unwrap_or_default(),
+        "maximum": maximum.unwrap_or_default(),
+    }))
+}
+
+fn quality_spec_save_body(input: &QualitySpecSaveInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !valid_stock_id(&input.product_id) {
+        return Err(invalid("Choose a product for the specification."));
+    }
+    let name = quality_text_in(&input.name, 3, 160)
+        .ok_or_else(|| invalid("Enter a specification name between 3 and 160 characters."))?;
+    if let Some(version) = input.expected_version {
+        if !(1..=MAX_SAFE).contains(&version) {
+            return Err(invalid("Refresh the draft specification before editing."));
+        }
+    }
+    if input.metrics.is_empty() || input.metrics.len() > 50 {
+        return Err(invalid("Add between one and fifty measurements."));
+    }
+    let mut seen: Vec<String> = Vec::new();
+    let mut metrics = Vec::with_capacity(input.metrics.len());
+    for metric in &input.metrics {
+        let row = quality_spec_metric_json(metric)?;
+        let code = row["code"].as_str().unwrap_or_default().to_ascii_lowercase();
+        if seen.contains(&code) {
+            return Err(invalid("Each measurement code must be unique."));
+        }
+        seen.push(code);
+        metrics.push(row);
+    }
+    let mut body = serde_json::json!({
+        "productId": input.product_id,
+        "name": name,
+        "metrics": metrics,
+    });
+    if let Some(version) = input.expected_version {
+        body["expectedVersion"] = serde_json::json!(version);
+    }
+    Ok(body.to_string())
+}
+
+fn quality_spec_action_body(
+    input: &QualitySpecActionInput,
+    key: &str,
+) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid("Refresh the draft specification before editing."));
+    }
+    if !matches!(input.action.as_str(), "activate" | "cancel") {
+        return Err(invalid(
+            "Choose whether to activate or cancel the draft specification.",
+        ));
+    }
+    let reason = quality_reason(&input.reason, 5)
+        .ok_or_else(|| invalid("Enter a specification decision reason between 5 and 2000 characters."))?;
+    Ok(serde_json::json!({
+        "expectedVersion": input.expected_version,
+        "action": input.action,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn quality_spec_receipt_of(
+    data: &Value,
+    want_id: &str,
+    want_status: &str,
+    want_version: i64,
+) -> Result<QualitySpecReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed quality specification receipt".into());
+    let object = data.as_object().ok_or_else(bad)?;
+    if object.len() != 3 {
+        return Err(bad());
+    }
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let status = req_text(data, "status").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    if !valid_stock_id(&rid)
+        || rid != want_id
+        || status != want_status
+        || version != want_version
+        || !(1..=MAX_SAFE).contains(&version)
+    {
+        return Err(bad());
+    }
+    Ok(QualitySpecReceipt {
+        id: rid,
+        status,
+        version,
+    })
+}
+
+fn quality_history_revision_ok(value: &str) -> bool {
+    value.len() == 69
+        && value.starts_with("qch1:")
+        && value[5..]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn quality_cancellation_cursor_ok(cursor: &QualityCancellationCursor) -> bool {
+    (1..=MAX_SAFE).contains(&cursor.before)
+        && (1..=MAX_SAFE).contains(&cursor.head)
+        && quality_history_revision_ok(&cursor.revision)
+}
+
+fn quality_cancellation_of(row: &Value, hold_id: &str) -> Option<QualityCancellationRow> {
+    let id = req_text(row, "id")?;
+    let row_hold = req_text(row, "holdId")?;
+    let action = req_text(row, "action")?;
+    let reason = req_text(row, "reason")?;
+    let actor_id = req_text(row, "actorId")?;
+    let item = QualityCancellationRow {
+        id,
+        hold_id: row_hold,
+        version: req_minor(row, "version")?,
+        action,
+        reason,
+        actor_id,
+        created_at: req_minor(row, "createdAt")?,
+    };
+    if !valid_stock_id(&item.id)
+        || item.hold_id != hold_id
+        || !(1..=MAX_SAFE).contains(&item.version)
+        || !matches!(item.action.as_str(), "request" | "approve" | "reject")
+        || item.reason.is_empty()
+        || item.reason.chars().count() > 2000
+        || item.actor_id.is_empty()
+        || item.actor_id.len() > 200
+        || !bounded_signed(item.created_at)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn quality_cancellations_of(
+    data: &Value,
+    hold_id: &str,
+    cursor: Option<&QualityCancellationCursor>,
+) -> Result<QualityCancellationPage, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed quality cancellation history".into());
+    let object = data.as_object().ok_or_else(bad)?;
+    if object.len() != 4 {
+        return Err(bad());
+    }
+    let rows = data
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    if rows.len() > 200 {
+        return Err(bad());
+    }
+    let head_version = req_minor(data, "headVersion").ok_or_else(bad)?;
+    let history_revision = req_text(data, "historyRevision").ok_or_else(bad)?;
+    let next_before = match data.get("nextBefore") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(value)) => Some(value.as_i64().ok_or_else(bad)?),
+        Some(_) => return Err(bad()),
+    };
+    if !(1..=MAX_SAFE).contains(&head_version)
+        || !quality_history_revision_ok(&history_revision)
+        || next_before.is_some_and(|value| !(1..=MAX_SAFE).contains(&value))
+    {
+        return Err(bad());
+    }
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(quality_cancellation_of(row, hold_id).ok_or_else(bad)?);
+    }
+    let mut ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.len() != items.len()
+        || items.windows(2).any(|pair| pair[0].version <= pair[1].version)
+    {
+        return Err(bad());
+    }
+    match next_before {
+        None => {}
+        Some(before) if !items.is_empty() && items.last().is_some_and(|item| item.version == before) => {}
+        Some(_) => return Err(bad()),
+    }
+    if let Some(want) = cursor {
+        if items.is_empty()
+            || head_version != want.head
+            || history_revision != want.revision
+            || items.iter().any(|item| item.version >= want.before)
+        {
+            return Err(bad());
+        }
+    }
+    Ok(QualityCancellationPage {
+        items,
+        next_before,
+        head_version,
+        history_revision,
+    })
 }
 
 fn posting_configuration_of(row: &Value) -> Option<PostingConfiguration> {
@@ -7177,14 +7850,165 @@ fn posting_body(input: &PostingSetupInput, key: &str) -> Result<String, SupplyEr
     .to_string())
 }
 
-fn posting_receipt_of(data: &Value) -> Result<PostingReceipt, SupplyError> {
+fn posting_receipt_of(data: &Value, want_company: &str) -> Result<PostingReceipt, SupplyError> {
     let bad = || SupplyError::Unavailable("malformed posting setup receipt".into());
     let item = PostingReceipt {
         id: req_text(data, "id").ok_or_else(bad)?,
         status: req_text(data, "status").ok_or_else(bad)?,
         version: req_minor(data, "version").ok_or_else(bad)?,
     };
-    if !valid_stock_id(&item.id) || item.status != "configured" || item.version != 1 {
+    if !valid_stock_id(&item.id)
+        || item.id != want_company
+        || item.status != "configured"
+        || item.version != 1
+    {
+        return Err(bad());
+    }
+    Ok(item)
+}
+
+fn bill_policy_mode(value: &str) -> bool {
+    value == "optional" || value == "required"
+}
+
+fn bill_policy_event_of(row: &Value, company_id: &str) -> Option<BillPolicyEvent> {
+    let actor_name = match row.get("actor_name") {
+        Some(Value::Null) | None => None,
+        Some(Value::String(text)) if text.chars().count() <= 400 => Some(text.clone()),
+        _ => return None,
+    };
+    let item = BillPolicyEvent {
+        id: req_text(row, "id")?,
+        company_id: req_text(row, "company_id")?,
+        version: req_minor(row, "version")?,
+        previous_mode: req_text(row, "previous_mode")?,
+        matching_mode: req_text(row, "matching_mode")?,
+        actor_id: req_text(row, "actor_id")?,
+        reason: req_text(row, "reason")?,
+        created_at: req_minor(row, "created_at")?,
+        actor_name,
+    };
+    if !valid_stock_id(&item.id)
+        || item.company_id != company_id
+        || !(1..=MAX_SAFE).contains(&item.version)
+        || !bill_policy_mode(&item.previous_mode)
+        || !bill_policy_mode(&item.matching_mode)
+        || !valid_stock_id(&item.actor_id)
+        || item.reason.chars().count() > 2000
+        || !(-MAX_SAFE..=MAX_SAFE).contains(&item.created_at)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn bill_policy_purchase_of(row: &Value) -> Option<BillPolicyPurchase> {
+    let flag = |key: &str| match row.get(key) {
+        Some(Value::Bool(value)) => Some(*value),
+        _ => None,
+    };
+    Some(BillPolicyPurchase {
+        new_work: flag("newWork")?,
+        settle_existing: flag("settleExisting")?,
+        history: flag("history")?,
+        revision: req_text(row, "revision")?,
+    })
+}
+
+fn bill_policy_view_of(data: &Value) -> Result<BillPolicyView, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed supplier invoice matching policy".into());
+    let can_manage = match data.get("canManage") {
+        Some(Value::Bool(value)) => *value,
+        _ => return Err(bad()),
+    };
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    if !bounded_at_least_zero(version) {
+        return Err(bad());
+    }
+    let company_id = req_text(data, "companyId").ok_or_else(bad)?;
+    if !valid_stock_id(&company_id) {
+        return Err(bad());
+    }
+    let matching_mode = req_text(data, "matchingMode").ok_or_else(bad)?;
+    if !bill_policy_mode(&matching_mode) {
+        return Err(bad());
+    }
+    let updated_by_name = match data.get("updatedByName") {
+        Some(Value::Null) | None => None,
+        Some(Value::String(text)) if text.chars().count() <= 400 => Some(text.clone()),
+        _ => return Err(bad()),
+    };
+    let updated_at = match data.get("updatedAt") {
+        Some(Value::Null) | None => None,
+        Some(Value::Number(value)) => match value.as_i64() {
+            Some(number) if (-MAX_SAFE..=MAX_SAFE).contains(&number) => Some(number),
+            _ => return Err(bad()),
+        },
+        _ => return Err(bad()),
+    };
+    let rows = data
+        .get("events")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    if rows.len() > 500 || (!can_manage && !rows.is_empty()) {
+        return Err(bad());
+    }
+    let mut events = Vec::with_capacity(rows.len());
+    for row in rows {
+        events.push(bill_policy_event_of(row, &company_id).ok_or_else(bad)?);
+    }
+    let purchase = match data.get("purchase") {
+        Some(Value::Null) | None => None,
+        Some(raw) => Some(bill_policy_purchase_of(raw).ok_or_else(bad)?),
+    };
+    Ok(BillPolicyView {
+        matching_mode,
+        version,
+        updated_by_name,
+        updated_at,
+        can_manage,
+        events,
+        company_id,
+        purchase,
+    })
+}
+
+fn bill_policy_body(input: &BillPolicyInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !bill_policy_mode(&input.matching_mode) {
+        return Err(invalid("Choose whether matching is required."));
+    }
+    if !bounded_at_least_zero(input.expected_version) {
+        return Err(invalid("Refresh the policy before changing it."));
+    }
+    let reason =
+        text_ok(&input.reason).ok_or_else(|| invalid("Reason needs at least 3 characters."))?;
+    Ok(serde_json::json!({
+        "matchingMode": input.matching_mode,
+        "expectedVersion": input.expected_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn bill_policy_receipt_of(
+    data: &Value,
+    input: &BillPolicyInput,
+) -> Result<BillPolicyReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed supplier invoice matching policy receipt".into());
+    let item = BillPolicyReceipt {
+        id: req_text(data, "id").ok_or_else(bad)?,
+        version: req_minor(data, "version").ok_or_else(bad)?,
+        matching_mode: req_text(data, "matchingMode").ok_or_else(bad)?,
+    };
+    let want_version = input.expected_version.checked_add(1).ok_or_else(bad)?;
+    if !valid_stock_id(&item.id)
+        || item.version != want_version
+        || item.matching_mode != input.matching_mode
+    {
         return Err(bad());
     }
     Ok(item)
@@ -8227,7 +9051,8 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let body = landed_create_body(&input, &key)?;
             let reply = self.post("/landed-costs", &body, &key)?;
             let data = data_of(&reply.body)?;
-            landed_receipt_of(&data, None, None)
+            let want_id = format!("landed-{key}");
+            landed_receipt_of(&data, Some(&want_id), None)
         })
     }
     fn transition_landed_cost<'a>(
@@ -8315,12 +9140,16 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let (orders, _, _, _, currency) = commerce_overview(&data)?;
             let mut items = Vec::new();
             for row in &orders {
-                if let Some(item) = purchase_order_of(row) {
-                    if items.iter().any(|seen: &PurchaseOrder| seen.id == item.id) {
-                        return Err(SupplyError::Unavailable("duplicate purchase order".into()));
-                    }
-                    items.push(item);
+                if row.get("kind").and_then(Value::as_str) != Some("purchase") {
+                    continue;
                 }
+                let item = purchase_order_of(row).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed purchase order row".into())
+                })?;
+                if items.iter().any(|seen: &PurchaseOrder| seen.id == item.id) {
+                    return Err(SupplyError::Unavailable("duplicate purchase order".into()));
+                }
+                items.push(item);
             }
             Ok(PurchaseOrderPage { items, currency })
         })
@@ -8448,12 +9277,16 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let (_, parties, _, _, _) = commerce_overview(&data)?;
             let mut items = Vec::new();
             for row in &parties {
-                if let Some(item) = supplier_of(row) {
-                    if items.iter().any(|seen: &Supplier| seen.id == item.id) {
-                        return Err(SupplyError::Unavailable("duplicate supplier".into()));
-                    }
-                    items.push(item);
+                if row.get("kind").and_then(Value::as_str) != Some("supplier") {
+                    continue;
                 }
+                let item = supplier_of(row).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed supplier row".into())
+                })?;
+                if items.iter().any(|seen: &Supplier| seen.id == item.id) {
+                    return Err(SupplyError::Unavailable("duplicate supplier".into()));
+                }
+                items.push(item);
             }
             Ok(SupplierPage { items })
         })
@@ -8506,12 +9339,13 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let (_, _, products, _, currency) = commerce_overview(&data)?;
             let mut items = Vec::new();
             for row in &products {
-                if let Some(item) = product_of(row) {
-                    if items.iter().any(|seen: &Product| seen.id == item.id) {
-                        return Err(SupplyError::Unavailable("duplicate product".into()));
-                    }
-                    items.push(item);
+                let item = product_of(row).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed product row".into())
+                })?;
+                if items.iter().any(|seen: &Product| seen.id == item.id) {
+                    return Err(SupplyError::Unavailable("duplicate product".into()));
                 }
+                items.push(item);
             }
             Ok(ProductPage { items, currency })
         })
@@ -8564,12 +9398,13 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let (_, _, _, warehouses, _) = commerce_overview(&data)?;
             let mut items = Vec::new();
             for row in &warehouses {
-                if let Some(item) = warehouse_of(row) {
-                    if items.iter().any(|seen: &Warehouse| seen.id == item.id) {
-                        return Err(SupplyError::Unavailable("duplicate warehouse".into()));
-                    }
-                    items.push(item);
+                let item = warehouse_of(row).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed warehouse row".into())
+                })?;
+                if items.iter().any(|seen: &Warehouse| seen.id == item.id) {
+                    return Err(SupplyError::Unavailable("duplicate warehouse".into()));
                 }
+                items.push(item);
             }
             Ok(WarehousePage { items })
         })
@@ -8650,7 +9485,8 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let body = quality_hold_body(&input, &key)?;
             let reply = self.post("/quality", &body, &key)?;
             let data = data_of(&reply.body)?;
-            quality_receipt_of(&data, None)
+            let want_id = format!("quality-{key}");
+            quality_receipt_of(&data, None, None, QualityOp::Create(&want_id))
         })
     }
     fn inspect_quality_hold<'a>(
@@ -8672,7 +9508,12 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let suffix = format!("/quality/{}/inspect", escape(&id));
             let reply = self.post(&suffix, &body, &key)?;
             let data = data_of(&reply.body)?;
-            quality_receipt_of(&data, Some(&id))
+            quality_receipt_of(
+                &data,
+                Some(&id),
+                Some(input.expected_version),
+                QualityOp::Inspect(input.result.as_deref()),
+            )
         })
     }
     fn release_quality_hold<'a>(
@@ -8694,7 +9535,12 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let suffix = format!("/quality/{}/release", escape(&id));
             let reply = self.post(&suffix, &body, &key)?;
             let data = data_of(&reply.body)?;
-            quality_receipt_of(&data, Some(&id))
+            quality_receipt_of(
+                &data,
+                Some(&id),
+                Some(input.expected_version),
+                QualityOp::Release,
+            )
         })
     }
     fn cancel_quality_hold<'a>(
@@ -8716,7 +9562,12 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let suffix = format!("/quality/{}/cancel", escape(&id));
             let reply = self.post(&suffix, &body, &key)?;
             let data = data_of(&reply.body)?;
-            quality_receipt_of(&data, Some(&id))
+            quality_receipt_of(
+                &data,
+                Some(&id),
+                Some(input.expected_version),
+                QualityOp::Cancel(input.action.as_str()),
+            )
         })
     }
     fn dispose_quality_hold<'a>(
@@ -8738,7 +9589,147 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let suffix = format!("/quality/{}/disposition", escape(&id));
             let reply = self.post(&suffix, &body, &key)?;
             let data = data_of(&reply.body)?;
-            quality_disposition_receipt_of(&data, &id)
+            quality_disposition_receipt_of(&data, &id, input.expected_version)
+        })
+    }
+    fn list_quality_alerts<'a>(&'a self) -> Fut<'a, QualityAlertPage> {
+        Box::pin(async move {
+            let reply = self.get("/quality/alerts")?;
+            let data = data_of(&reply.body)?;
+            quality_alerts_of(&data)
+        })
+    }
+    fn acknowledge_quality_alert<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a QualityAlertAckInput,
+        key: &'a str,
+    ) -> Fut<'a, QualityAlertAckReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the quality escalation before acknowledging.".to_owned(),
+                ));
+            }
+            let body = quality_alert_ack_body(&input, &key)?;
+            let suffix = format!("/quality/{}/acknowledge", escape(&id));
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            quality_alert_ack_receipt_of(&data, &id, input.expected_version)
+        })
+    }
+    fn save_quality_spec<'a>(
+        &'a self,
+        id: Option<&'a str>,
+        input: &'a QualitySpecSaveInput,
+        key: &'a str,
+    ) -> Fut<'a, QualitySpecReceipt> {
+        let id = id.map(str::to_owned);
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let body = quality_spec_save_body(&input, &key)?;
+            let (suffix, want_id, want_version) = match &id {
+                Some(spec_id) => {
+                    if !valid_stock_id(spec_id) {
+                        return Err(SupplyError::Invalid(
+                            "Refresh the draft specification before editing.".to_owned(),
+                        ));
+                    }
+                    let Some(expected) = input.expected_version else {
+                        return Err(SupplyError::Invalid(
+                            "Refresh the draft specification before editing.".to_owned(),
+                        ));
+                    };
+                    let Some(next) = expected.checked_add(1) else {
+                        return Err(SupplyError::Invalid(
+                            "Refresh the draft specification before editing.".to_owned(),
+                        ));
+                    };
+                    (
+                        format!("/quality/specifications/{}", escape(spec_id)),
+                        spec_id.clone(),
+                        next,
+                    )
+                }
+                None => (
+                    "/quality/specifications".to_owned(),
+                    format!("quality-spec-{key}"),
+                    1,
+                ),
+            };
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            quality_spec_receipt_of(&data, &want_id, "draft", want_version)
+        })
+    }
+    fn transition_quality_spec<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a QualitySpecActionInput,
+        key: &'a str,
+    ) -> Fut<'a, QualitySpecReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the draft specification before editing.".to_owned(),
+                ));
+            }
+            let body = quality_spec_action_body(&input, &key)?;
+            let suffix = format!("/quality/specifications/{}", escape(&id));
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            let want_status = if input.action == "activate" {
+                "active"
+            } else {
+                "cancelled"
+            };
+            let want_version = input.expected_version.saturating_add(1);
+            quality_spec_receipt_of(&data, &id, want_status, want_version)
+        })
+    }
+    fn list_quality_cancellations<'a>(
+        &'a self,
+        id: &'a str,
+        cursor: Option<&'a QualityCancellationCursor>,
+    ) -> Fut<'a, Option<QualityCancellationPage>> {
+        let id = id.to_owned();
+        let cursor = cursor.cloned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Use a current quality hold.".to_owned(),
+                ));
+            }
+            if let Some(want) = &cursor {
+                if !quality_cancellation_cursor_ok(want) {
+                    return Err(SupplyError::Invalid(
+                        "Reload the cancellation history before continuing.".to_owned(),
+                    ));
+                }
+            }
+            let suffix = match &cursor {
+                Some(want) => format!(
+                    "/quality/{}/cancellations?before={}&head={}&revision={}",
+                    escape(&id),
+                    want.before,
+                    want.head,
+                    escape(&want.revision)
+                ),
+                None => format!("/quality/{}/cancellations", escape(&id)),
+            };
+            let Some(reply) = self.get_opt(&suffix, &["QUALITY_HOLD_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let page = quality_cancellations_of(&data, &id, cursor.as_ref())?;
+            Ok(Some(page))
         })
     }
     fn get_posting_setup<'a>(&'a self) -> Fut<'a, PostingSetupView> {
@@ -8757,9 +9748,38 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
         let key = key.to_owned();
         Box::pin(async move {
             let body = posting_body(&input, &key)?;
+            let want_company = match &self.context {
+                Some(context) => context.company().to_owned(),
+                None => {
+                    let reply = self.get("/commerce/posting-setup")?;
+                    let data = data_of(&reply.body)?;
+                    posting_view_of(&data)?.company_id
+                }
+            };
             let reply = self.post("/commerce/posting-setup", &body, &key)?;
             let data = data_of(&reply.body)?;
-            posting_receipt_of(&data)
+            posting_receipt_of(&data, &want_company)
+        })
+    }
+    fn get_bill_policy<'a>(&'a self) -> Fut<'a, BillPolicyView> {
+        Box::pin(async move {
+            let reply = self.get("/supplier-bills/policy")?;
+            let data = data_of(&reply.body)?;
+            bill_policy_view_of(&data)
+        })
+    }
+    fn save_bill_policy<'a>(
+        &'a self,
+        input: &'a BillPolicyInput,
+        key: &'a str,
+    ) -> Fut<'a, BillPolicyReceipt> {
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let body = bill_policy_body(&input, &key)?;
+            let reply = self.post("/supplier-bills/policy", &body, &key)?;
+            let data = data_of(&reply.body)?;
+            bill_policy_receipt_of(&data, &input)
         })
     }
 }
@@ -8915,6 +9935,29 @@ mod tests {
         let mut bad_reason = approve.clone();
         bad_reason.reason = "no".to_owned();
         assert!(landed_transition_body(&bad_reason, key).is_err());
+    }
+
+    #[test]
+    fn landed_create_receipt_bound_to_key() {
+        let key = "supply-landed-0123456789abcdef0123456789abcdef-1";
+        let want_id = format!("landed-{key}");
+        let good = serde_json::json!({ "id": want_id, "status": "submitted", "version": 1 });
+        let receipt = landed_receipt_of(&good, Some(&want_id), None).expect("create receipt");
+        assert_eq!(receipt.status, "submitted");
+        assert_eq!(receipt.version, 1);
+        assert_eq!(receipt.journal_id, None);
+        let wrong_id = serde_json::json!({ "id": "cost-1", "status": "submitted", "version": 1 });
+        assert!(landed_receipt_of(&wrong_id, Some(&want_id), None).is_err());
+        let wrong_status =
+            serde_json::json!({ "id": want_id, "status": "approved", "version": 1 });
+        assert!(landed_receipt_of(&wrong_status, Some(&want_id), None).is_err());
+        let wrong_version =
+            serde_json::json!({ "id": want_id, "status": "submitted", "version": 2 });
+        assert!(landed_receipt_of(&wrong_version, Some(&want_id), None).is_err());
+        let with_journal = serde_json::json!({
+            "id": want_id, "status": "submitted", "version": 1, "journalId": "journal-1"
+        });
+        assert!(landed_receipt_of(&with_journal, Some(&want_id), None).is_err());
     }
 
     fn reorder_save(expected_version: Option<i64>) -> ReorderSaveInput {
@@ -9109,9 +10152,35 @@ mod tests {
         unique.measurements[1].value = "-1.25".to_owned();
         assert!(quality_inspect_body(&unique, key).is_ok());
         let receipt = serde_json::json!({ "id": "hold-1", "status": "awaiting_release", "result": "pass", "version": 2 });
-        let parsed = quality_receipt_of(&receipt, Some("hold-1")).expect("inspect receipt");
+        let parsed = quality_receipt_of(&receipt, Some("hold-1"), Some(1), QualityOp::Inspect(None))
+            .expect("inspect receipt");
         assert_eq!(parsed.result.as_deref(), Some("pass"));
-        assert!(quality_receipt_of(&receipt, Some("hold-2")).is_err());
+        assert!(quality_receipt_of(&receipt, Some("hold-2"), Some(1), QualityOp::Inspect(None)).is_err());
+        assert!(quality_receipt_of(&receipt, Some("hold-1"), Some(1), QualityOp::Inspect(Some("fail"))).is_err());
+        assert!(quality_receipt_of(&receipt, Some("hold-1"), Some(2), QualityOp::Inspect(None)).is_err());
+        let failed = serde_json::json!({ "id": "hold-1", "status": "held", "result": "fail", "version": 2 });
+        assert!(quality_receipt_of(&failed, Some("hold-1"), Some(1), QualityOp::Inspect(Some("fail"))).is_ok());
+        let no_result = serde_json::json!({ "id": "hold-1", "status": "awaiting_release", "version": 2 });
+        assert!(quality_receipt_of(&no_result, Some("hold-1"), Some(1), QualityOp::Inspect(None)).is_err());
+        let released = serde_json::json!({ "id": "hold-1", "status": "released", "version": 2 });
+        assert!(quality_receipt_of(&released, Some("hold-1"), Some(1), QualityOp::Release).is_ok());
+        assert!(quality_receipt_of(&receipt, Some("hold-1"), Some(1), QualityOp::Release).is_err());
+        let cancel = serde_json::json!({
+            "id": "hold-1", "holdId": "hold-1", "cancellationId": "quality-cancel-1",
+            "status": "cancel_pending", "version": 2
+        });
+        assert!(quality_receipt_of(&cancel, Some("hold-1"), Some(1), QualityOp::Cancel("request")).is_ok());
+        let other_cancel = serde_json::json!({
+            "id": "hold-9", "holdId": "hold-9", "cancellationId": "quality-cancel-1",
+            "status": "cancel_pending", "version": 2
+        });
+        assert!(quality_receipt_of(&other_cancel, Some("hold-1"), Some(1), QualityOp::Cancel("request")).is_err());
+        assert!(quality_receipt_of(&cancel, Some("hold-1"), Some(1), QualityOp::Cancel("approve")).is_err());
+        let created_id = format!("quality-{key}");
+        let created = serde_json::json!({ "id": created_id, "status": "held", "version": 1 });
+        assert!(quality_receipt_of(&created, None, None, QualityOp::Create(&created_id)).is_ok());
+        let wrong_create = serde_json::json!({ "id": "hold-9", "status": "held", "version": 1 });
+        assert!(quality_receipt_of(&wrong_create, None, None, QualityOp::Create(&created_id)).is_err());
     }
 
     #[test]
@@ -9151,9 +10220,12 @@ mod tests {
         assert!(!parsed.available);
         assert_eq!(parsed.unavailable_reason.as_deref(), Some("purchase-required"));
         let receipt = serde_json::json!({ "id": "company-1", "status": "configured", "version": 1 });
-        assert!(posting_receipt_of(&receipt).is_ok());
+        assert!(posting_receipt_of(&receipt, "company-1").is_ok());
         let wrong = serde_json::json!({ "id": "company-1", "status": "pending", "version": 1 });
-        assert!(posting_receipt_of(&wrong).is_err());
+        assert!(posting_receipt_of(&wrong, "company-1").is_err());
+        let other_company =
+            serde_json::json!({ "id": "company-2", "status": "configured", "version": 1 });
+        assert!(posting_receipt_of(&other_company, "company-1").is_err());
     }
 
     fn po_detail_json() -> Value {
@@ -9485,7 +10557,7 @@ mod tests {
             "version": 3,
             "countId": "count-1",
         });
-        let parsed = quality_disposition_receipt_of(&receipt, "hold-1").expect("receipt");
+        let parsed = quality_disposition_receipt_of(&receipt, "hold-1", 2).expect("receipt");
         assert_eq!(parsed.id, "hold-1");
         assert_eq!(parsed.status, "disposition_pending");
         assert_eq!(parsed.version, 3);
@@ -9493,7 +10565,7 @@ mod tests {
         let mut extra = receipt.clone();
         extra["extra"] = serde_json::json!(1);
         assert!(matches!(
-            quality_disposition_receipt_of(&extra, "hold-1"),
+            quality_disposition_receipt_of(&extra, "hold-1", 2),
             Err(SupplyError::Unavailable(_))
         ));
         let wrong = serde_json::json!({
@@ -9503,7 +10575,7 @@ mod tests {
             "countId": "count-1",
         });
         assert!(matches!(
-            quality_disposition_receipt_of(&wrong, "hold-1"),
+            quality_disposition_receipt_of(&wrong, "hold-1", 2),
             Err(SupplyError::Unavailable(_))
         ));
         let no_count = serde_json::json!({
@@ -9513,7 +10585,21 @@ mod tests {
             "countId": "",
         });
         assert!(matches!(
-            quality_disposition_receipt_of(&no_count, "hold-1"),
+            quality_disposition_receipt_of(&no_count, "hold-1", 2),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let wrong_status = serde_json::json!({
+            "id": "hold-1",
+            "status": "held",
+            "version": 3,
+            "countId": "count-1",
+        });
+        assert!(matches!(
+            quality_disposition_receipt_of(&wrong_status, "hold-1", 2),
+            Err(SupplyError::Unavailable(_))
+        ));
+        assert!(matches!(
+            quality_disposition_receipt_of(&receipt, "hold-1", 3),
             Err(SupplyError::Unavailable(_))
         ));
     }
@@ -9639,6 +10725,765 @@ mod tests {
                 &quality_disposition_input(),
                 key
             )),
+            Err(SupplyError::Unavailable(_))
+        ));
+    }
+
+    fn quality_alert_ack_input() -> QualityAlertAckInput {
+        QualityAlertAckInput {
+            expected_version: 2,
+            reason: "Taking responsibility".to_owned(),
+        }
+    }
+
+    fn quality_alert_row_json(id: &str, due_date: &str, phase: &str) -> Value {
+        serde_json::json!({
+            "id": id,
+            "hold_id": "hold-1",
+            "phase": phase,
+            "source_version": 2,
+            "hold_version": 4,
+            "due_date": due_date,
+            "detected_at": 1766000000000_i64,
+            "version": 2,
+            "acknowledged_by": Value::Null,
+            "acknowledged_at": Value::Null,
+            "reason": Value::Null,
+            "company_id": "co-1",
+            "branch_id": "bkk",
+            "status": "held",
+            "product_name": "Widget",
+            "warehouse_name": "Main",
+            "can_ack": 1,
+            "recipients": 2
+        })
+    }
+
+    #[test]
+    fn quality_alert_ack_body_and_receipt_match() {
+        let key = "supply-quality-0123456789abcdef0123456789abcdef-1";
+        let body = quality_alert_ack_body(&quality_alert_ack_input(), key)
+            .expect("acknowledge body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value.as_object().map(|object| object.len()), Some(2));
+        assert_eq!(value["expectedVersion"], 2);
+        assert_eq!(value["reason"], "Taking responsibility");
+        let receipt = serde_json::json!({
+            "id": "alert-1",
+            "version": 3,
+            "acknowledgedBy": "user-1"
+        });
+        let parsed =
+            quality_alert_ack_receipt_of(&receipt, "alert-1", 2).expect("ack receipt");
+        assert_eq!(parsed.id, "alert-1");
+        assert_eq!(parsed.version, 3);
+        assert_eq!(parsed.acknowledged_by, "user-1");
+        let mut extra = receipt.clone();
+        extra["extra"] = serde_json::json!(1);
+        assert!(matches!(
+            quality_alert_ack_receipt_of(&extra, "alert-1", 2),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let wrong_id = serde_json::json!({
+            "id": "alert-9",
+            "version": 3,
+            "acknowledgedBy": "user-1"
+        });
+        assert!(matches!(
+            quality_alert_ack_receipt_of(&wrong_id, "alert-1", 2),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let wrong_version = serde_json::json!({
+            "id": "alert-1",
+            "version": 2,
+            "acknowledgedBy": "user-1"
+        });
+        assert!(matches!(
+            quality_alert_ack_receipt_of(&wrong_version, "alert-1", 2),
+            Err(SupplyError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn quality_alert_ack_body_rejects_invalid_shapes_locally() {
+        let key = "supply-quality-0123456789abcdef0123456789abcdef-1";
+        assert!(matches!(
+            quality_alert_ack_body(&quality_alert_ack_input(), "short"),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut stale = quality_alert_ack_input();
+        stale.expected_version = 0;
+        assert!(matches!(
+            quality_alert_ack_body(&stale, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut short_reason = quality_alert_ack_input();
+        short_reason.reason = "No".to_owned();
+        assert!(matches!(
+            quality_alert_ack_body(&short_reason, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut long_reason = quality_alert_ack_input();
+        long_reason.reason = "x".repeat(2001);
+        assert!(matches!(
+            quality_alert_ack_body(&long_reason, key),
+            Err(SupplyError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn http_list_quality_alerts_parse_url_and_errors() {
+        let first = quality_alert_row_json("alert-1", "2026-12-18", "overdue");
+        let second = quality_alert_row_json("alert-2", "2026-12-19", "due_soon");
+        let body = serde_json::json!({ "data": { "items": [first.clone(), second.clone()] } })
+            .to_string();
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let page = run(port.list_quality_alerts()).expect("alerts");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].id, "alert-1");
+        assert_eq!(page.items[0].phase, "overdue");
+        assert_eq!(page.items[0].due_date, "2026-12-18");
+        assert_eq!(page.items[0].version, 2);
+        assert!(page.items[0].can_ack);
+        assert_eq!(page.items[0].acknowledged_by, None);
+        assert_eq!(page.items[1].id, "alert-2");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with("/quality/alerts"), "{}", calls[0].1);
+        let denied = Rec::new(
+            403,
+            "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"Denied.\"}}",
+        );
+        assert_eq!(
+            run(http(denied).list_quality_alerts()),
+            Err(SupplyError::Forbidden)
+        );
+        let mut bad = first.clone();
+        bad["can_ack"] = serde_json::json!(2);
+        let malformed = Rec::new(
+            200,
+            &serde_json::json!({ "data": { "items": [bad] } }).to_string(),
+        );
+        assert!(matches!(
+            run(http(malformed).list_quality_alerts()),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let changed = Rec::new(
+            200,
+            &serde_json::json!({ "data": { "items": [second, first] } }).to_string(),
+        );
+        assert!(matches!(
+            run(http(changed).list_quality_alerts()),
+            Err(SupplyError::Conflict { .. })
+        ));
+    }
+
+    #[test]
+    fn http_acknowledge_quality_alert_shape_receipt_and_errors() {
+        let key = "supply-quality-0123456789abcdef0123456789abcdef-1";
+        let body =
+            "{\"data\":{\"id\":\"alert-1\",\"version\":3,\"acknowledgedBy\":\"user-1\"}}";
+        let rec = PostRec::new(200, body);
+        let port = post_http(rec.clone());
+        let receipt = run(
+            port.acknowledge_quality_alert("alert-1", &quality_alert_ack_input(), key),
+        )
+        .expect("acknowledge");
+        assert_eq!(receipt.id, "alert-1");
+        assert_eq!(receipt.version, 3);
+        assert_eq!(receipt.acknowledged_by, "user-1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(
+            calls[0].1.ends_with("/quality/alert-1/acknowledge"),
+            "{}",
+            calls[0].1
+        );
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == key));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["expectedVersion"], 2);
+        assert_eq!(sent["reason"], "Taking responsibility");
+        let idle = PostRec::new(200, "{}");
+        let port = post_http(idle.clone());
+        assert!(matches!(
+            run(port.acknowledge_quality_alert("bad id", &quality_alert_ack_input(), key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut short_reason = quality_alert_ack_input();
+        short_reason.reason = "No".to_owned();
+        assert!(matches!(
+            run(port.acknowledge_quality_alert("alert-1", &short_reason, key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        assert!(idle.calls().is_empty());
+        let denied = PostRec::new(
+            403,
+            "{\"error\":{\"code\":\"QUALITY_ALERT_PERMISSION_REQUIRED\",\"message\":\"Denied.\"}}",
+        );
+        assert_eq!(
+            run(post_http(denied).acknowledge_quality_alert(
+                "alert-1",
+                &quality_alert_ack_input(),
+                key
+            )),
+            Err(SupplyError::Forbidden)
+        );
+        let wrong_receipt = PostRec::new(
+            200,
+            "{\"data\":{\"id\":\"alert-1\",\"version\":2,\"acknowledgedBy\":\"user-1\"}}",
+        );
+        assert!(matches!(
+            run(post_http(wrong_receipt).acknowledge_quality_alert(
+                "alert-1",
+                &quality_alert_ack_input(),
+                key
+            )),
+            Err(SupplyError::Unavailable(_))
+        ));
+    }
+
+    fn quality_spec_save_input() -> QualitySpecSaveInput {
+        QualitySpecSaveInput {
+            product_id: "prod-1".to_owned(),
+            name: "Storage limits".to_owned(),
+            expected_version: None,
+            metrics: vec![
+                QualitySpecMetricInput {
+                    code: "temp".to_owned(),
+                    label: "Temperature".to_owned(),
+                    unit: "C".to_owned(),
+                    minimum: Some("2".to_owned()),
+                    maximum: Some("8".to_owned()),
+                },
+                QualitySpecMetricInput {
+                    code: "weight".to_owned(),
+                    label: "Net weight".to_owned(),
+                    unit: "kg".to_owned(),
+                    minimum: Some("9.9".to_owned()),
+                    maximum: None,
+                },
+            ],
+        }
+    }
+
+    fn quality_spec_action_input() -> QualitySpecActionInput {
+        QualitySpecActionInput {
+            expected_version: 2,
+            action: "activate".to_owned(),
+            reason: "Limits reviewed against the control plan".to_owned(),
+        }
+    }
+
+    #[test]
+    fn quality_spec_save_body_and_receipt_match() {
+        let key = "supply-quality-0123456789abcdef0123456789abcdef-1";
+        let body = quality_spec_save_body(&quality_spec_save_input(), key)
+            .expect("spec save body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value.as_object().map(|object| object.len()), Some(3));
+        assert_eq!(value["productId"], "prod-1");
+        assert_eq!(value["name"], "Storage limits");
+        assert_eq!(value["metrics"].as_array().map(Vec::len), Some(2));
+        assert_eq!(value["metrics"][0]["code"], "temp");
+        assert_eq!(value["metrics"][0]["minimum"], "2");
+        assert_eq!(value["metrics"][0]["maximum"], "8");
+        assert_eq!(value["metrics"][1]["minimum"], "9.9");
+        assert_eq!(value["metrics"][1]["maximum"], "");
+        let want_id = format!("quality-spec-{key}");
+        let receipt = serde_json::json!({
+            "id": want_id,
+            "status": "draft",
+            "version": 1
+        });
+        let parsed = quality_spec_receipt_of(&receipt, &want_id, "draft", 1)
+            .expect("spec receipt");
+        assert_eq!(parsed.id, want_id);
+        assert_eq!(parsed.status, "draft");
+        assert_eq!(parsed.version, 1);
+        let mut extra = receipt.clone();
+        extra["extra"] = serde_json::json!(1);
+        assert!(matches!(
+            quality_spec_receipt_of(&extra, &want_id, "draft", 1),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let wrong = serde_json::json!({
+            "id": want_id,
+            "status": "active",
+            "version": 1
+        });
+        assert!(matches!(
+            quality_spec_receipt_of(&wrong, &want_id, "draft", 1),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let mut revise = quality_spec_save_input();
+        revise.expected_version = Some(3);
+        let body = quality_spec_save_body(&revise, key).expect("revise body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["expectedVersion"], 3);
+        let action_body = quality_spec_action_body(&quality_spec_action_input(), key)
+            .expect("spec action body");
+        let value: Value = serde_json::from_str(&action_body).expect("body json");
+        assert_eq!(value.as_object().map(|object| object.len()), Some(3));
+        assert_eq!(value["expectedVersion"], 2);
+        assert_eq!(value["action"], "activate");
+        let receipt = serde_json::json!({
+            "id": "spec-1",
+            "status": "active",
+            "version": 3
+        });
+        let parsed = quality_spec_receipt_of(&receipt, "spec-1", "active", 3)
+            .expect("action receipt");
+        assert_eq!(parsed.status, "active");
+        assert_eq!(parsed.version, 3);
+    }
+
+    #[test]
+    fn quality_spec_bodies_reject_invalid_locally() {
+        let key = "supply-quality-0123456789abcdef0123456789abcdef-1";
+        let good = quality_spec_save_input();
+        assert!(matches!(
+            quality_spec_save_body(&good, "short"),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad = good.clone();
+        bad.product_id = "bad id".to_owned();
+        assert!(matches!(
+            quality_spec_save_body(&bad, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad = good.clone();
+        bad.name = "No".to_owned();
+        assert!(matches!(
+            quality_spec_save_body(&bad, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad = good.clone();
+        bad.metrics.clear();
+        assert!(matches!(
+            quality_spec_save_body(&bad, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad = good.clone();
+        bad.metrics[1].code = "TEMP".to_owned();
+        assert!(matches!(
+            quality_spec_save_body(&bad, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad = good.clone();
+        bad.metrics[0].code = "bad code!".to_owned();
+        assert!(matches!(
+            quality_spec_save_body(&bad, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad = good.clone();
+        bad.metrics[0].minimum = Some("9".to_owned());
+        assert!(matches!(
+            quality_spec_save_body(&bad, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad = good.clone();
+        bad.metrics[0].minimum = None;
+        bad.metrics[0].maximum = None;
+        assert!(matches!(
+            quality_spec_save_body(&bad, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad = good.clone();
+        bad.metrics[0].minimum = Some("hot".to_owned());
+        assert!(matches!(
+            quality_spec_save_body(&bad, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad = good.clone();
+        bad.metrics[0].label = "T".to_owned();
+        assert!(matches!(
+            quality_spec_save_body(&bad, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad = good.clone();
+        bad.expected_version = Some(0);
+        assert!(matches!(
+            quality_spec_save_body(&bad, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad_action = quality_spec_action_input();
+        bad_action.action = "publish".to_owned();
+        assert!(matches!(
+            quality_spec_action_body(&bad_action, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad_action = quality_spec_action_input();
+        bad_action.reason = "No".to_owned();
+        assert!(matches!(
+            quality_spec_action_body(&bad_action, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad_action = quality_spec_action_input();
+        bad_action.expected_version = 0;
+        assert!(matches!(
+            quality_spec_action_body(&bad_action, key),
+            Err(SupplyError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn http_save_quality_spec_shape_receipt_and_errors() {
+        let key = "supply-quality-0123456789abcdef0123456789abcdef-1";
+        let want_id = format!("quality-spec-{key}");
+        let body = format!(
+            "{{\"data\":{{\"id\":\"{want_id}\",\"status\":\"draft\",\"version\":1}}}}"
+        );
+        let rec = PostRec::new(200, &body);
+        let port = post_http(rec.clone());
+        let receipt = run(port.save_quality_spec(None, &quality_spec_save_input(), key))
+            .expect("save spec");
+        assert_eq!(receipt.id, want_id);
+        assert_eq!(receipt.status, "draft");
+        assert_eq!(receipt.version, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0].1.ends_with("/quality/specifications"), "{}", calls[0].1);
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == key));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["productId"], "prod-1");
+        assert_eq!(sent["metrics"][1]["maximum"], "");
+        let idle = PostRec::new(200, "{}");
+        let port = post_http(idle.clone());
+        let mut no_version = quality_spec_save_input();
+        assert!(matches!(
+            run(port.save_quality_spec(Some("spec-1"), &no_version, key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        no_version.expected_version = Some(0);
+        assert!(matches!(
+            run(port.save_quality_spec(Some("spec-1"), &no_version, key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.save_quality_spec(Some("bad id"), &quality_spec_save_input(), key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        no_version.expected_version = Some(2);
+        no_version.metrics[0].code = "bad code!".to_owned();
+        assert!(matches!(
+            run(port.save_quality_spec(Some("spec-1"), &no_version, key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        assert!(idle.calls().is_empty());
+        let denied = PostRec::new(
+            403,
+            "{\"error\":{\"code\":\"QUALITY_SPEC_PERMISSION_REQUIRED\",\"message\":\"Denied.\"}}",
+        );
+        assert_eq!(
+            run(post_http(denied).save_quality_spec(None, &quality_spec_save_input(), key)),
+            Err(SupplyError::Forbidden)
+        );
+        let conflict = PostRec::new(
+            409,
+            "{\"error\":{\"code\":\"QUALITY_SPEC_CHANGED\",\"message\":\"Changed.\"}}",
+        );
+        let mut revise = quality_spec_save_input();
+        revise.expected_version = Some(2);
+        assert!(matches!(
+            run(post_http(conflict).save_quality_spec(Some("spec-1"), &revise, key)),
+            Err(SupplyError::Conflict { code: Some(code), .. }) if code == "QUALITY_SPEC_CHANGED"
+        ));
+        let wrong_receipt = PostRec::new(
+            200,
+            "{\"data\":{\"id\":\"spec-1\",\"status\":\"draft\",\"version\":2}}",
+        );
+        let mut revise = quality_spec_save_input();
+        revise.expected_version = Some(2);
+        assert!(matches!(
+            run(post_http(wrong_receipt).save_quality_spec(Some("spec-1"), &revise, key)),
+            Err(SupplyError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn http_transition_quality_spec_shape_receipt_and_errors() {
+        let key = "supply-quality-0123456789abcdef0123456789abcdef-1";
+        let body = "{\"data\":{\"id\":\"spec-1\",\"status\":\"active\",\"version\":3}}";
+        let rec = PostRec::new(200, body);
+        let port = post_http(rec.clone());
+        let receipt = run(
+            port.transition_quality_spec("spec-1", &quality_spec_action_input(), key),
+        )
+        .expect("transition spec");
+        assert_eq!(receipt.id, "spec-1");
+        assert_eq!(receipt.status, "active");
+        assert_eq!(receipt.version, 3);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0].1.ends_with("/quality/specifications/spec-1"), "{}", calls[0].1);
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == key));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "activate");
+        assert_eq!(sent["expectedVersion"], 2);
+        let idle = PostRec::new(200, "{}");
+        let port = post_http(idle.clone());
+        assert!(matches!(
+            run(port.transition_quality_spec("bad id", &quality_spec_action_input(), key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad = quality_spec_action_input();
+        bad.reason = "No".to_owned();
+        assert!(matches!(
+            run(port.transition_quality_spec("spec-1", &bad, key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        assert!(idle.calls().is_empty());
+        let denied = PostRec::new(
+            403,
+            "{\"error\":{\"code\":\"INDEPENDENT_SPEC_APPROVAL_REQUIRED\",\"message\":\"Another manager must activate.\"}}",
+        );
+        assert_eq!(
+            run(post_http(denied).transition_quality_spec(
+                "spec-1",
+                &quality_spec_action_input(),
+                key
+            )),
+            Err(SupplyError::Forbidden)
+        );
+        let locked = PostRec::new(
+            409,
+            "{\"error\":{\"code\":\"QUALITY_SPEC_LOCKED\",\"message\":\"Locked.\"}}",
+        );
+        assert!(matches!(
+            run(post_http(locked).transition_quality_spec(
+                "spec-1",
+                &quality_spec_action_input(),
+                key
+            )),
+            Err(SupplyError::Conflict { code: Some(code), .. }) if code == "QUALITY_SPEC_LOCKED"
+        ));
+        let wrong_receipt = PostRec::new(
+            200,
+            "{\"data\":{\"id\":\"spec-1\",\"status\":\"cancelled\",\"version\":3}}",
+        );
+        assert!(matches!(
+            run(post_http(wrong_receipt).transition_quality_spec(
+                "spec-1",
+                &quality_spec_action_input(),
+                key
+            )),
+            Err(SupplyError::Unavailable(_))
+        ));
+    }
+
+    fn quality_cancellation_row_json(id: &str, version: i64, action: &str) -> Value {
+        serde_json::json!({
+            "id": id,
+            "holdId": "hold-1",
+            "version": version,
+            "action": action,
+            "reason": "Duplicate hold placed in error",
+            "actorId": "user-1",
+            "createdAt": 1766000000000_i64
+        })
+    }
+
+    fn quality_cancellation_page_json(
+        items: Vec<Value>,
+        next_before: Value,
+        head_version: i64,
+        revision: &str,
+    ) -> String {
+        serde_json::json!({
+            "data": {
+                "items": items,
+                "nextBefore": next_before,
+                "headVersion": head_version,
+                "historyRevision": revision
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn http_list_quality_cancellations_parse_cursor_and_errors() {
+        let revision = format!("qch1:{}", "a".repeat(64));
+        let first = quality_cancellation_row_json("cancel-3", 3, "approve");
+        let second = quality_cancellation_row_json("cancel-2", 2, "request");
+        let body = quality_cancellation_page_json(
+            vec![first.clone(), second.clone()],
+            serde_json::json!(2),
+            5,
+            &revision,
+        );
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let page = run(port.list_quality_cancellations("hold-1", None))
+            .expect("history page")
+            .expect("found page");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].id, "cancel-3");
+        assert_eq!(page.items[0].action, "approve");
+        assert_eq!(page.items[1].version, 2);
+        assert_eq!(page.next_before, Some(2));
+        assert_eq!(page.head_version, 5);
+        assert_eq!(page.history_revision, revision);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0]
+            .1
+            .ends_with("/quality/hold-1/cancellations"), "{}", calls[0].1);
+        let cursor = QualityCancellationCursor {
+            before: 2,
+            head: 5,
+            revision: revision.clone(),
+        };
+        let third = quality_cancellation_row_json("cancel-1", 1, "reject");
+        let body = quality_cancellation_page_json(
+            vec![third],
+            Value::Null,
+            5,
+            &revision,
+        );
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let page = run(port.list_quality_cancellations("hold-1", Some(&cursor)))
+            .expect("continuation page")
+            .expect("found page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "cancel-1");
+        assert_eq!(page.next_before, None);
+        let calls = rec.calls();
+        assert!(calls[0].1.contains(&format!(
+            "/quality/hold-1/cancellations?before=2&head=5&revision=qch1%3A{}",
+            "a".repeat(64)
+        )), "{}", calls[0].1);
+        let not_found = Rec::new(
+            404,
+            "{\"error\":{\"code\":\"QUALITY_HOLD_NOT_FOUND\",\"message\":\"Missing.\"}}",
+        );
+        assert_eq!(
+            run(http(not_found).list_quality_cancellations("hold-1", None)),
+            Ok(None)
+        );
+        let generic = Rec::new(
+            404,
+            "{\"error\":{\"code\":\"SOMEWHERE_ELSE\",\"message\":\"Missing.\"}}",
+        );
+        assert_eq!(
+            run(http(generic).list_quality_cancellations("hold-1", None)),
+            Err(SupplyError::NotFound)
+        );
+        let denied = Rec::new(
+            403,
+            "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"Denied.\"}}",
+        );
+        assert_eq!(
+            run(http(denied).list_quality_cancellations("hold-1", None)),
+            Err(SupplyError::Forbidden)
+        );
+        let changed = Rec::new(
+            409,
+            "{\"error\":{\"code\":\"QUALITY_HISTORY_CHANGED\",\"message\":\"Changed.\"}}",
+        );
+        assert!(matches!(
+            run(http(changed).list_quality_cancellations("hold-1", Some(&cursor))),
+            Err(SupplyError::Conflict { code: Some(code), .. }) if code == "QUALITY_HISTORY_CHANGED"
+        ));
+        let idle = Rec::new(200, "{}");
+        assert!(matches!(
+            run(http(idle.clone()).list_quality_cancellations("bad id", None)),
+            Err(SupplyError::Invalid(_))
+        ));
+        let bad_cursor = QualityCancellationCursor {
+            before: 2,
+            head: 5,
+            revision: "qch1:not-hex".to_owned(),
+        };
+        assert!(matches!(
+            run(http(idle.clone()).list_quality_cancellations("hold-1", Some(&bad_cursor))),
+            Err(SupplyError::Invalid(_))
+        ));
+        assert!(idle.calls().is_empty());
+        let ascending = quality_cancellation_page_json(
+            vec![second, first],
+            Value::Null,
+            5,
+            &revision,
+        );
+        assert!(matches!(
+            run(http(Rec::new(200, &ascending)).list_quality_cancellations("hold-1", None)),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let bad_revision = quality_cancellation_page_json(
+            vec![quality_cancellation_row_json("cancel-1", 1, "request")],
+            Value::Null,
+            5,
+            "qch1:XYZ",
+        );
+        assert!(matches!(
+            run(http(Rec::new(200, &bad_revision)).list_quality_cancellations("hold-1", None)),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let wrong_next = quality_cancellation_page_json(
+            vec![quality_cancellation_row_json("cancel-2", 2, "request")],
+            serde_json::json!(9),
+            5,
+            &revision,
+        );
+        assert!(matches!(
+            run(http(Rec::new(200, &wrong_next)).list_quality_cancellations("hold-1", None)),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let empty_continuation =
+            quality_cancellation_page_json(vec![], Value::Null, 5, &revision);
+        assert!(matches!(
+            run(http(Rec::new(200, &empty_continuation))
+                .list_quality_cancellations("hold-1", Some(&cursor))),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let wrong_head = quality_cancellation_page_json(
+            vec![quality_cancellation_row_json("cancel-1", 1, "request")],
+            Value::Null,
+            6,
+            &revision,
+        );
+        assert!(matches!(
+            run(http(Rec::new(200, &wrong_head))
+                .list_quality_cancellations("hold-1", Some(&cursor))),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let duplicate = quality_cancellation_page_json(
+            vec![
+                quality_cancellation_row_json("cancel-2", 3, "approve"),
+                quality_cancellation_row_json("cancel-2", 2, "request"),
+            ],
+            Value::Null,
+            5,
+            &revision,
+        );
+        assert!(matches!(
+            run(http(Rec::new(200, &duplicate)).list_quality_cancellations("hold-1", None)),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let mut many: Vec<Value> = (1..=201_i64)
+            .rev()
+            .map(|version| quality_cancellation_row_json(&format!("cancel-{version}"), version, "request"))
+            .collect();
+        many.truncate(201);
+        let oversized = quality_cancellation_page_json(many, Value::Null, 5, &revision);
+        assert!(matches!(
+            run(http(Rec::new(200, &oversized)).list_quality_cancellations("hold-1", None)),
             Err(SupplyError::Unavailable(_))
         ));
     }
@@ -10408,6 +12253,86 @@ mod tests {
     }
 
     #[test]
+    fn http_overview_lists_fail_closed_on_malformed_rows() {
+        fn body(orders: Value, parties: Value, products: Value, warehouses: Value) -> String {
+            serde_json::json!({
+                "data": {
+                    "orders": orders, "parties": parties, "products": products,
+                    "warehouses": warehouses, "currency": "THB"
+                }
+            })
+            .to_string()
+        }
+        let purchase = serde_json::json!({
+            "id": "order-1", "kind": "purchase", "number": "PO-1", "state": "confirmed",
+            "version": 2, "party_name": "Acme", "warehouse_id": "wh-1",
+            "currency": "THB", "order_date": "2026-12-01", "due_date": "2026-12-10",
+            "subtotal_minor": 1000, "tax_minor": 70
+        });
+        let sales = serde_json::json!({
+            "id": "order-2", "kind": "sales", "number": "SO-1", "state": "confirmed",
+            "version": 1, "party_name": "Buyer", "warehouse_id": "wh-1",
+            "currency": "THB", "order_date": "2026-12-01", "due_date": "2026-12-10",
+            "subtotal_minor": 1000, "tax_minor": 70
+        });
+        let supplier = serde_json::json!({
+            "id": "party-1", "kind": "supplier", "code": "SUP-1", "name": "Acme",
+            "currency": "THB", "status": "active", "version": 1
+        });
+        let customer = serde_json::json!({
+            "id": "party-2", "kind": "customer", "code": "CUS-1", "name": "Buyer",
+            "currency": "THB", "status": "active", "version": 1
+        });
+        let product = serde_json::json!({
+            "id": "prod-1", "sku": "AB-1", "name": "Widget", "unit": "each",
+            "tracking_mode": "lot", "item_type": "stock", "price_minor": 990,
+            "tax_bps": 700, "status": "active", "version": 2
+        });
+        let warehouse = serde_json::json!({
+            "id": "warehouse-1", "branch_id": "branch-1", "code": "WH1",
+            "name": "Main warehouse", "status": "active", "version": 2
+        });
+        let mixed = body(
+            serde_json::json!([purchase.clone(), sales]),
+            serde_json::json!([supplier.clone(), customer]),
+            serde_json::json!([product.clone()]),
+            serde_json::json!([warehouse.clone()]),
+        );
+        assert_eq!(run(post_http(PostRec::new(200, &mixed)).list_purchase_orders()).expect("orders").items.len(), 1);
+        assert_eq!(run(post_http(PostRec::new(200, &mixed)).list_suppliers()).expect("suppliers").items.len(), 1);
+        assert_eq!(run(post_http(PostRec::new(200, &mixed)).list_products()).expect("products").items.len(), 1);
+        assert_eq!(run(post_http(PostRec::new(200, &mixed)).list_warehouses()).expect("warehouses").items.len(), 1);
+        let mut bad_purchase = purchase;
+        bad_purchase["order_date"] = serde_json::json!("2026-02-30");
+        let bad_orders = body(serde_json::json!([bad_purchase]), serde_json::json!([]), serde_json::json!([]), serde_json::json!([]));
+        assert!(matches!(
+            run(post_http(PostRec::new(200, &bad_orders)).list_purchase_orders()),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let mut bad_supplier = supplier;
+        bad_supplier["status"] = serde_json::json!("archived");
+        let bad_parties = body(serde_json::json!([]), serde_json::json!([bad_supplier]), serde_json::json!([]), serde_json::json!([]));
+        assert!(matches!(
+            run(post_http(PostRec::new(200, &bad_parties)).list_suppliers()),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let mut bad_product = product;
+        bad_product["status"] = serde_json::json!("blocked");
+        let bad_products = body(serde_json::json!([]), serde_json::json!([]), serde_json::json!([bad_product]), serde_json::json!([]));
+        assert!(matches!(
+            run(post_http(PostRec::new(200, &bad_products)).list_products()),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let mut bad_warehouse = warehouse;
+        bad_warehouse["status"] = serde_json::json!("pending");
+        let bad_warehouses = body(serde_json::json!([]), serde_json::json!([]), serde_json::json!([]), serde_json::json!([bad_warehouse]));
+        assert!(matches!(
+            run(post_http(PostRec::new(200, &bad_warehouses)).list_warehouses()),
+            Err(SupplyError::Unavailable(_))
+        ));
+    }
+
+    #[test]
     fn http_save_warehouse_create_and_revise_shape_and_receipt() {
         let key = "supply-warehouse-0123456789abcdef0123456789abcdef-1";
         let create_body = format!(
@@ -10641,5 +12566,163 @@ mod tests {
         let mut sales = good.clone();
         sales["order"]["kind"] = Value::String("sales".to_owned());
         assert!(receipt_source_of(&sales, "order-1").is_err());
+    }
+
+    fn bill_policy_data() -> Value {
+        serde_json::json!({
+            "matchingMode": "optional",
+            "version": 2,
+            "updatedByName": "Nida",
+            "updatedAt": 1766000000000_i64,
+            "canManage": true,
+            "companyId": "co1",
+            "events": [{
+                "id": "evt-1",
+                "company_id": "co1",
+                "version": 2,
+                "previous_mode": "required",
+                "matching_mode": "optional",
+                "actor_id": "user-1",
+                "reason": "Quarter-end close needs direct AP.",
+                "created_at": 1766000000000_i64,
+                "actor_name": "Nida",
+            }],
+            "purchase": {
+                "newWork": true,
+                "settleExisting": false,
+                "history": true,
+                "revision": "rev-1",
+            },
+        })
+    }
+
+    #[test]
+    fn bill_policy_view_parses_strictly() {
+        let view = bill_policy_view_of(&bill_policy_data()).expect("policy view");
+        assert_eq!(view.matching_mode, "optional");
+        assert_eq!(view.version, 2);
+        assert_eq!(view.updated_by_name.as_deref(), Some("Nida"));
+        assert!(view.can_manage);
+        assert_eq!(view.events.len(), 1);
+        assert_eq!(view.events[0].previous_mode, "required");
+        assert!(view.purchase.expect("purchase").new_work);
+        let mut bad_mode = bill_policy_data();
+        bad_mode["matchingMode"] = Value::String("sometimes".to_owned());
+        assert!(bill_policy_view_of(&bad_mode).is_err());
+        let mut bad_version = bill_policy_data();
+        bad_version["version"] = Value::from(-1);
+        assert!(bill_policy_view_of(&bad_version).is_err());
+        let mut no_flag = bill_policy_data();
+        no_flag.as_object_mut().expect("object").remove("canManage");
+        assert!(bill_policy_view_of(&no_flag).is_err());
+        let mut leaked = bill_policy_data();
+        leaked["canManage"] = Value::Bool(false);
+        assert!(bill_policy_view_of(&leaked).is_err());
+        let mut alien = bill_policy_data();
+        alien["events"][0]["company_id"] = Value::String("co2".to_owned());
+        assert!(bill_policy_view_of(&alien).is_err());
+        let mut bad_actor = bill_policy_data();
+        bad_actor["events"][0]["actor_name"] = Value::String("x".repeat(401));
+        assert!(bill_policy_view_of(&bad_actor).is_err());
+    }
+
+    #[test]
+    fn bill_policy_body_mirrors_server_rules() {
+        let input = BillPolicyInput {
+            matching_mode: "required".to_owned(),
+            expected_version: 2,
+            reason: "  Require matching from January.  ".to_owned(),
+        };
+        let body: Value =
+            serde_json::from_str(&bill_policy_body(&input, "supply-bill-policy-test-1").expect("body"))
+                .expect("json");
+        assert_eq!(body["matchingMode"], "required");
+        assert_eq!(body["expectedVersion"], 2);
+        assert_eq!(body["reason"], "Require matching from January.");
+        assert_eq!(body.as_object().expect("object").len(), 3);
+        let mut bad_mode = input.clone();
+        bad_mode.matching_mode = "sometimes".to_owned();
+        assert!(bill_policy_body(&bad_mode, "supply-bill-policy-test-1").is_err());
+        let mut bad_version = input.clone();
+        bad_version.expected_version = -1;
+        assert!(bill_policy_body(&bad_version, "supply-bill-policy-test-1").is_err());
+        let mut bad_reason = input.clone();
+        bad_reason.reason = "No".to_owned();
+        assert!(bill_policy_body(&bad_reason, "supply-bill-policy-test-1").is_err());
+        let mut long_reason = input.clone();
+        long_reason.reason = "x".repeat(2001);
+        assert!(bill_policy_body(&long_reason, "supply-bill-policy-test-1").is_err());
+        assert!(bill_policy_body(&input, "short").is_err());
+    }
+
+    #[test]
+    fn http_bill_policy_read_and_save_shapes() {
+        let read_body = serde_json::json!({"data": bill_policy_data()}).to_string();
+        let read_http = post_http(PostRec::new(200, &read_body));
+        let view = run(read_http.get_bill_policy()).expect("read policy");
+        assert_eq!(view.version, 2);
+        let calls = read_http.transport.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.contains("/supplier-bills/policy"), "{}", calls[0].1);
+
+        let denied_body = "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"Finance read required.\"}}";
+        let denied_http = post_http(PostRec::new(403, denied_body));
+        assert_eq!(
+            run(denied_http.get_bill_policy()).expect_err("denied read"),
+            SupplyError::Forbidden
+        );
+
+        let input = BillPolicyInput {
+            matching_mode: "required".to_owned(),
+            expected_version: 2,
+            reason: "Require matching from January.".to_owned(),
+        };
+        let save_body = "{\"data\":{\"id\":\"co1\",\"version\":3,\"receiptCount\":null,\"status\":null,\"matchingMode\":\"required\"}}";
+        let save_http = post_http(PostRec::new(200, save_body));
+        let receipt = run(save_http.save_bill_policy(&input, "supply-bill-policy-test-1"))
+            .expect("save policy");
+        assert_eq!(receipt.id, "co1");
+        assert_eq!(receipt.version, 3);
+        assert_eq!(receipt.matching_mode, "required");
+        let calls = save_http.transport.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0].1.contains("/supplier-bills/policy"), "{}", calls[0].1);
+        assert!(calls[0].2.iter().any(|(name, value)| {
+            name == "idempotency-key" && value == "supply-bill-policy-test-1"
+        }));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["matchingMode"], "required");
+        assert_eq!(sent["expectedVersion"], 2);
+
+        let stale_body = "{\"error\":{\"code\":\"STALE_POLICY\",\"message\":\"The policy changed.\"}}";
+        let stale_http = post_http(PostRec::new(409, stale_body));
+        assert_eq!(
+            run(stale_http.save_bill_policy(&input, "supply-bill-policy-test-1"))
+                .expect_err("stale save"),
+            SupplyError::Conflict {
+                code: Some("STALE_POLICY".to_owned()),
+                message: "The policy changed.".to_owned(),
+            }
+        );
+
+        let wrong_mode_body = "{\"data\":{\"id\":\"co1\",\"version\":3,\"matchingMode\":\"optional\"}}";
+        let wrong_http = post_http(PostRec::new(200, wrong_mode_body));
+        assert!(matches!(
+            run(wrong_http.save_bill_policy(&input, "supply-bill-policy-test-1"))
+                .expect_err("wrong mode receipt"),
+            SupplyError::Unavailable(_)
+        ));
+
+        let local_http = post_http(PostRec::new(200, save_body));
+        let mut invalid = input.clone();
+        invalid.reason = "No".to_owned();
+        assert!(matches!(
+            run(local_http.save_bill_policy(&invalid, "supply-bill-policy-test-1"))
+                .expect_err("invalid stays local"),
+            SupplyError::Invalid(_)
+        ));
+        assert!(local_http.transport.calls().is_empty());
     }
 }
