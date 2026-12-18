@@ -875,11 +875,33 @@ pub struct Supplier {
     pub currency: String,
     pub status: String,
     pub version: i64,
+    pub payment_terms_days: i64,
+    pub credit_limit_minor: i64,
+    pub notification_email: String,
+    pub notification_consent: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SupplierPage {
     pub items: Vec<Supplier>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplierSaveInput {
+    pub code: String,
+    pub name: String,
+    pub payment_terms_days: i64,
+    pub credit_limit: String,
+    pub status: String,
+    pub notification_email: String,
+    pub notification_consent: String,
+    pub expected_version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplierSaveReceipt {
+    pub id: String,
+    pub version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1547,6 +1569,18 @@ pub trait SupplyPort: Send + Sync {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
                 "suppliers are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn save_supplier<'a>(
+        &'a self,
+        _id: Option<&'a str>,
+        _input: &'a SupplierSaveInput,
+        _key: &'a str,
+    ) -> Fut<'a, SupplierSaveReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "saving suppliers is not supported by this port".to_owned(),
             ))
         })
     }
@@ -4791,6 +4825,47 @@ fn purchase_order_detail_of(data: &Value, want: &str) -> Result<PurchaseOrderDet
     Ok(PurchaseOrderDetail { lines, ..detail })
 }
 
+fn supplier_payment_terms(row: &Value) -> Option<i64> {
+    match row.get("payment_terms_days") {
+        None | Some(Value::Null) => Some(30),
+        Some(value) => value
+            .as_i64()
+            .filter(|days| (0..=365).contains(days)),
+    }
+}
+
+fn supplier_credit_limit(row: &Value) -> Option<i64> {
+    match row.get("credit_limit_minor") {
+        None | Some(Value::Null) => Some(0),
+        Some(value) => value.as_i64().filter(|minor| bounded_at_least_zero(*minor)),
+    }
+}
+
+fn supplier_email(row: &Value) -> Option<String> {
+    match row.get("notification_email") {
+        None | Some(Value::Null) => Some(String::new()),
+        Some(Value::String(value)) => {
+            let trimmed = value.trim();
+            if trimmed.chars().count() <= 320 && !trimmed.chars().any(char::is_control) {
+                Some(trimmed.to_owned())
+            } else {
+                None
+            }
+        }
+        Some(_) => None,
+    }
+}
+
+fn supplier_consent(row: &Value) -> Option<String> {
+    match row.get("notification_consent") {
+        None | Some(Value::Null) => Some("unknown".to_owned()),
+        Some(Value::String(value)) if matches!(value.as_str(), "unknown" | "granted" | "revoked") => {
+            Some(value.clone())
+        }
+        Some(_) => None,
+    }
+}
+
 fn supplier_of(row: &Value) -> Option<Supplier> {
     let id = req_text(row, "id")?;
     if !valid_stock_id(&id) || req_text(row, "kind")? != "supplier" {
@@ -4803,8 +4878,15 @@ fn supplier_of(row: &Value) -> Option<Supplier> {
         currency: req_text(row, "currency")?,
         status: req_text(row, "status")?,
         version: req_minor(row, "version")?,
+        payment_terms_days: supplier_payment_terms(row)?,
+        credit_limit_minor: supplier_credit_limit(row)?,
+        notification_email: supplier_email(row)?,
+        notification_consent: supplier_consent(row)?,
     };
-    if item.name.is_empty() || !(1..=MAX_SAFE).contains(&item.version) {
+    if item.name.is_empty()
+        || !(1..=MAX_SAFE).contains(&item.version)
+        || !matches!(item.status.as_str(), "active" | "blocked")
+    {
         return None;
     }
     Some(item)
@@ -4922,6 +5004,100 @@ fn product_save_receipt_of(
         return Err(bad());
     }
     Ok(ProductSaveReceipt {
+        id: rid,
+        version,
+    })
+}
+
+fn supplier_email_ok(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    if value.chars().count() > 320
+        || value.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return false;
+    }
+    let mut parts = value.split('@');
+    let local = parts.next().unwrap_or_default();
+    let domain = parts.next().unwrap_or_default();
+    parts.next().is_none()
+        && !local.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+}
+
+fn supplier_save_body(input: &SupplierSaveInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    let code = input.code.trim();
+    if !product_text_ok(code, 2, 40) {
+        return Err(invalid("Code needs between 2 and 40 characters."));
+    }
+    let name = input.name.trim();
+    if !product_text_ok(name, 2, 160) {
+        return Err(invalid("Name needs between 2 and 160 characters."));
+    }
+    if !(0..=365).contains(&input.payment_terms_days) {
+        return Err(invalid("Payment terms must be between 0 and 365 days."));
+    }
+    let credit = input.credit_limit.trim();
+    if !valid_price_shape(credit) {
+        return Err(invalid("Enter a credit limit with up to two decimal places."));
+    }
+    if !matches!(input.status.as_str(), "active" | "blocked") {
+        return Err(invalid("Choose a supplier status."));
+    }
+    let email = input.notification_email.trim();
+    if !supplier_email_ok(email) {
+        return Err(invalid("Use a valid notification email address."));
+    }
+    if !matches!(
+        input.notification_consent.as_str(),
+        "unknown" | "granted" | "revoked"
+    ) {
+        return Err(invalid("Choose a notification consent state."));
+    }
+    if let Some(expected) = input.expected_version {
+        if !(1..=MAX_SAFE).contains(&expected) {
+            return Err(invalid("Refresh the supplier before saving."));
+        }
+    }
+    let mut body = serde_json::json!({
+        "kind": "supplier",
+        "code": code,
+        "name": name,
+        "paymentTermsDays": input.payment_terms_days,
+        "creditLimit": credit,
+        "status": input.status,
+        "notificationEmail": email,
+        "notificationConsent": input.notification_consent,
+    });
+    if let Some(expected) = input.expected_version {
+        body["expectedVersion"] = serde_json::json!(expected);
+    }
+    Ok(body.to_string())
+}
+
+fn supplier_save_receipt_of(
+    data: &Value,
+    want_id: &str,
+    want_version: i64,
+) -> Result<SupplierSaveReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed supplier receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    if rid != want_id
+        || !valid_stock_id(&rid)
+        || version != want_version
+        || !(1..=MAX_SAFE).contains(&version)
+    {
+        return Err(bad());
+    }
+    Ok(SupplierSaveReceipt {
         id: rid,
         version,
     })
@@ -6625,6 +6801,47 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             Ok(SupplierPage { items })
         })
     }
+    fn save_supplier<'a>(
+        &'a self,
+        id: Option<&'a str>,
+        input: &'a SupplierSaveInput,
+        key: &'a str,
+    ) -> Fut<'a, SupplierSaveReceipt> {
+        let id = id.map(str::to_owned);
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if let Some(value) = &id {
+                if !valid_stock_id(value) || input.expected_version.is_none() {
+                    return Err(SupplyError::Invalid(
+                        "Refresh the supplier before saving.".to_owned(),
+                    ));
+                }
+            } else if input.expected_version.is_some() {
+                return Err(SupplyError::Invalid(
+                    "Refresh the supplier before saving.".to_owned(),
+                ));
+            }
+            let body = supplier_save_body(&input, &key)?;
+            let want_version = match input.expected_version {
+                Some(version) => version.checked_add(1).ok_or_else(|| {
+                    SupplyError::Invalid("Refresh the supplier before saving.".to_owned())
+                })?,
+                None => 1,
+            };
+            let want_id = match &id {
+                Some(value) => value.clone(),
+                None => format!("parties-{key}"),
+            };
+            let suffix = match &id {
+                Some(value) => format!("/commerce/parties/{}", escape(value)),
+                None => "/commerce/parties".to_owned(),
+            };
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            supplier_save_receipt_of(&data, &want_id, want_version)
+        })
+    }
     fn list_products<'a>(&'a self) -> Fut<'a, ProductPage> {
         Box::pin(async move {
             let reply = self.get("/commerce")?;
@@ -7381,5 +7598,123 @@ mod tests {
         blocked.status = "blocked".to_owned();
         assert!(product_save_body(&blocked, key).is_err());
         assert!(product_save_body(&input, "x").is_err());
+    }
+
+    fn supplier_save_input() -> SupplierSaveInput {
+        SupplierSaveInput {
+            code: "SUP-1".to_owned(),
+            name: "Acme Supplies".to_owned(),
+            payment_terms_days: 30,
+            credit_limit: "0".to_owned(),
+            status: "active".to_owned(),
+            notification_email: String::new(),
+            notification_consent: "unknown".to_owned(),
+            expected_version: None,
+        }
+    }
+
+    #[test]
+    fn supplier_of_parses_rows_and_server_defaults() {
+        let full = serde_json::json!({
+            "id": "party-1", "kind": "supplier", "code": "SUP-1", "name": "Acme",
+            "currency": "THB", "status": "blocked", "version": 3,
+            "payment_terms_days": 45, "credit_limit_minor": 1250,
+            "notification_email": "ap@acme.co", "notification_consent": "granted"
+        });
+        let item = supplier_of(&full).expect("full supplier row");
+        assert_eq!(item.payment_terms_days, 45);
+        assert_eq!(item.credit_limit_minor, 1250);
+        assert_eq!(item.notification_email, "ap@acme.co");
+        assert_eq!(item.notification_consent, "granted");
+        let legacy = serde_json::json!({
+            "id": "party-2", "kind": "supplier", "code": "SUP-2", "name": "Beta",
+            "currency": "THB", "status": "active", "version": 1,
+            "notification_email": null
+        });
+        let item = supplier_of(&legacy).expect("legacy supplier row");
+        assert_eq!(item.payment_terms_days, 30);
+        assert_eq!(item.credit_limit_minor, 0);
+        assert_eq!(item.notification_email, "");
+        assert_eq!(item.notification_consent, "unknown");
+        let mut bad_terms = full.clone();
+        bad_terms["payment_terms_days"] = serde_json::json!(366);
+        assert!(supplier_of(&bad_terms).is_none());
+        let mut bad_credit = full.clone();
+        bad_credit["credit_limit_minor"] = serde_json::json!(-1);
+        assert!(supplier_of(&bad_credit).is_none());
+        let mut bad_consent = full.clone();
+        bad_consent["notification_consent"] = serde_json::json!("maybe");
+        assert!(supplier_of(&bad_consent).is_none());
+        let mut customer = full.clone();
+        customer["kind"] = serde_json::json!("customer");
+        assert!(supplier_of(&customer).is_none());
+        let mut bad_status = full.clone();
+        bad_status["status"] = serde_json::json!("archived");
+        assert!(supplier_of(&bad_status).is_none());
+    }
+
+    #[test]
+    fn supplier_save_body_and_receipt_match() {
+        let key = "supply-supplier-0123456789abcdef0123456789abcdef-1";
+        let input = supplier_save_input();
+        let body = supplier_save_body(&input, key).expect("create body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["kind"], "supplier");
+        assert_eq!(value["code"], "SUP-1");
+        assert_eq!(value["paymentTermsDays"], 30);
+        assert_eq!(value["creditLimit"], "0");
+        assert_eq!(value["status"], "active");
+        assert_eq!(value["notificationEmail"], "");
+        assert_eq!(value["notificationConsent"], "unknown");
+        assert!(value.get("expectedVersion").is_none());
+        assert_eq!(value.as_object().map(|object| object.len()), Some(8));
+        let mut revise = input.clone();
+        revise.expected_version = Some(2);
+        revise.payment_terms_days = 45;
+        let body = supplier_save_body(&revise, key).expect("revise body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["expectedVersion"], 2);
+        assert_eq!(value["paymentTermsDays"], 45);
+        assert_eq!(value.as_object().map(|object| object.len()), Some(9));
+        let good = serde_json::json!({ "id": format!("parties-{key}"), "version": 1 });
+        let receipt =
+            supplier_save_receipt_of(&good, &format!("parties-{key}"), 1).expect("receipt");
+        assert_eq!(receipt.version, 1);
+        let wrong_id = serde_json::json!({ "id": "party-9", "version": 1 });
+        assert!(supplier_save_receipt_of(&wrong_id, &format!("parties-{key}"), 1).is_err());
+        let mut stale = revise.clone();
+        stale.expected_version = Some(0);
+        assert!(supplier_save_body(&stale, key).is_err());
+        let mut short_code = input.clone();
+        short_code.code = "S".to_owned();
+        assert!(matches!(
+            supplier_save_body(&short_code, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad_terms = input.clone();
+        bad_terms.payment_terms_days = 366;
+        assert!(supplier_save_body(&bad_terms, key).is_err());
+        let mut bad_credit = input.clone();
+        bad_credit.credit_limit = "1.005".to_owned();
+        assert!(supplier_save_body(&bad_credit, key).is_err());
+        let mut dotted = input.clone();
+        dotted.credit_limit = "12.".to_owned();
+        assert!(supplier_save_body(&dotted, key).is_err());
+        let mut bad_status = input.clone();
+        bad_status.status = "archived".to_owned();
+        assert!(supplier_save_body(&bad_status, key).is_err());
+        let mut bad_email = input.clone();
+        bad_email.notification_email = "nope".to_owned();
+        assert!(supplier_save_body(&bad_email, key).is_err());
+        let mut bad_consent = input.clone();
+        bad_consent.notification_consent = "maybe".to_owned();
+        assert!(supplier_save_body(&bad_consent, key).is_err());
+        assert!(supplier_save_body(&input, "x").is_err());
+        assert!(supplier_email_ok(""));
+        assert!(supplier_email_ok("ap@acme.co"));
+        assert!(!supplier_email_ok("nope"));
+        assert!(!supplier_email_ok("a@b"));
+        assert!(!supplier_email_ok("a b@c.co"));
+        assert!(!supplier_email_ok("a@@c.co"));
     }
 }

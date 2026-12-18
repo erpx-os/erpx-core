@@ -17,7 +17,8 @@ use crate::port::{
     RfqOfferLineInput, RfqPage, RfqSupplierOption, RfqTransitionInput, StockCount,
     StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountSaveAllocation,
     StockCountSaveInput, StockCountSaveLine, StockCountSaveSeed, StockCountTransitionInput,
-    Supplier, SupplierPage, SupplyError, SupplyPort, Transit, TransitActInput, TransitCancelInput,
+    Supplier, SupplierPage, SupplierSaveInput, SupplyError, SupplyPort, Transit, TransitActInput,
+    TransitCancelInput,
     TransitDetail, TransitDispatchInput, TransitEvent, TransitLine, TransitLossDecisionInput,
     TransitLossInput, TransitLot, TransitLotAllocationInput, TransitPage, TransitReceiveInput,
     TransitReceiveLineInput, Transfer, TransferLotOption, TransferOptions, TransferPage,
@@ -2850,6 +2851,123 @@ pub fn filter_suppliers(items: &[Supplier], query: &str) -> Vec<Supplier> {
         .collect()
 }
 
+pub fn supplier_by_id<'a>(items: &'a [Supplier], id: &str) -> Option<&'a Supplier> {
+    items.iter().find(|item| item.id == id)
+}
+
+pub fn supplier_save_ready(supplier: &Supplier) -> bool {
+    supplier.version >= 1
+}
+
+fn supplier_email_ok(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    if value.chars().count() > 320
+        || value.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return false;
+    }
+    let mut parts = value.split('@');
+    let local = parts.next().unwrap_or_default();
+    let domain = parts.next().unwrap_or_default();
+    parts.next().is_none()
+        && !local.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+}
+
+pub fn supplier_save_problems(
+    code: &str,
+    name: &str,
+    terms: &str,
+    credit: &str,
+    status: &str,
+    email: &str,
+    consent: &str,
+    expected: Option<i64>,
+    revising: bool,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let code_now = code.trim();
+    if !(2..=40).contains(&code_now.chars().count()) || code_now.chars().any(char::is_control) {
+        problems.push("Code needs between 2 and 40 characters.".to_owned());
+    }
+    let name_now = name.trim();
+    if !(2..=160).contains(&name_now.chars().count()) || name_now.chars().any(char::is_control) {
+        problems.push("Name needs between 2 and 160 characters.".to_owned());
+    }
+    let terms_now = terms.trim();
+    if !terms_now.is_empty()
+        && !terms_now
+            .parse::<i64>()
+            .is_ok_and(|value| (0..=365).contains(&value))
+    {
+        problems.push("Payment terms must be between 0 and 365 days.".to_owned());
+    }
+    let credit_now = credit.trim();
+    if credit_now.is_empty() || !money_ok(credit_now) {
+        problems.push("Enter a credit limit with up to two decimal places.".to_owned());
+    }
+    if !matches!(status.trim(), "active" | "blocked") {
+        problems.push("Choose a supplier status.".to_owned());
+    }
+    if !supplier_email_ok(email.trim()) {
+        problems.push("Use a valid notification email address.".to_owned());
+    }
+    if !matches!(consent.trim(), "unknown" | "granted" | "revoked") {
+        problems.push("Choose a notification consent state.".to_owned());
+    }
+    if revising && expected.is_none_or(|version| version < 1) {
+        problems.push("Refresh the supplier before saving.".to_owned());
+    }
+    problems
+}
+
+pub fn supplier_save_input(
+    code: &str,
+    name: &str,
+    terms: &str,
+    credit: &str,
+    status: &str,
+    email: &str,
+    consent: &str,
+    expected: Option<i64>,
+) -> SupplierSaveInput {
+    let credit_now = credit.trim();
+    SupplierSaveInput {
+        code: code.trim().to_owned(),
+        name: name.trim().to_owned(),
+        payment_terms_days: terms.trim().parse().unwrap_or(30),
+        credit_limit: if credit_now.is_empty() {
+            "0".to_owned()
+        } else {
+            credit_now.to_owned()
+        },
+        status: status.trim().to_owned(),
+        notification_email: email.trim().to_owned(),
+        notification_consent: consent.trim().to_owned(),
+        expected_version: expected,
+    }
+}
+
+pub fn supplier_replay_held(
+    held_id: Option<&str>,
+    supplier_id: &str,
+    error: Option<&SupplyError>,
+) -> bool {
+    held_id == Some(supplier_id) && error.is_some_and(retryable)
+}
+
+fn mint_supplier_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-supplier-{nonce}-{attempt}"))
+}
+
 pub fn product_row(product: &Product, currency: &str) -> Row {
     Row {
         id: product.id.clone(),
@@ -3614,7 +3732,7 @@ pub fn SupplyHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
             {StockCountJourney(port.clone())}
             {SupplierPromiseJourney(port.clone())}
             {PurchaseOrderListJourney(port.clone())}
-            {SupplierListJourney(port.clone())}
+            {SupplierJourney(port.clone())}
             {ProductJourney(port.clone())}
             {QualityJourney(port.clone())}
             {LandedJourney(port.clone())}
@@ -9406,7 +9524,573 @@ pub fn SupplierList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element 
         div { class: "sup-root",
             style { "{CSS}" }
             {head("Suppliers", &holding_slug)}
-            {SupplierListJourney(port)}
+            {SupplierJourney(port)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SupplierSaveJourney(port: Arc<dyn SupplyPort>, on_saved: Callback<String>) -> Element {
+    let mut draft = use_signal(|| None::<(SupplierSaveInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => p.save_supplier(None, &input, &key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut code = use_signal(String::new);
+    let mut name = use_signal(String::new);
+    let mut terms = use_signal(|| "30".to_owned());
+    let mut status = use_signal(|| "active".to_owned());
+    let credit = "0".to_owned();
+    let email = String::new();
+    let consent = "unknown".to_owned();
+    let got_made = made.read();
+    let created = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if receipt.version == 1 => Some(receipt.clone()),
+        _ => None,
+    };
+    let create_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && created.is_none();
+    let replay_held = draft.read().is_some() && create_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_saved.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let input = supplier_save_input(
+            &code.read().clone(),
+            &name.read().clone(),
+            &terms.read().clone(),
+            &credit,
+            &status.read().clone(),
+            &email,
+            &consent,
+            None,
+        );
+        let found = supplier_save_problems(
+            &input.code,
+            &input.name,
+            &terms.read().clone(),
+            &input.credit_limit,
+            &input.status,
+            &input.notification_email,
+            &input.notification_consent,
+            None,
+            false,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_input, _)) = &draft.read().clone() {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_supplier_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| draft.set(None));
+    let code_now = code.read().clone();
+    let name_now = name.read().clone();
+    let terms_now = terms.read().clone();
+    let status_now = status.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        section { class: "sup-card", aria_label: "New supplier",
+            h2 { class: "sup-h2", "New supplier" }
+            p { class: "sup-muted", "Create a supplier master for purchasing." }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-supplier-code", "Code" }
+                input {
+                    id: "sup-supplier-code",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{code_now}",
+                    disabled: saving,
+                    placeholder: "Code",
+                    oninput: move |evt| code.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-supplier-name", "Name" }
+                input {
+                    id: "sup-supplier-name",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{name_now}",
+                    disabled: saving,
+                    placeholder: "Supplier name",
+                    oninput: move |evt| name.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-supplier-terms", "Payment terms (days)" }
+                input {
+                    id: "sup-supplier-terms",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    inputmode: "numeric",
+                    value: "{terms_now}",
+                    disabled: saving,
+                    placeholder: "30",
+                    oninput: move |evt| terms.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-supplier-status", "Status" }
+                select {
+                    id: "sup-supplier-status",
+                    class: "sup-search-input",
+                    value: "{status_now}",
+                    disabled: saving,
+                    onchange: move |evt| status.set(evt.value()),
+                    option { value: "active", "Active" }
+                    option { value: "blocked", "Blocked" }
+                }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn",
+                    disabled: saving,
+                    onclick: move |_| submit.call(()),
+                    if saving { "Creating…" } else { "Create supplier" }
+                }
+            }
+            if !problems_now.is_empty() {
+                div { class: "sup-problems", role: "alert",
+                    for problem in problems_now.clone() {
+                        p { class: "sup-error", "{problem}" }
+                    }
+                }
+            }
+            if saving {
+                p { class: "sup-muted", "Creating your supplier…" }
+            }
+            if let Some(error) = &create_error {
+                {fail_block(error, retry_made)}
+            }
+            if let Some(receipt) = &created {
+                div { class: "sup-created", role: "status",
+                    p { "Supplier created — {receipt.id} (version {receipt.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        onclick: move |_| dismiss.call(()),
+                        "Dismiss"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn supplier_detail_view(supplier: &Supplier) -> Element {
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "Code" } dd { "{supplier.code}" } }
+            div { class: "sup-field", dt { "Name" } dd { "{supplier.name}" } }
+            div { class: "sup-field", dt { "Currency" } dd { "{supplier.currency}" } }
+            div { class: "sup-field", dt { "Payment terms" } dd { "{supplier.payment_terms_days} days" } }
+            div { class: "sup-field", dt { "Credit limit" } dd { "{money(supplier.credit_limit_minor, &supplier.currency)}" } }
+            div { class: "sup-field", dt { "Status" } dd { "{supplier.status}" } }
+            div { class: "sup-field", dt { "Version" } dd { "{supplier.version}" } }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SupplierReviseJourney(
+    port: Arc<dyn SupplyPort>,
+    supplier: Supplier,
+    on_saved: Callback<String>,
+) -> Element {
+    let ready_now = supplier_save_ready(&supplier);
+    let supplier_id = supplier.id.clone();
+    let supplier_version = supplier.version;
+    let mut draft = use_signal(|| None::<(SupplierSaveInput, String)>);
+    let second = port.clone();
+    let held_id = supplier_id.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        let want = held_id.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => {
+                    p.save_supplier(Some(&want), &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut code = use_signal(|| supplier.code.clone());
+    let mut name = use_signal(|| supplier.name.clone());
+    let mut terms = use_signal(|| supplier.payment_terms_days.to_string());
+    let mut status = use_signal(|| supplier.status.clone());
+    let credit = plain_minor(supplier.credit_limit_minor);
+    let email = supplier.notification_email.clone();
+    let consent = supplier.notification_consent.clone();
+    let got_made = made.read();
+    let created = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if receipt.version == supplier_version + 1 => {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    let create_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && created.is_none();
+    let held_now = if draft.read().is_some() {
+        Some(supplier_id.clone())
+    } else {
+        None
+    };
+    let replay_held =
+        supplier_replay_held(held_now.as_deref(), &supplier_id, create_error.as_ref());
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_saved.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving || !ready_now {
+            return;
+        }
+        let input = supplier_save_input(
+            &code.read().clone(),
+            &name.read().clone(),
+            &terms.read().clone(),
+            &credit,
+            &status.read().clone(),
+            &email,
+            &consent,
+            Some(supplier_version),
+        );
+        let found = supplier_save_problems(
+            &input.code,
+            &input.name,
+            &terms.read().clone(),
+            &input.credit_limit,
+            &input.status,
+            &input.notification_email,
+            &input.notification_consent,
+            input.expected_version,
+            true,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_input, _)) = &draft.read().clone() {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_supplier_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| draft.set(None));
+    let code_now = code.read().clone();
+    let name_now = name.read().clone();
+    let terms_now = terms.read().clone();
+    let status_now = status.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        section { class: "sup-card", aria_label: "Revise supplier",
+            h2 { class: "sup-h2", "Revise supplier" }
+            if !ready_now {
+                p { class: "sup-muted", "Refresh the supplier before saving." }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-supplier-revise-code", "Code" }
+                input {
+                    id: "sup-supplier-revise-code",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{code_now}",
+                    disabled: saving || !ready_now,
+                    placeholder: "Code",
+                    oninput: move |evt| code.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-supplier-revise-name", "Name" }
+                input {
+                    id: "sup-supplier-revise-name",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{name_now}",
+                    disabled: saving || !ready_now,
+                    placeholder: "Supplier name",
+                    oninput: move |evt| name.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-supplier-revise-terms", "Payment terms (days)" }
+                input {
+                    id: "sup-supplier-revise-terms",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    inputmode: "numeric",
+                    value: "{terms_now}",
+                    disabled: saving || !ready_now,
+                    placeholder: "30",
+                    oninput: move |evt| terms.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-supplier-revise-status", "Status" }
+                select {
+                    id: "sup-supplier-revise-status",
+                    class: "sup-search-input",
+                    value: "{status_now}",
+                    disabled: saving || !ready_now,
+                    onchange: move |evt| status.set(evt.value()),
+                    option { value: "active", "Active" }
+                    option { value: "blocked", "Blocked" }
+                }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn",
+                    disabled: saving || !ready_now,
+                    onclick: move |_| submit.call(()),
+                    if saving { "Saving…" } else { "Save supplier" }
+                }
+            }
+            if !problems_now.is_empty() {
+                div { class: "sup-problems", role: "alert",
+                    for problem in problems_now.clone() {
+                        p { class: "sup-error", "{problem}" }
+                    }
+                }
+            }
+            if saving {
+                p { class: "sup-muted", "Saving your supplier…" }
+            }
+            if let Some(error) = &create_error {
+                {fail_block(error, retry_made)}
+            }
+            if let Some(receipt) = &created {
+                div { class: "sup-created", role: "status",
+                    p { "Supplier saved — {receipt.id} (version {receipt.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        onclick: move |_| dismiss.call(()),
+                        "Dismiss"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SupplierJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_suppliers().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut query = use_signal(String::new);
+    let got = list.read();
+    let (items, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let search_text = query.read().clone();
+    let want = picked.read().clone();
+    let visible = filter_suppliers(&items, &search_text);
+    let rows = visible
+        .iter()
+        .map(supplier_row)
+        .collect::<Vec<Row>>();
+    let record_supplier = want
+        .as_ref()
+        .and_then(|id| supplier_by_id(&items, id))
+        .cloned();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+    });
+    let on_created = Callback::new(move |id: String| {
+        picked.set(Some(id));
+        let mut l = list;
+        l.restart();
+    });
+    let on_saved = Callback::new(move |_: String| {
+        let mut l = list;
+        l.restart();
+    });
+    rsx! {
+        {SupplierSaveJourney(port.clone(), on_created)}
+        section { class: "sup-card", aria_label: "Suppliers",
+            h2 { class: "sup-h2", "Suppliers" }
+            div { class: "sup-search",
+                label { class: "sup-search-label", "Search suppliers" }
+                input {
+                    id: "sup-supplier-search",
+                    class: "sup-search-input",
+                    r#type: "search",
+                    value: "{search_text}",
+                    placeholder: "Supplier name or code",
+                    oninput: move |evt| query.set(evt.value()),
+                }
+            }
+            if waiting {
+                p { class: "sup-muted", "Loading…" }
+            }
+            if let Some(error) = &list_error {
+                {fail_block(error, retry_list)}
+            }
+            if !waiting && list_error.is_none() && items.is_empty() {
+                div { class: "sup-empty",
+                    p { class: "sup-empty-title", "No suppliers yet" }
+                    p { class: "sup-muted", "Suppliers will appear here as soon as they are created." }
+                }
+            }
+            if !waiting && list_error.is_none() && !items.is_empty() && visible.is_empty() {
+                p { class: "sup-muted", "No suppliers match your search." }
+            }
+            div { class: "sup-rows",
+                for row in rows.clone() {
+                    button {
+                        key: "{row.id}",
+                        class: if want.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                        aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                        onclick: move |_| picked.set(Some(row.id.clone())),
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
+        if let Some(id) = &want {
+            section { class: "sup-card", aria_label: "Supplier record",
+                h2 { class: "sup-h2", "Supplier {id}" }
+                if let Some(supplier) = &record_supplier {
+                    {supplier_detail_view(supplier)}
+                    {SupplierReviseJourney(port.clone(), supplier.clone(), on_saved.clone())}
+                } else if !waiting && list_error.is_none() {
+                    {not_found("Supplier not found")}
+                } else {
+                    p { class: "sup-muted", "Loading…" }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SupplierRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_suppliers().await }
+    });
+    let got = list.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+    });
+    let on_saved = Callback::new(move |_: String| {
+        let mut l = list;
+        l.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Supplier", &holding_slug)}
+            section { class: "sup-card", aria_label: "Supplier record",
+                h2 { class: "sup-h2", "Supplier {id}" }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_list),
+                    View::Ready(page) => {
+                        match supplier_by_id(&page.items, &want) {
+                            Some(supplier) => rsx! {
+                                {supplier_detail_view(supplier)}
+                                {SupplierReviseJourney(port.clone(), supplier.clone(), on_saved)}
+                            },
+                            None => not_found("Supplier not found"),
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -12613,6 +13297,85 @@ mod tests {
     }
 
     #[test]
+    fn supplier_save_helpers_cover_server_rules() {
+        let ok = supplier_save_problems(
+            "SUP-1", "Acme Supplies", "45", "12.50", "active", "", "unknown", None, false,
+        );
+        assert!(ok.is_empty(), "{ok:?}");
+        let defaulted = supplier_save_problems(
+            " SUP-1 ", " Acme Supplies ", "", "0", "blocked", "ap@acme.co", "granted", None, false,
+        );
+        assert!(defaulted.is_empty(), "{defaulted:?}");
+        assert!(!supplier_save_problems(
+            "S", "Acme Supplies", "30", "0", "active", "", "unknown", None, false,
+        )
+        .is_empty());
+        assert!(!supplier_save_problems(
+            "SUP-1", "A", "30", "0", "active", "", "unknown", None, false,
+        )
+        .is_empty());
+        for terms in ["366", "-1", "abc", "1.5"] {
+            assert!(
+                !supplier_save_problems(
+                    "SUP-1", "Acme Supplies", terms, "0", "active", "", "unknown", None, false,
+                )
+                .is_empty(),
+                "{terms}"
+            );
+        }
+        for credit in ["1.005", "12.", "", "-5", "1,000"] {
+            assert!(
+                !supplier_save_problems(
+                    "SUP-1", "Acme Supplies", "30", credit, "active", "", "unknown", None, false,
+                )
+                .is_empty(),
+                "{credit}"
+            );
+        }
+        assert!(!supplier_save_problems(
+            "SUP-1", "Acme Supplies", "30", "0", "archived", "", "unknown", None, false,
+        )
+        .is_empty());
+        assert!(!supplier_save_problems(
+            "SUP-1", "Acme Supplies", "30", "0", "active", "nope", "unknown", None, false,
+        )
+        .is_empty());
+        assert!(!supplier_save_problems(
+            "SUP-1", "Acme Supplies", "30", "0", "active", "", "maybe", None, false,
+        )
+        .is_empty());
+        assert!(!supplier_save_problems(
+            "SUP-1", "Acme Supplies", "30", "0", "active", "", "unknown", None, true,
+        )
+        .is_empty());
+        assert!(supplier_save_problems(
+            "SUP-1", "Acme Supplies", "30", "0", "active", "", "unknown", Some(2), true,
+        )
+        .is_empty());
+        let built = supplier_save_input(
+            " SUP-1 ", " Acme Supplies ", "", "", " active ", " ", " unknown ", None,
+        );
+        assert_eq!(built.code, "SUP-1");
+        assert_eq!(built.name, "Acme Supplies");
+        assert_eq!(built.payment_terms_days, 30);
+        assert_eq!(built.credit_limit, "0");
+        assert_eq!(built.notification_email, "");
+        let suppliers = vec![Supplier {
+            id: "party-1".to_owned(), code: "SUP-1".to_owned(), name: "Acme".to_owned(),
+            currency: "THB".to_owned(), status: "active".to_owned(), version: 1,
+            payment_terms_days: 30, credit_limit_minor: 0,
+            notification_email: String::new(), notification_consent: "unknown".to_owned(),
+        }];
+        assert!(supplier_save_ready(&suppliers[0]));
+        assert_eq!(supplier_by_id(&suppliers, "party-1").map(|s| s.code.as_str()), Some("SUP-1"));
+        assert!(supplier_by_id(&suppliers, "party-9").is_none());
+        let denied = SupplyError::Forbidden;
+        assert!(supplier_replay_held(Some("party-1"), "party-1", Some(&denied)));
+        assert!(!supplier_replay_held(Some("party-1"), "party-2", Some(&denied)));
+        assert!(!supplier_replay_held(None, "party-1", Some(&denied)));
+    }
+
+    #[test]
     fn landed_actions_follow_status() {
         assert_eq!(landed_actions("submitted").len(), 3);
         assert_eq!(landed_actions("approved"), vec![("post".to_owned(), "Post".to_owned())]);
@@ -12662,6 +13425,8 @@ mod tests {
         let suppliers = vec![Supplier {
             id: "party-1".to_owned(), code: "SUP-1".to_owned(), name: "Acme".to_owned(),
             currency: "THB".to_owned(), status: "active".to_owned(), version: 1,
+            payment_terms_days: 30, credit_limit_minor: 0,
+            notification_email: String::new(), notification_consent: "unknown".to_owned(),
         }];
         assert_eq!(filter_suppliers(&suppliers, "sup-1").len(), 1);
         assert_eq!(supplier_row(&suppliers[0]).title, "Acme");
