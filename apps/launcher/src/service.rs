@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_service_product_ui::{
-    CollaborationList, ExceptionList, ExceptionRecord, HttpServicePort, JobList, JobRecord,
-    ServiceHome, ServicePort, SupportRecord,
+    CollaborationList, ExceptionList, ExceptionRecord, ExecutiveEvidenceScreen, HttpServicePort,
+    JobList, JobRecord, ServiceHome, ServicePort, SupportRecord,
 };
 
 #[derive(Clone)]
@@ -24,10 +24,11 @@ enum Screen {
     Exception,
     Support,
     Collaboration,
+    Evidence,
 }
 
 impl Screen {
-    fn all() -> [Screen; 7] {
+    fn all() -> [Screen; 8] {
         [
             Screen::Home,
             Screen::Jobs,
@@ -36,6 +37,7 @@ impl Screen {
             Screen::Exception,
             Screen::Support,
             Screen::Collaboration,
+            Screen::Evidence,
         ]
     }
 
@@ -48,6 +50,7 @@ impl Screen {
             Screen::Exception => "svc-exception",
             Screen::Support => "svc-support",
             Screen::Collaboration => "svc-collaboration",
+            Screen::Evidence => "svc-evidence",
         }
     }
 
@@ -60,6 +63,7 @@ impl Screen {
             Screen::Exception => "Exception",
             Screen::Support => "Support",
             Screen::Collaboration => "Collaboration",
+            Screen::Evidence => "Field visit evidence",
         }
     }
 }
@@ -196,6 +200,11 @@ fn SupportView(port: Port, slug: String, id: String) -> Element {
 #[component]
 fn CollaborationView(port: Port, slug: String) -> Element {
     CollaborationList(port.0, slug)
+}
+
+#[component]
+fn EvidenceView(port: Port, slug: String) -> Element {
+    ExecutiveEvidenceScreen(port.0, slug)
 }
 
 #[component]
@@ -403,6 +412,11 @@ pub fn ServiceStandalone() -> Element {
                 CollaborationView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::Evidence => rsx! {
+            div { key: "{Screen::Evidence.key()}",
+                EvidenceView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
         nav { class: "svc-actions", aria_label: "Service screens",
@@ -428,7 +442,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 8);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));

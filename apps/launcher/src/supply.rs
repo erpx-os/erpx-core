@@ -3,9 +3,9 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_supply_product_ui::screens::error_line;
 use erpx_supply_product_ui::{
-    BillDecisionJourney, BillList, BillRecord, HttpSupplyPort, RfqActJourney, RfqCreateJourney,
-    RfqList, RfqRecord, StockCountJourney, StockCountList, StockCountRecord,
-    StockCountReviseJourney, StockCountSaveJourney, StockCountTransitionJourney,
+    BillDecisionJourney, BillList, BillRecord, HttpSupplyPort, InventoryLotRecord, QualityHoldList,
+    RfqActJourney, RfqCreateJourney, RfqList, RfqRecord, StockCountJourney, StockCountList,
+    StockCountRecord, StockCountReviseJourney, StockCountSaveJourney, StockCountTransitionJourney,
     StockMovementJourney, SupplierPromiseJourney, SupplyHome, SupplyPort, TransferCreateJourney,
     TransferJourney, TransferList, TransferRecord, TransferTransitionJourney,
 };
@@ -42,10 +42,12 @@ enum Screen {
     CountRevise,
     CountTransition,
     Promise,
+    Quality,
+    Lot,
 }
 
 impl Screen {
-    fn all() -> [Screen; 21] {
+    fn all() -> [Screen; 23] {
         [
             Screen::Home,
             Screen::Stock,
@@ -68,6 +70,8 @@ impl Screen {
             Screen::CountRevise,
             Screen::CountTransition,
             Screen::Promise,
+            Screen::Quality,
+            Screen::Lot,
         ]
     }
 
@@ -94,6 +98,8 @@ impl Screen {
             Screen::CountRevise => "sup-count-revise",
             Screen::CountTransition => "sup-count-transition",
             Screen::Promise => "sup-promise",
+            Screen::Quality => "sup-quality",
+            Screen::Lot => "sup-lot",
         }
     }
 
@@ -120,6 +126,8 @@ impl Screen {
             Screen::CountRevise => "Revise count",
             Screen::CountTransition => "Count transition",
             Screen::Promise => "Supplier promise",
+            Screen::Quality => "Quality holds",
+            Screen::Lot => "Inventory lot",
         }
     }
 }
@@ -352,6 +360,16 @@ fn PromiseView(port: Port) -> Element {
 }
 
 #[component]
+fn QualityView(port: Port, slug: String) -> Element {
+    QualityHoldList(port.0, slug)
+}
+
+#[component]
+fn LotView(port: Port, slug: String, id: String) -> Element {
+    InventoryLotRecord(port.0, slug, id)
+}
+
+#[component]
 fn RfqActView(port: Port, id: String, on_done: Callback<String>) -> Element {
     let first = port.0.clone();
     let want = id.clone();
@@ -563,6 +581,8 @@ pub fn SupplyStandalone() -> Element {
     let count_revise_id = use_signal(|| None::<String>);
     let count_transition_text = use_signal(String::new);
     let count_transition_id = use_signal(|| None::<String>);
+    let lot_text = use_signal(String::new);
+    let lot_id = use_signal(|| None::<String>);
     let active = *screen.read();
     let open_rfq = rfq_id.read().clone();
     let open_rfq_act = rfq_act_id.read().clone();
@@ -573,6 +593,7 @@ pub fn SupplyStandalone() -> Element {
     let open_count = count_id.read().clone();
     let open_count_revise = count_revise_id.read().clone();
     let open_count_transition = count_transition_id.read().clone();
+    let open_lot = lot_id.read().clone();
     let view = Port(port.clone());
     let rfq_created = Callback::new(move |id: String| {
         rfq_text.set(id.clone());
@@ -757,6 +778,19 @@ pub fn SupplyStandalone() -> Element {
                 PromiseView { port: view.clone() }
             }
         },
+        Screen::Quality => rsx! {
+            div { key: "{Screen::Quality.key()}",
+                QualityView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Lot => rsx! {
+            { lookup("Inventory lot", "Open lot", lot_text, lot_id) }
+            if let Some(id) = &open_lot {
+                div { key: "sup-lot-{id}",
+                    LotView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
     };
     rsx! {
         nav { class: "sup-actions", aria_label: "Supply screens",
@@ -782,7 +816,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 21);
+        assert_eq!(all.len(), 23);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));

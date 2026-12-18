@@ -2,9 +2,12 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_people_product_ui::{
-    BenefitRecord, BenefitsList, HttpPeoplePort, LeaveList, MyBenefitsList, OvertimeList,
-    PayslipList, PayslipRecord, PeopleHome, PeoplePort, PersonList, PersonRecord, RunList,
-    RunPayslipList, RunRecord,
+    BenefitPlanRecord, BenefitRecord, BenefitsEnrollmentsList, BenefitsList, ClearanceRecord,
+    EvaluationGraph, HoldingTemplatesList, HttpPeoplePort, LeaveAdmin, LeaveList, LifecycleManage,
+    LifecycleOpen, MyBenefitsList, OvertimeList, PayrollMonthRecord, PayslipList, PayslipRecord,
+    PeopleHome, PeoplePort, PersonList, PersonRecord, RunList, RunPayslipList, RunRecord,
+    UsersAccessOrganizations, UsersAccessRoles, UsersAccessTeams, UsersAccessUsers,
+    payroll_month_ok,
 };
 
 #[derive(Clone)]
@@ -31,10 +34,23 @@ enum Screen {
     Benefits,
     MyBenefits,
     Benefit,
+    LeaveAdmin,
+    LifecycleOpen,
+    LifecycleManage,
+    HoldingTemplates,
+    EvaluationGraph,
+    Enrollments,
+    BenefitPlan,
+    Clearance,
+    PayrollMonth,
+    AccessUsers,
+    AccessRoles,
+    AccessTeams,
+    AccessOrganizations,
 }
 
 impl Screen {
-    fn all() -> [Screen; 13] {
+    fn all() -> [Screen; 26] {
         [
             Screen::Home,
             Screen::People,
@@ -49,6 +65,19 @@ impl Screen {
             Screen::Benefits,
             Screen::MyBenefits,
             Screen::Benefit,
+            Screen::LeaveAdmin,
+            Screen::LifecycleOpen,
+            Screen::LifecycleManage,
+            Screen::HoldingTemplates,
+            Screen::EvaluationGraph,
+            Screen::Enrollments,
+            Screen::BenefitPlan,
+            Screen::Clearance,
+            Screen::PayrollMonth,
+            Screen::AccessUsers,
+            Screen::AccessRoles,
+            Screen::AccessTeams,
+            Screen::AccessOrganizations,
         ]
     }
 
@@ -67,6 +96,19 @@ impl Screen {
             Screen::Benefits => "people-benefits",
             Screen::MyBenefits => "people-my-benefits",
             Screen::Benefit => "people-benefit",
+            Screen::LeaveAdmin => "people-leave-admin",
+            Screen::LifecycleOpen => "people-lifecycle-open",
+            Screen::LifecycleManage => "people-lifecycle-manage",
+            Screen::HoldingTemplates => "people-holding-templates",
+            Screen::EvaluationGraph => "people-evaluation-graph",
+            Screen::Enrollments => "people-enrollments",
+            Screen::BenefitPlan => "people-benefit-plan",
+            Screen::Clearance => "people-clearance",
+            Screen::PayrollMonth => "people-payroll-month",
+            Screen::AccessUsers => "people-access-users",
+            Screen::AccessRoles => "people-access-roles",
+            Screen::AccessTeams => "people-access-teams",
+            Screen::AccessOrganizations => "people-access-organizations",
         }
     }
 
@@ -85,6 +127,19 @@ impl Screen {
             Screen::Benefits => "Benefits",
             Screen::MyBenefits => "My benefits",
             Screen::Benefit => "Benefit",
+            Screen::LeaveAdmin => "Leave admin",
+            Screen::LifecycleOpen => "Lifecycle open",
+            Screen::LifecycleManage => "Lifecycle manage",
+            Screen::HoldingTemplates => "Holding templates",
+            Screen::EvaluationGraph => "Evaluation graph",
+            Screen::Enrollments => "Enrollments",
+            Screen::BenefitPlan => "Benefit plan",
+            Screen::Clearance => "Clearance",
+            Screen::PayrollMonth => "Payroll month",
+            Screen::AccessUsers => "Access users",
+            Screen::AccessRoles => "Access roles",
+            Screen::AccessTeams => "Access teams",
+            Screen::AccessOrganizations => "Access organizations",
         }
     }
 }
@@ -105,6 +160,10 @@ fn id_ok(text: &str) -> bool {
 fn clean_id(text: &str) -> Option<String> {
     let text = text.trim();
     id_ok(text).then(|| text.to_owned())
+}
+
+fn month_ok(text: &str) -> bool {
+    payroll_month_ok(text.trim())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -253,11 +312,77 @@ fn BenefitView(port: Port, slug: String, id: String) -> Element {
     BenefitRecord(port.0, slug, id)
 }
 
+#[component]
+fn LeaveAdminView(port: Port, slug: String) -> Element {
+    LeaveAdmin(port.0, slug)
+}
+
+#[component]
+fn LifecycleOpenView(port: Port, slug: String) -> Element {
+    LifecycleOpen(port.0, slug)
+}
+
+#[component]
+fn LifecycleManageView(port: Port, slug: String) -> Element {
+    LifecycleManage(port.0, slug)
+}
+
+#[component]
+fn HoldingTemplatesView(port: Port, slug: String) -> Element {
+    HoldingTemplatesList(port.0, slug)
+}
+
+#[component]
+fn EvaluationGraphView(port: Port, slug: String) -> Element {
+    EvaluationGraph(port.0, slug)
+}
+
+#[component]
+fn EnrollmentsView(port: Port, slug: String) -> Element {
+    BenefitsEnrollmentsList(port.0, slug)
+}
+
+#[component]
+fn BenefitPlanView(port: Port, slug: String, id: String) -> Element {
+    BenefitPlanRecord(port.0, slug, id)
+}
+
+#[component]
+fn ClearanceView(port: Port, slug: String, id: String) -> Element {
+    ClearanceRecord(port.0, slug, id)
+}
+
+#[component]
+fn PayrollMonthView(port: Port, slug: String, id: String) -> Element {
+    PayrollMonthRecord(port.0, slug, id)
+}
+
+#[component]
+fn AccessUsersView(port: Port, slug: String) -> Element {
+    UsersAccessUsers(port.0, slug)
+}
+
+#[component]
+fn AccessRolesView(port: Port, slug: String) -> Element {
+    UsersAccessRoles(port.0, slug)
+}
+
+#[component]
+fn AccessTeamsView(port: Port, slug: String) -> Element {
+    UsersAccessTeams(port.0, slug)
+}
+
+#[component]
+fn AccessOrganizationsView(port: Port, slug: String) -> Element {
+    UsersAccessOrganizations(port.0, slug)
+}
+
 fn lookup(
     title: &str,
     placeholder: &str,
     mut text: Signal<String>,
     mut opened: Signal<Option<String>>,
+    valid: fn(&str) -> bool,
 ) -> Element {
     let value = text.read().clone();
     rsx! {
@@ -274,7 +399,8 @@ fn lookup(
                         oninput: move |evt| text.set(evt.value()),
                         onkeydown: move |event| {
                             if event.key() == Key::Named(NamedKey::Enter) {
-                                if let Some(query) = clean_id(&text.read()) {
+                                let query = text.read().trim().to_owned();
+                                if valid(&query) {
                                     opened.set(Some(query));
                                 }
                             }
@@ -283,9 +409,10 @@ fn lookup(
                     button {
                         class: "ppl-btn ppl-btn-ghost",
                         type: "button",
-                        disabled: !id_ok(&value),
+                        disabled: !valid(&value),
                         onclick: move |_| {
-                            if let Some(query) = clean_id(&text.read()) {
+                            let query = text.read().trim().to_owned();
+                            if valid(&query) {
                                 opened.set(Some(query));
                             }
                         },
@@ -341,12 +468,21 @@ pub fn PeopleStandalone() -> Element {
     let mut payslip_id = use_signal(|| linked_payslip.clone());
     let mut benefit_text = use_signal(String::new);
     let mut benefit_id = use_signal(|| None::<String>);
+    let mut benefit_plan_text = use_signal(String::new);
+    let mut benefit_plan_id = use_signal(|| None::<String>);
+    let mut clearance_text = use_signal(String::new);
+    let mut clearance_id = use_signal(|| None::<String>);
+    let mut payroll_month_text = use_signal(String::new);
+    let mut payroll_month_id = use_signal(|| None::<String>);
     let active = *screen.read();
     let open_person = person_id.read().clone();
     let open_run = run_id.read().clone();
     let open_run_payslips = run_payslips_id.read().clone();
     let open_payslip = payslip_id.read().clone();
     let open_benefit = benefit_id.read().clone();
+    let open_benefit_plan = benefit_plan_id.read().clone();
+    let open_clearance = clearance_id.read().clone();
+    let open_payroll_month = payroll_month_id.read().clone();
     let view = Port(port.clone());
     if entry == Entry::Unavailable {
         return rsx! {
@@ -370,7 +506,7 @@ pub fn PeopleStandalone() -> Element {
             }
         },
         Screen::Person => rsx! {
-            { lookup("Person", "Person ID", person_text, person_id) }
+            { lookup("Person", "Person ID", person_text, person_id, id_ok) }
             if let Some(id) = &open_person {
                 div { key: "people-person-{id}",
                     PersonView { port: view.clone(), slug: slug.clone(), id: id.clone() }
@@ -383,7 +519,7 @@ pub fn PeopleStandalone() -> Element {
             }
         },
         Screen::Run => rsx! {
-            { lookup("Payroll run", "Run ID", run_text, run_id) }
+            { lookup("Payroll run", "Run ID", run_text, run_id, id_ok) }
             if let Some(id) = &open_run {
                 div { key: "people-run-{id}",
                     RunView { port: view.clone(), slug: slug.clone(), id: id.clone() }
@@ -406,7 +542,7 @@ pub fn PeopleStandalone() -> Element {
             }
         },
         Screen::RunPayslips => rsx! {
-            { lookup("Run payslips", "Run ID", run_payslips_text, run_payslips_id) }
+            { lookup("Run payslips", "Run ID", run_payslips_text, run_payslips_id, id_ok) }
             if let Some(id) = &open_run_payslips {
                 div { key: "people-run-payslips-{id}",
                     RunPayslipsView { port: view.clone(), slug: slug.clone(), run_id: id.clone() }
@@ -414,7 +550,7 @@ pub fn PeopleStandalone() -> Element {
             }
         },
         Screen::Payslip => rsx! {
-            { lookup("Payslip", "Payslip ID", payslip_text, payslip_id) }
+            { lookup("Payslip", "Payslip ID", payslip_text, payslip_id, id_ok) }
             if let Some(id) = &open_payslip {
                 div { key: "people-payslip-{id}",
                     PayslipView { port: view.clone(), slug: slug.clone(), id: id.clone() }
@@ -432,11 +568,87 @@ pub fn PeopleStandalone() -> Element {
             }
         },
         Screen::Benefit => rsx! {
-            { lookup("Benefit", "Benefit election ID", benefit_text, benefit_id) }
+            { lookup("Benefit", "Benefit election ID", benefit_text, benefit_id, id_ok) }
             if let Some(id) = &open_benefit {
                 div { key: "people-benefit-{id}",
                     BenefitView { port: view.clone(), slug: slug.clone(), id: id.clone() }
                 }
+            }
+        },
+        Screen::LeaveAdmin => rsx! {
+            div { key: "{active.key()}",
+                LeaveAdminView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::LifecycleOpen => rsx! {
+            div { key: "{active.key()}",
+                LifecycleOpenView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::LifecycleManage => rsx! {
+            div { key: "{active.key()}",
+                LifecycleManageView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::HoldingTemplates => rsx! {
+            div { key: "{active.key()}",
+                HoldingTemplatesView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::EvaluationGraph => rsx! {
+            div { key: "{active.key()}",
+                EvaluationGraphView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Enrollments => rsx! {
+            div { key: "{active.key()}",
+                EnrollmentsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::BenefitPlan => rsx! {
+            { lookup("Benefit plan", "Benefit plan ID", benefit_plan_text, benefit_plan_id, id_ok) }
+            if let Some(id) = &open_benefit_plan {
+                div { key: "people-benefit-plan-{id}",
+                    BenefitPlanView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::Clearance => rsx! {
+            { lookup("Clearance", "Clearance case ID", clearance_text, clearance_id, id_ok) }
+            if let Some(id) = &open_clearance {
+                div { key: "people-clearance-{id}",
+                    ClearanceView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::PayrollMonth => rsx! {
+            { lookup("Payroll month", "Payroll month (YYYY-MM)", payroll_month_text, payroll_month_id, month_ok) }
+            if let Some(id) = &open_payroll_month {
+                if month_ok(id) {
+                    div { key: "people-payroll-month-{id}",
+                        PayrollMonthView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                }
+            }
+        },
+        Screen::AccessUsers => rsx! {
+            div { key: "{active.key()}",
+                AccessUsersView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::AccessRoles => rsx! {
+            div { key: "{active.key()}",
+                AccessRolesView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::AccessTeams => rsx! {
+            div { key: "{active.key()}",
+                AccessTeamsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::AccessOrganizations => rsx! {
+            div { key: "{active.key()}",
+                AccessOrganizationsView { port: view.clone(), slug: slug.clone() }
             }
         },
     };
@@ -459,17 +671,29 @@ pub fn PeopleStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Link, Screen, clean_id, entry_for, id_ok};
+    use super::{Entry, Link, Screen, clean_id, entry_for, id_ok, month_ok};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 26);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
             assert!(!all[..index].iter().any(|seen| seen.label() == tab.label()));
         }
+    }
+
+    #[test]
+    fn payroll_month_lookup_requires_yyyy_mm() {
+        assert!(month_ok("2026-01"));
+        assert!(month_ok(" 2026-12 "));
+        assert!(!month_ok("2026-00"));
+        assert!(!month_ok("2026-13"));
+        assert!(!month_ok("2026-1"));
+        assert!(!month_ok("26-01"));
+        assert!(!month_ok("person-1"));
+        assert!(!month_ok(""));
     }
 
     #[test]
