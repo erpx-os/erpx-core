@@ -185,13 +185,14 @@ async fn seed(p: &review::Prepared) {
     .execute(pool)
     .await
     .unwrap();
+    let mut tx = pool.begin().await.unwrap();
     sqlx::query(
         "INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at) \
          VALUES('company','learn',1,'active',0,$1,1,'Synthetic Learning purchase','Public synthetic evidence',$2) ON CONFLICT DO NOTHING",
     )
     .bind(now + 3_600_000)
     .bind(now)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .unwrap();
     sqlx::query(
@@ -201,9 +202,10 @@ async fn seed(p: &review::Prepared) {
          FROM company_package_grants WHERE company_id='company' AND package_id='learn'",
     )
     .bind(now)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .unwrap();
+    tx.commit().await.unwrap();
 }
 
 fn find<'a>(rows: &'a [serde_json::Value], id: &str) -> Option<&'a serde_json::Value> {
