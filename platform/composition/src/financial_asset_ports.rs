@@ -1000,7 +1000,7 @@ async fn setup_replay(
     operation: &str,
     wrapper: &Value,
 ) -> Result<Option<Value>, BusinessError> {
-    let row: Option<(String, String, String, Value)> = sqlx::query_as(
+    let row: Option<(String, String, String, Option<Value>)> = sqlx::query_as(
         "SELECT operation,request_hash,record_id,result_json FROM command_receipts \
          WHERE command_id=$1 FOR UPDATE",
     )
@@ -1020,10 +1020,11 @@ async fn setup_replay(
         ));
     }
     match result {
-        Value::String(text) => serde_json::from_str(&text)
+        Some(Value::String(text)) => serde_json::from_str(&text)
             .map(Some)
             .map_err(|_| unavailable()),
-        other => Ok(Some(other)),
+        Some(other) => Ok(Some(other)),
+        None => Err(unavailable()),
     }
 }
 

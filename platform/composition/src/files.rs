@@ -2861,7 +2861,7 @@ async fn require_talent_expected_attachment(
     let Some(expected) = expected else {
         return Ok(());
     };
-    let attachment_id: Option<String> = sqlx::query_scalar(
+    let attachment_id: Option<String> = sqlx::query_scalar::<_, Option<String>>(
         "SELECT l.attachment_id FROM attachment_links l \
          JOIN attachment_sets s ON s.id=l.set_id \
          WHERE l.id=$1 AND s.company_id=$2",
@@ -2869,7 +2869,8 @@ async fn require_talent_expected_attachment(
     .bind(link_id)
     .bind(company.as_str())
     .fetch_optional(&mut *connection)
-    .await?;
+    .await?
+    .flatten();
     if attachment_id.as_deref() != Some(expected.as_str()) {
         return Err(attachment_read_changed().into());
     }

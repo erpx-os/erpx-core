@@ -673,14 +673,15 @@ impl PosImageStorePort for PgPosImageStore<'_> {
     ) -> PosFuture<'a, Option<String>> {
         Box::pin(async move {
             self.ready().await?;
-            pg(sqlx::query_scalar::<_, String>(
+            pg(sqlx::query_scalar::<_, Option<String>>(
                 "SELECT attachment_source_id FROM pos_product_images WHERE id=$1 AND company_id=$2 AND product_id=$3",
             )
             .bind(image_id)
             .bind(company.as_str())
             .bind(product_id)
             .fetch_optional(&mut *self.connection)
-            .await)
+            .await
+            .map(|row| row.flatten()))
         })
     }
 
