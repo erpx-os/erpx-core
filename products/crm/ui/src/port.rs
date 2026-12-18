@@ -47,6 +47,19 @@ pub struct ActivityPage {
     pub items: Vec<Activity>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaseEvent {
+    pub id: String,
+    pub lead_id: String,
+    pub opportunity_id: Option<String>,
+    pub version: i64,
+    pub action: String,
+    pub actor_id: String,
+    pub reason: String,
+    pub snapshot: Value,
+    pub created_at: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkedSales {
     pub id: String,
@@ -653,6 +666,13 @@ pub trait CrmPort: Send + Sync {
             ))
         })
     }
+    fn list_case_events<'a>(&'a self, _lead_id: &'a str) -> Fut<'a, Vec<CaseEvent>> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "CRM case history is unavailable in this port".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -892,8 +912,10 @@ impl FetchError {
             FetchError::Http {
                 status, message, ..
             } => match status {
-                401 | 403 => CrmError::Unauthorized,
+                401 => CrmError::Unauthorized,
+                403 => CrmError::Denied(message),
                 404 => CrmError::NotFound,
+                409 => CrmError::Conflict(message),
                 400 | 422 => CrmError::Invalid(message),
                 _ => CrmError::Unavailable(message),
             },
@@ -1985,6 +2007,14 @@ fn capture_context_of(data: &Value) -> Result<CaptureContext, CrmError> {
 pub fn command_key(lead_id: &str, change: &OpportunityChange) -> String {
     let expected = change.expected_version.to_string();
     let lead_version = change.lead_version.to_string();
+    let quote_version = change
+        .quote_version
+        .map(|value| value.to_string())
+        .unwrap_or_default();
+    let sales_version = change
+        .sales_version
+        .map(|value| value.to_string())
+        .unwrap_or_default();
     shared_command_key(
         "crm-opportunity-change",
         &[
@@ -1992,6 +2022,14 @@ pub fn command_key(lead_id: &str, change: &OpportunityChange) -> String {
             &change.action,
             &expected,
             &lead_version,
+            change.quote_id.as_deref().unwrap_or(""),
+            &quote_version,
+            change.loss_reason.as_deref().unwrap_or(""),
+            change.sales_id.as_deref().unwrap_or(""),
+            &sales_version,
+            change.reservation_id.as_deref().unwrap_or(""),
+            change.property_id.as_deref().unwrap_or(""),
+            change.reason.trim(),
             &change.intent,
         ],
     )
@@ -2518,6 +2556,92 @@ fn activity_change_context_of(row: &Value) -> Option<ActivityChangeContext> {
         can_change: row.get("canChange").and_then(Value::as_bool),
         can_manage: row.get("canManage").and_then(Value::as_bool),
     })
+}
+
+pub fn valid_case_event_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.encode_utf16().count() <= 200
+        && !value.chars().any(char::is_control)
+}
+
+fn case_event_of(row: &Value, lead_id: &str) -> Option<CaseEvent> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "lead_id",
+            "opportunity_id",
+            "version",
+            "action",
+            "actor_id",
+            "reason",
+            "snapshot_json",
+            "created_at",
+        ],
+    ) {
+        return None;
+    }
+    let id = row.get("id")?.as_str()?;
+    if !valid_case_event_id(id) || row.get("lead_id")?.as_str()? != lead_id {
+        return None;
+    }
+    let opportunity_id = match row.get("opportunity_id")? {
+        Value::Null => None,
+        Value::String(text) if valid_case_event_id(text) => Some(text.clone()),
+        _ => return None,
+    };
+    let version = row.get("version")?.as_i64()?;
+    if version < 1 {
+        return None;
+    }
+    let action = row.get("action")?.as_str()?;
+    if action.is_empty() || action.chars().count() > 120 || action.chars().any(char::is_control) {
+        return None;
+    }
+    let actor_id = row.get("actor_id")?.as_str()?;
+    if !valid_case_event_id(actor_id) {
+        return None;
+    }
+    let reason = row.get("reason")?.as_str()?;
+    if reason.chars().count() > 20_000 || reason.chars().any(char::is_control) {
+        return None;
+    }
+    let created_at = row.get("created_at")?.as_i64()?;
+    if created_at < 0 {
+        return None;
+    }
+    Some(CaseEvent {
+        id: id.to_owned(),
+        lead_id: lead_id.to_owned(),
+        opportunity_id,
+        version,
+        action: action.to_owned(),
+        actor_id: actor_id.to_owned(),
+        reason: reason.to_owned(),
+        snapshot: row.get("snapshot_json")?.clone(),
+        created_at,
+    })
+}
+
+fn case_events_of(data: &Value, lead_id: &str) -> Result<Vec<CaseEvent>, CrmError> {
+    let bad = || CrmError::Unavailable("malformed CRM case history in CRM response".into());
+    let rows = data.as_array().ok_or_else(bad)?;
+    let mut seen = BTreeSet::new();
+    let mut previous: Option<(i64, String)> = None;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let event = case_event_of(row, lead_id).ok_or_else(bad)?;
+        if !seen.insert(event.id.clone()) {
+            return Err(bad());
+        }
+        let current = (event.created_at, event.id.clone());
+        if previous.as_ref().is_some_and(|prev| current >= *prev) {
+            return Err(bad());
+        }
+        previous = Some(current);
+        out.push(event);
+    }
+    Ok(out)
 }
 
 fn minor_of(row: &Value) -> Option<i64> {
@@ -3252,12 +3376,32 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             report_view_of(&root, &wanted)
         })
     }
+
+    fn list_case_events<'a>(&'a self, lead_id: &'a str) -> Fut<'a, Vec<CaseEvent>> {
+        Box::pin(async move {
+            if !valid_case_event_id(lead_id) {
+                return Err(CrmError::Invalid("Use a valid lead id.".into()));
+            }
+            let suffix = format!("/case-events?leadId={}", escape(lead_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            case_events_of(&data, lead_id)
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::sync::{Arc, Mutex};
+
+    use erpx_client::{Transport, TransportResponse};
+    use serde_json::Value;
+
     use super::{
-        ActivityChange, ActivityCreate, ActivityReceipt, IdentityAccountCreate,
+        ActivityChange, ActivityCreate, ActivityReceipt, CrmError, CrmPort, FetchError,
+        HttpCrmPort,
+        IdentityAccountCreate,
         IdentityContactCreate, IdentityGuestSharing, IdentityLinkFinance, IdentityLinkGuest,
         IdentityReceipt, LeadCreate, LeadCreateReceipt, LeadQualify, LeadQualifyReceipt,
         LeadReassign, LeadReassignReceipt, LeadStateChange, LeadStateReceipt, OpportunityChange,
@@ -3270,7 +3414,8 @@ mod tests {
         identity_link_guest_receipt_matches, lead_create_key, lead_create_receipt_matches,
         lead_state_key, lead_state_receipt_matches, opportunity_receipt_matches, qualify_key,
         qualify_receipt_matches, reassign_key, reassign_receipt_matches, valid_command_key,
-        valid_expected_value, validate_activity, validate_activity_change, validate_change,
+        case_events_of, valid_case_event_id, valid_expected_value, validate_activity,
+        validate_activity_change, validate_change,
         validate_guest_sharing, validate_lead_state,
         ReportFilters, report_normalized, report_suffix_of, validate_identity_account,
         validate_identity_contact, validate_identity_link_finance, validate_identity_link_guest,
@@ -3320,6 +3465,69 @@ mod tests {
         );
         let key = command_key("lead-1", &first);
         assert!((8..=180).contains(&key.len()));
+    }
+
+    #[test]
+    fn opp_key_binds_every_body_field() {
+        let base = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let key = command_key("lead-1", &base);
+        let mut by_action = base.clone();
+        by_action.action = "lose".to_owned();
+        assert_ne!(command_key("lead-1", &by_action), key);
+        let mut by_expected = base.clone();
+        by_expected.expected_version = 2;
+        assert_ne!(command_key("lead-1", &by_expected), key);
+        let mut by_lead_version = base.clone();
+        by_lead_version.lead_version = 3;
+        assert_ne!(command_key("lead-1", &by_lead_version), key);
+        let mut by_quote = base.clone();
+        by_quote.quote_id = Some("quote-1".to_owned());
+        assert_ne!(command_key("lead-1", &by_quote), key);
+        let mut by_quote_version = base.clone();
+        by_quote.quote_version = Some(1);
+        by_quote_version.quote_version = Some(2);
+        assert_ne!(command_key("lead-1", &by_quote_version), key);
+        let mut by_loss = base.clone();
+        by_loss.loss_reason = Some("price".to_owned());
+        assert_ne!(command_key("lead-1", &by_loss), key);
+        let mut by_sales = base.clone();
+        by_sales.sales_id = Some("sales-1".to_owned());
+        assert_ne!(command_key("lead-1", &by_sales), key);
+        let mut by_sales_version = base.clone();
+        by_sales_version.sales_version = Some(4);
+        assert_ne!(command_key("lead-1", &by_sales_version), key);
+        let mut by_reservation = base.clone();
+        by_reservation.reservation_id = Some("res-1".to_owned());
+        assert_ne!(command_key("lead-1", &by_reservation), key);
+        let mut by_property = base.clone();
+        by_property.property_id = Some("prop-1".to_owned());
+        assert_ne!(command_key("lead-1", &by_property), key);
+        let mut by_reason = base.clone();
+        by_reason.reason = "other reason".to_owned();
+        assert_ne!(command_key("lead-1", &by_reason), key);
+        let mut padded = base.clone();
+        padded.reason = "  because  ".to_owned();
+        assert_eq!(command_key("lead-1", &padded), key);
+        assert!(valid_command_key(&key));
+    }
+
+    #[test]
+    fn fetch_error_maps_read_statuses_like_writes() {
+        let read = |status: u16| {
+            FetchError::Http {
+                status,
+                code: None,
+                message: format!("http {status}"),
+            }
+            .into_error()
+        };
+        assert_eq!(read(401), CrmError::Unauthorized);
+        assert_eq!(read(403), CrmError::Denied("http 403".to_owned()));
+        assert_eq!(read(404), CrmError::NotFound);
+        assert_eq!(read(409), CrmError::Conflict("http 409".to_owned()));
+        assert_eq!(read(400), CrmError::Invalid("http 400".to_owned()));
+        assert_eq!(read(422), CrmError::Invalid("http 422".to_owned()));
+        assert_eq!(read(500), CrmError::Unavailable("http 500".to_owned()));
     }
 
     #[test]
@@ -4063,5 +4271,273 @@ mod tests {
         let mut impossible = filters;
         impossible.to = Some("2026-02-30".to_owned());
         assert!(report_normalized(&impossible).is_err());
+    }
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        use std::task::{Context as TaskContext, Poll, Waker};
+        let waker = Waker::noop();
+        let mut context = TaskContext::from_waker(waker);
+        let mut future = Box::pin(future);
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(value) => value,
+            Poll::Pending => panic!("test future must be ready"),
+        }
+    }
+
+    fn hist_row(id: &str, created_at: i64) -> Value {
+        serde_json::json!({
+            "id": id,
+            "lead_id": "lead-1",
+            "opportunity_id": null,
+            "version": 1,
+            "action": "create",
+            "actor_id": "user-1",
+            "reason": "",
+            "snapshot_json": {"title": "Lead"},
+            "created_at": created_at,
+        })
+    }
+
+    fn hist_http(
+        reply: Result<(u16, String), String>,
+    ) -> (HttpCrmPort<HistRec>, Arc<Mutex<Vec<String>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let transport = HistRec {
+            log: log.clone(),
+            reply: Arc::new(reply),
+        };
+        (
+            HttpCrmPort::new("https://host.test", "acme", Vec::new(), transport),
+            log,
+        )
+    }
+
+    struct HistRec {
+        log: Arc<Mutex<Vec<String>>>,
+        reply: Arc<Result<(u16, String), String>>,
+    }
+
+    impl Transport for HistRec {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push(url.to_owned());
+            match self.reply.as_ref() {
+                Ok((status, body)) => Ok(TransportResponse {
+                    status: *status,
+                    body: body.clone(),
+                }),
+                Err(message) => Err(message.clone()),
+            }
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+    }
+
+    #[test]
+    fn case_event_id_mirrors_server_identifier_bounds() {
+        assert!(valid_case_event_id("lead-1"));
+        assert!(valid_case_event_id("a b"));
+        assert!(!valid_case_event_id(""));
+        assert!(valid_case_event_id(&"x".repeat(200)));
+        assert!(!valid_case_event_id(&"x".repeat(201)));
+        assert!(valid_case_event_id(&"\u{1D11E}".repeat(100)));
+        assert!(!valid_case_event_id(&"\u{1D11E}".repeat(101)));
+        assert!(!valid_case_event_id("a\u{0001}"));
+    }
+
+    #[test]
+    fn case_events_parse_descending_rows() {
+        let data = serde_json::json!([hist_row("event-2", 20), hist_row("event-1", 10)]);
+        let events = case_events_of(&data, "lead-1").expect("case events");
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].id, "event-2");
+        assert_eq!(events[1].id, "event-1");
+        assert_eq!(events[0].snapshot["title"], "Lead");
+        let mut with_opp = hist_row("event-3", 30);
+        with_opp["opportunity_id"] = Value::String("opp-1".to_owned());
+        let events =
+            case_events_of(&serde_json::json!([with_opp]), "lead-1").expect("with opportunity");
+        assert_eq!(events[0].opportunity_id.as_deref(), Some("opp-1"));
+        assert_eq!(
+            case_events_of(&serde_json::json!([]), "lead-1")
+                .expect("empty")
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn case_events_reject_malformed_sources() {
+        let bad = |data: Value| case_events_of(&data, "lead-1").is_err();
+        let mut wrong_lead = hist_row("event-1", 10);
+        wrong_lead["lead_id"] = Value::String("other".to_owned());
+        assert!(bad(serde_json::json!([wrong_lead])));
+        assert!(bad(serde_json::json!([hist_row("event-1", 10), hist_row("event-1", 9)])));
+        assert!(bad(serde_json::json!([hist_row("event-1", 10), hist_row("event-2", 20)])));
+        assert!(bad(serde_json::json!([hist_row("event-1", 10), hist_row("event-2", 10)])));
+        let mut missing = hist_row("event-1", 10);
+        missing.as_object_mut().expect("object").remove("reason");
+        assert!(bad(serde_json::json!([missing])));
+        let mut extra = hist_row("event-1", 10);
+        extra["unexpected"] = Value::String("x".to_owned());
+        assert!(bad(serde_json::json!([extra])));
+        let mut version = hist_row("event-1", 10);
+        version["version"] = serde_json::json!(0);
+        assert!(bad(serde_json::json!([version])));
+        let mut created = hist_row("event-1", 10);
+        created["created_at"] = serde_json::json!(-1);
+        assert!(bad(serde_json::json!([created])));
+        let mut action = hist_row("event-1", 10);
+        action["action"] = Value::String(String::new());
+        assert!(bad(serde_json::json!([action])));
+        let mut long_action = hist_row("event-1", 10);
+        long_action["action"] = Value::String("a".repeat(121));
+        assert!(bad(serde_json::json!([long_action])));
+        let mut reason = hist_row("event-1", 10);
+        reason["reason"] = Value::String("a\u{0001}".to_owned());
+        assert!(bad(serde_json::json!([reason])));
+        let mut long_reason = hist_row("event-1", 10);
+        long_reason["reason"] = Value::String("a".repeat(20_001));
+        assert!(bad(serde_json::json!([long_reason])));
+        let mut opp = hist_row("event-1", 10);
+        opp["opportunity_id"] = serde_json::json!(7);
+        assert!(bad(serde_json::json!([opp])));
+        let mut actor = hist_row("event-1", 10);
+        actor["actor_id"] = Value::String(String::new());
+        assert!(bad(serde_json::json!([actor])));
+        assert!(bad(serde_json::json!({})));
+        assert!(bad(serde_json::json!("rows")));
+    }
+
+    #[test]
+    fn http_case_events_request_shape_and_parse() {
+        let body = serde_json::json!({
+            "data": [hist_row("event-2", 20), hist_row("event-1", 10)],
+            "context": {"companyId": "company"},
+        })
+        .to_string();
+        let (port, log) = hist_http(Ok((200, body)));
+        let events = run(port.list_case_events("lead-1")).expect("case events");
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].action, "create");
+        let seen = log.lock().expect("log lock");
+        assert_eq!(
+            seen.as_slice(),
+            ["https://host.test/api/v1/holdings/acme/crm/case-events?leadId=lead-1"]
+        );
+    }
+
+    #[test]
+    fn http_case_events_empty_and_malformed_replies() {
+        let (port, _) = hist_http(Ok((200, "{\"data\":[],\"context\":{}}".to_owned())));
+        assert_eq!(run(port.list_case_events("lead-1")).expect("empty").len(), 0);
+        let (port, _) = hist_http(Ok((200, "{\"data\":[{\"id\":\"x\"}],\"context\":{}}".to_owned())));
+        assert!(matches!(
+            run(port.list_case_events("lead-1")),
+            Err(CrmError::Unavailable(_))
+        ));
+        let (port, _) = hist_http(Ok((200, "{}".to_owned())));
+        assert!(matches!(
+            run(port.list_case_events("lead-1")),
+            Err(CrmError::Unavailable(_))
+        ));
+        let (port, _) = hist_http(Ok((200, "not json".to_owned())));
+        assert!(matches!(
+            run(port.list_case_events("lead-1")),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn http_case_events_validation_never_calls_transport() {
+        let (port, log) = hist_http(Ok((200, "{\"data\":[]}".to_owned())));
+        for lead_id in ["", "a\u{0001}", &"x".repeat(201)] {
+            assert!(matches!(
+                run(port.list_case_events(lead_id)),
+                Err(CrmError::Invalid(_))
+            ));
+        }
+        assert_eq!(log.lock().expect("log lock").len(), 0);
+    }
+
+    #[test]
+    fn http_case_events_denied_and_status_map() {
+        let denied =
+            "{\"error\":{\"code\":\"CRM_PERMISSION_REQUIRED\",\"message\":\"no\"}}".to_owned();
+        let (port, _) = hist_http(Ok((403, denied.clone())));
+        assert_eq!(
+            run(port.list_case_events("lead-1")),
+            Err(CrmError::Denied("no".to_owned()))
+        );
+        let (port, _) = hist_http(Ok((401, denied)));
+        assert_eq!(run(port.list_case_events("lead-1")), Err(CrmError::Unauthorized));
+        let (port, _) = hist_http(Ok((
+            404,
+            "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}".to_owned(),
+        )));
+        assert_eq!(run(port.list_case_events("lead-1")), Err(CrmError::NotFound));
+        let (port, _) = hist_http(Ok((
+            409,
+            "{\"error\":{\"code\":\"WORK_CONTEXT_CHANGED\",\"message\":\"changed\"}}".to_owned(),
+        )));
+        assert_eq!(
+            run(port.list_case_events("lead-1")),
+            Err(CrmError::Conflict("changed".to_owned()))
+        );
+        let (port, _) = hist_http(Err("down".to_owned()));
+        assert_eq!(
+            run(port.list_case_events("lead-1")),
+            Err(CrmError::Unavailable("down".to_owned()))
+        );
+    }
+
+    struct BarePort;
+
+    impl CrmPort for BarePort {
+        fn list_leads<'a>(&'a self, _cursor: Option<&'a str>) -> super::Fut<'a, super::LeadPage> {
+            Box::pin(async { Err(CrmError::Unavailable("bare".into())) })
+        }
+
+        fn get_lead<'a>(&'a self, _id: &'a str) -> super::Fut<'a, Option<super::Lead>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_activities<'a>(
+            &'a self,
+            _lead_id: &'a str,
+        ) -> super::Fut<'a, super::ActivityPage> {
+            Box::pin(async { Err(CrmError::Unavailable("bare".into())) })
+        }
+
+        fn get_activity<'a>(&'a self, _id: &'a str) -> super::Fut<'a, Option<super::Activity>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[test]
+    fn default_port_case_events_is_unavailable() {
+        assert!(matches!(
+            run(BarePort.list_case_events("lead-1")),
+            Err(CrmError::Unavailable(_))
+        ));
     }
 }

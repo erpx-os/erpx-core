@@ -4,16 +4,17 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityCreate,
-    ActivityPage, ActivityRecipient, CaptureCampaign, CaptureContext, CrmError, CrmPort,
+    ActivityPage, ActivityRecipient, CaptureCampaign, CaptureContext, CaseEvent, CrmError,
+    CrmPort,
     Identities, IdentityAccount, IdentityAccountCreate, IdentityContact,
     IdentityContactCreate, IdentityGuestLink, IdentityGuestSharing, IdentityLinkFinance,
     IdentityLinkGuest, Lead, LeadCreate, LeadPage, LeadQualify, LeadReassign, LeadStateChange,
     LinkedSales,
     Opportunity, OpportunityChange, QualifyCustomer, ReportAccess, ReportBreak, ReportFilters,
     ReportMetric, ReportOutcome, ReportValue, ReportView, activity_change_receipt_matches,
-    activity_create_receipt_matches, identity_account_key, identity_contact_key,
-    lead_create_receipt_matches, valid_activity_date, valid_expected_value,
-    valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
+    activity_create_receipt_matches, command_key, identity_account_key, identity_contact_key,
+    lead_create_key, lead_create_receipt_matches, lead_state_key, qualify_key, reassign_key,
+    valid_activity_date, valid_expected_value, valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
 };
 
 const CSS: &str = include_str!("crm.css");
@@ -88,6 +89,70 @@ pub fn retryable(error: &CrmError) -> bool {
     )
 }
 
+pub fn definitive_error(error: Option<&CrmError>) -> bool {
+    matches!(
+        error,
+        Some(CrmError::Denied(_)) | Some(CrmError::Conflict(_))
+    )
+}
+
+pub fn restore_intent(error: Option<&CrmError>) -> bool {
+    !definitive_error(error)
+}
+
+pub fn intent_bound(stored_for: Option<&str>, target: &str) -> bool {
+    stored_for == Some(target)
+}
+
+pub fn held_locked(submitting: bool, error: Option<&CrmError>) -> bool {
+    submitting || matches!(error, Some(CrmError::Unavailable(_)))
+}
+
+pub fn opp_matches_held(built: &OpportunityChange, prev: &OpportunityChange) -> bool {
+    let mut held = built.clone();
+    held.intent = prev.intent.clone();
+    held.expected_version = prev.expected_version;
+    held.lead_version = prev.lead_version;
+    held == *prev
+}
+
+thread_local! {
+    static INTENT_STORE: std::cell::RefCell<
+        std::collections::BTreeMap<String, (String, String)>,
+    > = std::cell::RefCell::new(std::collections::BTreeMap::new());
+}
+
+fn stored_intent(scope: &str, fingerprint: &str) -> Option<String> {
+    INTENT_STORE.with(|store| {
+        store
+            .borrow()
+            .get(scope)
+            .filter(|(seen, _)| seen == fingerprint)
+            .map(|(_, intent)| intent.clone())
+    })
+}
+
+fn remember_intent(scope: &str, fingerprint: &str, intent: &str) {
+    INTENT_STORE.with(|store| {
+        store.borrow_mut().insert(
+            scope.to_owned(),
+            (fingerprint.to_owned(), intent.to_owned()),
+        );
+    });
+}
+
+fn forget_intent(scope: &str) {
+    INTENT_STORE.with(|store| {
+        store.borrow_mut().remove(scope);
+    });
+}
+
+fn opp_fingerprint(lead_id: &str, change: &OpportunityChange) -> String {
+    let mut plain = change.clone();
+    plain.intent = String::new();
+    command_key(lead_id, &plain)
+}
+
 pub fn lead_row(lead: &Lead) -> Row {
     Row {
         id: lead.id.clone(),
@@ -124,6 +189,49 @@ pub fn lead_rows(page: &LeadPage) -> Vec<Row> {
 
 pub fn activity_rows(page: &ActivityPage) -> Vec<Row> {
     page.items.iter().map(activity_row).collect()
+}
+
+pub fn case_event_label(action: &str) -> String {
+    match action {
+        "create" => "Lead created".to_owned(),
+        "qualify" => "Lead qualified".to_owned(),
+        "reassign" => "Lead reassigned".to_owned(),
+        "disqualify" => "Lead disqualified".to_owned(),
+        "reopen" => "Reopened".to_owned(),
+        "link-quote" => "Quote linked".to_owned(),
+        "negotiate" => "Moved to negotiation".to_owned(),
+        "win" => "Opportunity won".to_owned(),
+        "win-pms" => "PMS win recorded".to_owned(),
+        "lose" => "Opportunity lost".to_owned(),
+        "link-guest" => "Guest linked".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn case_event_date(millis: i64) -> String {
+    let days = millis.div_euclid(86_400_000) + 719_468;
+    let era = days.div_euclid(146_097);
+    let doe = days.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+pub fn case_event_row(event: &CaseEvent) -> Row {
+    Row {
+        id: event.id.clone(),
+        title: case_event_label(&event.action),
+        sub: join_bits(&[&event.reason, &format!("version {}", event.version)]),
+        amount: case_event_date(event.created_at),
+    }
+}
+
+pub fn case_event_rows(events: &[CaseEvent]) -> Vec<Row> {
+    events.iter().map(case_event_row).collect()
 }
 
 pub fn qualified_count(page: &LeadPage) -> usize {
@@ -1580,7 +1688,18 @@ fn head(title: &str, slug: &str) -> Element {
 }
 
 fn fail_block(error: &CrmError, retry: Callback<()>) -> Element {
-    if *error == CrmError::Unauthorized {
+    if matches!(error, CrmError::Conflict(_)) {
+        rsx! {
+            div { class: "crm-load-error",
+                p { class: "crm-error", role: "alert", "{error_line(error)}" }
+                button {
+                    class: "crm-btn crm-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Reload record"
+                }
+            }
+        }
+    } else if *error == CrmError::Unauthorized {
         rsx! {
             div { class: "crm-signin", role: "alert",
                 p { class: "crm-signin-title", "Sign-in required" }
@@ -1706,6 +1825,7 @@ pub fn OpportunityPanel(
     let mut pms_ref = use_signal(String::new);
     let mut pms_prop = use_signal(String::new);
     let mut intent = use_signal(|| None::<OpportunityChange>);
+    let mut intent_for = use_signal(|| None::<String>);
     let mut validation = use_signal(|| None::<String>);
     let second = port.clone();
     let submit_lead = lead_id.clone();
@@ -1727,6 +1847,7 @@ pub fn OpportunityPanel(
     let mut q_close = use_signal(String::new);
     let mut q_reason = use_signal(String::new);
     let mut q_intent = use_signal(|| None::<LeadQualify>);
+    let mut q_intent_for = use_signal(|| None::<String>);
     let mut q_validation = use_signal(|| None::<String>);
     let third = port.clone();
     let qualify_lead_id = lead_id.clone();
@@ -1744,6 +1865,7 @@ pub fn OpportunityPanel(
     let mut ra_due = use_signal(String::new);
     let mut ra_reason = use_signal(String::new);
     let mut ra_intent = use_signal(|| None::<LeadReassign>);
+    let mut ra_intent_for = use_signal(|| None::<String>);
     let mut ra_validation = use_signal(|| None::<String>);
     let fourth = port.clone();
     let ra_lead_id = lead_id.clone();
@@ -1785,57 +1907,74 @@ pub fn OpportunityPanel(
     let opp_id_now = opportunity
         .as_ref()
         .and_then(|opp| opp.opportunity_id.clone());
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+    let held_change = intent.read().clone();
+    let held_for = intent_for.read().clone();
+    let held_bound =
+        held_change.is_some() && intent_bound(held_for.as_deref(), &lead_id);
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), &held_change) {
         (Some(Ok(Some(done))), Some(_))
-            if opp_id_now.as_deref() == Some(done.id.as_str()) =>
+            if held_bound && opp_id_now.as_deref() == Some(done.id.as_str()) =>
         {
             (Some(done.clone()), None)
         }
-        (Some(Ok(Some(_))), Some(_)) => (
+        (Some(Ok(Some(_))), Some(_)) if held_bound => (
             None,
             Some(CrmError::Unavailable(
                 "The recorded response did not match this change. Retry this change or reload the record."
                     .to_owned(),
             )),
         ),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        (Some(Err(error)), Some(_)) if held_bound => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = held_bound && (*got_submit).is_none();
     let held_uncertain = matches!(&submit_error, Some(CrmError::Unavailable(_)));
+    let opp_locked = held_locked(submitting, submit_error.as_ref());
     let got_qualify = qualify_submit.read();
-    let (qualify_receipt, qualify_error) = match ((*got_qualify).as_ref(), q_intent.read().clone())
-    {
-        (Some(Ok(Some(done))), Some(_)) if done.id == lead_id => (Some(done.clone()), None),
-        (Some(Ok(Some(_))), Some(_)) => (
-            None,
-            Some(CrmError::Unavailable(
-                "The recorded response did not match this qualification. Retry this qualification or reload the record."
-                    .to_owned(),
-            )),
-        ),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
-    };
-    let qualify_submitting = q_intent.read().is_some() && (*got_qualify).is_none();
+    let q_held_change = q_intent.read().clone();
+    let q_held_for = q_intent_for.read().clone();
+    let q_held_bound =
+        q_held_change.is_some() && intent_bound(q_held_for.as_deref(), &lead_id);
+    let (qualify_receipt, qualify_error) =
+        match ((*got_qualify).as_ref(), &q_held_change) {
+            (Some(Ok(Some(done))), Some(_)) if q_held_bound && done.id == lead_id => {
+                (Some(done.clone()), None)
+            }
+            (Some(Ok(Some(_))), Some(_)) if q_held_bound => (
+                None,
+                Some(CrmError::Unavailable(
+                    "The recorded response did not match this qualification. Retry this qualification or reload the record."
+                        .to_owned(),
+                )),
+            ),
+            (Some(Err(error)), Some(_)) if q_held_bound => (None, Some(error.clone())),
+            _ => (None, None),
+        };
+    let qualify_submitting = q_held_bound && (*got_qualify).is_none();
     let qualify_held = matches!(&qualify_error, Some(CrmError::Unavailable(_)));
-    let qualify_locked = qualify_submitting || qualify_held;
+    let qualify_locked = held_locked(qualify_submitting, qualify_error.as_ref());
     let got_ra = ra_submit.read();
-    let (ra_receipt, ra_error) = match ((*got_ra).as_ref(), ra_intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) if done.id == lead_id => (Some(done.clone()), None),
-        (Some(Ok(Some(_))), Some(_)) => (
+    let ra_held_change = ra_intent.read().clone();
+    let ra_held_for = ra_intent_for.read().clone();
+    let ra_held_bound =
+        ra_held_change.is_some() && intent_bound(ra_held_for.as_deref(), &lead_id);
+    let (ra_receipt, ra_error) = match ((*got_ra).as_ref(), &ra_held_change) {
+        (Some(Ok(Some(done))), Some(_)) if ra_held_bound && done.id == lead_id => {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_)) if ra_held_bound => (
             None,
             Some(CrmError::Unavailable(
                 "The recorded response did not match this reassignment. Retry this reassignment or reload the record."
                     .to_owned(),
             )),
         ),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        (Some(Err(error)), Some(_)) if ra_held_bound => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let ra_submitting = ra_intent.read().is_some() && (*got_ra).is_none();
+    let ra_submitting = ra_held_bound && (*got_ra).is_none();
     let ra_held = matches!(&ra_error, Some(CrmError::Unavailable(_)));
-    let ra_locked = ra_submitting || ra_held;
+    let ra_locked = held_locked(ra_submitting, ra_error.as_ref());
     let got_ls = ls_submit.read();
     let (ls_receipt, ls_error) = match ((*got_ls).as_ref(), ls_intent.read().clone()) {
         (Some(Ok(Some(done))), Some(_)) if done.id == lead_id => (Some(done.clone()), None),
@@ -1894,13 +2033,42 @@ pub fn OpportunityPanel(
         let mut r = opp_res;
         r.restart();
     });
+    let opp_scope = format!("crm-opp:{lead_id}");
+    let opp_reload_scope = opp_scope.clone();
+    let q_scope = format!("crm-qualify:{lead_id}");
+    let q_reload_scope = q_scope.clone();
+    let ra_scope = format!("crm-reassign:{lead_id}");
+    let ra_reload_scope = ra_scope.clone();
+    let ls_dq_scope = format!("crm-lead-state:{lead_id}:disqualify");
+    let ls_dq_reload_scope = ls_dq_scope.clone();
+    let ls_ro_scope = format!("crm-lead-state:{lead_id}:reopen");
+    let ls_ro_reload_scope = ls_ro_scope.clone();
+    let opp_definitive = definitive_error(submit_error.as_ref());
+    let opp_conflict = matches!(submit_error, Some(CrmError::Conflict(_)));
+    let q_definitive = definitive_error(qualify_error.as_ref());
+    let ra_definitive = definitive_error(ra_error.as_ref());
+    let ls_definitive = definitive_error(ls_error.as_ref());
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
+        if opp_definitive {
+            intent.set(None);
+            intent_for.set(None);
+            forget_intent(&opp_scope);
+        }
         let mut r = submit;
         r.restart();
+        if opp_conflict {
+            let mut o = opp_res;
+            o.restart();
+        }
     });
     let retry_qualify = Callback::new(move |_: ()| {
         q_validation.set(None);
+        if q_definitive {
+            q_intent.set(None);
+            q_intent_for.set(None);
+            forget_intent(&q_scope);
+        }
         let mut s = qualify_submit;
         s.restart();
         let mut o = opp_res;
@@ -1908,6 +2076,11 @@ pub fn OpportunityPanel(
     });
     let retry_ra = Callback::new(move |_: ()| {
         ra_validation.set(None);
+        if ra_definitive {
+            ra_intent.set(None);
+            ra_intent_for.set(None);
+            forget_intent(&ra_scope);
+        }
         let mut s = ra_submit;
         s.restart();
         let mut o = opp_res;
@@ -1915,12 +2088,26 @@ pub fn OpportunityPanel(
     });
     let retry_ls = Callback::new(move |_: ()| {
         ls_validation.set(None);
+        if ls_definitive {
+            ls_intent.set(None);
+            forget_intent(&ls_dq_scope);
+            forget_intent(&ls_ro_scope);
+        }
         let mut s = ls_submit;
         s.restart();
         let mut o = opp_res;
         o.restart();
     });
     let opp_for_submit = opportunity.clone();
+    let opp_lead_scope = lead_id.clone();
+    let q_lead_scope = lead_id.clone();
+    let ra_lead_scope = lead_id.clone();
+    let dq_lead_scope = lead_id.clone();
+    let ro_lead_scope = lead_id.clone();
+    let opp_restore = restore_intent(submit_error.as_ref());
+    let q_restore = restore_intent(qualify_error.as_ref());
+    let ra_restore = restore_intent(ra_error.as_ref());
+    let ls_restore = restore_intent(ls_error.as_ref());
     let opp_for_qualify = opportunity.clone();
     let reviewed_now: Vec<QualifyCustomer> = opportunity
         .as_ref()
@@ -2018,6 +2205,8 @@ pub fn OpportunityPanel(
                                     type: "button",
                                     onclick: move |_| {
                                         q_intent.set(None);
+                                        q_intent_for.set(None);
+                                        forget_intent(&q_reload_scope);
                                         q_customer.set(String::new());
                                         q_value.set(String::new());
                                         q_close.set(String::new());
@@ -2093,6 +2282,15 @@ pub fn OpportunityPanel(
                                     let Some(found) = opp_for_qualify.clone() else {
                                         return;
                                     };
+                                    if let Some(stale) = q_intent_for.read().clone() {
+                                        if !intent_bound(Some(&stale), &q_lead_scope) {
+                                            q_validation.set(Some(
+                                                "Reload the lead before qualifying this lead."
+                                                    .to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                    }
                                     if qualify_held {
                                         let Some(prev) = q_intent.read().clone() else {
                                             return;
@@ -2128,10 +2326,30 @@ pub fn OpportunityPanel(
                                             if let Some(prev) = q_intent.read().clone() {
                                                 let mut held = qualify.clone();
                                                 held.intent = prev.intent.clone();
-                                                if held == prev {
+                                                if held == prev && q_restore {
                                                     qualify.intent = prev.intent;
                                                 }
                                             }
+                                            let scope =
+                                                format!("crm-qualify:{q_lead_scope}");
+                                            let mut plain = qualify.clone();
+                                            plain.intent = String::new();
+                                            let fingerprint =
+                                                qualify_key(&q_lead_scope, &plain);
+                                            if q_restore {
+                                                if let Some(saved) =
+                                                    stored_intent(&scope, &fingerprint)
+                                                {
+                                                    qualify.intent = saved;
+                                                }
+                                            }
+                                            remember_intent(
+                                                &scope,
+                                                &fingerprint,
+                                                &qualify.intent,
+                                            );
+                                            q_intent_for
+                                                .set(Some(q_lead_scope.clone()));
                                             q_intent.set(Some(qualify));
                                             let mut s = qualify_submit;
                                             s.restart();
@@ -2173,7 +2391,7 @@ pub fn OpportunityPanel(
                                     } else {
                                         "false"
                                     },
-                                    disabled: !act.ready,
+                                    disabled: !act.ready || opp_locked,
                                     onclick: move |_| {
                                         picked.set(Some(act.action.clone()));
                                         validation.set(None);
@@ -2196,6 +2414,7 @@ pub fn OpportunityPanel(
                                     id: "crm-loss",
                                     class: "crm-input",
                                     value: "{loss_now}",
+                                    disabled: opp_locked,
                                     onchange: move |event| loss.set(event.value()),
                                     option { value: "", "Choose a loss reason" }
                                     for item in LOSS_REASONS {
@@ -2211,6 +2430,7 @@ pub fn OpportunityPanel(
                                     id: "crm-close-link",
                                     class: "crm-input",
                                     value: "{close_ref_now}",
+                                    disabled: opp_locked,
                                     onchange: move |event| {
                                         close_ref.set(event.value());
                                         close_version.set(String::new());
@@ -2231,6 +2451,7 @@ pub fn OpportunityPanel(
                                     id: "crm-close-ref",
                                     class: "crm-input",
                                     value: "{close_ref_now}",
+                                    disabled: opp_locked,
                                     placeholder: if opp.sales_id.is_some() {
                                         "Attached sales order, or enter another reference"
                                     } else {
@@ -2246,6 +2467,7 @@ pub fn OpportunityPanel(
                                     class: "crm-input",
                                     inputmode: "numeric",
                                     value: "{close_version_now}",
+                                    disabled: opp_locked,
                                     placeholder: "Current version of that sales order",
                                     oninput: move |event| close_version.set(event.value()),
                                 }
@@ -2261,6 +2483,7 @@ pub fn OpportunityPanel(
                                     id: "crm-close-note",
                                     class: "crm-input",
                                     value: "{close_note_now}",
+                                    disabled: opp_locked,
                                     placeholder: "For example a message or letter reference",
                                     oninput: move |event| close_note.set(event.value()),
                                 }
@@ -2273,6 +2496,7 @@ pub fn OpportunityPanel(
                                     id: "crm-pms-ref",
                                     class: "crm-input",
                                     value: "{pms_ref_now}",
+                                    disabled: opp_locked,
                                     placeholder: if opp.reservation_id.is_some() {
                                         "Attached reservation, or enter another reference"
                                     } else {
@@ -2287,6 +2511,7 @@ pub fn OpportunityPanel(
                                     id: "crm-pms-prop",
                                     class: "crm-input",
                                     value: "{pms_prop_now}",
+                                    disabled: opp_locked,
                                     placeholder: if opp.property_id.is_some() {
                                         "Attached property, or enter another reference"
                                     } else {
@@ -2308,6 +2533,7 @@ pub fn OpportunityPanel(
                                     id: "crm-close-ok",
                                     r#type: "checkbox",
                                     checked: close_ok_now,
+                                    disabled: opp_locked,
                                     onclick: move |_| { let now = *close_ok.read(); close_ok.set(!now); },
                                 }
                                 " I verified this outcome with the customer"
@@ -2319,6 +2545,7 @@ pub fn OpportunityPanel(
                                 id: "crm-reason",
                                 class: "crm-input",
                                 value: "{reason_now}",
+                                disabled: opp_locked,
                                 oninput: move |event| reason.set(event.value()),
                             }
                         }
@@ -2339,6 +2566,8 @@ pub fn OpportunityPanel(
                                     type: "button",
                                     onclick: move |_| {
                                         intent.set(None);
+                                        intent_for.set(None);
+                                        forget_intent(&opp_reload_scope);
                                         picked.set(None);
                                         reason.set(String::new());
                                         loss.set(String::new());
@@ -2360,11 +2589,20 @@ pub fn OpportunityPanel(
                             button {
                                 class: "crm-btn",
                                 type: "button",
-                                disabled: submitting,
+                                disabled: opp_locked,
                                 onclick: move |_| {
                                     let Some(opp) = opp_for_submit.clone() else {
                                         return;
                                     };
+                                    if let Some(stale) = intent_for.read().clone() {
+                                        if !intent_bound(Some(&stale), &opp_lead_scope) {
+                                            validation.set(Some(
+                                                "Reload the lead before recording a change."
+                                                    .to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                    }
                                     let Some(action) = picked.read().clone() else {
                                         validation.set(Some(
                                             "Choose an action first.".to_owned(),
@@ -2405,23 +2643,47 @@ pub fn OpportunityPanel(
                                         };
                                     match built {
                                         Ok(mut change) => {
-                                            validation.set(None);
-                                            if let Some(prev) = intent.read().clone() {
-                                                let mut held = change.clone();
-                                                held.intent = prev.intent.clone();
-                                                if held == prev {
-                                                    change.intent = prev.intent;
-                                                } else if held_uncertain {
-                                                    let mut same = change.clone();
-                                                    same.intent = prev.intent.clone();
-                                                    same.expected_version =
-                                                        prev.expected_version;
-                                                    same.lead_version = prev.lead_version;
-                                                    if same == prev {
-                                                        change = prev;
+                                            if held_uncertain {
+                                                let Some(prev) = intent.read().clone() else {
+                                                    return;
+                                                };
+                                                if opp_matches_held(&change, &prev) {
+                                                    validation.set(None);
+                                                    change = prev;
+                                                } else {
+                                                    validation.set(Some(
+                                                        "This change is already being recorded. Retry the recorded change or reload the record."
+                                                            .to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            } else {
+                                                validation.set(None);
+                                                if let Some(prev) = intent.read().clone() {
+                                                    let mut held = change.clone();
+                                                    held.intent = prev.intent.clone();
+                                                    if held == prev && opp_restore {
+                                                        change.intent = prev.intent;
                                                     }
                                                 }
+                                                let scope =
+                                                    format!("crm-opp:{opp_lead_scope}");
+                                                let fingerprint =
+                                                    opp_fingerprint(&opp_lead_scope, &change);
+                                                if opp_restore {
+                                                    if let Some(saved) =
+                                                        stored_intent(&scope, &fingerprint)
+                                                    {
+                                                        change.intent = saved;
+                                                    }
+                                                }
+                                                remember_intent(
+                                                    &scope,
+                                                    &fingerprint,
+                                                    &change.intent,
+                                                );
                                             }
+                                            intent_for.set(Some(opp_lead_scope.clone()));
                                             intent.set(Some(change));
                                             let mut s = submit;
                                             s.restart();
@@ -2456,6 +2718,8 @@ pub fn OpportunityPanel(
                                 type: "button",
                                 onclick: move |_| {
                                     ra_intent.set(None);
+                                    ra_intent_for.set(None);
+                                    forget_intent(&ra_reload_scope);
                                     ra_owner.set(String::new());
                                     ra_due.set(String::new());
                                     ra_reason.set(String::new());
@@ -2519,6 +2783,15 @@ pub fn OpportunityPanel(
                                 let Some(found) = opp_for_ra.clone() else {
                                     return;
                                 };
+                                if let Some(stale) = ra_intent_for.read().clone() {
+                                    if !intent_bound(Some(&stale), &ra_lead_scope) {
+                                        ra_validation.set(Some(
+                                            "Reload the lead before recording a reassignment."
+                                                .to_owned(),
+                                        ));
+                                        return;
+                                    }
+                                }
                                 if ra_held {
                                     let Some(prev) = ra_intent.read().clone() else {
                                         return;
@@ -2549,10 +2822,29 @@ pub fn OpportunityPanel(
                                         if let Some(prev) = ra_intent.read().clone() {
                                             let mut held = change.clone();
                                             held.intent = prev.intent.clone();
-                                            if held == prev {
+                                            if held == prev && ra_restore {
                                                 change.intent = prev.intent;
                                             }
                                         }
+                                        let scope =
+                                            format!("crm-reassign:{ra_lead_scope}");
+                                        let mut plain = change.clone();
+                                        plain.intent = String::new();
+                                        let fingerprint =
+                                            reassign_key(&ra_lead_scope, &plain);
+                                        if ra_restore {
+                                            if let Some(saved) =
+                                                stored_intent(&scope, &fingerprint)
+                                            {
+                                                change.intent = saved;
+                                            }
+                                        }
+                                        remember_intent(
+                                            &scope,
+                                            &fingerprint,
+                                            &change.intent,
+                                        );
+                                        ra_intent_for.set(Some(ra_lead_scope.clone()));
                                         ra_intent.set(Some(change));
                                         let mut s = ra_submit;
                                         s.restart();
@@ -2582,6 +2874,7 @@ pub fn OpportunityPanel(
                                     type: "button",
                                     onclick: move |_| {
                                         ls_intent.set(None);
+                                        forget_intent(&ls_dq_reload_scope);
                                         dq_reason.set(String::new());
                                         let mut s = ls_submit;
                                         s.restart();
@@ -2642,10 +2935,29 @@ pub fn OpportunityPanel(
                                             if let Some(prev) = ls_intent.read().clone() {
                                                 let mut held = change.clone();
                                                 held.intent = prev.intent.clone();
-                                                if held == prev {
+                                                if held == prev && ls_restore {
                                                     change.intent = prev.intent;
                                                 }
                                             }
+                                            let scope = format!(
+                                                "crm-lead-state:{dq_lead_scope}:disqualify"
+                                            );
+                                            let mut plain = change.clone();
+                                            plain.intent = String::new();
+                                            let fingerprint =
+                                                lead_state_key(&dq_lead_scope, &plain);
+                                            if ls_restore {
+                                                if let Some(saved) =
+                                                    stored_intent(&scope, &fingerprint)
+                                                {
+                                                    change.intent = saved;
+                                                }
+                                            }
+                                            remember_intent(
+                                                &scope,
+                                                &fingerprint,
+                                                &change.intent,
+                                            );
                                             ls_intent.set(Some(change));
                                             let mut s = ls_submit;
                                             s.restart();
@@ -2672,6 +2984,7 @@ pub fn OpportunityPanel(
                                     type: "button",
                                     onclick: move |_| {
                                         ls_intent.set(None);
+                                        forget_intent(&ls_ro_reload_scope);
                                         ro_reason.set(String::new());
                                         let mut s = ls_submit;
                                         s.restart();
@@ -2732,10 +3045,29 @@ pub fn OpportunityPanel(
                                             if let Some(prev) = ls_intent.read().clone() {
                                                 let mut held = change.clone();
                                                 held.intent = prev.intent.clone();
-                                                if held == prev {
+                                                if held == prev && ls_restore {
                                                     change.intent = prev.intent;
                                                 }
                                             }
+                                            let scope = format!(
+                                                "crm-lead-state:{ro_lead_scope}:reopen"
+                                            );
+                                            let mut plain = change.clone();
+                                            plain.intent = String::new();
+                                            let fingerprint =
+                                                lead_state_key(&ro_lead_scope, &plain);
+                                            if ls_restore {
+                                                if let Some(saved) =
+                                                    stored_intent(&scope, &fingerprint)
+                                                {
+                                                    change.intent = saved;
+                                                }
+                                            }
+                                            remember_intent(
+                                                &scope,
+                                                &fingerprint,
+                                                &change.intent,
+                                            );
                                             ls_intent.set(Some(change));
                                             let mut s = ls_submit;
                                             s.restart();
@@ -2857,14 +3189,25 @@ pub fn ActivityChangePanel(
         let mut r = ctx_res;
         r.restart();
     });
+    let change_definitive = definitive_error(submit_error.as_ref());
+    let change_conflict = matches!(submit_error, Some(CrmError::Conflict(_)));
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
+        if change_definitive {
+            intent.set(None);
+            intent_for.set(None);
+        }
         let mut r = submit;
         r.restart();
+        if change_conflict {
+            let mut c = ctx_res;
+            c.restart();
+        }
     });
     let ctx_for_submit = context.clone();
     let activity_for_submit = activity_id.clone();
     let uncertain_for_submit = held_uncertain;
+    let change_restore = restore_intent(submit_error.as_ref());
     rsx! {
         section { class: "crm-card", aria_label: "Change activity",
             h2 { class: "crm-h2", "Change activity" }
@@ -3004,7 +3347,7 @@ pub fn ActivityChangePanel(
                                     if let Some(prev) = intent.read().clone() {
                                         let mut held = change.clone();
                                         held.intent = prev.intent.clone();
-                                        if held == prev {
+                                        if held == prev && change_restore {
                                             change.intent = prev.intent;
                                         }
                                     }
@@ -3291,28 +3634,48 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
         let mut r = ids_res;
         r.restart();
     });
+    let acc_restore = restore_intent(acc_error.as_ref());
+    let con_restore = restore_intent(con_error.as_ref());
+    let fin_restore = restore_intent(fin_error.as_ref());
+    let gst_restore = restore_intent(gst_error.as_ref());
+    let shr_restore = restore_intent(shr_error.as_ref());
     let retry_acc = Callback::new(move |_: ()| {
         acc_validation.set(None);
+        if !acc_restore {
+            acc_intent.set(None);
+        }
         let mut s = acc_submit;
         s.restart();
     });
     let retry_con = Callback::new(move |_: ()| {
         con_validation.set(None);
+        if !con_restore {
+            con_intent.set(None);
+        }
         let mut s = con_submit;
         s.restart();
     });
     let retry_fin = Callback::new(move |_: ()| {
         fin_validation.set(None);
+        if !fin_restore {
+            fin_intent.set(None);
+        }
         let mut s = fin_submit;
         s.restart();
     });
     let retry_gst = Callback::new(move |_: ()| {
         gst_validation.set(None);
+        if !gst_restore {
+            gst_intent.set(None);
+        }
         let mut s = gst_submit;
         s.restart();
     });
     let retry_shr = Callback::new(move |_: ()| {
         shr_validation.set(None);
+        if !shr_restore {
+            shr_intent.set(None);
+        }
         let mut s = shr_submit;
         s.restart();
     });
@@ -3428,7 +3791,7 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                         if let Some(prev) = acc_intent.read().clone() {
                                             let mut held = change.clone();
                                             held.intent = prev.intent.clone();
-                                            if held == prev {
+                                            if held == prev && acc_restore {
                                                 change.intent = prev.intent;
                                             }
                                         }
@@ -3529,7 +3892,7 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                         if let Some(prev) = con_intent.read().clone() {
                                             let mut held = change.clone();
                                             held.intent = prev.intent.clone();
-                                            if held == prev {
+                                            if held == prev && con_restore {
                                                 change.intent = prev.intent;
                                             }
                                         }
@@ -3634,7 +3997,7 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                         if let Some(prev) = fin_intent.read().clone() {
                                             let mut held = change.clone();
                                             held.intent = prev.intent.clone();
-                                            if held == prev {
+                                            if held == prev && fin_restore {
                                                 change.intent = prev.intent;
                                             }
                                         }
@@ -3775,7 +4138,7 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                         if let Some(prev) = gst_intent.read().clone() {
                                             let mut held = change.clone();
                                             held.intent = prev.intent.clone();
-                                            if held == prev {
+                                            if held == prev && gst_restore {
                                                 change.intent = prev.intent;
                                             }
                                         }
@@ -3878,7 +4241,7 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                         if let Some(prev) = shr_intent.read().clone() {
                                             let mut held = change.clone();
                                             held.intent = prev.intent.clone();
-                                            if held == prev {
+                                            if held == prev && shr_restore {
                                                 change.intent = prev.intent;
                                             }
                                         }
@@ -4347,13 +4710,19 @@ pub fn LeadCapture(
         let mut r = context;
         r.restart();
     });
+    let capture_definitive = definitive_error(submit_error.as_ref());
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
+        if capture_definitive {
+            pending.set(None);
+            forget_intent("crm-lead-capture");
+        }
         let mut s = submit;
         s.restart();
         let mut c = context;
         c.restart();
     });
+    let capture_restore = restore_intent(submit_error.as_ref());
     let ctx_for_submit = ctx.clone();
     rsx! {
         div { class: "crm-root",
@@ -4551,10 +4920,26 @@ pub fn LeadCapture(
                                         if let Some(prev) = pending.read().clone() {
                                             let mut held = create.clone();
                                             held.intent = prev.intent.clone();
-                                            if held == prev {
+                                            if held == prev && capture_restore {
                                                 create.intent = prev.intent;
                                             }
                                         }
+                                        let mut plain = create.clone();
+                                        plain.intent = String::new();
+                                        let fingerprint = lead_create_key(&plain);
+                                        if capture_restore {
+                                            if let Some(saved) = stored_intent(
+                                                "crm-lead-capture",
+                                                &fingerprint,
+                                            ) {
+                                                create.intent = saved;
+                                            }
+                                        }
+                                        remember_intent(
+                                            "crm-lead-capture",
+                                            &fingerprint,
+                                            &create.intent,
+                                        );
                                         pending.set(Some(create));
                                         let mut s = submit;
                                         s.restart();
@@ -4866,6 +5251,81 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct HistPort(Arc<dyn CrmPort>);
+
+impl PartialEq for HistPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn LeadCaseHistory(port: HistPort, holding_slug: String, lead_id: String) -> Element {
+    CaseHistoryPanel(port.0, holding_slug, lead_id)
+}
+
+#[allow(non_snake_case)]
+pub fn CaseHistoryPanel(
+    port: Arc<dyn CrmPort>,
+    holding_slug: String,
+    lead_id: String,
+) -> Element {
+    let first = port.clone();
+    let want_lead = lead_id.clone();
+    let history = use_resource(move || {
+        let p = first.clone();
+        let want_lead = want_lead.clone();
+        async move { p.list_case_events(&want_lead).await }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = history;
+        r.restart();
+    });
+    let got = history.read();
+    let (rows, error) = match view((*got).as_ref()) {
+        View::Ready(events) => (case_event_rows(events), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("Case history", &holding_slug)}
+            section { class: "crm-card", aria_label: "Case history",
+                h2 { class: "crm-h2", "Case history" }
+                p { class: "crm-muted", "Recorded decisions for this lead, newest first." }
+                if waiting {
+                    p { class: "crm-muted", "Loading…" }
+                }
+                if let Some(error) = &error {
+                    {fail_block(error, retry)}
+                }
+                if !waiting && error.is_none() && rows.is_empty() {
+                    div { class: "crm-empty",
+                        p { class: "crm-empty-title", "No recorded decisions yet" }
+                        p { class: "crm-muted", "Lead and opportunity decisions will appear here as they are recorded." }
+                    }
+                }
+                div { class: "crm-rows",
+                    for row in rows.clone() {
+                        div {
+                            key: "{row.id}",
+                            class: "crm-row",
+                            span {
+                                span { class: "crm-row-title", "{row.title}" }
+                                span { class: "crm-row-sub", "{row.sub}" }
+                            }
+                            span { class: "crm-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn LeadRecord(
     port: Arc<dyn CrmPort>,
@@ -4899,7 +5359,15 @@ pub fn LeadRecord(
             }
             if lead_shown {
                 LeadOpportunity {
+                    key: "opp-{id}",
                     port: OppPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    lead_id: id.clone(),
+                }
+            }
+            if lead_shown {
+                LeadCaseHistory {
+                    port: HistPort(port.clone()),
                     holding_slug: holding_slug.clone(),
                     lead_id: id.clone(),
                 }
@@ -5003,8 +5471,13 @@ pub fn ActivityList(
         let mut r = context;
         r.restart();
     });
+    let act_definitive = definitive_error(act_submit_error.as_ref());
+    let act_restore = restore_intent(act_submit_error.as_ref());
     let retry_submit = Callback::new(move |_: ()| {
         act_validation.set(None);
+        if act_definitive {
+            act_intent.set(None);
+        }
         let mut s = submit;
         s.restart();
         let mut c = context;
@@ -5213,7 +5686,7 @@ pub fn ActivityList(
                                         if let Some(prev) = act_intent.read().clone() {
                                             let mut held = create.clone();
                                             held.intent = prev.intent.clone();
-                                            if held == prev {
+                                            if held == prev && act_restore {
                                                 create.intent = prev.intent;
                                             }
                                         }
@@ -5313,12 +5786,16 @@ mod tests {
         disqualify_block, identity_create_block, identity_guest_block, identity_review_block,
         qualify_block, reassign_block, reopen_block, report_access_text, report_block,
         report_break_row, report_count_text,
-        report_outcome_row, report_rows, reviewed_customers, stage_actions, stage_filter_label,
-        unlinked_accounts,
+        case_event_date, case_event_label, case_event_row, case_event_rows, report_outcome_row,
+        report_rows, reviewed_customers, stage_actions, stage_filter_label, unlinked_accounts,
+        definitive_error, forget_intent, held_locked, intent_bound, opp_matches_held,
+        remember_intent, restore_intent, stored_intent,
     };
     use crate::port::{
-        ActivityChangeContext, ActivityRecipient, CrmError, Identities, IdentityAccount,
-        IdentityContact, IdentityGuestLink, Lead, LeadPage, Opportunity, QualifyCustomer,
+        ActivityChangeContext, ActivityRecipient, CaseEvent, CrmError, Identities,
+        IdentityAccount,
+        IdentityContact, IdentityGuestLink, Lead, LeadPage, Opportunity, OpportunityChange,
+        QualifyCustomer,
         ReportAccess, ReportBreak, ReportDefinition, ReportMetric, ReportOption, ReportOutcome,
         ReportValue, ReportView, LEAD_SEARCH_LIMIT, valid_lead_stage_filter,
     };
@@ -6108,6 +6585,138 @@ mod tests {
         assert!(build_report_filters("2026-02-01", "2026-01-01", "", "", "", "").is_err());
         assert!(build_report_filters("", "", &"x".repeat(201), "", "", "").is_err());
         assert!(build_report_filters("", "", "", "", "", "u\u{0001}").is_err());
+    }
+
+    fn case_event(action: &str, reason: &str, version: i64, created_at: i64) -> CaseEvent {
+        CaseEvent {
+            id: "event-1".to_owned(),
+            lead_id: "lead-1".to_owned(),
+            opportunity_id: None,
+            version,
+            action: action.to_owned(),
+            actor_id: "user-1".to_owned(),
+            reason: reason.to_owned(),
+            snapshot: serde_json::json!({"title": "Lead"}),
+            created_at,
+        }
+    }
+
+    #[test]
+    fn case_event_row_shows_label_reason_version_and_date() {
+        let row = case_event_row(&case_event("win", "Confirmed with customer", 3, 1_700_000_000_000));
+        assert_eq!(row.id, "event-1");
+        assert_eq!(row.title, "Opportunity won");
+        assert_eq!(row.sub, "Confirmed with customer · version 3");
+        assert_eq!(row.amount, "2023-11-14");
+        let bare = case_event_row(&case_event("create", "", 1, 0));
+        assert_eq!(bare.sub, "version 1");
+        assert_eq!(bare.amount, "1970-01-01");
+        assert!(case_event_rows(&[]).is_empty());
+    }
+
+    #[test]
+    fn case_event_date_covers_epoch_leap_and_negative_days() {
+        assert_eq!(case_event_date(0), "1970-01-01");
+        assert_eq!(case_event_date(86_400_000), "1970-01-02");
+        assert_eq!(case_event_date(951_782_400_000), "2000-02-29");
+        assert_eq!(case_event_date(1_700_000_000_000), "2023-11-14");
+        assert_eq!(case_event_date(-1), "1969-12-31");
+    }
+
+    #[test]
+    fn case_event_label_maps_server_actions_and_keeps_unknown() {
+        assert_eq!(case_event_label("win-pms"), "PMS win recorded");
+        assert_eq!(case_event_label("link-quote"), "Quote linked");
+        assert_eq!(case_event_label("qualify"), "Lead qualified");
+        assert_eq!(case_event_label("custom-action"), "custom-action");
+    }
+
+    fn held_change() -> OpportunityChange {
+        OpportunityChange {
+            action: "win".to_owned(),
+            expected_version: 3,
+            lead_version: 2,
+            quote_id: Some("q1".to_owned()),
+            quote_version: Some(1),
+            loss_reason: None,
+            sales_id: Some("s1".to_owned()),
+            sales_version: Some(1),
+            reservation_id: None,
+            property_id: None,
+            reason: "Confirmed".to_owned(),
+            intent: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+        }
+    }
+
+    #[test]
+    fn opp_matches_held_ignores_intent_and_versions_only() {
+        let prev = held_change();
+        let mut rebuilt = prev.clone();
+        rebuilt.intent = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned();
+        rebuilt.expected_version = 9;
+        rebuilt.lead_version = 8;
+        assert!(opp_matches_held(&rebuilt, &prev));
+        let mut changed_reason = rebuilt.clone();
+        changed_reason.reason = "Changed".to_owned();
+        assert!(!opp_matches_held(&changed_reason, &prev));
+        let mut changed_sales = rebuilt.clone();
+        changed_sales.sales_id = Some("s2".to_owned());
+        assert!(!opp_matches_held(&changed_sales, &prev));
+        let mut changed_loss = rebuilt.clone();
+        changed_loss.loss_reason = Some("price".to_owned());
+        assert!(!opp_matches_held(&changed_loss, &prev));
+        let mut changed_reservation = rebuilt.clone();
+        changed_reservation.reservation_id = Some("r1".to_owned());
+        assert!(!opp_matches_held(&changed_reservation, &prev));
+    }
+
+    #[test]
+    fn intent_binding_and_restore_rules_cover_stale_and_definitive() {
+        assert!(intent_bound(Some("lead-1"), "lead-1"));
+        assert!(!intent_bound(Some("lead-1"), "lead-2"));
+        assert!(!intent_bound(None, "lead-1"));
+        assert!(restore_intent(None));
+        assert!(restore_intent(Some(&CrmError::Unavailable("down".to_owned()))));
+        assert!(restore_intent(Some(&CrmError::Invalid("bad".to_owned()))));
+        assert!(!restore_intent(Some(&CrmError::Denied("no".to_owned()))));
+        assert!(!restore_intent(Some(&CrmError::Conflict("changed".to_owned()))));
+        assert!(definitive_error(Some(&CrmError::Denied("no".to_owned()))));
+        assert!(definitive_error(Some(&CrmError::Conflict("changed".to_owned()))));
+        assert!(!definitive_error(Some(&CrmError::Unavailable("down".to_owned()))));
+        assert!(!definitive_error(None));
+    }
+
+    #[test]
+    fn held_lock_covers_submitting_and_uncertain_only() {
+        assert!(held_locked(true, None));
+        assert!(held_locked(
+            false,
+            Some(&CrmError::Unavailable("down".to_owned()))
+        ));
+        assert!(!held_locked(false, None));
+        assert!(!held_locked(
+            false,
+            Some(&CrmError::Denied("no".to_owned()))
+        ));
+        assert!(!held_locked(
+            false,
+            Some(&CrmError::Conflict("changed".to_owned()))
+        ));
+    }
+
+    #[test]
+    fn intent_store_reuses_same_fingerprint_until_forgotten() {
+        let scope = "crm-test-intent-store";
+        forget_intent(scope);
+        assert_eq!(stored_intent(scope, "fp-1"), None);
+        remember_intent(scope, "fp-1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(
+            stored_intent(scope, "fp-1").as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(stored_intent(scope, "fp-2"), None);
+        forget_intent(scope);
+        assert_eq!(stored_intent(scope, "fp-1"), None);
     }
 
     #[test]

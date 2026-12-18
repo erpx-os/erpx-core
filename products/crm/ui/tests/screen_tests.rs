@@ -433,10 +433,7 @@ fn http(transport: Rec) -> HttpCrmPort<Rec> {
         "acme",
         vec![
             ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
-            (
-                "x-erpx-context-company".to_owned(),
-                "stale".to_owned(),
-            ),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
         ],
         transport,
     )
@@ -555,12 +552,8 @@ fn http_filtered_leads_validation_never_calls_transport() {
     for (cursor, search, stage) in cases {
         let rec = Rec::new(200, r#"{"data":{"items":[]}}"#);
         let port = http(rec.clone());
-        let err = run(port.list_leads_filtered(
-            cursor.as_deref(),
-            &search,
-            stage.as_deref(),
-        ))
-        .expect_err("invalid filter must fail locally");
+        let err = run(port.list_leads_filtered(cursor.as_deref(), &search, stage.as_deref()))
+            .expect_err("invalid filter must fail locally");
         assert!(matches!(err, CrmError::Invalid(_)), "{err:?}");
         assert!(rec.calls().is_empty(), "validation must not call transport");
     }
@@ -574,7 +567,7 @@ fn http_filtered_leads_forbidden_maps_to_unauthorized() {
     ));
     let err = run(port.list_leads_filtered(None, "acme", Some("discovery")))
         .expect_err("denied must fail");
-    assert_eq!(err, CrmError::Unauthorized);
+    assert_eq!(err, CrmError::Denied("No access".to_owned()));
 }
 
 #[test]
@@ -711,10 +704,7 @@ fn http_get_activity_transport_error_propagates() {
     let rec = RouteRec::down("connection refused");
     let port = http_route(rec.clone());
     let err = run(port.get_activity("act1")).expect_err("must be unavailable");
-    assert_eq!(
-        err,
-        CrmError::Unavailable("connection refused".to_owned())
-    );
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
     assert_eq!(rec.calls().len(), 1);
 }
 
@@ -731,7 +721,7 @@ fn http_unauthorized_maps_to_error() {
         r#"{"error":{"code":"CRM_MODULE_FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.list_activities("lead1")).expect_err("must be unauthorized");
-    assert_eq!(err, CrmError::Unauthorized);
+    assert_eq!(err, CrmError::Denied("No access".to_owned()));
 }
 
 #[test]
@@ -753,10 +743,7 @@ fn http_not_found_detail_is_none() {
 fn http_unavailable_on_transport_and_server_errors() {
     let port = http(Rec::down("connection refused"));
     let err = run(port.list_leads(None)).expect_err("must be unavailable");
-    assert_eq!(
-        err,
-        CrmError::Unavailable("connection refused".to_owned())
-    );
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
     let port = http(Rec::new(
         503,
         r#"{"error":{"code":"CRM_PIPELINE_ENTITLEMENT_UNPROVEN","message":"The CRM pipeline entitlement is unavailable."}}"#,
@@ -780,29 +767,17 @@ fn http_validation_errors_stay_local() {
     assert!(rec.calls().is_empty());
     let port = http(Rec::new(200, "{}"));
     let err = run(port.get_lead("")).expect_err("empty id must fail");
-    assert_eq!(
-        err,
-        CrmError::Invalid("lead id is required".to_owned())
-    );
+    assert_eq!(err, CrmError::Invalid("lead id is required".to_owned()));
     let err = run(port.list_activities("")).expect_err("empty lead id must fail");
-    assert_eq!(
-        err,
-        CrmError::Invalid("lead id is required".to_owned())
-    );
+    assert_eq!(err, CrmError::Invalid("lead id is required".to_owned()));
     let err = run(port.get_activity("")).expect_err("empty id must fail");
-    assert_eq!(
-        err,
-        CrmError::Invalid("activity id is required".to_owned())
-    );
+    assert_eq!(err, CrmError::Invalid("activity id is required".to_owned()));
     let err = run(port.get_opportunity("")).expect_err("empty id must fail");
     assert_eq!(err, CrmError::Invalid("lead id is required".to_owned()));
     let err = run(port.get_activity_context("")).expect_err("empty lead id must fail");
     assert_eq!(err, CrmError::Invalid("lead id is required".to_owned()));
     let err = run(port.get_activity_change_context("")).expect_err("empty id must fail");
-    assert_eq!(
-        err,
-        CrmError::Invalid("activity id is required".to_owned())
-    );
+    assert_eq!(err, CrmError::Invalid("activity id is required".to_owned()));
 }
 
 #[test]
@@ -901,13 +876,16 @@ fn http_get_lead_denied_is_unauthorized_not_none() {
         r#"{"error":{"code":"CRM_MODULE_FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.get_lead("lead1")).expect_err("denied must fail");
-    assert_eq!(err, CrmError::Unauthorized);
+    assert_eq!(err, CrmError::Denied("No access".to_owned()));
 }
 
 #[test]
 fn http_get_activity_collaboration_404_propagates() {
     let rec = RouteRec::new(
-        (404, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#),
+        (
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        ),
         (200, "{}"),
     );
     let port = http_route(rec.clone());
@@ -927,7 +905,7 @@ fn http_get_activity_collaboration_denied_propagates() {
     );
     let port = http_route(rec.clone());
     let err = run(port.get_activity("act1")).expect_err("denied must fail");
-    assert_eq!(err, CrmError::Unauthorized);
+    assert_eq!(err, CrmError::Denied("Denied".to_owned()));
     assert_eq!(rec.calls().len(), 1);
 }
 
@@ -938,9 +916,7 @@ fn http_get_activity_collaboration_missing_lead_id_is_unavailable() {
     let err = run(port.get_activity("act1")).expect_err("missing lead_id must fail");
     assert_eq!(
         err,
-        CrmError::Unavailable(
-            "missing lead_id in CRM collaboration response".to_owned()
-        )
+        CrmError::Unavailable("missing lead_id in CRM collaboration response".to_owned())
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -1047,17 +1023,14 @@ fn http_get_opportunity_denied_is_unauthorized_not_none() {
         r#"{"error":{"code":"CRM_MODULE_FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.get_opportunity("lead1")).expect_err("denied must fail");
-    assert_eq!(err, CrmError::Unauthorized);
+    assert_eq!(err, CrmError::Denied("No access".to_owned()));
 }
 
 #[test]
 fn http_get_opportunity_transport_error_is_unavailable() {
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_opportunity("lead1")).expect_err("must be unavailable");
-    assert_eq!(
-        err,
-        CrmError::Unavailable("connection refused".to_owned())
-    );
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
 }
 
 #[test]
@@ -1138,17 +1111,14 @@ fn http_get_activity_context_denied_is_unauthorized_not_none() {
         r#"{"error":{"code":"CRM_PERMISSION_REQUIRED","message":"Denied"}}"#,
     ));
     let err = run(port.get_activity_context("lead1")).expect_err("denied must fail");
-    assert_eq!(err, CrmError::Unauthorized);
+    assert_eq!(err, CrmError::Denied("Denied".to_owned()));
 }
 
 #[test]
 fn http_get_activity_context_transport_error_is_unavailable() {
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_activity_context("lead1")).expect_err("must be unavailable");
-    assert_eq!(
-        err,
-        CrmError::Unavailable("connection refused".to_owned())
-    );
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
 }
 
 #[test]
@@ -1298,15 +1268,12 @@ fn http_get_activity_change_context_denied_and_transport_propagate() {
     );
     let port = http_route(rec.clone());
     let err = run(port.get_activity_change_context("act1")).expect_err("denied must fail");
-    assert_eq!(err, CrmError::Unauthorized);
+    assert_eq!(err, CrmError::Denied("Denied".to_owned()));
     assert_eq!(rec.calls().len(), 1);
     let rec = RouteRec::down("connection refused");
     let port = http_route(rec.clone());
     let err = run(port.get_activity_change_context("act1")).expect_err("must be unavailable");
-    assert_eq!(
-        err,
-        CrmError::Unavailable("connection refused".to_owned())
-    );
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
     assert_eq!(rec.calls().len(), 1);
 }
 
@@ -1317,9 +1284,7 @@ fn http_get_activity_change_context_collaboration_missing_lead_id_is_unavailable
     let err = run(port.get_activity_change_context("act1")).expect_err("missing lead_id");
     assert_eq!(
         err,
-        CrmError::Unavailable(
-            "missing lead_id in CRM collaboration response".to_owned()
-        )
+        CrmError::Unavailable("missing lead_id in CRM collaboration response".to_owned())
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -1365,8 +1330,17 @@ fn css_fallbacks_are_canonical_horizon_pulse_values() {
         assert!(css.contains(want), "{want}");
     }
     for legacy in [
-        "#1d5fb8", "#17202b", "#62748a", "#d8e0ea", "#e6ecf2", "#b9cbdf", "#eef4fc", "#b3261e",
-        "#137333", "#f7f9fc", "var(--ui-ease-standard,ease)",
+        "#1d5fb8",
+        "#17202b",
+        "#62748a",
+        "#d8e0ea",
+        "#e6ecf2",
+        "#b9cbdf",
+        "#eef4fc",
+        "#b3261e",
+        "#137333",
+        "#f7f9fc",
+        "var(--ui-ease-standard,ease)",
     ] {
         assert!(!css.contains(legacy), "{legacy}");
     }
@@ -1494,7 +1468,10 @@ fn http_qualify_lead_request_shape_and_receipt() {
     ] {
         assert!(calls[0].0.contains(want), "{want}");
     }
-    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
     let key = header(&calls[0].2, "idempotency-key").expect("idempotency key");
     assert!((8..=180).contains(&key.len()));
 }
@@ -1557,7 +1534,10 @@ fn http_qualify_lead_validation_never_calls_transport() {
     let mut bad_value = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     bad_value.expected_value = "1.234".to_owned();
     let err = run(port.qualify_lead("lead1", &bad_value)).expect_err("bad value must fail");
-    assert_eq!(err, CrmError::Invalid("Use a valid expected value.".to_owned()));
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a valid expected value.".to_owned())
+    );
     let err = run(port.qualify_lead("lead1", &qual(""))).expect_err("bad intent must fail");
     assert_eq!(
         err,
@@ -1677,9 +1657,10 @@ fn http_get_capture_context_fail_closed_shapes() {
     let found = run(port.get_capture_context()).expect("context without canCreate");
     assert_eq!(found.can_create, None);
     assert!(capture_block(&found).is_some());
-    let denied = run(http(Rec::new(403, r#"{"error":{"code":"X","message":"no"}}"#)).get_capture_context())
-        .expect_err("denied must fail");
-    assert_eq!(denied, CrmError::Unauthorized);
+    let denied =
+        run(http(Rec::new(403, r#"{"error":{"code":"X","message":"no"}}"#)).get_capture_context())
+            .expect_err("denied must fail");
+    assert_eq!(denied, CrmError::Denied("no".to_owned()));
 }
 
 #[test]
@@ -1716,7 +1697,10 @@ fn http_create_lead_request_shape_and_receipt() {
     assert!(!calls[0].0.contains("accountId"));
     assert!(!calls[0].0.contains("contactId"));
     assert!(!calls[0].0.contains("sourceKind"));
-    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
     assert_eq!(
         header(&calls[0].2, "idempotency-key"),
         Some(lead_create_key(&create).as_str())
@@ -1787,19 +1771,21 @@ fn http_create_lead_validation_never_calls_transport() {
 fn capture_builder_gates_role_branch_campaign_and_fields() {
     let denied = capture_ctx(Some(false));
     assert!(capture_block(&denied).is_some());
-    assert!(build_lead_create(
-        &denied,
-        "branch-1",
-        "Acme expansion",
-        "Niran",
-        "Call Niran about expansion",
-        "Referral from partner",
-        "",
-        "",
-        "Needs Ramadan stock",
-        "2026-12-20",
-    )
-    .is_err());
+    assert!(
+        build_lead_create(
+            &denied,
+            "branch-1",
+            "Acme expansion",
+            "Niran",
+            "Call Niran about expansion",
+            "Referral from partner",
+            "",
+            "",
+            "Needs Ramadan stock",
+            "2026-12-20",
+        )
+        .is_err()
+    );
     let unknown = capture_ctx(None);
     assert!(capture_block(&unknown).is_some());
     let found = capture_ctx(Some(true));
@@ -1823,58 +1809,66 @@ fn capture_builder_gates_role_branch_campaign_and_fields() {
     assert_eq!(built.campaign_id.as_deref(), Some("camp-1"));
     assert_eq!(built.account_id, None);
     assert_eq!(built.contact_id, None);
-    assert!(build_lead_create(
-        &found,
-        "branch-9",
-        "Acme expansion",
-        "Niran",
-        "Call Niran about expansion",
-        "Referral from partner",
-        "",
-        "",
-        "Needs Ramadan stock",
-        "2026-12-20",
-    )
-    .is_err());
-    assert!(build_lead_create(
-        &found,
-        "branch-1",
-        "Acme expansion",
-        "Niran",
-        "Call Niran about expansion",
-        "Referral from partner",
-        "",
-        "camp-9",
-        "Needs Ramadan stock",
-        "2026-12-20",
-    )
-    .is_err());
-    assert!(build_lead_create(
-        &found,
-        "branch-1",
-        "ab",
-        "Niran",
-        "Call Niran about expansion",
-        "Referral from partner",
-        "",
-        "",
-        "Needs Ramadan stock",
-        "2026-12-20",
-    )
-    .is_err());
-    assert!(build_lead_create(
-        &found,
-        "branch-1",
-        "Acme expansion",
-        "Niran",
-        "Call Niran about expansion",
-        "Referral from partner",
-        "",
-        "",
-        "Needs Ramadan stock",
-        "2026-02-30",
-    )
-    .is_err());
+    assert!(
+        build_lead_create(
+            &found,
+            "branch-9",
+            "Acme expansion",
+            "Niran",
+            "Call Niran about expansion",
+            "Referral from partner",
+            "",
+            "",
+            "Needs Ramadan stock",
+            "2026-12-20",
+        )
+        .is_err()
+    );
+    assert!(
+        build_lead_create(
+            &found,
+            "branch-1",
+            "Acme expansion",
+            "Niran",
+            "Call Niran about expansion",
+            "Referral from partner",
+            "",
+            "camp-9",
+            "Needs Ramadan stock",
+            "2026-12-20",
+        )
+        .is_err()
+    );
+    assert!(
+        build_lead_create(
+            &found,
+            "branch-1",
+            "ab",
+            "Niran",
+            "Call Niran about expansion",
+            "Referral from partner",
+            "",
+            "",
+            "Needs Ramadan stock",
+            "2026-12-20",
+        )
+        .is_err()
+    );
+    assert!(
+        build_lead_create(
+            &found,
+            "branch-1",
+            "Acme expansion",
+            "Niran",
+            "Call Niran about expansion",
+            "Referral from partner",
+            "",
+            "",
+            "Needs Ramadan stock",
+            "2026-02-30",
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -1937,7 +1931,10 @@ fn http_change_opportunity_request_shape_and_receipt() {
     ] {
         assert!(calls[0].0.contains(want), "{want}");
     }
-    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
     let key = header(&calls[0].2, "idempotency-key").expect("idempotency key");
     assert_eq!(key, command_key("lead1", &change));
     assert!((8..=180).contains(&key.len()));
@@ -1953,16 +1950,16 @@ fn http_change_opportunity_validation_never_calls_transport() {
     let change = opp_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     let err = run(port.change_opportunity("", &change)).expect_err("empty lead id must fail");
     assert_eq!(err, CrmError::Invalid("lead id is required".to_owned()));
-    let err = run(port.change_opportunity("lead1", &opp_change("")))
-        .expect_err("bad intent must fail");
+    let err =
+        run(port.change_opportunity("lead1", &opp_change(""))).expect_err("bad intent must fail");
     assert_eq!(
         err,
         CrmError::Invalid("Use a valid opportunity intent.".to_owned())
     );
     let mut unlinked = opp_change("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
     unlinked.action = "link-quote".to_owned();
-    let err = run(port.change_opportunity("lead1", &unlinked))
-        .expect_err("missing quote link must fail");
+    let err =
+        run(port.change_opportunity("lead1", &unlinked)).expect_err("missing quote link must fail");
     assert_eq!(
         err,
         CrmError::Invalid("Use a valid linked quote.".to_owned())
@@ -1976,10 +1973,9 @@ fn http_change_opportunity_forbidden_maps_to_denied() {
         403,
         r#"{"error":{"code":"CRM_PERMISSION_REQUIRED","message":"Only the assigned salesperson can change this stage."}}"#,
     ));
-    let err = run(
-        port.change_opportunity("lead1", &opp_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
-    )
-    .expect_err("forbidden must fail");
+    let err =
+        run(port.change_opportunity("lead1", &opp_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+            .expect_err("forbidden must fail");
     assert_eq!(
         err,
         CrmError::Denied("Only the assigned salesperson can change this stage.".to_owned())
@@ -1991,10 +1987,9 @@ fn http_change_opportunity_forbidden_maps_to_denied() {
 fn http_change_opportunity_result_unknown_is_unavailable_and_retryable() {
     let rec = PostRec::down("connection refused");
     let port = http_post(rec.clone());
-    let err = run(
-        port.change_opportunity("lead1", &opp_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
-    )
-    .expect_err("transport failure must fail");
+    let err =
+        run(port.change_opportunity("lead1", &opp_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+            .expect_err("transport failure must fail");
     assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
     assert!(retryable(&err));
     assert_eq!(rec.calls().len(), 1);
@@ -2002,10 +1997,9 @@ fn http_change_opportunity_result_unknown_is_unavailable_and_retryable() {
         200,
         r#"{"data":{"id":"opp1","version":2,"leadVersion":3,"stage":"won"},"context":{}}"#,
     ));
-    let err = run(
-        port.change_opportunity("lead1", &opp_change("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
-    )
-    .expect_err("mismatched stage must fail");
+    let err =
+        run(port.change_opportunity("lead1", &opp_change("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")))
+            .expect_err("mismatched stage must fail");
     assert_eq!(
         err,
         CrmError::Unavailable("mismatched opportunity receipt in CRM response".to_owned())
@@ -2036,7 +2030,10 @@ fn http_create_activity_request_shape_and_receipt() {
     let rec = PostRec::new(200, &body);
     let port = http_post(rec.clone());
     let receipt = run(port.create_activity(&create)).expect("activity receipt");
-    assert_eq!(receipt.id, format!("crm-activity-{}", activity_key(&create)));
+    assert_eq!(
+        receipt.id,
+        format!("crm-activity-{}", activity_key(&create))
+    );
     assert_eq!(receipt.version, 1);
     assert_eq!(receipt.status, "open");
     let calls = rec.calls();
@@ -2056,7 +2053,10 @@ fn http_create_activity_request_shape_and_receipt() {
     ] {
         assert!(calls[0].0.contains(want), "{want}");
     }
-    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
     assert_eq!(
         header(&calls[0].2, "idempotency-key"),
         Some(activity_key(&create).as_str())
@@ -2065,7 +2065,10 @@ fn http_create_activity_request_shape_and_receipt() {
 
 #[test]
 fn http_create_activity_validation_never_calls_transport() {
-    let rec = PostRec::new(200, r#"{"data":{"id":"crm-activity-x","version":1,"status":"open"}}"#);
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"crm-activity-x","version":1,"status":"open"}}"#,
+    );
     let port = http_post(rec.clone());
     let mut bad_type = act_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     bad_type.activity_type = "letter".to_owned();
@@ -2160,7 +2163,10 @@ fn http_change_activity_request_shape_and_receipt() {
     ] {
         assert!(calls[0].0.contains(want), "{want}");
     }
-    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
     assert_eq!(
         header(&calls[0].2, "idempotency-key"),
         Some(activity_change_key("act1", &change).as_str())
@@ -2176,10 +2182,7 @@ fn http_change_activity_validation_never_calls_transport() {
     let port = http_post(rec.clone());
     let change = act_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     let err = run(port.change_activity("", &change)).expect_err("empty activity id must fail");
-    assert_eq!(
-        err,
-        CrmError::Invalid("activity id is required".to_owned())
-    );
+    assert_eq!(err, CrmError::Invalid("activity id is required".to_owned()));
     let mut bad_action = act_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     bad_action.action = "reassign".to_owned();
     let err = run(port.change_activity("act1", &bad_action)).expect_err("bad action must fail");
@@ -2187,8 +2190,7 @@ fn http_change_activity_validation_never_calls_transport() {
         err,
         CrmError::Invalid("Choose a complete or cancel activity action.".to_owned())
     );
-    let err = run(port.change_activity("act1", &act_change("")))
-        .expect_err("bad intent must fail");
+    let err = run(port.change_activity("act1", &act_change(""))).expect_err("bad intent must fail");
     assert_eq!(
         err,
         CrmError::Invalid("Use a valid activity change intent.".to_owned())
@@ -2330,8 +2332,8 @@ fn http_win_opportunity_validation_never_calls_transport() {
         err,
         CrmError::Invalid("Use a valid linked sales order.".to_owned())
     );
-    let err = run(port.change_opportunity("lead1", &opp_win("")))
-        .expect_err("bad intent must fail");
+    let err =
+        run(port.change_opportunity("lead1", &opp_win(""))).expect_err("bad intent must fail");
     assert_eq!(
         err,
         CrmError::Invalid("Use a valid opportunity intent.".to_owned())
@@ -2349,9 +2351,7 @@ fn http_win_opportunity_forbidden_maps_to_denied() {
         .expect_err("forbidden must fail");
     assert_eq!(
         err,
-        CrmError::Denied(
-            "Only the assigned salesperson can close this opportunity.".to_owned()
-        )
+        CrmError::Denied("Only the assigned salesperson can close this opportunity.".to_owned())
     );
     assert!(!retryable(&err));
 }
@@ -2404,7 +2404,10 @@ fn http_create_lead_replay_reuses_key_body_and_receipt() {
         header(&calls[0].2, "idempotency-key"),
         Some(lead_create_key(&create).as_str())
     );
-    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
 }
 
 #[test]
@@ -2426,7 +2429,10 @@ fn http_qualify_lead_replay_reuses_key_body_and_receipt() {
         header(&calls[0].2, "idempotency-key"),
         Some(qualify_key("lead1", &qualify).as_str())
     );
-    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
 }
 
 #[test]
@@ -2449,7 +2455,10 @@ fn http_create_activity_replay_reuses_key_body_and_receipt() {
         header(&calls[0].2, "idempotency-key"),
         Some(activity_key(&create).as_str())
     );
-    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
 }
 
 #[test]
@@ -2471,7 +2480,10 @@ fn http_change_activity_replay_reuses_key_body_and_receipt() {
         header(&calls[0].2, "idempotency-key"),
         Some(activity_change_key("act1", &change).as_str())
     );
-    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
 }
 
 #[test]
@@ -2493,7 +2505,10 @@ fn http_win_opportunity_replay_reuses_key_body_and_receipt() {
         header(&calls[0].2, "idempotency-key"),
         Some(command_key("lead1", &change).as_str())
     );
-    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
 }
 
 fn reassign(intent: &str) -> LeadReassign {
@@ -2626,28 +2641,24 @@ fn http_reassign_lead_receipt_mismatch_is_unavailable() {
         200,
         r#"{"data":{"id":"lead1","version":3,"opportunityId":"opportunity-9"},"context":{}}"#,
     ));
-    let err = run(
-        with_opportunity.reassign_lead("lead1", &reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
-    )
-    .expect_err("reassign receipt with opportunity must fail closed");
+    let err =
+        run(with_opportunity.reassign_lead("lead1", &reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+            .expect_err("reassign receipt with opportunity must fail closed");
     assert!(matches!(err, CrmError::Unavailable(_)));
     let wrong_version = http_post(PostRec::new(
         200,
         r#"{"data":{"id":"lead1","version":2,"opportunityId":null},"context":{}}"#,
     ));
-    let err = run(
-        wrong_version.reassign_lead("lead1", &reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
-    )
-    .expect_err("stale receipt version must fail closed");
+    let err =
+        run(wrong_version.reassign_lead("lead1", &reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+            .expect_err("stale receipt version must fail closed");
     assert!(matches!(err, CrmError::Unavailable(_)));
     let wrong_lead = http_post(PostRec::new(
         200,
         r#"{"data":{"id":"lead9","version":3,"opportunityId":null},"context":{}}"#,
     ));
-    let err = run(
-        wrong_lead.reassign_lead("lead1", &reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
-    )
-    .expect_err("receipt for another lead must fail closed");
+    let err = run(wrong_lead.reassign_lead("lead1", &reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("receipt for another lead must fail closed");
     assert!(matches!(err, CrmError::Unavailable(_)));
 }
 
@@ -2670,7 +2681,10 @@ fn http_reassign_lead_replay_reuses_key_body_and_receipt() {
         header(&calls[0].2, "idempotency-key"),
         Some(reassign_key("lead1", &change).as_str())
     );
-    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
 }
 
 #[test]
@@ -2754,7 +2768,10 @@ fn http_reopen_lead_request_shape_and_receipt() {
     );
     assert_ne!(
         lead_state_key("lead1", &change),
-        lead_state_key("lead1", &lead_state("disqualify", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+        lead_state_key(
+            "lead1",
+            &lead_state("disqualify", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        )
     );
 }
 
@@ -2776,11 +2793,13 @@ fn http_lead_state_validation_never_calls_transport() {
     );
     let mut short_reason = lead_state("disqualify", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     short_reason.reason = "no".to_owned();
-    let err = run(port.change_lead_state("lead1", &short_reason)).expect_err("short reason must fail");
+    let err =
+        run(port.change_lead_state("lead1", &short_reason)).expect_err("short reason must fail");
     assert_eq!(err, CrmError::Invalid("Use a bounded reason.".to_owned()));
     let mut unversioned = lead_state("reopen", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
     unversioned.expected_version = 0;
-    let err = run(port.change_lead_state("lead1", &unversioned)).expect_err("bad version must fail");
+    let err =
+        run(port.change_lead_state("lead1", &unversioned)).expect_err("bad version must fail");
     assert_eq!(
         err,
         CrmError::Invalid("Use a positive expected version.".to_owned())
@@ -2791,8 +2810,11 @@ fn http_lead_state_validation_never_calls_transport() {
         err,
         CrmError::Invalid("Use a valid lead state intent.".to_owned())
     );
-    let err = run(port.change_lead_state("", &lead_state("disqualify", "cccccccccccccccccccccccccccccccc")))
-        .expect_err("blank lead must fail");
+    let err = run(port.change_lead_state(
+        "",
+        &lead_state("disqualify", "cccccccccccccccccccccccccccccccc"),
+    ))
+    .expect_err("blank lead must fail");
     assert_eq!(err, CrmError::Invalid("lead id is required".to_owned()));
     assert!(rec.calls().is_empty());
 }
@@ -2897,7 +2919,10 @@ fn http_lead_state_replay_reuses_key_body_and_receipt() {
         header(&calls[0].2, "idempotency-key"),
         Some(lead_state_key("lead1", &change).as_str())
     );
-    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
 }
 
 #[test]
@@ -2949,7 +2974,10 @@ fn http_get_identities_parse_and_request_shape() {
     assert_eq!(found.customers[0].id, "customer-1");
     assert_eq!(found.guest_links.len(), 1);
     assert_eq!(found.guest_links[0].sharing_state, "granted");
-    assert_eq!(found.guest_links[0].property_name.as_deref(), Some("Hotel One"));
+    assert_eq!(
+        found.guest_links[0].property_name.as_deref(),
+        Some("Hotel One")
+    );
     assert_eq!(found.can_review, Some(true));
     assert_eq!(found.can_create, Some(true));
     assert_eq!(found.can_guest_review, Some(false));
@@ -2980,7 +3008,10 @@ fn http_get_identities_fail_closed_shapes() {
         r#"{"error":{"code":"CRM_MODULE_FORBIDDEN","message":"Your current role cannot access the CRM pipeline."}}"#,
     ));
     let err = run(denied.get_identities()).expect_err("denied read must fail");
-    assert_eq!(err, CrmError::Unauthorized);
+    assert_eq!(
+        err,
+        CrmError::Denied("Your current role cannot access the CRM pipeline.".to_owned())
+    );
     let down = http(Rec::down("connection refused"));
     let err = run(down.get_identities()).expect_err("transport failure must fail");
     assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
@@ -3160,7 +3191,11 @@ fn http_link_identity_guest_request_shape_and_receipt() {
     let port = http_post(rec.clone());
     run(port.link_identity_guest(&granted)).expect("granted guest receipt");
     let calls = rec.calls();
-    assert!(calls[0].0.contains("\"sharingEvidence\":\"Guest consented\""));
+    assert!(
+        calls[0]
+            .0
+            .contains("\"sharingEvidence\":\"Guest consented\"")
+    );
 }
 
 #[test]
@@ -3197,10 +3232,9 @@ fn http_identity_receipt_mismatch_is_unavailable() {
         200,
         r#"{"data":{"id":"account-other","version":1},"context":{}}"#,
     ));
-    let err = run(
-        wrong_account.create_identity_account(&id_account("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
-    )
-    .expect_err("wrong account receipt must fail closed");
+    let err =
+        run(wrong_account.create_identity_account(&id_account("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+            .expect_err("wrong account receipt must fail closed");
     assert!(matches!(err, CrmError::Unavailable(_)));
     let stale_link = http_post(PostRec::new(
         200,
@@ -3220,8 +3254,9 @@ fn http_identity_receipt_mismatch_is_unavailable() {
         200,
         r#"{"data":{"id":"guest-link-1","version":3},"context":{}}"#,
     ));
-    let err = run(wrong_sharing.change_guest_sharing(&id_sharing("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
-        .expect_err("stale sharing receipt must fail closed");
+    let err =
+        run(wrong_sharing.change_guest_sharing(&id_sharing("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+            .expect_err("stale sharing receipt must fail closed");
     assert!(matches!(err, CrmError::Unavailable(_)));
 }
 
@@ -3235,9 +3270,7 @@ fn http_link_identity_finance_forbidden_maps_to_denied() {
         .expect_err("forbidden must fail");
     assert_eq!(
         err,
-        CrmError::Denied(
-            "An independent reviewer must link the Finance customer.".to_owned()
-        )
+        CrmError::Denied("An independent reviewer must link the Finance customer.".to_owned())
     );
     assert!(!retryable(&err));
 }
@@ -3282,10 +3315,14 @@ fn http_identity_validation_never_calls_transport() {
     let mut short_name = id_account("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
     short_name.name = "A".to_owned();
     let err = run(port.create_identity_account(&short_name)).expect_err("short name must fail");
-    assert_eq!(err, CrmError::Invalid("Use a bounded account name.".to_owned()));
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a bounded account name.".to_owned())
+    );
     let mut blank_account = id_contact("cccccccccccccccccccccccccccccccc");
     blank_account.account_id = "  ".to_owned();
-    let err = run(port.create_identity_contact(&blank_account)).expect_err("blank account must fail");
+    let err =
+        run(port.create_identity_contact(&blank_account)).expect_err("blank account must fail");
     assert_eq!(err, CrmError::Invalid("Use a valid account.".to_owned()));
     let mut unversioned = id_link("dddddddddddddddddddddddddddddddd");
     unversioned.expected_version = 0;
@@ -3333,7 +3370,10 @@ fn http_create_identity_account_replay_reuses_key_body_and_receipt() {
     assert_eq!(calls[0].0, calls[1].0);
     assert_eq!(calls[0].1, calls[1].1);
     assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
-    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
 }
 
 #[test]
@@ -3354,7 +3394,10 @@ fn http_link_identity_finance_replay_reuses_key_body_and_receipt() {
         header(&calls[0].2, "idempotency-key"),
         Some(identity_link_finance_key(&link).as_str())
     );
-    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
 }
 
 #[test]
@@ -3375,7 +3418,10 @@ fn http_guest_sharing_replay_reuses_key_body_and_receipt() {
         header(&calls[0].2, "idempotency-key"),
         Some(guest_sharing_key(&change).as_str())
     );
-    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
 }
 
 #[test]
@@ -3468,21 +3514,35 @@ fn identity_builders_gate_roles_versions_and_fields() {
         ..found.clone()
     };
     assert!(build_identity_account(&denied, "business", "Acme Pty Ltd").is_err());
-    assert!(build_identity_contact(&denied, "account-1", "Ada Lovelace", "ada@example.com").is_err());
+    assert!(
+        build_identity_contact(&denied, "account-1", "Ada Lovelace", "ada@example.com").is_err()
+    );
     let unknown = Identities {
         can_review: None,
         can_guest_review: None,
         ..found.clone()
     };
-    assert!(build_identity_link_finance(&unknown, "account-1", "customer-1", "Reviewed customer").is_err());
-    assert!(build_identity_guest_sharing(&unknown, "guest-link-1", "revoked", "Review completed").is_err());
+    assert!(
+        build_identity_link_finance(&unknown, "account-1", "customer-1", "Reviewed customer")
+            .is_err()
+    );
+    assert!(
+        build_identity_guest_sharing(&unknown, "guest-link-1", "revoked", "Review completed")
+            .is_err()
+    );
     let link = build_identity_link_finance(&found, "account-1", "customer-1", "Reviewed customer")
         .expect("link");
     assert_eq!(link.expected_version, 2);
-    assert!(build_identity_link_finance(&found, "account-2", "customer-1", "Reviewed customer").is_err());
+    assert!(
+        build_identity_link_finance(&found, "account-2", "customer-1", "Reviewed customer")
+            .is_err()
+    );
     let mut versionless = found.clone();
     versionless.accounts[0].version = None;
-    assert!(build_identity_link_finance(&versionless, "account-1", "customer-1", "Reviewed customer").is_err());
+    assert!(
+        build_identity_link_finance(&versionless, "account-1", "customer-1", "Reviewed customer")
+            .is_err()
+    );
     let guest = build_identity_guest_link(
         &found,
         "contact-1",
@@ -3493,11 +3553,25 @@ fn identity_builders_gate_roles_versions_and_fields() {
     )
     .expect("guest link");
     assert_eq!(guest.sharing_evidence, None);
-    assert!(build_identity_guest_link(&found, "contact-9", "guest-1", "property-1", "Confirmed stay", "").is_err());
-    let sharing = build_identity_guest_sharing(&found, "guest-link-1", "revoked", "Review completed")
-        .expect("sharing");
+    assert!(
+        build_identity_guest_link(
+            &found,
+            "contact-9",
+            "guest-1",
+            "property-1",
+            "Confirmed stay",
+            ""
+        )
+        .is_err()
+    );
+    let sharing =
+        build_identity_guest_sharing(&found, "guest-link-1", "revoked", "Review completed")
+            .expect("sharing");
     assert_eq!(sharing.expected_version, 3);
-    assert!(build_identity_guest_sharing(&found, "guest-link-1", "pending", "Review completed").is_err());
+    assert!(
+        build_identity_guest_sharing(&found, "guest-link-1", "pending", "Review completed")
+            .is_err()
+    );
     assert_eq!(unlinked_accounts(&found).len(), 1);
 }
 
@@ -3623,7 +3697,7 @@ fn http_get_report_forbidden_and_unauthorized_map() {
     ));
     assert_eq!(
         run(port.get_report(&report_filters())).expect_err("denied report"),
-        CrmError::Unauthorized
+        CrmError::Denied("No access".to_owned())
     );
     let port = http(Rec::new(
         401,

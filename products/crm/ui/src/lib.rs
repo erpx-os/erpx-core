@@ -4,7 +4,7 @@ pub mod screens;
 pub use port::{
     Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityCreate,
     ActivityPage, ActivityReceipt, ActivityRecipient, CaptureBranch, CaptureCampaign,
-    CaptureContext, CrmError, CrmPort, Fut, HttpCrmPort, Identities, IdentityAccount,
+    CaptureContext, CaseEvent, CrmError, CrmPort, Fut, HttpCrmPort, Identities, IdentityAccount,
     IdentityAccountCreate, IdentityContact, IdentityContactCreate, IdentityGuestLink,
     IdentityGuestSharing, IdentityLinkFinance, IdentityLinkGuest, IdentityReceipt, Lead,
     LeadCreate, LeadCreateReceipt, LeadPage, LeadQualify, LeadQualifyReceipt, LeadReassign,
@@ -14,13 +14,14 @@ pub use port::{
     ReportOption, ReportOutcome, ReportValue, ReportView, guest_sharing_key, identity_account_key,
     identity_contact_key,
     identity_link_finance_key, identity_link_guest_key, lead_create_key, reassign_key,
-    lead_state_key, valid_activity_date, valid_expected_value, valid_lead_stage_filter,
-    LEAD_SEARCH_LIMIT,
+    lead_state_key, valid_activity_date, valid_case_event_id, valid_expected_value,
+    valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
 };
 pub use screens::{
-    ACTIVITY_TYPES, ActivityChangePanel, ActivityList, ActivityRecord, CrmHome, IdentitiesPanel,
-    LeadCapture, LeadList, LeadRecord, OpportunityPanel, ReportsPanel, StageAction, account_row,
-    activity_change_actions, activity_type_label, append_leads, build_activity_change,
+    ACTIVITY_TYPES, ActivityChangePanel, ActivityList, ActivityRecord, CaseHistoryPanel, CrmHome,
+    IdentitiesPanel, LeadCapture, LeadList, LeadRecord, OpportunityPanel, ReportsPanel,
+    StageAction, account_row, activity_change_actions, activity_type_label, append_leads,
+    build_activity_change, case_event_date, case_event_label, case_event_row, case_event_rows,
     build_activity_create, build_close_change, build_identity_account, build_identity_contact,
     build_identity_guest_link, build_identity_guest_sharing, build_identity_link_finance,
     build_disqualify, build_lead_create, build_lead_filter, build_pms_win_change, build_qualify,
