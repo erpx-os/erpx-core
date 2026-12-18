@@ -4,22 +4,21 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Action, CnAdapter, CnReceipt, CnReconcileReceipt, CnSettingsReceipt, Detail, Doc, DocInput,
-    DlAllocationIn, DlLineIn, DocLineIn, DocPage, DocReceipt, EdView, FuAct, FuChange, FuCreate,
-    FuDetail, FuEvent, FuItem,
-    FuReceipt, FuView, FulfillReceipt, GdConfig, GdDefaultRef, GdIn, GdView, InvoiceReceipt,
-    IsAct, IsBranch, IsProduct, IsRecord, IsReceipt, IsSeedIn, IsSeedReceipt,
-    IsTransitionIn, IsView, IsWarehouse, Line,
-    NotesView, NtAct, NtChange, NtCreate, NtHistory, NtNote, NtReceipt, PlFilters, PlForecast,
-    PlLeadAct, PlLeadChange, PlLeadIn, PlLeadReceipt, PlOppAct, PlOppIn, PlOppReceipt,
-    PlQualifyIn, PlRow, PlView, PriceAct, PriceInput,
-    PriceItem, PriceItemIn, PriceList, PriceReceipt, PriceWorkspace, PsAccount, PsAccountIn,
-    PsChart, PsChartIn, PsDecide, PsDecideIn, PsDefault, PsDefaultsIn, PsPeriod, PsPeriodIn,
-    PsRate, PsRateIn, PsReceipt, PsView, Receipt, RepAccess, RepBreak, RepFilters, RepMetric,
-    RepOption, RepOutcome, RepValue, RepView, ReserveAction, ReserveReceipt, SalesError,
-    SalesPort, SvcInput, SvcProduct, SvcReceipt, SvcView, TdFilters, TdItem, TdView,
-    MAX_SAFE_VERSION, NT_CHANNELS, PL_LOSS_REASONS, PL_STAGE_FILTERS, PS_CATEGORIES,
-    PS_CONTROL_KINDS, valid_date,
+    Action, CnAdapter, CnReceipt, CnReconcileReceipt, CnSettingsReceipt, CuCustomer, CuInput,
+    CuReceipt, CuView, Detail, DlAllocationIn, DlLineIn, Doc, DocInput, DocLineIn, DocPage,
+    DocReceipt, EdView, FuAct, FuChange, FuCreate, FuDetail, FuEvent, FuItem, FuReceipt, FuView,
+    FulfillReceipt, GdConfig, GdDefaultRef, GdIn, GdView, InvoiceReceipt, IsAct, IsBranch,
+    IsProduct, IsReceipt, IsRecord, IsSeedIn, IsSeedReceipt, IsTransitionIn, IsView, IsWarehouse,
+    Line, MAX_SAFE_VERSION, NT_CHANNELS, NotesView, NtAct, NtChange, NtCreate, NtHistory, NtNote,
+    NtReceipt, PL_LOSS_REASONS, PL_STAGE_FILTERS, PS_CATEGORIES, PS_CONTROL_KINDS, PlFilters,
+    PlForecast, PlLeadAct, PlLeadChange, PlLeadIn, PlLeadReceipt, PlOppAct, PlOppIn, PlOppReceipt,
+    PlQualifyIn, PlRow, PlView, PriceAct, PriceInput, PriceItem, PriceItemIn, PriceList,
+    PriceReceipt, PriceWorkspace, PsAccount, PsAccountIn, PsChart, PsChartIn, PsDecide, PsDecideIn,
+    PsDefault, PsDefaultsIn, PsPeriod, PsPeriodIn, PsRate, PsRateIn, PsReceipt, PsView, Receipt,
+    RepAccess, RepBreak, RepFilters, RepMetric, RepOption, RepOutcome, RepValue, RepView,
+    ReserveAction, ReserveReceipt, RtAct, RtAllocationIn, RtCompleteReceipt, RtDecideReceipt,
+    RtLine, RtLineIn, RtReceipt, RtRequestIn, SalesError, SalesPort, StInvoice, StReceipt,
+    StSettleIn, SvcInput, SvcProduct, SvcReceipt, SvcView, TdFilters, TdItem, TdView, valid_date,
 };
 
 const CSS: &str = include_str!("sales.css");
@@ -310,6 +309,30 @@ pub fn cn_retry_key(id: &str, version: i64, nonce: &str) -> String {
     bounded_key("sales-notify-retry-", id, format!("v{}-{}", version, nonce))
 }
 
+pub fn rt_request_key(fulfillment_id: &str, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-return-request-",
+        fulfillment_id,
+        format!("v{}-{}", version, nonce),
+    )
+}
+
+pub fn rt_decide_key(id: &str, act: RtAct, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-return-decide-",
+        id,
+        format!("{}-v{}-{}", act.as_str(), version, nonce),
+    )
+}
+
+pub fn rt_complete_key(id: &str, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-return-complete-",
+        id,
+        format!("v{}-{}", version, nonce),
+    )
+}
+
 pub fn cn_reconcile_key(id: &str, version: i64, nonce: &str) -> String {
     bounded_key(
         "sales-notify-reconcile-",
@@ -339,9 +362,8 @@ pub fn cn_settings_input(
             "Use the current settings version (0 if notifications were never configured)."
                 .to_owned()
         })?;
-    let adapter = CnAdapter::parse(adapter_text.trim()).ok_or_else(|| {
-        "Choose a delivery adapter: disabled, sandbox, or resend.".to_owned()
-    })?;
+    let adapter = CnAdapter::parse(adapter_text.trim())
+        .ok_or_else(|| "Choose a delivery adapter: disabled, sandbox, or resend.".to_owned())?;
     Ok((version, adapter))
 }
 
@@ -412,6 +434,380 @@ fn cn_settings_done_text(receipt: &CnSettingsReceipt) -> String {
     )
 }
 
+pub const RT_CONDITIONS: [&str; 3] = ["unopened", "damaged", "unknown"];
+
+pub fn rt_condition_text(condition: &str) -> String {
+    match condition {
+        "unopened" => "Unopened".to_owned(),
+        "damaged" => "Damaged".to_owned(),
+        "unknown" => "Unknown".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn rt_id_ok(value: &str) -> bool {
+    let held = value.trim();
+    !held.is_empty()
+        && held.chars().count() <= 200
+        && !held
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || matches!(ch, '/' | '\\'))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn rt_request_input(
+    fulfillment_id: &str,
+    version_text: &str,
+    date: &str,
+    reason: &str,
+    line_id: &str,
+    qty_input: &str,
+    goods: bool,
+    condition: &str,
+    condition_note: &str,
+    quality_due_date: &str,
+    lot_id: &str,
+    lot_qty_input: &str,
+) -> Result<(String, RtRequestIn), String> {
+    let fulfillment_id = fulfillment_id.trim().to_owned();
+    if !rt_id_ok(&fulfillment_id) {
+        return Err("Enter the invoiced fulfillment ID from the delivery.".to_owned());
+    }
+    let version = version_text
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))
+        .ok_or_else(|| "Use the current fulfillment version (1 or higher).".to_owned())?;
+    let date = date.trim().to_owned();
+    if !valid_date(&date) {
+        return Err("Use a return date (YYYY-MM-DD).".to_owned());
+    }
+    let reason = reason.trim().to_owned();
+    if !(3..=500).contains(&reason.chars().count()) {
+        return Err("Add a return reason of 3 to 500 characters.".to_owned());
+    }
+    let line_id = line_id.trim().to_owned();
+    if !rt_id_ok(&line_id) {
+        return Err("Enter the fulfillment line ID being returned.".to_owned());
+    }
+    let Some(quantity_milli) = parse_qty_milli(qty_input) else {
+        return Err("Enter a quantity above zero, with up to three decimal places.".to_owned());
+    };
+    let condition = condition.trim().to_owned();
+    if !RT_CONDITIONS.contains(&condition.as_str()) {
+        return Err("Choose the returned item condition.".to_owned());
+    }
+    let condition_note = condition_note.trim().to_owned();
+    if condition_note.chars().count() > 500 {
+        return Err("Keep the condition note to 500 characters or fewer.".to_owned());
+    }
+    let quality_due_date = quality_due_date.trim().to_owned();
+    if !quality_due_date.is_empty() && !valid_date(&quality_due_date) {
+        return Err("Use a quality review date (YYYY-MM-DD).".to_owned());
+    }
+    if goods {
+        if condition_note.chars().count() < 3 {
+            return Err(
+                "Describe the returned item condition for Quality review (3 or more characters)."
+                    .to_owned(),
+            );
+        }
+        if quality_due_date.is_empty() || quality_due_date < date {
+            return Err("Choose a quality review date on or after the return date.".to_owned());
+        }
+    }
+    let lot_id = lot_id.trim();
+    let lot_qty_raw = lot_qty_input.trim();
+    let allocations = if lot_id.is_empty() && lot_qty_raw.is_empty() {
+        Vec::new()
+    } else if lot_id.is_empty() || lot_qty_raw.is_empty() {
+        return Err(
+            "Enter both the lot or serial ID and its quantity, or leave both blank for an untracked product."
+                .to_owned(),
+        );
+    } else {
+        if !rt_id_ok(lot_id) {
+            return Err("Enter the lot or serial ID from the original fulfillment.".to_owned());
+        }
+        let Some(lot_quantity) = parse_qty_milli(lot_qty_raw) else {
+            return Err(
+                "Enter the lot quantity above zero, with up to three decimal places.".to_owned(),
+            );
+        };
+        if lot_quantity != quantity_milli {
+            return Err(
+                "The lot quantity must equal the returned quantity for this line.".to_owned(),
+            );
+        }
+        vec![RtAllocationIn {
+            lot_id: lot_id.to_owned(),
+            quantity_milli: lot_quantity,
+        }]
+    };
+    Ok((
+        fulfillment_id,
+        RtRequestIn {
+            expected_version: version,
+            date,
+            reason,
+            lines: vec![RtLineIn {
+                line_id,
+                quantity_milli,
+                allocations,
+                condition,
+                condition_note,
+                quality_due_date,
+            }],
+        },
+    ))
+}
+
+fn rt_version_input(version_text: &str) -> Result<i64, String> {
+    version_text
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))
+        .ok_or_else(|| "Use the return's current version (1 or higher).".to_owned())
+}
+
+pub fn rt_decide_input(version_text: &str, reason: &str) -> Result<(i64, String), String> {
+    let version = rt_version_input(version_text)?;
+    let reason = reason.trim().to_owned();
+    if !(3..=500).contains(&reason.chars().count()) {
+        return Err("Add a decision reason of 3 to 500 characters.".to_owned());
+    }
+    Ok((version, reason))
+}
+
+pub fn rt_complete_input(
+    version_text: &str,
+    gain_text: &str,
+    loss_text: &str,
+) -> Result<(i64, Option<String>, Option<String>), String> {
+    let version = rt_version_input(version_text)?;
+    let fx_text = |value: &str| -> Result<Option<String>, String> {
+        let held = value.trim();
+        if held.is_empty() {
+            return Ok(None);
+        }
+        if held.chars().count() > 180 || held.chars().any(char::is_control) {
+            return Err("FX account id is invalid.".to_owned());
+        }
+        Ok(Some(held.to_owned()))
+    };
+    Ok((version, fx_text(gain_text)?, fx_text(loss_text)?))
+}
+
+pub fn rt_order_input(order_id: &str) -> Result<String, String> {
+    let order_id = order_id.trim().to_owned();
+    if !rt_id_ok(&order_id) {
+        return Err("Enter the sales order ID from the invoiced delivery.".to_owned());
+    }
+    Ok(order_id)
+}
+
+pub fn rt_remaining_milli(line: &RtLine) -> i64 {
+    line.quantity_milli
+        .saturating_sub(line.returned_milli)
+        .max(0)
+}
+
+pub fn rt_line_goods(line: &RtLine) -> bool {
+    line.item_type != "service"
+}
+
+pub fn rt_line_pick(lines: &[RtLine], line_id: &str) -> Option<RtLine> {
+    lines
+        .iter()
+        .find(|line| line.id == line_id && rt_remaining_milli(line) > 0)
+        .cloned()
+}
+
+pub fn rt_line_row(line: &RtLine) -> Row {
+    let title = if line.description.trim().is_empty() {
+        line.sku.clone()
+    } else {
+        line.description.clone()
+    };
+    Row {
+        id: line.id.clone(),
+        title,
+        sub: format!(
+            "{} · {} · returned {} of {}",
+            line.sku,
+            if rt_line_goods(line) {
+                "Goods"
+            } else {
+                "Service"
+            },
+            qty_text(line.returned_milli),
+            qty_text(line.quantity_milli)
+        ),
+        amount: qty_text(rt_remaining_milli(line)),
+    }
+}
+
+fn rt_request_done_text(receipt: &RtReceipt) -> String {
+    format!(
+        "Customer return {} requested — {} (version {}).",
+        receipt.id, receipt.status, receipt.version
+    )
+}
+
+fn rt_decide_done_text(receipt: &RtDecideReceipt) -> String {
+    format!(
+        "Customer return {} decided — {} (version {}).",
+        receipt.id, receipt.status, receipt.version
+    )
+}
+
+fn rt_complete_done_text(receipt: &RtCompleteReceipt) -> String {
+    format!(
+        "Customer return {} completed — {} (version {}). Credited {} · refund {}.",
+        receipt.id,
+        receipt.status,
+        receipt.version,
+        money(receipt.credited_minor, ""),
+        money(receipt.refund_minor, "")
+    )
+}
+
+pub fn st_status_text(status: &str) -> String {
+    match status {
+        "posted" => "Posted".to_owned(),
+        "partially_paid" => "Partly paid".to_owned(),
+        "paid" => "Paid".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn st_can_settle(invoice: &StInvoice) -> bool {
+    matches!(invoice.status.as_str(), "posted" | "partially_paid") && invoice.outstanding_minor > 0
+}
+
+pub fn st_invoice_row(invoice: &StInvoice) -> Row {
+    Row {
+        id: invoice.id.clone(),
+        title: invoice.number.clone(),
+        sub: format!(
+            "{} · {}",
+            invoice.counterparty,
+            st_status_text(&invoice.status)
+        ),
+        amount: money(invoice.outstanding_minor, &invoice.currency),
+    }
+}
+
+fn st_opt_id_input(value: &str, label: &str) -> Result<Option<String>, String> {
+    let held = value.trim();
+    if held.is_empty() {
+        return Ok(None);
+    }
+    if held.chars().count() > 180 || held.chars().any(char::is_control) {
+        return Err(format!("{label} is invalid."));
+    }
+    Ok(Some(held.to_owned()))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn st_settle_input(
+    invoice_date: &str,
+    outstanding_minor: i64,
+    version_text: &str,
+    date: &str,
+    amount_text: &str,
+    reference: &str,
+    period_id: &str,
+    bank_account_id: &str,
+    payment_slip_id: &str,
+    attachment_text: &str,
+) -> Result<StSettleIn, String> {
+    let expected_version = version_text
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))
+        .ok_or_else(|| "Use the invoice's current version (1 or higher).".to_owned())?;
+    let date = date.trim().to_owned();
+    if !valid_date(&date) {
+        return Err("Use a payment date (YYYY-MM-DD).".to_owned());
+    }
+    if date.as_str() < invoice_date.trim() {
+        return Err("Use a payment date on or after the invoice date.".to_owned());
+    }
+    let Some(amount_minor) = parse_price_minor(amount_text) else {
+        return Err("Enter an amount above zero, with up to two decimal places.".to_owned());
+    };
+    if amount_minor <= 0 {
+        return Err("Enter an amount above zero.".to_owned());
+    }
+    if amount_minor > outstanding_minor {
+        return Err(format!(
+            "The amount cannot exceed the outstanding balance of {}.",
+            money(outstanding_minor, "")
+        ));
+    }
+    let reference = reference.trim().to_owned();
+    if !(2..=100).contains(&reference.chars().count()) {
+        return Err("Add a payment reference of 2 to 100 characters.".to_owned());
+    }
+    let period_id = st_opt_id_input(period_id, "Period ID")?;
+    let bank_account_id = st_opt_id_input(bank_account_id, "Bank account ID")?;
+    let payment_slip_id = st_opt_id_input(payment_slip_id, "Payment slip ID")?;
+    let mut attachment_set_ids: Vec<String> = Vec::new();
+    for part in attachment_text.split(',') {
+        let held = part.trim();
+        if held.is_empty() {
+            continue;
+        }
+        if held.chars().count() > 180 || held.chars().any(char::is_control) {
+            return Err("Attachment set ID is invalid.".to_owned());
+        }
+        if attachment_set_ids.iter().any(|seen| seen == held) {
+            return Err("Enter each attachment set once.".to_owned());
+        }
+        attachment_set_ids.push(held.to_owned());
+    }
+    if attachment_set_ids.len() > 10 {
+        return Err("Use up to 10 attachment sets.".to_owned());
+    }
+    Ok(StSettleIn {
+        period_id,
+        bank_account_id,
+        payment_slip_id,
+        attachment_set_ids,
+        expected_version,
+        date,
+        amount_minor,
+        reference,
+    })
+}
+
+pub fn st_key(id: &str, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-invoice-settle-",
+        id,
+        format!("v{}-{}", version, nonce),
+    )
+}
+
+fn st_done_text(receipt: &StReceipt, invoice: &StInvoice) -> String {
+    let outstanding = money(receipt.outstanding_minor, &invoice.currency);
+    if receipt.payment_id.is_empty() {
+        format!(
+            "Payment recorded for invoice {} — outstanding {}.",
+            invoice.number, outstanding
+        )
+    } else {
+        format!(
+            "Payment {} recorded for invoice {} — outstanding {}.",
+            receipt.payment_id, invoice.number, outstanding
+        )
+    }
+}
+
 pub fn cx_can_cancel(kind: &str, detail: &Detail) -> bool {
     kind == "sales" && detail.doc.state == "confirmed"
 }
@@ -455,7 +851,10 @@ pub fn completion_date_ok(order_date: &str, date: &str) -> bool {
 
 pub fn dl_show(kind: &str, detail: &Detail) -> bool {
     kind == "sales"
-        && matches!(detail.doc.state.as_str(), "confirmed" | "partially_fulfilled")
+        && matches!(
+            detail.doc.state.as_str(),
+            "confirmed" | "partially_fulfilled"
+        )
         && detail
             .lines
             .iter()
@@ -483,18 +882,14 @@ pub fn dl_form_input(
 ) -> Result<DlForm, String> {
     let date = date.trim().to_owned();
     if !completion_date_ok(order_date, &date) {
-        return Err(
-            "Use a delivery date (YYYY-MM-DD) on or after the order date.".to_owned(),
-        );
+        return Err("Use a delivery date (YYYY-MM-DD) on or after the order date.".to_owned());
     }
     let reason_text = reason.trim();
     if reason_text.chars().count() > 1000 {
         return Err("Keep the delivery note to 1,000 characters or fewer.".to_owned());
     }
     let Some(quantity_milli) = parse_qty_milli(qty_input) else {
-        return Err(
-            "Enter a quantity above zero, with up to three decimal places.".to_owned(),
-        );
+        return Err("Enter a quantity above zero, with up to three decimal places.".to_owned());
     };
     if quantity_milli > remaining {
         return Err(format!(
@@ -518,14 +913,12 @@ pub fn dl_form_input(
         }
         let Some(lot_quantity) = parse_qty_milli(lot_qty_raw) else {
             return Err(
-                "Enter the lot quantity above zero, with up to three decimal places."
-                    .to_owned(),
+                "Enter the lot quantity above zero, with up to three decimal places.".to_owned(),
             );
         };
         if lot_quantity != quantity_milli {
             return Err(
-                "The lot quantity must equal the delivered quantity for this line."
-                    .to_owned(),
+                "The lot quantity must equal the delivered quantity for this line.".to_owned(),
             );
         }
         vec![DlAllocationIn {
@@ -559,6 +952,14 @@ pub fn mint_nonce() -> Option<String> {
 
 pub fn held_retry(error: &SalesError) -> bool {
     matches!(error, SalesError::Unauthorized | SalesError::Unavailable(_))
+}
+
+pub fn outcome_keeps_attempt<T>(result: &Result<T, SalesError>) -> bool {
+    matches!(result, Err(error) if held_retry(error))
+}
+
+pub fn outcome_applies<T>(result: &Result<T, SalesError>, same: bool) -> bool {
+    same || outcome_keeps_attempt(result)
 }
 
 pub fn same_selection(id: &str, picked: &Option<String>) -> bool {
@@ -748,6 +1149,38 @@ struct CnReconAttempt {
     key: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RtReqAttempt {
+    fulfillment_id: String,
+    input: RtRequestIn,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RtDecideAttempt {
+    id: String,
+    act: RtAct,
+    version: i64,
+    reason: String,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RtCompleteAttempt {
+    id: String,
+    version: i64,
+    fx_gain_account_id: Option<String>,
+    fx_loss_account_id: Option<String>,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StAttempt {
+    id: String,
+    input: StSettleIn,
+    key: String,
+}
+
 fn cx_text(receipt: &Receipt) -> String {
     format!(
         "Sales order cancelled — now {} (version {}).",
@@ -811,11 +1244,7 @@ fn begin_cn_queue(
         fulfillment_id: done.fulfillment_id.clone(),
         version: NEW_FULFILLMENT_VERSION,
         note,
-        key: cn_queue_key(
-            &done.fulfillment_id,
-            NEW_FULFILLMENT_VERSION,
-            &nonce,
-        ),
+        key: cn_queue_key(&done.fulfillment_id, NEW_FULFILLMENT_VERSION, &nonce),
     }));
     let mut f = cn_failed;
     f.set(None);
@@ -833,15 +1262,14 @@ fn begin_cn_settings(
     if set_attempt.read().is_some() {
         return;
     }
-    let (version, adapter) =
-        match cn_settings_input(&version_sig.read(), &adapter_sig.read()) {
-            Ok(held) => held,
-            Err(message) => {
-                let mut f = set_failed;
-                f.set(Some(SalesError::Invalid(message)));
-                return;
-            }
-        };
+    let (version, adapter) = match cn_settings_input(&version_sig.read(), &adapter_sig.read()) {
+        Ok(held) => held,
+        Err(message) => {
+            let mut f = set_failed;
+            f.set(Some(SalesError::Invalid(message)));
+            return;
+        }
+    };
     let Some(nonce) = mint_nonce() else {
         let mut f = set_failed;
         f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
@@ -906,18 +1334,15 @@ fn begin_cn_reconcile(
     if recon_attempt.read().is_some() {
         return;
     }
-    let (version, attempt_id, reason) = match cn_reconcile_input(
-        &version_sig.read(),
-        &attempt_sig.read(),
-        &reason_sig.read(),
-    ) {
-        Ok(held) => held,
-        Err(message) => {
-            let mut f = recon_failed;
-            f.set(Some(SalesError::Invalid(message)));
-            return;
-        }
-    };
+    let (version, attempt_id, reason) =
+        match cn_reconcile_input(&version_sig.read(), &attempt_sig.read(), &reason_sig.read()) {
+            Ok(held) => held,
+            Err(message) => {
+                let mut f = recon_failed;
+                f.set(Some(SalesError::Invalid(message)));
+                return;
+            }
+        };
     let Some(nonce) = mint_nonce() else {
         let mut f = recon_failed;
         f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
@@ -932,6 +1357,215 @@ fn begin_cn_reconcile(
         key: cn_reconcile_key(id, version, &nonce),
     }));
     let mut f = recon_failed;
+    f.set(None);
+    let mut m = notice;
+    m.set(None);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin_rt_request(
+    ful_sig: Signal<String>,
+    ver_sig: Signal<String>,
+    date_sig: Signal<String>,
+    reason_sig: Signal<String>,
+    line_sig: Signal<String>,
+    qty_sig: Signal<String>,
+    goods_sig: Signal<String>,
+    cond_sig: Signal<String>,
+    note_sig: Signal<String>,
+    qual_sig: Signal<String>,
+    lot_sig: Signal<String>,
+    lot_qty_sig: Signal<String>,
+    req_attempt: Signal<Option<RtReqAttempt>>,
+    req_failed: Signal<Option<SalesError>>,
+    notice: Signal<Option<String>>,
+) {
+    if req_attempt.read().is_some() {
+        return;
+    }
+    let goods = goods_sig.read().as_str() == "goods";
+    let (fulfillment_id, input) = match rt_request_input(
+        &ful_sig.read(),
+        &ver_sig.read(),
+        &date_sig.read(),
+        &reason_sig.read(),
+        &line_sig.read(),
+        &qty_sig.read(),
+        goods,
+        &cond_sig.read(),
+        &note_sig.read(),
+        &qual_sig.read(),
+        &lot_sig.read(),
+        &lot_qty_sig.read(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            let mut f = req_failed;
+            f.set(Some(SalesError::Invalid(message)));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = req_failed;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = req_attempt;
+    a.set(Some(RtReqAttempt {
+        key: rt_request_key(&fulfillment_id, input.expected_version, &nonce),
+        input,
+        fulfillment_id,
+    }));
+    let mut f = req_failed;
+    f.set(None);
+    let mut m = notice;
+    m.set(None);
+}
+
+fn begin_rt_decide(
+    act: RtAct,
+    id_sig: Signal<String>,
+    ver_sig: Signal<String>,
+    reason_sig: Signal<String>,
+    dec_attempt: Signal<Option<RtDecideAttempt>>,
+    dec_failed: Signal<Option<SalesError>>,
+    notice: Signal<Option<String>>,
+) {
+    if dec_attempt.read().is_some() {
+        return;
+    }
+    let id = id_sig.read().trim().to_owned();
+    if !rt_id_ok(&id) {
+        let mut f = dec_failed;
+        f.set(Some(SalesError::Invalid(
+            "Enter the customer return ID.".to_owned(),
+        )));
+        return;
+    }
+    let (version, reason) = match rt_decide_input(&ver_sig.read(), &reason_sig.read()) {
+        Ok(held) => held,
+        Err(message) => {
+            let mut f = dec_failed;
+            f.set(Some(SalesError::Invalid(message)));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = dec_failed;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = dec_attempt;
+    a.set(Some(RtDecideAttempt {
+        key: rt_decide_key(&id, act, version, &nonce),
+        id,
+        act,
+        version,
+        reason,
+    }));
+    let mut f = dec_failed;
+    f.set(None);
+    let mut m = notice;
+    m.set(None);
+}
+
+fn begin_rt_complete(
+    id_sig: Signal<String>,
+    ver_sig: Signal<String>,
+    gain_sig: Signal<String>,
+    loss_sig: Signal<String>,
+    cmp_attempt: Signal<Option<RtCompleteAttempt>>,
+    cmp_failed: Signal<Option<SalesError>>,
+    notice: Signal<Option<String>>,
+) {
+    if cmp_attempt.read().is_some() {
+        return;
+    }
+    let id = id_sig.read().trim().to_owned();
+    if !rt_id_ok(&id) {
+        let mut f = cmp_failed;
+        f.set(Some(SalesError::Invalid(
+            "Enter the customer return ID.".to_owned(),
+        )));
+        return;
+    }
+    let (version, gain, loss) =
+        match rt_complete_input(&ver_sig.read(), &gain_sig.read(), &loss_sig.read()) {
+            Ok(held) => held,
+            Err(message) => {
+                let mut f = cmp_failed;
+                f.set(Some(SalesError::Invalid(message)));
+                return;
+            }
+        };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = cmp_failed;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = cmp_attempt;
+    a.set(Some(RtCompleteAttempt {
+        key: rt_complete_key(&id, version, &nonce),
+        id,
+        version,
+        fx_gain_account_id: gain,
+        fx_loss_account_id: loss,
+    }));
+    let mut f = cmp_failed;
+    f.set(None);
+    let mut m = notice;
+    m.set(None);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin_st_settle(
+    invoice: &StInvoice,
+    ver_sig: Signal<String>,
+    date_sig: Signal<String>,
+    amount_sig: Signal<String>,
+    ref_sig: Signal<String>,
+    period_sig: Signal<String>,
+    bank_sig: Signal<String>,
+    slip_sig: Signal<String>,
+    attach_sig: Signal<String>,
+    st_attempt: Signal<Option<StAttempt>>,
+    st_failed: Signal<Option<SalesError>>,
+    notice: Signal<Option<String>>,
+) {
+    if st_attempt.read().is_some() {
+        return;
+    }
+    let input = match st_settle_input(
+        &invoice.invoice_date,
+        invoice.outstanding_minor,
+        &ver_sig.read(),
+        &date_sig.read(),
+        &amount_sig.read(),
+        &ref_sig.read(),
+        &period_sig.read(),
+        &bank_sig.read(),
+        &slip_sig.read(),
+        &attach_sig.read(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            let mut f = st_failed;
+            f.set(Some(SalesError::Invalid(message)));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = st_failed;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = st_attempt;
+    a.set(Some(StAttempt {
+        key: st_key(&invoice.id, input.expected_version, &nonce),
+        id: invoice.id.clone(),
+        input,
+    }));
+    let mut f = st_failed;
     f.set(None);
     let mut m = notice;
     m.set(None);
@@ -978,11 +1612,7 @@ fn begin_invoice(
         version: NEW_FULFILLMENT_VERSION,
         date: done.date.clone(),
         due_date,
-        key: invoice_key(
-            &done.fulfillment_id,
-            NEW_FULFILLMENT_VERSION,
-            &nonce,
-        ),
+        key: invoice_key(&done.fulfillment_id, NEW_FULFILLMENT_VERSION, &nonce),
     }));
     let mut f = inv_failed;
     f.set(None);
@@ -1092,11 +1722,7 @@ fn begin_delivery(
     }
     let qty_text = qty_map.read().get(line_id).cloned().unwrap_or_default();
     let lot_text = lot_map.read().get(line_id).cloned().unwrap_or_default();
-    let lot_qty_text = lot_qty_map
-        .read()
-        .get(line_id)
-        .cloned()
-        .unwrap_or_default();
+    let lot_qty_text = lot_qty_map.read().get(line_id).cloned().unwrap_or_default();
     let date_text = date_sig.read().trim().to_owned();
     let reason_text = reason_sig.read().trim().to_owned();
     let form = match dl_form_input(
@@ -1468,8 +2094,7 @@ fn detail_elements(
         })
         .collect();
     let got_done = done_ful.read().clone();
-    let show_invoice =
-        kind == "sales" && got_done.as_ref().is_some_and(|done| done.id == doc.id);
+    let show_invoice = kind == "sales" && got_done.as_ref().is_some_and(|done| done.id == doc.id);
     let inv_due_text = inv_due.read().clone();
     let got_inv_failed = inv_failed.read().clone();
     let inv_held = inv_busy && got_inv_failed.as_ref().is_some_and(held_retry);
@@ -1560,20 +2185,8 @@ fn detail_elements(
             });
             let on_deliver = Callback::new(move |_: ()| {
                 begin_delivery(
-                    dl_qty,
-                    dl_lot,
-                    dl_lot_qty,
-                    dl_reason,
-                    dl_date,
-                    dl_attempt,
-                    dl_failed,
-                    notice,
-                    &on_order,
-                    version,
-                    &on_date,
-                    &on_line,
-                    &on_unit,
-                    left,
+                    dl_qty, dl_lot, dl_lot_qty, dl_reason, dl_date, dl_attempt, dl_failed, notice,
+                    &on_order, version, &on_date, &on_line, &on_unit, left,
                 );
             });
             (
@@ -2150,7 +2763,11 @@ pub fn home_service_tile(view: &SvcView) -> (String, String) {
 }
 
 pub fn home_pipeline_tile(view: &PlView) -> (String, String) {
-    let opportunities = view.items.iter().filter(|item| item.stage.is_some()).count();
+    let opportunities = view
+        .items
+        .iter()
+        .filter(|item| item.stage.is_some())
+        .count();
     (
         view.items.len().to_string(),
         format!("{opportunities} opportunities"),
@@ -2477,10 +3094,6 @@ fn list_screen(
         fq.set(HashMap::new());
         let mut fnote = ful_note;
         fnote.set(String::new());
-        let mut da = dl_attempt;
-        da.set(None);
-        let mut dl_f = dl_failed;
-        dl_f.set(None);
         let mut dq = dl_qty;
         dq.set(HashMap::new());
         let mut dlot = dl_lot;
@@ -2499,10 +3112,6 @@ fn list_screen(
         idu.set(String::new());
         let mut cn = cn_note;
         cn.set(String::new());
-        let mut ca = cn_attempt;
-        ca.set(None);
-        let mut cf = cn_failed;
-        cf.set(None);
         let mut ea = ed_attempt;
         ea.set(None);
         let mut ef = ed_failed;
@@ -2773,7 +3382,9 @@ fn list_screen(
         if came_key != current.key {
             return;
         }
-        if !same_selection(&current.id, &picked.read()) {
+        let same = same_selection(&current.id, &picked.read());
+        let keep = outcome_keeps_attempt(&result);
+        if !outcome_applies(&result, same) {
             let mut a = dl_attempt;
             a.set(None);
             let mut f = dl_failed;
@@ -2828,7 +3439,7 @@ fn list_screen(
                 lst.restart();
             }
             Err(error) => {
-                if !held_retry(&error) {
+                if !keep {
                     let mut a = dl_attempt;
                     a.set(None);
                 }
@@ -2951,7 +3562,9 @@ fn list_screen(
         if came_key != current.key {
             return;
         }
-        if !same_selection(&current.id, &picked.read()) {
+        let same = same_selection(&current.id, &picked.read());
+        let keep = outcome_keeps_attempt(&result);
+        if !outcome_applies(&result, same) {
             let mut a = cn_attempt;
             a.set(None);
             let mut f = cn_failed;
@@ -2972,7 +3585,7 @@ fn list_screen(
                 n.set(String::new());
             }
             Err(error) => {
-                if !held_retry(&error) {
+                if !keep {
                     let mut a = cn_attempt;
                     a.set(None);
                 }
@@ -3118,9 +3731,7 @@ fn list_screen(
                     let key = a.key.clone();
                     let result = match &a.id {
                         Some(id) => p.update_document(id, &a.input, a.version, &a.key).await,
-                        None => Err(SalesError::Unavailable(
-                            "document id is required".into(),
-                        )),
+                        None => Err(SalesError::Unavailable("document id is required".into())),
                     };
                     Some((key, result))
                 }
@@ -3193,8 +3804,15 @@ fn list_screen(
     let cx_busy = (*cx_attempt.read()).is_some();
     let cn_busy = (*cn_attempt.read()).is_some();
     let c_busy = (*c_attempt.read()).is_some();
-    let cmd_busy =
-        busy || res_busy || ful_busy || dl_busy || inv_busy || ed_busy || cx_busy || cn_busy || c_busy;
+    let cmd_busy = busy
+        || res_busy
+        || ful_busy
+        || dl_busy
+        || inv_busy
+        || ed_busy
+        || cx_busy
+        || cn_busy
+        || c_busy;
     let more_busy = (*more_for.read()).is_some();
     let more_error = more_failed.read().clone();
     let got_record = record.read();
@@ -3205,6 +3823,7 @@ fn list_screen(
             || dl_attempt.read().is_some()
             || inv_attempt.read().is_some()
             || cx_attempt.read().is_some()
+            || cn_attempt.read().is_some()
         {
             return;
         }
@@ -3527,6 +4146,7 @@ fn list_screen(
                             key: "{row.id}",
                             class: if want.as_ref() == Some(&row.id) { "sal-row sal-row-active" } else { "sal-row" },
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            disabled: dl_busy || cn_busy,
                             onclick: move |_| picked.set(Some(row.id.clone())),
                             span {
                                 span { class: "sal-row-title", "{row.title}" }
@@ -4158,9 +4778,7 @@ fn record_screen(
                     let key = a.key.clone();
                     let result = match &a.id {
                         Some(id) => p.update_document(id, &a.input, a.version, &a.key).await,
-                        None => Err(SalesError::Unavailable(
-                            "document id is required".into(),
-                        )),
+                        None => Err(SalesError::Unavailable("document id is required".into())),
                     };
                     Some((key, result))
                 }
@@ -4319,12 +4937,11 @@ fn record_screen(
         }
     });
     let ed_opts_got = (*ed_opts.read()).clone();
-    let (ed_view, ed_options_error): (Option<EdView>, Option<SalesError>) =
-        match &ed_opts_got {
-            Some(Some(Ok(held))) => (Some(held.clone()), None),
-            Some(Some(Err(error))) => (None, Some(error.clone())),
-            _ => (None, None),
-        };
+    let (ed_view, ed_options_error): (Option<EdView>, Option<SalesError>) = match &ed_opts_got {
+        Some(Some(Ok(held))) => (Some(held.clone()), None),
+        Some(Some(Err(error))) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
     let missing = format!("{singular} not found");
     rsx! {
         div { class: "sal-root",
@@ -4538,8 +5155,8 @@ pub fn doc_form_input(kind: &str, form: &DocEditorForm) -> Result<DocInput, Stri
     if !matches!(kind, "quote" | "sales") {
         return Err("Choose a quotation or a sales order.".to_owned());
     }
-    let party_id = doc_form_id(&form.party, true, "Choose a customer for this document.")?
-        .unwrap_or_default();
+    let party_id =
+        doc_form_id(&form.party, true, "Choose a customer for this document.")?.unwrap_or_default();
     let warehouse_id = doc_form_id(
         &form.warehouse,
         false,
@@ -4576,8 +5193,8 @@ pub fn doc_form_input(kind: &str, form: &DocEditorForm) -> Result<DocInput, Stri
     let mut seen: Vec<String> = Vec::with_capacity(form.lines.len());
     let mut built = Vec::with_capacity(form.lines.len());
     for line in &form.lines {
-        let product_id = doc_form_id(&line.product, true, "Every line needs a product.")?
-            .unwrap_or_default();
+        let product_id =
+            doc_form_id(&line.product, true, "Every line needs a product.")?.unwrap_or_default();
         if seen.iter().any(|held| held == &product_id) {
             return Err("Each product may appear once on a document.".to_owned());
         }
@@ -4619,7 +5236,11 @@ pub fn doc_update_key(id: &str, version: i64, nonce: &str) -> String {
     bounded_key("sal-doc-", id, format!("v{version}-{nonce}"))
 }
 
-fn ed_with_current(rows: Vec<(String, String)>, current: &str, optional: bool) -> Vec<(String, String)> {
+fn ed_with_current(
+    rows: Vec<(String, String)>,
+    current: &str,
+    optional: bool,
+) -> Vec<(String, String)> {
     let current = current.trim();
     if current.is_empty() || rows.iter().any(|(held, _)| held == current) {
         return rows;
@@ -4651,10 +5272,7 @@ pub fn ed_price_list_options(
     party_id: &str,
     current: &str,
 ) -> Vec<(String, String)> {
-    let mut rows = vec![(
-        String::new(),
-        "Automatic active price list".to_owned(),
-    )];
+    let mut rows = vec![(String::new(), "Automatic active price list".to_owned())];
     for list in &view.price_lists {
         let eligible = list
             .customer_id
@@ -4663,7 +5281,10 @@ pub fn ed_price_list_options(
         if eligible {
             rows.push((
                 list.id.clone(),
-                format!("{} · {} to {}", list.name, list.valid_from, list.valid_until),
+                format!(
+                    "{} · {} to {}",
+                    list.name, list.valid_from, list.valid_until
+                ),
             ));
         }
     }
@@ -4683,15 +5304,18 @@ pub fn ed_product_options(view: &EdView, current: &str) -> Vec<(String, String)>
     ed_with_current(rows, current, false)
 }
 
-pub fn ed_price_for(view: &EdView, price_list_id: &str, product_id: &str) -> Option<(String, String)> {
+pub fn ed_price_for(
+    view: &EdView,
+    price_list_id: &str,
+    product_id: &str,
+) -> Option<(String, String)> {
     if !price_list_id.is_empty() {
-        if let Some(item) = view.price_items.iter().find(|held| {
-            held.price_list_id == price_list_id && held.product_id == product_id
-        }) {
-            return Some((
-                price_text(item.price_minor),
-                item.tax_bps.to_string(),
-            ));
+        if let Some(item) = view
+            .price_items
+            .iter()
+            .find(|held| held.price_list_id == price_list_id && held.product_id == product_id)
+        {
+            return Some((price_text(item.price_minor), item.tax_bps.to_string()));
         }
     }
     view.products
@@ -4711,9 +5335,11 @@ pub fn ed_apply_price_list(form: &mut DocEditorForm, view: &EdView, price_list_i
         return;
     }
     for line in &mut form.lines {
-        if let Some(item) = view.price_items.iter().find(|held| {
-            held.price_list_id == price_list_id && held.product_id == line.product
-        }) {
+        if let Some(item) = view
+            .price_items
+            .iter()
+            .find(|held| held.price_list_id == price_list_id && held.product_id == line.product)
+        {
             line.price = price_text(item.price_minor);
             line.tax = item.tax_bps.to_string();
         }
@@ -4880,8 +5506,7 @@ fn doc_lines_editor(
                 match &product_options {
                     Some(view) => ed_apply_product(&mut next_form, view, &pkey, &value),
                     None => {
-                        if let Some(held) =
-                            next_form.lines.iter_mut().find(|held| held.key == pkey)
+                        if let Some(held) = next_form.lines.iter_mut().find(|held| held.key == pkey)
                         {
                             held.product = value;
                         }
@@ -5257,13 +5882,7 @@ fn doc_edit_elements(
     let version = detail.version;
     let on_save = Callback::new(move |_: ()| {
         begin_doc_edit(
-            &held_kind,
-            &held_id,
-            version,
-            ed_form,
-            ed_attempt,
-            ed_failed,
-            ed_notice,
+            &held_kind, &held_id, version, ed_form, ed_attempt, ed_failed, ed_notice,
         );
     });
     let (title, label) = if kind == "quote" {
@@ -5337,7 +5956,10 @@ pub fn parse_price_minor(text: &str) -> Option<i64> {
         return None;
     }
     if let Some(part) = frac {
-        if part.is_empty() || part.chars().count() > 2 || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        if part.is_empty()
+            || part.chars().count() > 2
+            || !part.bytes().all(|byte| byte.is_ascii_digit())
+        {
             return None;
         }
     }
@@ -5377,10 +5999,18 @@ pub fn price_reason_ok(reason: &str) -> bool {
 }
 
 pub fn price_customer_text(list: &PriceList) -> String {
-    if let Some(name) = list.customer_name.as_deref().filter(|value| !value.trim().is_empty()) {
+    if let Some(name) = list
+        .customer_name
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
         return name.to_owned();
     }
-    if let Some(id) = list.customer_id.as_deref().filter(|value| !value.trim().is_empty()) {
+    if let Some(id) = list
+        .customer_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
         return id.to_owned();
     }
     "All customers".to_owned()
@@ -5424,7 +6054,11 @@ pub fn price_items_of(ws: &PriceWorkspace, id: &str) -> Vec<PriceItem> {
         .filter(|item| item.price_list_id == id)
         .cloned()
         .collect();
-    items.sort_by(|left, right| left.ordinal.cmp(&right.ordinal).then(left.id.cmp(&right.id)));
+    items.sort_by(|left, right| {
+        left.ordinal
+            .cmp(&right.ordinal)
+            .then(left.id.cmp(&right.id))
+    });
     items
 }
 
@@ -5472,11 +6106,7 @@ fn price_bounded_key(prefix: &str, id: &str, tail: String) -> String {
 }
 
 pub fn price_key(id: &str, act: &str, version: i64, nonce: &str) -> String {
-    price_bounded_key(
-        "sales-price-",
-        id,
-        format!("{act}-v{version}-{nonce}"),
-    )
+    price_bounded_key("sales-price-", id, format!("{act}-v{version}-{nonce}"))
 }
 
 pub fn price_create_key(nonce: &str) -> String {
@@ -5524,7 +6154,9 @@ pub fn price_form_input(
     let customer_id = if customer.is_empty() {
         None
     } else if customer.chars().count() > 200
-        || customer.chars().any(|character| character.is_control() || character.is_whitespace())
+        || customer
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
     {
         return Err("Choose an active customer in this currency.".to_owned());
     } else {
@@ -5550,7 +6182,9 @@ pub fn price_form_input(
         let product = item.product.trim();
         if product.is_empty()
             || product.chars().count() > 200
-            || product.chars().any(|character| character.is_control() || character.is_whitespace())
+            || product
+                .chars()
+                .any(|character| character.is_control() || character.is_whitespace())
         {
             return Err("Every price-list product must be active.".to_owned());
         }
@@ -5972,7 +6606,15 @@ fn price_detail(
             (
                 held,
                 Callback::new(move |_: ()| {
-                    begin_decide(d_reason, dec_attempt, dec_failed, notice, &did, version, held);
+                    begin_decide(
+                        d_reason,
+                        dec_attempt,
+                        dec_failed,
+                        notice,
+                        &did,
+                        version,
+                        held,
+                    );
                 }),
             )
         })
@@ -6324,7 +6966,8 @@ pub fn PricingList(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
             match a {
                 Some(a) => Some((
                     a.key.clone(),
-                    p.update_price_list(&a.id, &a.input, a.version, &a.key).await,
+                    p.update_price_list(&a.id, &a.input, a.version, &a.key)
+                        .await,
                 )),
                 None => None,
             }
@@ -6458,8 +7101,7 @@ pub fn PricingList(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
     });
     let on_create = Callback::new(move |_: ()| {
         begin_create(
-            c_name, c_curr, c_cust, c_from, c_until, c_bps, c_items, c_attempt, c_failed,
-            notice,
+            c_name, c_curr, c_cust, c_from, c_until, c_bps, c_items, c_attempt, c_failed, notice,
         );
     });
     let clear_filter = Callback::new(move |_: ()| {
@@ -6491,8 +7133,7 @@ pub fn PricingList(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
         let list = ws.lists.iter().find(|held| held.id == id)?.clone();
         Some((list.clone(), price_items_of(ws, &list.id)))
     });
-    let picked_missing =
-        ready_ws.is_some() && want.is_some() && picked_detail.is_none();
+    let picked_missing = ready_ws.is_some() && want.is_some() && picked_detail.is_none();
     let filter_active = !search_text.trim().is_empty() || !status_text_value.is_empty();
     let got_c_failed = c_failed.read().clone();
     let c_held = c_busy && got_c_failed.as_ref().is_some_and(held_retry);
@@ -6798,7 +7439,8 @@ pub fn PricingRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String)
             match a {
                 Some(a) => Some((
                     a.key.clone(),
-                    p.update_price_list(&a.id, &a.input, a.version, &a.key).await,
+                    p.update_price_list(&a.id, &a.input, a.version, &a.key)
+                        .await,
                 )),
                 None => None,
             }
@@ -6920,9 +7562,11 @@ pub fn PricingRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String)
     });
     let got = workspace.read();
     let detail_found: Option<(PriceList, Vec<PriceItem>)> = match &*got {
-        Some(Ok(ws)) => ws.lists.iter().find(|held| held.id == id).map(|list| {
-            (list.clone(), price_items_of(ws, &list.id))
-        }),
+        Some(Ok(ws)) => ws
+            .lists
+            .iter()
+            .find(|held| held.id == id)
+            .map(|list| (list.clone(), price_items_of(ws, &list.id))),
         _ => None,
     };
     let missing = "Price list not found".to_owned();
@@ -7003,9 +7647,7 @@ pub fn svc_can_create(view: &SvcView) -> bool {
 
 pub fn svc_notice(view: &SvcView) -> Option<String> {
     match view.unavailable_reason.as_deref() {
-        Some("authority-required") => {
-            Some("Use a current authorized Sales work role.".to_owned())
-        }
+        Some("authority-required") => Some("Use a current authorized Sales work role.".to_owned()),
         Some("purchase-required") => {
             Some("Current Sales purchase history access is required.".to_owned())
         }
@@ -7018,11 +7660,7 @@ pub fn svc_notice(view: &SvcView) -> Option<String> {
 
 pub fn parse_tax_percent(text: &str) -> Option<i64> {
     let value = parse_price_minor(text)?;
-    if value <= 10_000 {
-        Some(value)
-    } else {
-        None
-    }
+    if value <= 10_000 { Some(value) } else { None }
 }
 
 pub fn svc_form_input(
@@ -7376,6 +8014,589 @@ pub fn ServiceCatalogue(port: Arc<dyn SalesPort>, holding_slug: String) -> Eleme
     }
 }
 
+pub const CU_STATUSES: [&str; 2] = ["active", "blocked"];
+
+pub const CU_CONSENTS: [&str; 3] = ["unknown", "granted", "revoked"];
+
+pub fn cu_status_text(status: &str) -> String {
+    match status {
+        "active" => "Active".to_owned(),
+        "blocked" => "Blocked".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn cu_consent_text(consent: &str) -> String {
+    match consent {
+        "unknown" => "Unknown".to_owned(),
+        "granted" => "Granted".to_owned(),
+        "revoked" => "Revoked".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn cu_row(customer: &CuCustomer) -> Row {
+    Row {
+        id: customer.id.clone(),
+        title: customer.name.clone(),
+        sub: join_bits(&[
+            &customer.code,
+            &cu_status_text(&customer.status),
+            &format!("terms {} days", customer.payment_terms_days),
+            &format!(
+                "credit {}",
+                money(customer.credit_limit_minor, &customer.currency)
+            ),
+        ]),
+        amount: money(customer.credit_limit_minor, &customer.currency),
+    }
+}
+
+pub fn cu_rows(view: &CuView) -> Vec<Row> {
+    view.customers.iter().map(cu_row).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn cu_form_input(
+    code: &str,
+    name: &str,
+    terms_text: &str,
+    credit_text: &str,
+    status: &str,
+    email: &str,
+    consent: &str,
+    expected_version: Option<i64>,
+) -> Result<CuInput, String> {
+    let code = code.trim();
+    if !(2..=40).contains(&code.chars().count()) || code.chars().any(char::is_control) {
+        return Err("Use a customer code of 2 to 40 characters.".to_owned());
+    }
+    let name = name.trim();
+    if !(2..=160).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err("Use a customer name of 2 to 160 characters.".to_owned());
+    }
+    let terms_text = terms_text.trim();
+    let payment_terms_days = terms_text
+        .parse::<i64>()
+        .ok()
+        .filter(|value| (0..=365).contains(value))
+        .ok_or_else(|| "Use payment terms of 0 to 365 days.".to_owned())?;
+    let credit_limit_minor = parse_price_minor(credit_text)
+        .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))
+        .ok_or_else(|| "Enter a credit limit with up to two decimal places.".to_owned())?;
+    let status = status.trim();
+    if !CU_STATUSES.contains(&status) {
+        return Err("Choose a customer status.".to_owned());
+    }
+    let email = email.trim();
+    if email.chars().count() > 320
+        || email.chars().any(char::is_control)
+        || email.chars().any(char::is_whitespace)
+        || (!email.is_empty()
+            && !{
+                let mut parts = email.split('@');
+                let local = parts.next().unwrap_or_default();
+                let domain = parts.next().unwrap_or_default();
+                parts.next().is_none()
+                    && !local.is_empty()
+                    && domain.contains('.')
+                    && !domain.starts_with('.')
+                    && !domain.ends_with('.')
+            })
+    {
+        return Err("Use a valid notification email address.".to_owned());
+    }
+    let consent = consent.trim();
+    if !CU_CONSENTS.contains(&consent) {
+        return Err("Choose a notification consent state.".to_owned());
+    }
+    if expected_version.is_some_and(|value| !(1..=MAX_SAFE_VERSION).contains(&value)) {
+        return Err("Refresh the customer before saving.".to_owned());
+    }
+    Ok(CuInput {
+        code: code.to_owned(),
+        name: name.to_owned(),
+        payment_terms_days,
+        credit_limit_minor,
+        status: status.to_owned(),
+        notification_email: email.to_owned(),
+        notification_consent: consent.to_owned(),
+        expected_version,
+    })
+}
+
+pub fn cu_key(id: &str, version: i64, nonce: &str) -> String {
+    bounded_key("sales-customer-", id, format!("v{}-{}", version, nonce))
+}
+
+fn cu_receipt_text(receipt: &CuReceipt) -> String {
+    format!(
+        "Customer saved: {} (version {}).",
+        receipt.id, receipt.version
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CuAttempt {
+    id: Option<String>,
+    input: CuInput,
+    key: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin_cu_save(
+    code_sig: Signal<String>,
+    name_sig: Signal<String>,
+    terms_sig: Signal<String>,
+    credit_sig: Signal<String>,
+    status_sig: Signal<String>,
+    email_sig: Signal<String>,
+    consent_sig: Signal<String>,
+    edit_sig: Signal<Option<String>>,
+    edit_ver_sig: Signal<String>,
+    attempt_sig: Signal<Option<CuAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let fail = |message: String| {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Invalid(message)));
+    };
+    let edit_id = edit_sig.read().clone();
+    let expected_version = match &edit_id {
+        Some(_) => {
+            let held = edit_ver_sig.read();
+            let parsed = held
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|value| (1..=MAX_SAFE_VERSION).contains(value));
+            match parsed {
+                Some(value) => Some(value),
+                None => {
+                    fail("Refresh the customer before saving.".to_owned());
+                    return;
+                }
+            }
+        }
+        None => None,
+    };
+    let input = match cu_form_input(
+        &code_sig.read(),
+        &name_sig.read(),
+        &terms_sig.read(),
+        &credit_sig.read(),
+        &status_sig.read(),
+        &email_sig.read(),
+        &consent_sig.read(),
+        expected_version,
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            fail(message);
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let key = cu_key(
+        edit_id.as_deref().unwrap_or("new"),
+        expected_version.unwrap_or(0),
+        &nonce,
+    );
+    let mut a = attempt_sig;
+    a.set(Some(CuAttempt {
+        id: edit_id,
+        input,
+        key,
+    }));
+    let mut f = failed_sig;
+    f.set(None);
+    let mut m = notice_sig;
+    m.set(None);
+}
+
+#[allow(non_snake_case)]
+pub fn SalesCustomers(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let notice = use_signal(|| None::<String>);
+    let first = port.clone();
+    let view = use_resource(move || {
+        let p = first.clone();
+        async move { p.customer_workspace().await }
+    });
+    let s_code = use_signal(String::new);
+    let s_name = use_signal(String::new);
+    let s_terms = use_signal(|| "30".to_owned());
+    let s_credit = use_signal(|| "0".to_owned());
+    let s_status = use_signal(|| "active".to_owned());
+    let s_email = use_signal(String::new);
+    let s_consent = use_signal(|| "unknown".to_owned());
+    let s_edit = use_signal(|| None::<String>);
+    let s_edit_ver = use_signal(String::new);
+    let s_picked = use_signal(|| None::<String>);
+    let s_attempt = use_signal(|| None::<CuAttempt>);
+    let s_failed = use_signal(|| None::<SalesError>);
+    let second = port.clone();
+    let saverun = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let a = s_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.save_customer(a.id.as_deref(), &a.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = s_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*saverun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = s_attempt;
+                a.set(None);
+                let mut f = s_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(cu_receipt_text(&receipt)));
+                let mut cd = s_code;
+                cd.set(String::new());
+                let mut nm = s_name;
+                nm.set(String::new());
+                let mut tm = s_terms;
+                tm.set("30".to_owned());
+                let mut cr = s_credit;
+                cr.set("0".to_owned());
+                let mut st = s_status;
+                st.set("active".to_owned());
+                let mut em = s_email;
+                em.set(String::new());
+                let mut cn = s_consent;
+                cn.set("unknown".to_owned());
+                let mut ed = s_edit;
+                ed.set(None);
+                let mut ev = s_edit_ver;
+                ev.set(String::new());
+                let mut pk = s_picked;
+                pk.set(None);
+                let mut v = view;
+                v.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = s_attempt;
+                    a.set(None);
+                }
+                let mut f = s_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let busy = s_attempt.read().is_some();
+    let retry_view = Callback::new(move |_: ()| {
+        let mut v = view;
+        v.restart();
+    });
+    let retry_save = Callback::new(move |_: ()| {
+        let mut f = s_failed;
+        f.set(None);
+        if s_attempt.read().is_some() {
+            let mut r = saverun;
+            r.restart();
+        } else {
+            let mut v = view;
+            v.restart();
+        }
+    });
+    let on_save = Callback::new(move |_: ()| {
+        begin_cu_save(
+            s_code, s_name, s_terms, s_credit, s_status, s_email, s_consent, s_edit, s_edit_ver,
+            s_attempt, s_failed, notice,
+        );
+    });
+    let got = view.read();
+    let ready_view = match &*got {
+        Some(Ok(held)) => Some(held.clone()),
+        _ => None,
+    };
+    let waiting = got.is_none();
+    let view_error = match &*got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let rows: Vec<(CuCustomer, Callback<()>)> = ready_view
+        .as_ref()
+        .map(|held| {
+            held.customers
+                .clone()
+                .into_iter()
+                .map(|customer| {
+                    let shown = customer.clone();
+                    let on_pick = Callback::new(move |_: ()| {
+                        let text = format!(
+                            "Editing {} ({}). Saving updates this customer at its current version; use New customer to clear the form instead.",
+                            customer.name, customer.code
+                        );
+                        let mut pk = s_picked;
+                        pk.set(Some(text));
+                        let mut cd = s_code;
+                        cd.set(customer.code.clone());
+                        let mut nm = s_name;
+                        nm.set(customer.name.clone());
+                        let mut tm = s_terms;
+                        tm.set(customer.payment_terms_days.to_string());
+                        let mut cr = s_credit;
+                        cr.set(price_text(customer.credit_limit_minor));
+                        let mut st = s_status;
+                        st.set(customer.status.clone());
+                        let mut em = s_email;
+                        em.set(customer.notification_email.clone());
+                        let mut cn = s_consent;
+                        cn.set(customer.notification_consent.clone());
+                        let mut ed = s_edit;
+                        ed.set(Some(customer.id.clone()));
+                        let mut ev = s_edit_ver;
+                        ev.set(customer.version.to_string());
+                    });
+                    (shown, on_pick)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let on_new = Callback::new(move |_: ()| {
+        let mut pk = s_picked;
+        pk.set(None);
+        let mut cd = s_code;
+        cd.set(String::new());
+        let mut nm = s_name;
+        nm.set(String::new());
+        let mut tm = s_terms;
+        tm.set("30".to_owned());
+        let mut cr = s_credit;
+        cr.set("0".to_owned());
+        let mut st = s_status;
+        st.set("active".to_owned());
+        let mut em = s_email;
+        em.set(String::new());
+        let mut cn = s_consent;
+        cn.set("unknown".to_owned());
+        let mut ed = s_edit;
+        ed.set(None);
+        let mut ev = s_edit_ver;
+        ev.set(String::new());
+    });
+    let editing = s_edit.read().is_some();
+    let heading_text = if editing {
+        "Revise customer"
+    } else {
+        "Add customer"
+    };
+    let save_label = if editing {
+        "Save customer changes"
+    } else {
+        "Save new customer"
+    };
+    let save_text = if editing {
+        "Save changes"
+    } else {
+        "Save customer"
+    };
+    let picked_text = s_picked.read().clone();
+    let top_notice = notice.read().clone();
+    let got_failed = s_failed.read().clone();
+    let held = busy && got_failed.as_ref().is_some_and(held_retry);
+    let code_text = s_code.read().clone();
+    let name_text = s_name.read().clone();
+    let terms_text = s_terms.read().clone();
+    let credit_text = s_credit.read().clone();
+    let status_text_value = s_status.read().clone();
+    let email_text = s_email.read().clone();
+    let consent_text = s_consent.read().clone();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Sales customers", &holding_slug)}
+            section { class: "sal-card", aria_label: "Sales customers",
+                h2 { class: "sal-h2", "Sales customers" }
+                p { class: "sal-hint", "A current Sales user who can sell (commerce.sales) can add or change a customer; your permission is checked again when it is recorded. Pick a customer to revise its code, name, payment terms, credit limit, status or notification details at its current version." }
+                if let Some(text) = &top_notice {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if let Some(held_view) = &ready_view {
+                    p { class: "sal-muted", "Document currency: {held_view.currency}" }
+                    if held_view.customers.is_empty() {
+                        div { class: "sal-empty",
+                            p { class: "sal-empty-title", "No customers yet" }
+                            p { class: "sal-muted", "New records will appear here as soon as they arrive." }
+                        }
+                    }
+                    div { class: "sal-rows",
+                        for (customer, on_pick) in rows.clone() {
+                            div { class: "sal-action-row",
+                                p { class: "sal-hint", "{cu_row(&customer).title} — {cu_row(&customer).sub} — {cu_row(&customer).amount}" }
+                                button {
+                                    class: "sal-btn sal-btn-ghost",
+                                    disabled: busy,
+                                    aria_label: "Revise customer {customer.code}",
+                                    onclick: move |_| on_pick.call(()),
+                                    "Revise"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if ready_view.is_some() {
+                section { class: "sal-card", aria_label: "Customer details",
+                    h2 { class: "sal-h2", "{heading_text}" }
+                    if let Some(text) = &picked_text {
+                        p { class: "sal-notice", role: "status", "{text}" }
+                    }
+                    label { class: "sal-label",
+                        "Customer code"
+                        input {
+                            class: "sal-input",
+                            value: "{code_text}",
+                            aria_label: "Customer code",
+                            oninput: move |e| {
+                                let mut s = s_code;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Customer name"
+                        input {
+                            class: "sal-input",
+                            value: "{name_text}",
+                            aria_label: "Customer name",
+                            oninput: move |e| {
+                                let mut s = s_name;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Payment terms (days)"
+                        input {
+                            class: "sal-input sal-res-qty",
+                            value: "{terms_text}",
+                            inputmode: "numeric",
+                            aria_label: "Customer payment terms in days",
+                            oninput: move |e| {
+                                let mut s = s_terms;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Credit limit"
+                        input {
+                            class: "sal-input sal-res-qty",
+                            value: "{credit_text}",
+                            inputmode: "decimal",
+                            aria_label: "Customer credit limit",
+                            oninput: move |e| {
+                                let mut s = s_credit;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Status"
+                        select {
+                            class: "sal-input",
+                            value: "{status_text_value}",
+                            aria_label: "Customer status",
+                            onchange: move |e| {
+                                let mut s = s_status;
+                                s.set(e.value());
+                            },
+                            for status in CU_STATUSES {
+                                option { key: "{status}", value: "{status}", "{cu_status_text(status)}" }
+                            }
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Notification email"
+                        input {
+                            class: "sal-input",
+                            value: "{email_text}",
+                            aria_label: "Customer notification email",
+                            oninput: move |e| {
+                                let mut s = s_email;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Notification consent"
+                        select {
+                            class: "sal-input",
+                            value: "{consent_text}",
+                            aria_label: "Customer notification consent",
+                            onchange: move |e| {
+                                let mut s = s_consent;
+                                s.set(e.value());
+                            },
+                            for consent in CU_CONSENTS {
+                                option { key: "{consent}", value: "{consent}", "{cu_consent_text(consent)}" }
+                            }
+                        }
+                    }
+                    div { class: "sal-action-row",
+                        button {
+                            class: "sal-btn",
+                            disabled: busy,
+                            aria_label: "{save_label}",
+                            onclick: move |_| on_save.call(()),
+                            "{save_text}"
+                        }
+                        button {
+                            class: "sal-btn sal-btn-ghost",
+                            disabled: busy,
+                            aria_label: "New customer",
+                            onclick: move |_| on_new.call(()),
+                            "New customer"
+                        }
+                    }
+                    if busy && got_failed.is_none() {
+                        p { class: "sal-muted", role: "status", "Working…" }
+                    }
+                    if held {
+                        p { class: "sal-hint", "{HELD_TEXT}" }
+                    }
+                    if let Some(error) = &got_failed {
+                        { fail_block(error, retry_save) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn fu_status_text(status: &str) -> String {
     match status {
         "open" => "Open".to_owned(),
@@ -7599,8 +8820,12 @@ fn begin_fu_change(
     if attempt_sig.read().is_some() {
         return;
     }
-    let input = match fu_change_input(action, &owner_sig.read(), &due_sig.read(), &reason_sig.read())
-    {
+    let input = match fu_change_input(
+        action,
+        &owner_sig.read(),
+        &due_sig.read(),
+        &reason_sig.read(),
+    ) {
         Ok(held) => held,
         Err(message) => {
             let mut f = failed_sig;
@@ -8227,7 +9452,12 @@ pub fn nt_local_text(ms: i64) -> Option<String> {
 pub fn nt_parse_local_ms(text: &str) -> Option<i64> {
     let held = text.trim();
     let bytes = held.as_bytes();
-    if !(16..=19).contains(&bytes.len()) || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' || bytes[13] != b':' {
+    if !(16..=19).contains(&bytes.len())
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+    {
         return None;
     }
     if bytes.len() == 19 && bytes[16] != b':' {
@@ -8711,10 +9941,7 @@ pub fn DocumentNotes(port: Arc<dyn SalesPort>, holding_slug: String, order_id: S
                 .map(|note| {
                     (
                         note.clone(),
-                        nt_history_of(held, &note.id)
-                            .into_iter()
-                            .cloned()
-                            .collect(),
+                        nt_history_of(held, &note.id).into_iter().cloned().collect(),
                     )
                 })
                 .collect()
@@ -10004,11 +11231,7 @@ pub fn pl_forecast_rows(view: &PlView) -> Vec<Row> {
 }
 
 pub fn pl_can_create(view: &PlView) -> bool {
-    view.can_create
-        && view
-            .purchase
-            .as_ref()
-            .map_or(true, |held| held.new_work)
+    view.can_create && view.purchase.as_ref().map_or(true, |held| held.new_work)
 }
 
 pub fn pl_filters_input(search: &str, stage: &str) -> Result<PlFilters, String> {
@@ -10037,9 +11260,7 @@ pub fn pl_filters_input(search: &str, stage: &str) -> Result<PlFilters, String> 
 pub fn pl_merge(seen: &[PlRow], page: &PlView) -> Vec<PlRow> {
     let mut out: Vec<PlRow> = Vec::new();
     for item in &page.items {
-        if seen.iter().any(|held| held.id == item.id)
-            || out.iter().any(|held| held.id == item.id)
-        {
+        if seen.iter().any(|held| held.id == item.id) || out.iter().any(|held| held.id == item.id) {
             continue;
         }
         out.push(item.clone());
@@ -10237,9 +11458,7 @@ pub fn pl_qualify_input(
         return Err("Add the reviewed customer for this lead.".to_owned());
     }
     if !pl_value_ok(expected_value) {
-        return Err(
-            "Add an expected value with up to two decimal places.".to_owned(),
-        );
+        return Err("Add an expected value with up to two decimal places.".to_owned());
     }
     if !valid_date(close_date.trim()) {
         return Err("Add an expected close date (YYYY-MM-DD).".to_owned());
@@ -10357,11 +11576,7 @@ pub fn pl_create_key(nonce: &str) -> String {
 }
 
 pub fn pl_qualify_key(id: &str, version: i64, nonce: &str) -> String {
-    bounded_key(
-        "sales-qualify-",
-        id,
-        format!("v{}-{}", version, nonce),
-    )
+    bounded_key("sales-qualify-", id, format!("v{}-{}", version, nonce))
 }
 
 pub fn pl_lead_act_key(id: &str, act: PlLeadAct, version: i64, nonce: &str) -> String {
@@ -10406,10 +11621,7 @@ pub fn pl_lead_done(act: PlLeadAct, receipt: &PlLeadReceipt) -> String {
         PlLeadAct::Disqualify => "disqualified",
         PlLeadAct::Reopen => "reopened",
     };
-    format!(
-        "Lead {} {text} (version {}).",
-        receipt.id, receipt.version
-    )
+    format!("Lead {} {text} (version {}).", receipt.id, receipt.version)
 }
 
 pub fn pl_opp_done(receipt: &PlOppReceipt) -> String {
@@ -10421,10 +11633,29 @@ pub fn pl_opp_done(receipt: &PlOppReceipt) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PlAttempt {
-    Create { key: String, input: PlLeadIn },
-    Qualify { key: String, id: String, version: i64, input: PlQualifyIn },
-    Lead { key: String, id: String, version: i64, input: PlLeadChange },
-    Opp { key: String, id: String, version: i64, lead_version: i64, input: PlOppIn },
+    Create {
+        key: String,
+        input: PlLeadIn,
+    },
+    Qualify {
+        key: String,
+        id: String,
+        version: i64,
+        input: PlQualifyIn,
+    },
+    Lead {
+        key: String,
+        id: String,
+        version: i64,
+        input: PlLeadChange,
+    },
+    Opp {
+        key: String,
+        id: String,
+        version: i64,
+        lead_version: i64,
+        input: PlOppIn,
+    },
 }
 
 impl PlAttempt {
@@ -10687,10 +11918,13 @@ pub fn SalesPipeline(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
                     let mut a = pl_attempt;
                     a.set(None);
                 }
-                let mut f = pl_c_failed;
-                f.set(Some(error.clone()));
-                let mut g = pl_a_failed;
-                g.set(Some(error));
+                if matches!(current, PlAttempt::Create { .. }) {
+                    let mut f = pl_c_failed;
+                    f.set(Some(error));
+                } else {
+                    let mut g = pl_a_failed;
+                    g.set(Some(error));
+                }
             }
         }
     });
@@ -10720,11 +11954,8 @@ pub fn SalesPipeline(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
     let more_busy = more_for.read().is_some();
     let more_error = more_failed.read().clone();
     let show_more = !waiting && view_error.is_none() && more_cursor.is_some();
-    let show_end = !waiting
-        && view_error.is_none()
-        && !rows.is_empty()
-        && more_cursor.is_none()
-        && !more_busy;
+    let show_end =
+        !waiting && view_error.is_none() && !rows.is_empty() && more_cursor.is_none() && !more_busy;
     let search_text = f_search.read().clone();
     let stage_text = f_stage.read().clone();
     let applied_value = applied.read().clone();
@@ -10817,6 +12048,9 @@ pub fn SalesPipeline(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
         m.set(None);
     });
     let pick_row = Callback::new(move |item: PlRow| {
+        if pl_attempt.read().is_some() {
+            return;
+        }
         let current = picked_row.read().clone();
         let mut p = picked_row;
         if current.as_ref().is_some_and(|held| held.id == item.id) {
@@ -10881,11 +12115,7 @@ pub fn SalesPipeline(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
                 r_due.read().clone(),
                 r_reason.read().clone(),
             ),
-            _ => (
-                String::new(),
-                String::new(),
-                l_reason.read().clone(),
-            ),
+            _ => (String::new(), String::new(), l_reason.read().clone()),
         };
         let input = match pl_lead_change_input(act, &owner, &due, &reason) {
             Ok(held) => held,
@@ -11226,6 +12456,7 @@ pub fn SalesPipeline(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
                                 if can_sales {
                                     button {
                                         class: "sal-btn sal-btn-ghost",
+                                        disabled: pl_busy,
                                         aria_label: "Manage lead {row.title}",
                                         onclick: move |_| pick_row.call(item.clone()),
                                         "Manage"
@@ -11693,12 +12924,10 @@ pub fn ps_default_rows(view: &PsView) -> Vec<Row> {
 
 pub fn ps_notice(view: &PsView) -> Option<String> {
     match view.unavailable_reason.as_deref() {
-        Some("authority-required") => Some(
-            "Use a current Company Finance preparer with read and write authority.".to_owned(),
-        ),
-        Some("purchase-required") => {
-            Some("The Sales posting purchase is required.".to_owned())
+        Some("authority-required") => {
+            Some("Use a current Company Finance preparer with read and write authority.".to_owned())
         }
+        Some("purchase-required") => Some("The Sales posting purchase is required.".to_owned()),
         _ => None,
     }
 }
@@ -11827,7 +13056,10 @@ pub fn ps_account_input(
 ) -> Result<PsAccountIn, String> {
     let context_key = ps_ctx_text(ctx)?;
     let chart_id = chart_id.trim();
-    if chart_id.is_empty() || chart_id.chars().count() > 200 || chart_id.chars().any(char::is_control) {
+    if chart_id.is_empty()
+        || chart_id.chars().count() > 200
+        || chart_id.chars().any(char::is_control)
+    {
         return Err("Use a chart for the account.".to_owned());
     }
     let code = code.trim();
@@ -12549,9 +13781,7 @@ pub fn PostingSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
                         PsAttempt::Account(input, key) => p.create_ps_account(input, key).await,
                         PsAttempt::Period(input, key) => p.create_ps_period(input, key).await,
                         PsAttempt::Rate(input, key) => p.confirm_ps_rate(input, key).await,
-                        PsAttempt::Defaults(input, key) => {
-                            p.prepare_ps_defaults(input, key).await
-                        }
+                        PsAttempt::Defaults(input, key) => p.prepare_ps_defaults(input, key).await,
                         PsAttempt::Decide(id, input, key) => {
                             p.decide_ps_default(id, input, key).await
                         }
@@ -12693,12 +13923,8 @@ pub fn PostingSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
         _ => None,
     };
     drop(got_gd);
-    let ps_ctx = ready_ps
-        .as_ref()
-        .and_then(|held| held.context_key.clone());
-    let gd_ctx = ready_gd
-        .as_ref()
-        .and_then(|held| held.context_key.clone());
+    let ps_ctx = ready_ps.as_ref().and_then(|held| held.context_key.clone());
+    let gd_ctx = ready_gd.as_ref().and_then(|held| held.context_key.clone());
     let gd_expected = ready_gd
         .as_ref()
         .and_then(|held| held.expected_sales_defaults.clone());
@@ -12726,7 +13952,15 @@ pub fn PostingSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
     });
     let ctx_chart = ps_ctx.clone();
     let on_chart = Callback::new(move |_: ()| {
-        ps_begin_chart(ctx_chart.clone(), c_name, c_base, c_basis, attempt, failed, notice);
+        ps_begin_chart(
+            ctx_chart.clone(),
+            c_name,
+            c_base,
+            c_basis,
+            attempt,
+            failed,
+            notice,
+        );
     });
     let ctx_account = ps_ctx.clone();
     let on_account = Callback::new(move |_: ()| {
@@ -12746,7 +13980,15 @@ pub fn PostingSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
     });
     let ctx_period = ps_ctx.clone();
     let on_period = Callback::new(move |_: ()| {
-        ps_begin_period(ctx_period.clone(), p_name, p_start, p_end, attempt, failed, notice);
+        ps_begin_period(
+            ctx_period.clone(),
+            p_name,
+            p_start,
+            p_end,
+            attempt,
+            failed,
+            notice,
+        );
     });
     let ctx_rate = ps_ctx.clone();
     let on_rate = Callback::new(move |_: ()| {
@@ -12878,8 +14120,7 @@ pub fn PostingSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
             .and_then(|picked| held.defaults.iter().find(|item| &item.id == picked))
             .cloned()
     });
-    let can_approve =
-        picked_item.as_ref().is_some_and(|item| item.can_approve);
+    let can_approve = picked_item.as_ref().is_some_and(|item| item.can_approve);
     let can_reject = picked_item.as_ref().is_some_and(|item| item.can_reject);
     let preparer_hint = ready_ps.as_ref().is_some_and(|held| {
         held.available
@@ -12893,7 +14134,10 @@ pub fn PostingSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
     let gd_configured = ready_gd
         .as_ref()
         .and_then(|held| held.configuration.clone());
-    let gd_rows = gd_configured.as_ref().map(gd_config_rows).unwrap_or_default();
+    let gd_rows = gd_configured
+        .as_ref()
+        .map(gd_config_rows)
+        .unwrap_or_default();
     let a_category_text = a_category.read().clone();
     let a_control_text = a_control.read().clone();
     let a_kind_text = a_kind.read().clone();
@@ -13618,6 +14862,1157 @@ pub fn NotificationRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: St
     }
 }
 
+#[allow(non_snake_case)]
+pub fn SalesReturns(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let q_notice = use_signal(|| None::<String>);
+    let q_ful = use_signal(String::new);
+    let q_ver = use_signal(|| "1".to_owned());
+    let q_date = use_signal(|| now_ms().and_then(today_text).unwrap_or_default());
+    let q_reason = use_signal(String::new);
+    let q_line = use_signal(String::new);
+    let q_qty = use_signal(String::new);
+    let q_goods = use_signal(|| "goods".to_owned());
+    let q_cond = use_signal(|| "unknown".to_owned());
+    let q_note = use_signal(String::new);
+    let q_qual = use_signal(String::new);
+    let q_lot = use_signal(String::new);
+    let q_lot_qty = use_signal(String::new);
+    let q_attempt = use_signal(|| None::<RtReqAttempt>);
+    let q_failed = use_signal(|| None::<SalesError>);
+    let d_notice = use_signal(|| None::<String>);
+    let d_id = use_signal(String::new);
+    let d_ver = use_signal(|| "1".to_owned());
+    let d_reason = use_signal(String::new);
+    let d_attempt = use_signal(|| None::<RtDecideAttempt>);
+    let d_failed = use_signal(|| None::<SalesError>);
+    let c_notice = use_signal(|| None::<String>);
+    let c_id = use_signal(String::new);
+    let c_ver = use_signal(|| "1".to_owned());
+    let c_gain = use_signal(String::new);
+    let c_loss = use_signal(String::new);
+    let c_attempt = use_signal(|| None::<RtCompleteAttempt>);
+    let c_failed = use_signal(|| None::<SalesError>);
+    let rl_order = use_signal(String::new);
+    let rl_req = use_signal(|| None::<String>);
+    let rl_pending = use_signal(|| false);
+    let rl_failed = use_signal(|| None::<SalesError>);
+    let rl_lines = use_signal(|| None::<Vec<RtLine>>);
+    let rl_picked = use_signal(|| None::<String>);
+    let first = port.clone();
+    let qrun = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let a = q_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.request_return(&a.fulfillment_id, &a.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    let second = port.clone();
+    let drun = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let a = d_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.decide_return(&a.id, a.act, a.version, &a.reason, &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    let third = port.clone();
+    let crun = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let a = c_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.complete_return(
+                        &a.id,
+                        a.version,
+                        a.fx_gain_account_id.as_deref(),
+                        a.fx_loss_account_id.as_deref(),
+                        &a.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    let fourth = port.clone();
+    let rlrun = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match rl_req.read().clone() {
+                Some(order_id) => Some((order_id.clone(), p.return_lines(&order_id).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(want) = rl_req.read().clone() else {
+            return;
+        };
+        let outcome = (*rlrun.read()).clone();
+        let Some(Some((came_id, result))) = outcome else {
+            return;
+        };
+        if came_id != want {
+            return;
+        }
+        match result {
+            Ok(lines) => {
+                let mut held = rl_lines;
+                held.set(Some(lines));
+                let mut e = rl_failed;
+                e.set(None);
+                let mut pending = rl_pending;
+                pending.set(false);
+            }
+            Err(error) => {
+                let mut e = rl_failed;
+                e.set(Some(error));
+                let mut pending = rl_pending;
+                pending.set(false);
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = q_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*qrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = q_attempt;
+                a.set(None);
+                let mut f = q_failed;
+                f.set(None);
+                let mut m = q_notice;
+                m.set(Some(rt_request_done_text(&receipt)));
+                let mut di = d_id;
+                di.set(receipt.id.clone());
+                let mut dv = d_ver;
+                dv.set(receipt.version.to_string());
+                let mut ci = c_id;
+                ci.set(receipt.id.clone());
+                let mut cv = c_ver;
+                cv.set(receipt.version.to_string());
+                if rl_req.read().is_some() {
+                    let mut t = rlrun;
+                    t.restart();
+                }
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = q_attempt;
+                    a.set(None);
+                }
+                let mut f = q_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = d_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*drun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = d_attempt;
+                a.set(None);
+                let mut f = d_failed;
+                f.set(None);
+                let mut m = d_notice;
+                m.set(Some(rt_decide_done_text(&receipt)));
+                let mut ci = c_id;
+                ci.set(receipt.id.clone());
+                let mut cv = c_ver;
+                cv.set(receipt.version.to_string());
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = d_attempt;
+                    a.set(None);
+                }
+                let mut f = d_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = c_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*crun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = c_attempt;
+                a.set(None);
+                let mut f = c_failed;
+                f.set(None);
+                let mut m = c_notice;
+                m.set(Some(rt_complete_done_text(&receipt)));
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = c_attempt;
+                    a.set(None);
+                }
+                let mut f = c_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let q_busy = q_attempt.read().is_some();
+    let d_busy = d_attempt.read().is_some();
+    let c_busy = c_attempt.read().is_some();
+    let any_busy = q_busy || d_busy || c_busy;
+    let q_err = q_failed.read().clone();
+    let d_err = d_failed.read().clone();
+    let c_err = c_failed.read().clone();
+    let q_held = q_busy && q_err.as_ref().is_some_and(held_retry);
+    let d_held = d_busy && d_err.as_ref().is_some_and(held_retry);
+    let c_held = c_busy && c_err.as_ref().is_some_and(held_retry);
+    let q_top = q_notice.read().clone();
+    let d_top = d_notice.read().clone();
+    let c_top = c_notice.read().clone();
+    let q_ful_text = q_ful.read().clone();
+    let q_ver_text = q_ver.read().clone();
+    let q_date_text = q_date.read().clone();
+    let q_reason_text = q_reason.read().clone();
+    let q_line_text = q_line.read().clone();
+    let q_qty_text = q_qty.read().clone();
+    let q_goods_text = q_goods.read().clone();
+    let q_cond_text = q_cond.read().clone();
+    let q_note_text = q_note.read().clone();
+    let q_qual_text = q_qual.read().clone();
+    let q_lot_text = q_lot.read().clone();
+    let q_lot_qty_text = q_lot_qty.read().clone();
+    let d_id_text = d_id.read().clone();
+    let d_ver_text = d_ver.read().clone();
+    let d_reason_text = d_reason.read().clone();
+    let c_id_text = c_id.read().clone();
+    let c_ver_text = c_ver.read().clone();
+    let c_gain_text = c_gain.read().clone();
+    let c_loss_text = c_loss.read().clone();
+    let rl_loading = *rl_pending.read();
+    let rl_err = rl_failed.read().clone();
+    let rl_order_text = rl_order.read().clone();
+    let rl_held_lines = rl_lines.read().clone();
+    let rl_picked_text = rl_picked.read().clone();
+    let on_request = Callback::new(move |_: ()| {
+        begin_rt_request(
+            q_ful, q_ver, q_date, q_reason, q_line, q_qty, q_goods, q_cond, q_note, q_qual, q_lot,
+            q_lot_qty, q_attempt, q_failed, q_notice,
+        );
+    });
+    let on_approve = Callback::new(move |_: ()| {
+        begin_rt_decide(
+            RtAct::Approve,
+            d_id,
+            d_ver,
+            d_reason,
+            d_attempt,
+            d_failed,
+            d_notice,
+        );
+    });
+    let on_reject = Callback::new(move |_: ()| {
+        begin_rt_decide(
+            RtAct::Reject,
+            d_id,
+            d_ver,
+            d_reason,
+            d_attempt,
+            d_failed,
+            d_notice,
+        );
+    });
+    let on_complete = Callback::new(move |_: ()| {
+        begin_rt_complete(c_id, c_ver, c_gain, c_loss, c_attempt, c_failed, c_notice);
+    });
+    let retry_q = Callback::new(move |_: ()| {
+        let mut f = q_failed;
+        f.set(None);
+        if q_attempt.read().is_some() {
+            let mut t = qrun;
+            t.restart();
+        }
+    });
+    let retry_d = Callback::new(move |_: ()| {
+        let mut f = d_failed;
+        f.set(None);
+        if d_attempt.read().is_some() {
+            let mut t = drun;
+            t.restart();
+        }
+    });
+    let retry_c = Callback::new(move |_: ()| {
+        let mut f = c_failed;
+        f.set(None);
+        if c_attempt.read().is_some() {
+            let mut t = crun;
+            t.restart();
+        }
+    });
+    let on_load_rl = Callback::new(move |_: ()| match rt_order_input(&rl_order.read()) {
+        Ok(order_id) => {
+            let mut held = rl_lines;
+            held.set(None);
+            let mut picked = rl_picked;
+            picked.set(None);
+            let mut e = rl_failed;
+            e.set(None);
+            let mut pending = rl_pending;
+            pending.set(true);
+            let mut req = rl_req;
+            req.set(Some(order_id));
+            let mut t = rlrun;
+            t.restart();
+        }
+        Err(message) => {
+            let mut e = rl_failed;
+            e.set(Some(SalesError::Invalid(message)));
+        }
+    });
+    let retry_rl = Callback::new(move |_: ()| {
+        let mut e = rl_failed;
+        e.set(None);
+        if rl_req.read().is_some() {
+            let mut pending = rl_pending;
+            pending.set(true);
+            let mut t = rlrun;
+            t.restart();
+        }
+    });
+    let rl_rows: Vec<(RtLine, Callback<()>)> = rl_held_lines
+        .clone()
+        .map(|lines| {
+            lines
+                .into_iter()
+                .map(|line| {
+                    let shown = line.clone();
+                    let on_pick = Callback::new(move |_: ()| {
+                        let notice = format!(
+                            "Line {} from fulfillment {} — quantity set to the remaining {}. Enter the current fulfillment version, date and reason, then request the return.",
+                            line.sku,
+                            line.fulfillment_id,
+                            qty_text(rt_remaining_milli(&line))
+                        );
+                        let mut picked = rl_picked;
+                        picked.set(Some(notice));
+                        let mut f = q_ful;
+                        f.set(line.fulfillment_id.clone());
+                        let mut l = q_line;
+                        l.set(line.id.clone());
+                        let mut q = q_qty;
+                        q.set(qty_text(rt_remaining_milli(&line)));
+                        let mut g = q_goods;
+                        g.set(
+                            if rt_line_goods(&line) {
+                                "goods"
+                            } else {
+                                "service"
+                            }
+                            .to_owned(),
+                        );
+                    });
+                    (shown, on_pick)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Customer returns", &holding_slug)}
+            section { class: "sal-card", aria_label: "Request customer return",
+                h2 { class: "sal-h2", "Request a customer return" }
+                p { class: "sal-hint", "Load the fulfilled lines for a sales order to fill the fulfillment, line, kind and remaining quantity below, or enter them by hand. Use the fulfillment ID and line ID from the invoiced delivery, with its current version. The related invoice must be posted before a return can be requested. A current Sales user who can sell can request the return; your permission is checked again when it is recorded. For tracked goods enter the lot or serial from the original fulfillment — its quantity must equal the returned quantity. Goods also need a condition note and a Quality review date on or after the return date." }
+                label { class: "sal-label",
+                    "Sales order ID"
+                    input {
+                        class: "sal-input",
+                        value: "{rl_order_text}",
+                        aria_label: "Sales order ID for fulfilled lines",
+                        oninput: move |e| {
+                            let mut s = rl_order;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn sal-btn-ghost",
+                        disabled: rl_loading || any_busy,
+                        aria_label: "Load fulfilled lines",
+                        onclick: move |_| on_load_rl.call(()),
+                        "Load fulfilled lines"
+                    }
+                }
+                if rl_loading {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if !rl_loading {
+                    if let Some(error) = &rl_err {
+                        { fail_block(error, retry_rl) }
+                    }
+                }
+                if let Some(text) = &rl_picked_text {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                if let Some(lines) = &rl_held_lines {
+                    if lines.is_empty() {
+                        p { class: "sal-hint", "No fulfilled lines were found for this order in this company. Return entry below stays available for a delivery recorded elsewhere." }
+                    }
+                    for (line, on_pick) in rl_rows.clone() {
+                        div { class: "sal-action-row",
+                            p { class: "sal-hint", "{rt_line_row(&line).title} — {rt_line_row(&line).sub} — remaining {rt_line_row(&line).amount}" }
+                            if rt_remaining_milli(&line) > 0 {
+                                button {
+                                    class: "sal-btn sal-btn-ghost",
+                                    disabled: any_busy,
+                                    aria_label: "Use fulfilled line {line.sku}",
+                                    onclick: move |_| on_pick.call(()),
+                                    "Use this line"
+                                }
+                            }
+                            if rt_remaining_milli(&line) == 0 {
+                                p { class: "sal-muted", "Fully returned" }
+                            }
+                        }
+                    }
+                }
+                if let Some(text) = &q_top {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                label { class: "sal-label",
+                    "Invoiced fulfillment ID"
+                    input {
+                        class: "sal-input",
+                        value: "{q_ful_text}",
+                        aria_label: "Invoiced fulfillment ID",
+                        oninput: move |e| {
+                            let mut s = q_ful;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Current fulfillment version"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{q_ver_text}",
+                        inputmode: "numeric",
+                        aria_label: "Current fulfillment version",
+                        oninput: move |e| {
+                            let mut s = q_ver;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Return date"
+                    input {
+                        class: "sal-input",
+                        value: "{q_date_text}",
+                        aria_label: "Return date",
+                        placeholder: "YYYY-MM-DD",
+                        oninput: move |e| {
+                            let mut s = q_date;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Return reason"
+                    input {
+                        class: "sal-input",
+                        value: "{q_reason_text}",
+                        aria_label: "Return reason",
+                        oninput: move |e| {
+                            let mut s = q_reason;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Fulfillment line ID"
+                    input {
+                        class: "sal-input",
+                        value: "{q_line_text}",
+                        aria_label: "Fulfillment line ID",
+                        oninput: move |e| {
+                            let mut s = q_line;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Quantity to return"
+                    input {
+                        class: "sal-input",
+                        value: "{q_qty_text}",
+                        aria_label: "Quantity to return",
+                        oninput: move |e| {
+                            let mut s = q_qty;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Returned item kind"
+                    select {
+                        class: "sal-input",
+                        value: "{q_goods_text}",
+                        aria_label: "Returned item kind",
+                        onchange: move |e| {
+                            let mut s = q_goods;
+                            s.set(e.value());
+                        },
+                        option { value: "goods", "Goods — Quality review required" }
+                        option { value: "service", "Service" }
+                    }
+                }
+                label { class: "sal-label",
+                    "Item condition"
+                    select {
+                        class: "sal-input",
+                        value: "{q_cond_text}",
+                        aria_label: "Returned item condition",
+                        onchange: move |e| {
+                            let mut s = q_cond;
+                            s.set(e.value());
+                        },
+                        for condition in RT_CONDITIONS {
+                            option { key: "{condition}", value: "{condition}", "{rt_condition_text(condition)}" }
+                        }
+                    }
+                }
+                label { class: "sal-label",
+                    "Condition note"
+                    input {
+                        class: "sal-input",
+                        value: "{q_note_text}",
+                        aria_label: "Returned item condition note",
+                        oninput: move |e| {
+                            let mut s = q_note;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Quality review date"
+                    input {
+                        class: "sal-input",
+                        value: "{q_qual_text}",
+                        aria_label: "Quality review date",
+                        placeholder: "YYYY-MM-DD",
+                        oninput: move |e| {
+                            let mut s = q_qual;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Lot or serial ID (optional)"
+                    input {
+                        class: "sal-input",
+                        value: "{q_lot_text}",
+                        aria_label: "Returned lot or serial ID",
+                        oninput: move |e| {
+                            let mut s = q_lot;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Lot quantity (optional)"
+                    input {
+                        class: "sal-input",
+                        value: "{q_lot_qty_text}",
+                        aria_label: "Returned lot quantity",
+                        oninput: move |e| {
+                            let mut s = q_lot_qty;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        disabled: any_busy,
+                        aria_label: "Request customer return",
+                        onclick: move |_| on_request.call(()),
+                        "Request return"
+                    }
+                }
+                if q_busy && q_err.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if q_held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &q_err {
+                    { fail_block(error, retry_q) }
+                }
+            }
+            section { class: "sal-card", aria_label: "Decide customer return",
+                h2 { class: "sal-h2", "Decide a customer return" }
+                p { class: "sal-hint", "Only a different current Sales approver than the person who requested the return can approve or reject it. Approving posts the stock and credit journals for this return. Use the return's current version; after a decision the new version is shown here and copied to Complete." }
+                if let Some(text) = &d_top {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                label { class: "sal-label",
+                    "Customer return ID"
+                    input {
+                        class: "sal-input",
+                        value: "{d_id_text}",
+                        aria_label: "Customer return ID for decision",
+                        oninput: move |e| {
+                            let mut s = d_id;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Current return version"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{d_ver_text}",
+                        inputmode: "numeric",
+                        aria_label: "Current customer return version for decision",
+                        oninput: move |e| {
+                            let mut s = d_ver;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Decision reason"
+                    input {
+                        class: "sal-input",
+                        value: "{d_reason_text}",
+                        aria_label: "Customer return decision reason",
+                        oninput: move |e| {
+                            let mut s = d_reason;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        disabled: any_busy,
+                        aria_label: "Approve customer return",
+                        onclick: move |_| on_approve.call(()),
+                        "Approve return"
+                    }
+                    button {
+                        class: "sal-btn sal-btn-ghost",
+                        disabled: any_busy,
+                        aria_label: "Reject customer return",
+                        onclick: move |_| on_reject.call(()),
+                        "Reject return"
+                    }
+                }
+                if d_busy && d_err.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if d_held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &d_err {
+                    { fail_block(error, retry_d) }
+                }
+            }
+            section { class: "sal-card", aria_label: "Complete customer return",
+                h2 { class: "sal-h2", "Complete a customer return" }
+                p { class: "sal-hint", "Only a different finance approver than the person who requested the return can complete it and post the credit note. Enter FX gain or loss accounts only when completion reports an exchange difference. Use the return's current version." }
+                if let Some(text) = &c_top {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                label { class: "sal-label",
+                    "Customer return ID"
+                    input {
+                        class: "sal-input",
+                        value: "{c_id_text}",
+                        aria_label: "Customer return ID for completion",
+                        oninput: move |e| {
+                            let mut s = c_id;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Current return version"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{c_ver_text}",
+                        inputmode: "numeric",
+                        aria_label: "Current customer return version for completion",
+                        oninput: move |e| {
+                            let mut s = c_ver;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "FX gain account ID (optional)"
+                    input {
+                        class: "sal-input",
+                        value: "{c_gain_text}",
+                        aria_label: "FX gain account ID",
+                        oninput: move |e| {
+                            let mut s = c_gain;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "FX loss account ID (optional)"
+                    input {
+                        class: "sal-input",
+                        value: "{c_loss_text}",
+                        aria_label: "FX loss account ID",
+                        oninput: move |e| {
+                            let mut s = c_loss;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        disabled: any_busy,
+                        aria_label: "Complete customer return",
+                        onclick: move |_| on_complete.call(()),
+                        "Complete return"
+                    }
+                }
+                if c_busy && c_err.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if c_held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &c_err {
+                    { fail_block(error, retry_c) }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn InvoiceSettlement(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let load_text = use_signal(String::new);
+    let load_req = use_signal(|| None::<String>);
+    let load_pending = use_signal(|| false);
+    let load_missing = use_signal(|| false);
+    let load_failed = use_signal(|| None::<SalesError>);
+    let facts = use_signal(|| None::<StInvoice>);
+    let s_notice = use_signal(|| None::<String>);
+    let s_ver = use_signal(String::new);
+    let first = port.clone();
+    let loadrun = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match load_req.read().clone() {
+                Some(id) => Some((id.clone(), p.invoice_facts(&id).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(want) = load_req.read().clone() else {
+            return;
+        };
+        let outcome = (*loadrun.read()).clone();
+        let Some(Some((came_id, result))) = outcome else {
+            return;
+        };
+        if came_id != want {
+            return;
+        }
+        match result {
+            Ok(Some(held)) => {
+                let version = held.version.to_string();
+                let mut f = facts;
+                f.set(Some(held));
+                let mut v = s_ver;
+                v.set(version);
+                let mut m = load_missing;
+                m.set(false);
+                let mut e = load_failed;
+                e.set(None);
+                let mut pending = load_pending;
+                pending.set(false);
+            }
+            Ok(None) => {
+                let mut f = facts;
+                f.set(None);
+                let mut m = load_missing;
+                m.set(true);
+                let mut e = load_failed;
+                e.set(None);
+                let mut pending = load_pending;
+                pending.set(false);
+            }
+            Err(error) => {
+                let mut e = load_failed;
+                e.set(Some(error));
+                let mut pending = load_pending;
+                pending.set(false);
+            }
+        }
+    });
+    let s_date = use_signal(|| now_ms().and_then(today_text).unwrap_or_default());
+    let s_amount = use_signal(String::new);
+    let s_ref = use_signal(String::new);
+    let s_period = use_signal(String::new);
+    let s_bank = use_signal(String::new);
+    let s_slip = use_signal(String::new);
+    let s_attach = use_signal(String::new);
+    let s_attempt = use_signal(|| None::<StAttempt>);
+    let s_failed = use_signal(|| None::<SalesError>);
+    let second = port.clone();
+    let stlerun = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let a = s_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.settle_invoice(&a.id, &a.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = s_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*stlerun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let text = match facts.read().clone() {
+                    Some(inv) => st_done_text(&receipt, &inv),
+                    None => "Payment recorded.".to_owned(),
+                };
+                let mut a = s_attempt;
+                a.set(None);
+                let mut f = s_failed;
+                f.set(None);
+                let mut m = s_notice;
+                m.set(Some(text));
+                let mut amt = s_amount;
+                amt.set(String::new());
+                let mut r = s_ref;
+                r.set(String::new());
+                let mut t = loadrun;
+                t.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = s_attempt;
+                    a.set(None);
+                }
+                let mut f = s_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let on_load = Callback::new(move |_: ()| {
+        let id = load_text.read().trim().to_owned();
+        if !rt_id_ok(&id) {
+            let mut e = load_failed;
+            e.set(Some(SalesError::Invalid(
+                "Enter the invoice ID.".to_owned(),
+            )));
+            return;
+        }
+        let mut f = facts;
+        f.set(None);
+        let mut miss = load_missing;
+        miss.set(false);
+        let mut e = load_failed;
+        e.set(None);
+        let mut pending = load_pending;
+        pending.set(true);
+        let mut req = load_req;
+        req.set(Some(id));
+        let mut t = loadrun;
+        t.restart();
+    });
+    let retry_load = Callback::new(move |_: ()| {
+        let mut e = load_failed;
+        e.set(None);
+        if load_req.read().is_some() {
+            let mut pending = load_pending;
+            pending.set(true);
+            let mut t = loadrun;
+            t.restart();
+        }
+    });
+    let on_settle = Callback::new(move |_: ()| {
+        let Some(inv) = facts.read().clone() else {
+            let mut f = s_failed;
+            f.set(Some(SalesError::Invalid(
+                "Load the invoice first.".to_owned(),
+            )));
+            return;
+        };
+        begin_st_settle(
+            &inv, s_ver, s_date, s_amount, s_ref, s_period, s_bank, s_slip, s_attach, s_attempt,
+            s_failed, s_notice,
+        );
+    });
+    let retry_st = Callback::new(move |_: ()| {
+        let mut f = s_failed;
+        f.set(None);
+        if s_attempt.read().is_some() {
+            let mut t = stlerun;
+            t.restart();
+        }
+    });
+    let loading = *load_pending.read();
+    let missing = *load_missing.read();
+    let failed_load = load_failed.read().clone();
+    let inv = facts.read().clone();
+    let can_settle = inv.as_ref().is_some_and(st_can_settle);
+    let load_id_text = load_text.read().clone();
+    let s_busy = s_attempt.read().is_some();
+    let s_err = s_failed.read().clone();
+    let s_held = s_busy && s_err.as_ref().is_some_and(held_retry);
+    let s_top = s_notice.read().clone();
+    let s_ver_text = s_ver.read().clone();
+    let s_date_text = s_date.read().clone();
+    let s_amount_text = s_amount.read().clone();
+    let s_ref_text = s_ref.read().clone();
+    let s_period_text = s_period.read().clone();
+    let s_bank_text = s_bank.read().clone();
+    let s_slip_text = s_slip.read().clone();
+    let s_attach_text = s_attach.read().clone();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Invoice settlement", &holding_slug)}
+            section { class: "sal-card", aria_label: "Record invoice payment",
+                h2 { class: "sal-h2", "Record a payment on an invoice" }
+                p { class: "sal-hint", "Loading an invoice needs finance read permission. Recording a payment needs finance write permission; both are checked again when the invoice is read and when the payment is recorded. Only a posted or partly paid invoice with an outstanding balance can receive a payment, for no more than that balance, on or after the invoice date." }
+                label { class: "sal-label",
+                    "Invoice ID"
+                    input {
+                        class: "sal-input",
+                        value: "{load_id_text}",
+                        aria_label: "Invoice ID",
+                        oninput: move |e| {
+                            let mut s = load_text;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        disabled: loading || s_busy,
+                        aria_label: "Load invoice",
+                        onclick: move |_| on_load.call(()),
+                        "Load invoice"
+                    }
+                }
+                if loading {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if !loading {
+                    if let Some(error) = &failed_load {
+                        { fail_block(error, retry_load) }
+                    }
+                }
+                if missing {
+                    p { class: "sal-hint", "Invoice not found in this company." }
+                }
+                if let Some(text) = &s_top {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                if let Some(held) = &inv {
+                    { st_facts_lines(held) }
+                    if can_settle {
+                        label { class: "sal-label",
+                            "Current invoice version"
+                            input {
+                                class: "sal-input sal-res-qty",
+                                value: "{s_ver_text}",
+                                inputmode: "numeric",
+                                aria_label: "Current invoice version",
+                                oninput: move |e| {
+                                    let mut s = s_ver;
+                                    s.set(e.value());
+                                },
+                            }
+                        }
+                        label { class: "sal-label",
+                            "Payment date"
+                            input {
+                                class: "sal-input",
+                                value: "{s_date_text}",
+                                aria_label: "Payment date",
+                                placeholder: "YYYY-MM-DD",
+                                oninput: move |e| {
+                                    let mut s = s_date;
+                                    s.set(e.value());
+                                },
+                            }
+                        }
+                        label { class: "sal-label",
+                            "Amount received"
+                            input {
+                                class: "sal-input",
+                                value: "{s_amount_text}",
+                                aria_label: "Amount received",
+                                placeholder: "0.00",
+                                oninput: move |e| {
+                                    let mut s = s_amount;
+                                    s.set(e.value());
+                                },
+                            }
+                        }
+                        label { class: "sal-label",
+                            "Payment reference"
+                            input {
+                                class: "sal-input",
+                                value: "{s_ref_text}",
+                                aria_label: "Payment reference",
+                                oninput: move |e| {
+                                    let mut s = s_ref;
+                                    s.set(e.value());
+                                },
+                            }
+                        }
+                        label { class: "sal-label",
+                            "Period ID (optional)"
+                            input {
+                                class: "sal-input",
+                                value: "{s_period_text}",
+                                aria_label: "Period ID",
+                                oninput: move |e| {
+                                    let mut s = s_period;
+                                    s.set(e.value());
+                                },
+                            }
+                        }
+                        label { class: "sal-label",
+                            "Bank account ID (optional)"
+                            input {
+                                class: "sal-input",
+                                value: "{s_bank_text}",
+                                aria_label: "Bank account ID",
+                                oninput: move |e| {
+                                    let mut s = s_bank;
+                                    s.set(e.value());
+                                },
+                            }
+                        }
+                        label { class: "sal-label",
+                            "Payment slip ID (optional)"
+                            input {
+                                class: "sal-input",
+                                value: "{s_slip_text}",
+                                aria_label: "Payment slip ID",
+                                oninput: move |e| {
+                                    let mut s = s_slip;
+                                    s.set(e.value());
+                                },
+                            }
+                        }
+                        label { class: "sal-label",
+                            "Attachment set IDs (optional, comma-separated)"
+                            input {
+                                class: "sal-input",
+                                value: "{s_attach_text}",
+                                aria_label: "Attachment set IDs",
+                                oninput: move |e| {
+                                    let mut s = s_attach;
+                                    s.set(e.value());
+                                },
+                            }
+                        }
+                        div { class: "sal-action-row",
+                            button {
+                                class: "sal-btn",
+                                disabled: loading || s_busy,
+                                aria_label: "Record payment on invoice",
+                                onclick: move |_| on_settle.call(()),
+                                "Record payment"
+                            }
+                        }
+                        if s_busy && s_err.is_none() {
+                            p { class: "sal-muted", role: "status", "Working…" }
+                        }
+                        if s_held {
+                            p { class: "sal-hint", "{HELD_TEXT}" }
+                        }
+                        if let Some(error) = &s_err {
+                            { fail_block(error, retry_st) }
+                        }
+                    }
+                    if !can_settle && held.status == "paid" {
+                        p { class: "sal-hint", "This invoice is paid in full." }
+                    }
+                    if !can_settle && held.status != "paid" {
+                        p { class: "sal-hint", "Only a posted or partly paid invoice with an outstanding balance can receive a payment." }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn st_facts_lines(invoice: &StInvoice) -> Element {
+    let row = st_invoice_row(invoice);
+    rsx! {
+        p { class: "sal-hint", "{row.title} · {row.sub}" }
+        p { class: "sal-hint", "Invoice date {invoice.invoice_date} · Version {invoice.version} · Total {money(invoice.total_minor, &invoice.currency)} · Outstanding {row.amount}" }
+    }
+}
+
 pub fn is_status_text(status: &str) -> String {
     match status {
         "draft" => "Draft".to_owned(),
@@ -13648,18 +16043,18 @@ pub fn is_notice(view: &IsView) -> Option<String> {
         Some("goods-posting-required") => {
             Some("Configure Sales Goods posting first, then reload this page.".to_owned())
         }
-        Some("selection-required") => {
-            Some("Choose a warehouse, product and count date, then reload the selection.".to_owned())
-        }
+        Some("selection-required") => Some(
+            "Choose a warehouse, product and count date, then reload the selection.".to_owned(),
+        ),
         Some("selection-unavailable") => Some(
             "Choose an active stock item and warehouse in the selected Stock scope.".to_owned(),
         ),
         Some("prior-stock-history") => {
             Some("Existing stock cannot be initialized again.".to_owned())
         }
-        Some("variance-account-required") => Some(
-            "The variance account 5400 must be available before counting.".to_owned(),
-        ),
+        Some("variance-account-required") => {
+            Some("The variance account 5400 must be available before counting.".to_owned())
+        }
         Some("period-required") => {
             Some("An open posting period must cover the count date.".to_owned())
         }
@@ -13827,7 +16222,11 @@ pub fn is_selection_input(
 pub fn is_warehouse_options(view: &IsView, current: &str) -> Vec<(String, String)> {
     let mut rows = vec![(String::new(), "Select warehouse".to_owned())];
     for warehouse in &view.warehouses {
-        let Some(id) = warehouse.id.as_deref().map(str::trim).filter(|held| !held.is_empty())
+        let Some(id) = warehouse
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|held| !held.is_empty())
         else {
             continue;
         };
@@ -13852,7 +16251,11 @@ pub fn is_warehouse_options(view: &IsView, current: &str) -> Vec<(String, String
 pub fn is_product_options(view: &IsView, current: &str) -> Vec<(String, String)> {
     let mut rows = vec![(String::new(), "Select stock item".to_owned())];
     for product in &view.products {
-        let Some(id) = product.id.as_deref().map(str::trim).filter(|held| !held.is_empty())
+        let Some(id) = product
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|held| !held.is_empty())
         else {
             continue;
         };
@@ -13956,11 +16359,7 @@ fn is_seed_receipt_text(receipt: &IsSeedReceipt) -> String {
 }
 
 fn is_receipt_text(receipt: &IsReceipt) -> String {
-    format!(
-        "Count {}: {}.",
-        is_status_text(&receipt.status),
-        receipt.id
-    )
+    format!("Count {}: {}.", is_status_text(&receipt.status), receipt.id)
 }
 
 fn begin_is_seed(
@@ -14093,7 +16492,10 @@ pub fn InitialStockSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> E
         async move {
             let a = attempt.read().clone();
             match a {
-                Some(a) => Some((a.key.clone(), p.capture_initial_seed(&a.input, &a.key).await)),
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.capture_initial_seed(&a.input, &a.key).await,
+                )),
                 None => None,
             }
         }
@@ -14226,15 +16628,30 @@ pub fn InitialStockSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> E
     let held = busy && got_failed.as_ref().is_some_and(held_retry);
     let wh_rows = ready_view
         .as_ref()
-        .map(|held| held.warehouses.iter().map(is_warehouse_row).collect::<Vec<Row>>())
+        .map(|held| {
+            held.warehouses
+                .iter()
+                .map(is_warehouse_row)
+                .collect::<Vec<Row>>()
+        })
         .unwrap_or_default();
     let prod_rows = ready_view
         .as_ref()
-        .map(|held| held.products.iter().map(is_product_row).collect::<Vec<Row>>())
+        .map(|held| {
+            held.products
+                .iter()
+                .map(is_product_row)
+                .collect::<Vec<Row>>()
+        })
         .unwrap_or_default();
     let branch_rows = ready_view
         .as_ref()
-        .map(|held| held.branches.iter().map(is_branch_row).collect::<Vec<Row>>())
+        .map(|held| {
+            held.branches
+                .iter()
+                .map(is_branch_row)
+                .collect::<Vec<Row>>()
+        })
         .unwrap_or_default();
     let gate_notice = ready_view.as_ref().and_then(is_notice);
     let readiness_text = ready_view
@@ -14478,11 +16895,7 @@ pub fn InitialStockSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> E
 }
 
 #[allow(non_snake_case)]
-pub fn InitialStockRecord(
-    port: Arc<dyn SalesPort>,
-    holding_slug: String,
-    id: String,
-) -> Element {
+pub fn InitialStockRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String) -> Element {
     let notice = use_signal(|| None::<String>);
     let s_reason = use_signal(String::new);
     let attempt = use_signal(|| None::<IsActAttempt>);
@@ -14582,10 +16995,7 @@ pub fn InitialStockRecord(
         .collect();
     let record_row = record.as_ref().map(is_record_row);
     let lot_rows = record.as_ref().map(is_lot_rows).unwrap_or_default();
-    let decision_rows = record
-        .as_ref()
-        .map(is_decision_rows)
-        .unwrap_or_default();
+    let decision_rows = record.as_ref().map(is_decision_rows).unwrap_or_default();
     let top_notice = notice.read().clone();
     let got_failed = failed.read().clone();
     let held = busy && got_failed.as_ref().is_some_and(held_retry);
@@ -14789,7 +17199,10 @@ mod cn_tests {
         };
         let text = cn_settings_done_text(&saved);
         assert!(text.contains("version 2"), "{text}");
-        assert_eq!(cn_note_result("  Delivery at noon  "), Ok("Delivery at noon".to_owned()));
+        assert_eq!(
+            cn_note_result("  Delivery at noon  "),
+            Ok("Delivery at noon".to_owned())
+        );
         assert!(cn_note_result("ab").is_err());
         assert!(cn_note_result(&"é".repeat(501)).is_err());
         assert!(cn_note_result(&"é".repeat(500)).is_ok());
@@ -14807,7 +17220,11 @@ mod cn_tests {
         }
         assert_eq!(
             cn_reconcile_input("2", " att-9 ", "Provider confirms the send"),
-            Ok((2, "att-9".to_owned(), "Provider confirms the send".to_owned()))
+            Ok((
+                2,
+                "att-9".to_owned(),
+                "Provider confirms the send".to_owned()
+            ))
         );
         for (version, attempt, reason) in [
             ("0", "att-9", "Provider confirms the send"),
@@ -14913,17 +17330,19 @@ mod cn_tests {
                 },
             ]
         );
-        assert!(td_source_options(
-            &DocPage {
-                items: Vec::new(),
-                next_cursor: None,
-            },
-            &DocPage {
-                items: Vec::new(),
-                next_cursor: None,
-            },
-        )
-        .is_empty());
+        assert!(
+            td_source_options(
+                &DocPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                },
+                &DocPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                },
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -15180,9 +17599,18 @@ mod pipeline_tests {
     #[test]
     fn pl_stage_text_covers_statuses_and_stages() {
         assert_eq!(pl_stage_text(&sample_row("a", "open", None)), "Lead");
-        assert_eq!(pl_stage_text(&sample_row("a", "qualified", Some("discovery"))), "Discovery");
-        assert_eq!(pl_stage_text(&sample_row("a", "qualified", Some("won"))), "Won");
-        assert_eq!(pl_stage_text(&sample_row("a", "disqualified", None)), "Disqualified");
+        assert_eq!(
+            pl_stage_text(&sample_row("a", "qualified", Some("discovery"))),
+            "Discovery"
+        );
+        assert_eq!(
+            pl_stage_text(&sample_row("a", "qualified", Some("won"))),
+            "Won"
+        );
+        assert_eq!(
+            pl_stage_text(&sample_row("a", "disqualified", None)),
+            "Disqualified"
+        );
     }
 
     #[test]
@@ -15217,7 +17645,11 @@ mod pipeline_tests {
         let rows = pl_forecast_rows(&view);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "THB forecast");
-        assert!(rows[0].sub.contains("Weighted 750.00 THB"), "{}", rows[0].sub);
+        assert!(
+            rows[0].sub.contains("Weighted 750.00 THB"),
+            "{}",
+            rows[0].sub
+        );
         assert!(rows[0].sub.contains("Won 0.00 THB"), "{}", rows[0].sub);
         assert_eq!(rows[0].amount, "1,500.00 THB");
     }
@@ -15624,10 +18056,22 @@ mod dl_screen_tests {
             "sales",
             &detail("partially_fulfilled", vec![line("stock", 2000, 500)])
         ));
-        assert!(!dl_show("sales", &detail("draft", vec![line("stock", 2000, 0)])));
-        assert!(!dl_show("sales", &detail("confirmed", vec![line("service", 2000, 0)])));
-        assert!(!dl_show("sales", &detail("confirmed", vec![line("stock", 2000, 2000)])));
-        assert!(!dl_show("sales", &detail("fulfilled", vec![line("stock", 2000, 0)])));
+        assert!(!dl_show(
+            "sales",
+            &detail("draft", vec![line("stock", 2000, 0)])
+        ));
+        assert!(!dl_show(
+            "sales",
+            &detail("confirmed", vec![line("service", 2000, 0)])
+        ));
+        assert!(!dl_show(
+            "sales",
+            &detail("confirmed", vec![line("stock", 2000, 2000)])
+        ));
+        assert!(!dl_show(
+            "sales",
+            &detail("fulfilled", vec![line("stock", 2000, 0)])
+        ));
     }
 
     #[test]
@@ -15709,18 +18153,20 @@ mod dl_screen_tests {
             assert!(!err.trim().is_empty());
         }
         let long_reason = "x".repeat(1001);
-        assert!(dl_form_input(
-            "2026-11-01",
-            "2026-12-01",
-            &long_reason,
-            "1",
-            "",
-            "",
-            "each",
-            3000,
-            "line-1",
-        )
-        .is_err());
+        assert!(
+            dl_form_input(
+                "2026-11-01",
+                "2026-12-01",
+                &long_reason,
+                "1",
+                "",
+                "",
+                "each",
+                3000,
+                "line-1",
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -15807,34 +18253,38 @@ mod pl_write_screen_tests {
                 "must reject title={title:?} contact={contact:?} account={account:?} contact_id={contact_id:?}"
             );
         }
-        assert!(pl_lead_form_input(
-            "branch-1",
-            "Office installation",
-            "Synthetic contact",
-            "contact@example.test",
-            "referral",
-            "ok",
-            "",
-            "",
-            "",
-            "Install office",
-            "2026-11-20",
-        )
-        .is_err());
-        assert!(pl_lead_form_input(
-            "branch-1",
-            "Office installation",
-            "Synthetic contact",
-            "contact@example.test",
-            "referral",
-            "",
-            "",
-            "",
-            "",
-            "Install office",
-            "2026-02-30",
-        )
-        .is_err());
+        assert!(
+            pl_lead_form_input(
+                "branch-1",
+                "Office installation",
+                "Synthetic contact",
+                "contact@example.test",
+                "referral",
+                "ok",
+                "",
+                "",
+                "",
+                "Install office",
+                "2026-11-20",
+            )
+            .is_err()
+        );
+        assert!(
+            pl_lead_form_input(
+                "branch-1",
+                "Office installation",
+                "Synthetic contact",
+                "contact@example.test",
+                "referral",
+                "",
+                "",
+                "",
+                "",
+                "Install office",
+                "2026-02-30",
+            )
+            .is_err()
+        );
         let linked = pl_lead_form_input(
             "branch-1",
             "Office installation",
@@ -15852,7 +18302,10 @@ mod pl_write_screen_tests {
         assert_eq!(linked.account_id.as_deref(), Some("account-9"));
         assert_eq!(linked.contact_id.as_deref(), Some("contact-9"));
         assert_eq!(linked.campaign_id.as_deref(), Some("campaign-3"));
-        assert_eq!(linked.source_evidence.as_deref(), Some("Partner introduction"));
+        assert_eq!(
+            linked.source_evidence.as_deref(),
+            Some("Partner introduction")
+        );
     }
 
     #[test]
@@ -15860,7 +18313,16 @@ mod pl_write_screen_tests {
         let built = pl_qualify_input("customer-1", "1000.00", "2026-11-30", "Reviewed customer")
             .expect("valid qualify");
         assert_eq!(built.expected_value, "1000.00");
-        for value in ["", "1.005", ".5", "1000.", "12a", "-5", "1234567890123", "1,000.00"] {
+        for value in [
+            "",
+            "1.005",
+            ".5",
+            "1000.",
+            "12a",
+            "-5",
+            "1234567890123",
+            "1,000.00",
+        ] {
             assert!(
                 pl_qualify_input("customer-1", value, "2026-11-30", "Reviewed customer").is_err(),
                 "must reject value {value:?}"
@@ -15879,12 +18341,16 @@ mod pl_write_screen_tests {
         assert_eq!(reassign.owner_id.as_deref(), Some("user-2"));
         assert_eq!(reassign.due_date.as_deref(), Some("2026-12-01"));
         assert!(
-            pl_lead_change_input(PlLeadAct::Reassign, "", "2026-12-01", "Owner on leave")
-                .is_err()
+            pl_lead_change_input(PlLeadAct::Reassign, "", "2026-12-01", "Owner on leave").is_err()
         );
         assert!(
-            pl_lead_change_input(PlLeadAct::Reassign, "user-2", "2026-13-01", "Owner on leave")
-                .is_err()
+            pl_lead_change_input(
+                PlLeadAct::Reassign,
+                "user-2",
+                "2026-13-01",
+                "Owner on leave"
+            )
+            .is_err()
         );
         let disqualify =
             pl_lead_change_input(PlLeadAct::Disqualify, "", "", "Not a fit").expect("disqualify");
@@ -15908,30 +18374,34 @@ mod pl_write_screen_tests {
         .expect("valid link");
         assert_eq!(link.quote_version, Some(3));
         assert_eq!(link.loss_reason, None);
-        assert!(pl_opp_input(
-            PlOppAct::LinkQuote,
-            "quote-1",
-            "0",
-            "",
-            "",
-            "",
-            "",
-            "price",
-            "Quotation approved",
-        )
-        .is_err());
-        assert!(pl_opp_input(
-            PlOppAct::Win,
-            "",
-            "",
-            "",
-            "2",
-            "",
-            "",
-            "price",
-            "Order confirmed",
-        )
-        .is_err());
+        assert!(
+            pl_opp_input(
+                PlOppAct::LinkQuote,
+                "quote-1",
+                "0",
+                "",
+                "",
+                "",
+                "",
+                "price",
+                "Quotation approved",
+            )
+            .is_err()
+        );
+        assert!(
+            pl_opp_input(
+                PlOppAct::Win,
+                "",
+                "",
+                "",
+                "2",
+                "",
+                "",
+                "price",
+                "Order confirmed",
+            )
+            .is_err()
+        );
         let win_pms = pl_opp_input(
             PlOppAct::WinPms,
             "",
@@ -15945,18 +18415,20 @@ mod pl_write_screen_tests {
         )
         .expect("valid win-pms");
         assert_eq!(win_pms.reservation_id.as_deref(), Some("reservation-1"));
-        assert!(pl_opp_input(
-            PlOppAct::WinPms,
-            "",
-            "",
-            "",
-            "",
-            "reservation-1",
-            "",
-            "price",
-            "Stay confirmed",
-        )
-        .is_err());
+        assert!(
+            pl_opp_input(
+                PlOppAct::WinPms,
+                "",
+                "",
+                "",
+                "",
+                "reservation-1",
+                "",
+                "price",
+                "Stay confirmed",
+            )
+            .is_err()
+        );
         let lose = pl_opp_input(
             PlOppAct::Lose,
             "",
@@ -15970,42 +18442,22 @@ mod pl_write_screen_tests {
         )
         .expect("valid lose");
         assert_eq!(lose.loss_reason.as_deref(), Some("competitor"));
-        assert!(pl_opp_input(
-            PlOppAct::Lose,
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "weather",
-            "Budget cut",
-        )
-        .is_err());
-        assert!(pl_opp_input(
-            PlOppAct::Negotiate,
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "In talks",
-        )
-        .is_ok());
-        assert!(pl_opp_input(
-            PlOppAct::Reopen,
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "no",
-        )
-        .is_err());
+        assert!(
+            pl_opp_input(
+                PlOppAct::Lose,
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "weather",
+                "Budget cut",
+            )
+            .is_err()
+        );
+        assert!(pl_opp_input(PlOppAct::Negotiate, "", "", "", "", "", "", "", "In talks",).is_ok());
+        assert!(pl_opp_input(PlOppAct::Reopen, "", "", "", "", "", "", "", "no",).is_err());
     }
 
     #[test]
@@ -16046,7 +18498,10 @@ mod pl_write_screen_tests {
         assert!(qualify.starts_with("sales-qualify-lead-1-"), "{qualify}");
         assert_ne!(qualify, pl_qualify_key("lead-1", 3, nonce));
         let reassign = pl_lead_act_key("lead-1", PlLeadAct::Reassign, 2, nonce);
-        assert_ne!(reassign, pl_lead_act_key("lead-1", PlLeadAct::Disqualify, 2, nonce));
+        assert_ne!(
+            reassign,
+            pl_lead_act_key("lead-1", PlLeadAct::Disqualify, 2, nonce)
+        );
         let link = pl_opp_act_key("lead-1", PlOppAct::LinkQuote, 4, nonce);
         assert!(link.starts_with("sales-opp-lead-1-"), "{link}");
         assert_ne!(link, pl_opp_act_key("lead-1", PlOppAct::Win, 4, nonce));
@@ -16080,5 +18535,687 @@ mod pl_write_screen_tests {
         assert!(pl_opp_done(&opp).contains("proposal"));
         assert_eq!(pl_act_text(PlOppAct::WinPms), "Record win from reservation");
         assert_eq!(pl_loss_text("no_response"), "No response");
+    }
+}
+
+#[cfg(test)]
+mod held_outcome_tests {
+    use super::*;
+
+    #[test]
+    fn held_deliver_retries_with_original_key_after_selection_change() {
+        let nonce = "abcdef0123456789abcdef0123456789";
+        let attempt = DlAttempt {
+            id: "o1".to_owned(),
+            version: 2,
+            date: "2026-12-01".to_owned(),
+            reason: None,
+            lines: vec![DlLineIn {
+                line_id: "line-1".to_owned(),
+                quantity_milli: 1000,
+                allocations: Vec::new(),
+            }],
+            key: dl_key("o1", 2, nonce),
+        };
+        let held: Result<(), SalesError> =
+            Err(SalesError::Unavailable("outcome unknown".to_owned()));
+        assert!(outcome_applies(&held, false));
+        assert!(outcome_keeps_attempt(&held));
+        assert_eq!(attempt.key, dl_key("o1", 2, nonce));
+        let note = CnAttempt {
+            id: "o1".to_owned(),
+            fulfillment_id: "ful-1".to_owned(),
+            version: 1,
+            note: "Arriving at noon".to_owned(),
+            key: cn_queue_key("ful-1", 1, nonce),
+        };
+        assert!(outcome_applies(&held, false));
+        assert!(outcome_keeps_attempt(&held));
+        assert_eq!(note.key, cn_queue_key("ful-1", 1, nonce));
+        let definitive: Result<(), SalesError> =
+            Err(SalesError::Invalid("no longer valid".to_owned()));
+        assert!(!outcome_keeps_attempt(&definitive));
+        assert!(!outcome_applies(&definitive, false));
+        assert!(outcome_applies(&definitive, true));
+        let denied: Result<(), SalesError> = Err(SalesError::Forbidden);
+        assert!(!outcome_keeps_attempt(&denied));
+        assert!(!outcome_applies(&denied, false));
+        let unauth: Result<(), SalesError> = Err(SalesError::Unauthorized);
+        assert!(outcome_keeps_attempt(&unauth));
+        assert!(outcome_applies(&unauth, false));
+        let done: Result<(), SalesError> = Ok(());
+        assert!(!outcome_keeps_attempt(&done));
+        assert!(outcome_applies(&done, true));
+        assert!(!outcome_applies(&done, false));
+    }
+}
+
+#[cfg(test)]
+mod rt_screen_tests {
+    use super::*;
+
+    fn goods_input() -> (String, RtRequestIn) {
+        rt_request_input(
+            "ful-1",
+            "2",
+            "2026-12-01",
+            "Customer refused the goods",
+            "fline-1",
+            "1.5",
+            true,
+            "damaged",
+            "Crushed corner on arrival",
+            "2026-12-05",
+            "lot-1",
+            "1.5",
+        )
+        .expect("valid goods return")
+    }
+
+    #[test]
+    fn rt_request_input_builds_goods_with_lot() {
+        let (fulfillment_id, input) = goods_input();
+        assert_eq!(fulfillment_id, "ful-1");
+        assert_eq!(input.expected_version, 2);
+        assert_eq!(input.date, "2026-12-01");
+        assert_eq!(input.lines.len(), 1);
+        assert_eq!(input.lines[0].quantity_milli, 1500);
+        assert_eq!(input.lines[0].allocations.len(), 1);
+        assert_eq!(input.lines[0].allocations[0].lot_id, "lot-1");
+        assert_eq!(input.lines[0].condition, "damaged");
+    }
+
+    #[test]
+    fn rt_request_input_guards_quality_and_lot() {
+        let short_note = rt_request_input(
+            "ful-1",
+            "2",
+            "2026-12-01",
+            "Customer refused the goods",
+            "fline-1",
+            "1",
+            true,
+            "unknown",
+            "ok",
+            "2026-12-05",
+            "",
+            "",
+        );
+        assert!(short_note.is_err(), "goods need a condition note");
+        let early_quality = rt_request_input(
+            "ful-1",
+            "2",
+            "2026-12-01",
+            "Customer refused the goods",
+            "fline-1",
+            "1",
+            true,
+            "unknown",
+            "Sealed and dry",
+            "2026-11-30",
+            "",
+            "",
+        );
+        assert!(
+            early_quality.is_err(),
+            "quality date must follow return date"
+        );
+        let service = rt_request_input(
+            "ful-1",
+            "2",
+            "2026-12-01",
+            "Service was not delivered",
+            "fline-1",
+            "1",
+            false,
+            "unknown",
+            "",
+            "",
+            "",
+            "",
+        );
+        assert!(service.is_ok(), "service returns need no quality evidence");
+        let lot_mismatch = rt_request_input(
+            "ful-1",
+            "2",
+            "2026-12-01",
+            "Customer refused the goods",
+            "fline-1",
+            "1.5",
+            true,
+            "damaged",
+            "Crushed corner on arrival",
+            "2026-12-05",
+            "lot-1",
+            "1",
+        );
+        assert!(
+            lot_mismatch.is_err(),
+            "lot quantity must equal return quantity"
+        );
+        let one_sided_lot = rt_request_input(
+            "ful-1",
+            "2",
+            "2026-12-01",
+            "Customer refused the goods",
+            "fline-1",
+            "1",
+            true,
+            "damaged",
+            "Crushed corner on arrival",
+            "2026-12-05",
+            "lot-1",
+            "",
+        );
+        assert!(one_sided_lot.is_err(), "lot id and quantity come together");
+        let bad_version = rt_request_input(
+            "ful-1",
+            "0",
+            "2026-12-01",
+            "Customer refused the goods",
+            "fline-1",
+            "1",
+            false,
+            "unknown",
+            "",
+            "",
+            "",
+            "",
+        );
+        assert!(bad_version.is_err());
+        let bad_qty = rt_request_input(
+            "ful-1",
+            "2",
+            "2026-12-01",
+            "Customer refused the goods",
+            "fline-1",
+            "0",
+            false,
+            "unknown",
+            "",
+            "",
+            "",
+            "",
+        );
+        assert!(bad_qty.is_err());
+    }
+
+    #[test]
+    fn rt_decide_and_complete_inputs_validate() {
+        let (version, reason) = rt_decide_input("1", "Goods checked in").expect("decide");
+        assert_eq!(version, 1);
+        assert_eq!(reason, "Goods checked in");
+        assert!(rt_decide_input("1", "no").is_err());
+        assert!(rt_decide_input("0", "Goods checked in").is_err());
+        let (version, gain, loss) = rt_complete_input("2", " fx-gain-1 ", "").expect("complete");
+        assert_eq!(version, 2);
+        assert_eq!(gain.as_deref(), Some("fx-gain-1"));
+        assert_eq!(loss, None);
+        assert!(rt_complete_input("2", &"x".repeat(181), "").is_err());
+    }
+
+    #[test]
+    fn rt_keys_conditions_and_done_texts() {
+        let nonce = "abcdef0123456789abcdef0123456789";
+        let request_key = rt_request_key("ful-1", 2, nonce);
+        assert!(
+            request_key.starts_with("sales-return-request-ful-1"),
+            "{request_key}"
+        );
+        assert!(request_key.len() <= 180, "{request_key}");
+        let approve_key = rt_decide_key("return-1", RtAct::Approve, 1, nonce);
+        assert!(approve_key.contains("approve"), "{approve_key}");
+        assert_ne!(
+            approve_key,
+            rt_decide_key("return-1", RtAct::Reject, 1, nonce)
+        );
+        assert!(rt_complete_key("return-1", 2, nonce).starts_with("sales-return-complete-"));
+        assert_eq!(rt_condition_text("unopened"), "Unopened");
+        assert_eq!(rt_condition_text("damaged"), "Damaged");
+        assert_eq!(rt_condition_text("unknown"), "Unknown");
+        let requested = rt_request_done_text(&RtReceipt {
+            id: "return-1".to_owned(),
+            order_id: "order-1".to_owned(),
+            status: "requested".to_owned(),
+            version: 1,
+        });
+        assert!(requested.contains("return-1"), "{requested}");
+        assert!(requested.contains("requested"), "{requested}");
+        let decided = rt_decide_done_text(&RtDecideReceipt {
+            id: "return-1".to_owned(),
+            status: "approved".to_owned(),
+            version: 2,
+            credit_journal_id: Some("credit-1".to_owned()),
+        });
+        assert!(decided.contains("approved"), "{decided}");
+        let completed = rt_complete_done_text(&RtCompleteReceipt {
+            id: "return-1".to_owned(),
+            order_id: "order-1".to_owned(),
+            status: "posted".to_owned(),
+            version: 3,
+            credited_minor: 1000,
+            refund_minor: 250,
+            refund_id: Some("refund-return-1".to_owned()),
+        });
+        assert!(completed.contains("posted"), "{completed}");
+        assert!(completed.contains("10.00"), "{completed}");
+        assert!(completed.contains("2.50"), "{completed}");
+    }
+}
+
+#[cfg(test)]
+mod st_tests {
+    use super::*;
+
+    fn invoice(status: &str, outstanding_minor: i64) -> StInvoice {
+        StInvoice {
+            id: "inv-1".to_owned(),
+            number: "INV-1".to_owned(),
+            counterparty: "Globex".to_owned(),
+            currency: "THB".to_owned(),
+            status: status.to_owned(),
+            version: 3,
+            invoice_date: "2026-12-01".to_owned(),
+            outstanding_minor,
+            total_minor: 10_000,
+        }
+    }
+
+    #[test]
+    fn settle_input_builds_and_trims() {
+        assert_eq!(
+            st_settle_input(
+                "2026-12-01",
+                2550,
+                " 2 ",
+                "2026-12-02",
+                "25.50",
+                " PAY-1 ",
+                " ",
+                " bank-1 ",
+                "",
+                " set-1, set-2 ,",
+            ),
+            Ok(StSettleIn {
+                period_id: None,
+                bank_account_id: Some("bank-1".to_owned()),
+                payment_slip_id: None,
+                attachment_set_ids: vec!["set-1".to_owned(), "set-2".to_owned()],
+                expected_version: 2,
+                date: "2026-12-02".to_owned(),
+                amount_minor: 2550,
+                reference: "PAY-1".to_owned(),
+            })
+        );
+        assert_eq!(
+            st_settle_input(
+                "2026-12-01",
+                2550,
+                "2",
+                "2026-12-01",
+                "1",
+                "AB",
+                "",
+                "",
+                "",
+                "",
+            )
+            .map(|held| held.amount_minor),
+            Ok(100)
+        );
+    }
+
+    #[test]
+    fn settle_input_rejects_out_of_contract_values() {
+        let base = |version: &str,
+                    date: &str,
+                    amount: &str,
+                    reference: &str,
+                    period: &str,
+                    attach: &str| {
+            st_settle_input(
+                "2026-12-01",
+                2550,
+                version,
+                date,
+                amount,
+                reference,
+                period,
+                "",
+                "",
+                attach,
+            )
+        };
+        assert!(base("0", "2026-12-02", "1.00", "PAY-1", "", "").is_err());
+        assert!(base("x", "2026-12-02", "1.00", "PAY-1", "", "").is_err());
+        assert!(base("2", "2026-11-30", "1.00", "PAY-1", "", "").is_err());
+        assert!(base("2", "2026-02-31", "1.00", "PAY-1", "", "").is_err());
+        assert!(base("2", "2026-12-02", "0", "PAY-1", "", "").is_err());
+        assert!(base("2", "2026-12-02", "0.001", "PAY-1", "", "").is_err());
+        assert!(base("2", "2026-12-02", "abc", "PAY-1", "", "").is_err());
+        assert_eq!(
+            base("2", "2026-12-02", "25.51", "PAY-1", "", ""),
+            Err("The amount cannot exceed the outstanding balance of 25.50.".to_owned())
+        );
+        assert!(base("2", "2026-12-02", "1.00", "x", "", "").is_err());
+        assert!(base("2", "2026-12-02", "1.00", &"é".repeat(101), "", "").is_err());
+        assert!(base("2", "2026-12-02", "1.00", "PAY-1", &"p".repeat(181), "").is_err());
+        assert!(base("2", "2026-12-02", "1.00", "PAY-1", "", "set-1,set-1").is_err());
+        assert!(base("2", "2026-12-02", "1.00", "PAY-1", "", "bad\u{1}id").is_err());
+        let many = (0..11)
+            .map(|index| format!("set-{index}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(base("2", "2026-12-02", "1.00", "PAY-1", "", &many).is_err());
+    }
+
+    #[test]
+    fn settle_reference_counts_unicode_scalars() {
+        assert!(
+            st_settle_input(
+                "2026-12-01",
+                2550,
+                "2",
+                "2026-12-02",
+                "1.00",
+                &"é".repeat(100),
+                "",
+                "",
+                "",
+                "",
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn can_settle_matches_the_server_guard() {
+        assert!(st_can_settle(&invoice("posted", 1)));
+        assert!(st_can_settle(&invoice("partially_paid", 2550)));
+        assert!(!st_can_settle(&invoice("paid", 0)));
+        assert!(!st_can_settle(&invoice("posted", 0)));
+        assert!(!st_can_settle(&invoice("draft", 2550)));
+        assert!(!st_can_settle(&invoice("voided", 2550)));
+    }
+
+    #[test]
+    fn settle_texts_and_key_are_stable() {
+        assert_eq!(st_status_text("posted"), "Posted");
+        assert_eq!(st_status_text("partially_paid"), "Partly paid");
+        assert_eq!(st_status_text("paid"), "Paid");
+        assert_eq!(st_status_text("custom"), "custom");
+        let row = st_invoice_row(&invoice("partially_paid", 2550));
+        assert_eq!(row.id, "inv-1");
+        assert_eq!(row.title, "INV-1");
+        assert_eq!(row.sub, "Globex · Partly paid");
+        assert_eq!(row.amount, "25.50 THB");
+        let key = st_key("inv-1", 2, "abcdef0123456789");
+        assert!(key.starts_with("sales-invoice-settle-inv-1-v2-"), "{key}");
+        assert!(key.chars().count() <= 100, "{key}");
+        let done = st_done_text(
+            &StReceipt {
+                id: "order-1".to_owned(),
+                payment_id: "payment-1".to_owned(),
+                outstanding_minor: 0,
+            },
+            &invoice("posted", 2550),
+        );
+        assert!(done.contains("payment-1"), "{done}");
+        assert!(done.contains("INV-1"), "{done}");
+        assert!(done.contains("0.00 THB"), "{done}");
+        let replayed = st_done_text(
+            &StReceipt {
+                id: "inv-1".to_owned(),
+                payment_id: String::new(),
+                outstanding_minor: 2550,
+            },
+            &invoice("posted", 2550),
+        );
+        assert!(
+            replayed.contains("Payment recorded for invoice INV-1"),
+            "{replayed}"
+        );
+        assert!(replayed.contains("25.50 THB"), "{replayed}");
+    }
+}
+
+#[cfg(test)]
+mod rt_lines_screen_tests {
+    use super::*;
+
+    fn line(item_type: &str, quantity_milli: i64, returned_milli: i64) -> RtLine {
+        RtLine {
+            id: "fline-1".to_owned(),
+            fulfillment_id: "ful-1".to_owned(),
+            order_line_id: "oline-1".to_owned(),
+            quantity_milli,
+            value_minor: 2550,
+            subtotal_minor: 2400,
+            tax_minor: 150,
+            product_id: "prod-1".to_owned(),
+            item_type: item_type.to_owned(),
+            description: "Widget".to_owned(),
+            sku: "SKU-1".to_owned(),
+            returned_milli,
+        }
+    }
+
+    #[test]
+    fn rt_order_input_trims_and_rejects() {
+        assert_eq!(rt_order_input(" order-1 ").expect("order"), "order-1");
+        for bad in ["", " ", "bad id", "bad/id", "bad\\id"] {
+            assert!(
+                rt_order_input(bad).is_err(),
+                "order {bad:?} must be rejected"
+            );
+        }
+        assert!(rt_order_input(&"o".repeat(201)).is_err());
+    }
+
+    #[test]
+    fn rt_remaining_and_goods_classify_lines() {
+        assert_eq!(rt_remaining_milli(&line("stock", 2000, 500)), 1500);
+        assert_eq!(rt_remaining_milli(&line("stock", 2000, 2000)), 0);
+        assert_eq!(rt_remaining_milli(&line("service", 1000, 1500)), 0);
+        assert!(rt_line_goods(&line("stock", 1, 0)));
+        assert!(rt_line_goods(&line("goods", 1, 0)));
+        assert!(!rt_line_goods(&line("service", 1, 0)));
+    }
+
+    #[test]
+    fn rt_line_pick_and_row_skip_fully_returned() {
+        let stock = line("stock", 2000, 500);
+        let mut done = line("service", 1000, 1000);
+        done.id = "fline-2".to_owned();
+        let lines = vec![stock.clone(), done.clone()];
+        let picked = rt_line_pick(&lines, "fline-1").expect("pickable");
+        assert_eq!(picked.fulfillment_id, "ful-1");
+        assert_eq!(rt_remaining_milli(&picked), 1500);
+        assert!(rt_line_pick(&lines, "fline-2").is_none());
+        assert!(rt_line_pick(&lines, "missing").is_none());
+        let row = rt_line_row(&stock);
+        assert_eq!(row.id, "fline-1");
+        assert_eq!(row.title, "Widget");
+        assert!(row.sub.contains("SKU-1"), "{}", row.sub);
+        assert!(row.sub.contains("Goods"), "{}", row.sub);
+        assert!(row.sub.contains("returned 0.5 of 2"), "{}", row.sub);
+        assert_eq!(row.amount, "1.5");
+        let done_row = rt_line_row(&done);
+        assert_eq!(done_row.amount, "0");
+        assert!(done_row.sub.contains("Service"), "{}", done_row.sub);
+    }
+
+    #[test]
+    fn rt_pick_builds_request_inputs() {
+        let goods = line("stock", 2000, 500);
+        let picked = rt_line_pick(&[goods], "fline-1").expect("pickable");
+        let (fulfillment_id, input) = rt_request_input(
+            &picked.fulfillment_id,
+            "2",
+            "2026-12-01",
+            "Customer refused the goods",
+            &picked.id,
+            &qty_text(rt_remaining_milli(&picked)),
+            rt_line_goods(&picked),
+            "damaged",
+            "Crushed corner on arrival",
+            "2026-12-05",
+            "",
+            "",
+        )
+        .expect("goods request");
+        assert_eq!(fulfillment_id, "ful-1");
+        assert_eq!(input.lines[0].line_id, "fline-1");
+        assert_eq!(input.lines[0].quantity_milli, 1500);
+        let service = line("service", 1000, 250);
+        let picked = rt_line_pick(&[service], "fline-1").expect("pickable");
+        let (_, input) = rt_request_input(
+            &picked.fulfillment_id,
+            "3",
+            "2026-12-01",
+            "Installation was not delivered",
+            &picked.id,
+            &qty_text(rt_remaining_milli(&picked)),
+            rt_line_goods(&picked),
+            "unknown",
+            "",
+            "",
+            "",
+            "",
+        )
+        .expect("service request");
+        assert_eq!(input.lines[0].quantity_milli, 750);
+    }
+}
+
+#[cfg(test)]
+mod cu_screen_tests {
+    use super::*;
+
+    fn customer() -> CuCustomer {
+        CuCustomer {
+            id: "party-1".to_owned(),
+            code: "CUS-1".to_owned(),
+            name: "Buyer One".to_owned(),
+            currency: "THB".to_owned(),
+            status: "active".to_owned(),
+            version: 3,
+            payment_terms_days: 45,
+            credit_limit_minor: 250000,
+            notification_email: "buyer@example.test".to_owned(),
+            notification_consent: "granted".to_owned(),
+        }
+    }
+
+    #[test]
+    fn cu_form_input_builds_create_and_revise() {
+        let created = cu_form_input(
+            " CUS-9 ",
+            "New Buyer",
+            "30",
+            "1000.50",
+            "active",
+            "new@example.test",
+            "unknown",
+            None,
+        )
+        .expect("create");
+        assert_eq!(created.code, "CUS-9");
+        assert_eq!(created.credit_limit_minor, 100050);
+        assert_eq!(created.expected_version, None);
+        let revised = cu_form_input(
+            "CUS-1",
+            "Buyer One",
+            "45",
+            "2500",
+            "blocked",
+            "",
+            "revoked",
+            Some(3),
+        )
+        .expect("revise");
+        assert_eq!(revised.credit_limit_minor, 250000);
+        assert_eq!(revised.expected_version, Some(3));
+        assert_eq!(revised.status, "blocked");
+    }
+
+    #[test]
+    fn cu_form_input_rejects_bad_fields() {
+        let base = ("CUS-9", "New Buyer", "30", "10.00", "active", "", "unknown");
+        let bad_code = cu_form_input("C", base.1, base.2, base.3, base.4, base.5, base.6, None);
+        let bad_name = cu_form_input(base.0, "X", base.2, base.3, base.4, base.5, base.6, None);
+        let bad_terms = cu_form_input(base.0, base.1, "366", base.3, base.4, base.5, base.6, None);
+        let bad_terms_text =
+            cu_form_input(base.0, base.1, "soon", base.3, base.4, base.5, base.6, None);
+        let bad_credit = cu_form_input(
+            base.0, base.1, base.2, "10.005", base.4, base.5, base.6, None,
+        );
+        let bad_credit_negative =
+            cu_form_input(base.0, base.1, base.2, "-1", base.4, base.5, base.6, None);
+        let bad_status =
+            cu_form_input(base.0, base.1, base.2, base.3, "gone", base.5, base.6, None);
+        let bad_email = cu_form_input(base.0, base.1, base.2, base.3, base.4, "nope", base.6, None);
+        let bad_email_domain =
+            cu_form_input(base.0, base.1, base.2, base.3, base.4, "a@b", base.6, None);
+        let bad_consent =
+            cu_form_input(base.0, base.1, base.2, base.3, base.4, base.5, "yes", None);
+        let bad_version = cu_form_input(
+            base.0,
+            base.1,
+            base.2,
+            base.3,
+            base.4,
+            base.5,
+            base.6,
+            Some(0),
+        );
+        for result in [
+            bad_code,
+            bad_name,
+            bad_terms,
+            bad_terms_text,
+            bad_credit,
+            bad_credit_negative,
+            bad_status,
+            bad_email,
+            bad_email_domain,
+            bad_consent,
+            bad_version,
+        ] {
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn cu_helpers_format_rows_and_keys() {
+        let view = CuView {
+            currency: "THB".to_owned(),
+            customers: vec![customer()],
+        };
+        let rows = cu_rows(&view);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Buyer One");
+        assert!(rows[0].sub.contains("CUS-1"));
+        assert!(rows[0].sub.contains("Active"));
+        assert!(rows[0].sub.contains("45 days"));
+        assert_eq!(rows[0].amount, "2,500.00 THB");
+        assert_eq!(cu_status_text("blocked"), "Blocked");
+        assert_eq!(cu_status_text("other"), "other");
+        assert_eq!(cu_consent_text("granted"), "Granted");
+        assert_eq!(cu_consent_text("revoked"), "Revoked");
+        let key = cu_key("party-1", 3, "nonce1");
+        assert!(key.starts_with("sales-customer-party-1-v3-nonce1"), "{key}");
+        assert!(key.len() <= 180);
+        let long = cu_key(&"p".repeat(500), 3, "nonce1");
+        assert!(long.len() <= 180, "{}", long.len());
+        assert_ne!(cu_key("new", 0, "nonce1"), cu_key("party-1", 3, "nonce1"));
+        let receipt = CuReceipt {
+            id: "party-1".to_owned(),
+            version: 4,
+        };
+        assert_eq!(
+            cu_receipt_text(&receipt),
+            "Customer saved: party-1 (version 4)."
+        );
     }
 }
