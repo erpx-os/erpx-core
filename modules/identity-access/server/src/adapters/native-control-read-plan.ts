@@ -1056,20 +1056,36 @@ export function planIdentityGuard(
   step: string,
   kind: string,
   values: readonly unknown[],
+  actor?: Readonly<{ userId?: string; assignmentId?: string }>,
 ): SqlStatement {
+  let context: { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number } | undefined;
   const bound = [...values];
   const planStatement = async (): Promise<SqlStatement> => {
     const plan = await planIdentityControlRead(kind, bound);
-    const guard = assertionPlan(database, key, step, plan)
-      .withContext({ db: database, companyId, key, now: Date.now() });
-    return nativeStatement(database, await planNativeWorkflowWrite(guard));
+    const db = context?.db ?? database;
+    const guard = assertionPlan(db, context?.key ?? key, step, plan)
+      .withContext({
+        ...context,
+        db,
+        companyId: context?.companyId ?? companyId,
+        userId: context?.userId ?? actor?.userId,
+        assignmentId: context?.assignmentId ?? actor?.assignmentId,
+        key: context?.key ?? key,
+        now: context?.now ?? Date.now(),
+      });
+    return nativeStatement(db, await planNativeWorkflowWrite(guard));
   };
   const execute = async (): Promise<SqlResult<Record<string, unknown>>> => planStatement().then(statement => statement.run());
-  const statement: SqlStatement & { planStatement: typeof planStatement } = {
+  const descriptor = {
+    __nativeWrite: true as const,
+    __nativeGuard: true as const,
+    kind,
+    values: bound,
     bind(...extra: unknown[]) {
       bound.push(...extra);
-      return statement;
+      return descriptor;
     },
+    withContext(next: { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number }) { context = { ...context, ...next }; return descriptor; },
     planStatement,
     async run<T = Record<string, unknown>>() {
       return (await execute()) as SqlResult<T>;
@@ -1085,7 +1101,7 @@ export function planIdentityGuard(
       return [] as T[];
     },
   };
-  return statement;
+  return descriptor as unknown as SqlStatement;
 }
 
 /** Plan one registered lock/read lazily and hand the caller a normal statement
