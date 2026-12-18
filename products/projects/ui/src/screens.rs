@@ -29,6 +29,10 @@ const STRUCTURE_LOCKED_TEXT: &str = "Only the project owner can assign or unassi
 const HANDOFF_LOCKED_TEXT: &str = "Only the project owner can prepare a handoff.";
 const DOCUMENT_LOCKED_TEXT: &str = "Only the project owner can stage or bind project files.";
 const TIME_LOCKED_TEXT: &str = "Only a project member can log time on this project.";
+const COST_LOCKED_TEXT: &str = "Cost actuals need the finance read permission.";
+const SOURCE_LOCKED_TEXT: &str = "Posted expense lines need the finance read permission.";
+const TASK_LOCKED_TEXT: &str = "Only a project member can create tasks on this project.";
+const WORKER_LOCKED_TEXT: &str = "Worker preparation needs Company-HR authority.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -106,6 +110,26 @@ pub fn list_denied<T>(value: Option<&Result<T, ProjectsError>>) -> bool {
         value,
         Some(Err(ProjectsError::Forbidden(_))) | Some(Err(ProjectsError::NotFound))
     )
+}
+
+pub fn section_fail_visible<T>(value: Option<&Result<T, ProjectsError>>) -> bool {
+    matches!(value, Some(Err(_))) && !list_denied(value)
+}
+
+pub fn task_create_denied<T>(members: Option<&Result<T, ProjectsError>>) -> bool {
+    list_denied(members)
+}
+
+pub fn worker_denied<T>(value: Option<&Result<T, ProjectsError>>) -> bool {
+    list_denied(value)
+}
+
+pub fn project_edit_denied(
+    can_write: Option<bool>,
+    members: Option<&Result<MemberPage, ProjectsError>>,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+) -> bool {
+    write_denied(can_write) || list_denied(members) || list_denied(record)
 }
 
 pub fn access_owner(value: Option<&Result<ProjectAccess, ProjectsError>>) -> Option<bool> {
@@ -2446,17 +2470,19 @@ pub fn tab_label(tab: &str) -> &'static str {
         "handoff" => "Handoff",
         "documents" => "Documents",
         "workers" => "Workers",
+        "graph" => "Graph",
         _ => "Members",
     }
 }
 
-pub fn project_tabs() -> [&'static str; 9] {
+pub fn project_tabs() -> [&'static str; 10] {
     [
         "details",
         "milestones",
         "members",
         "tasks",
         "structure",
+        "graph",
         "actuals",
         "handoff",
         "documents",
@@ -3171,6 +3197,10 @@ pub fn graph_totals_line(graph: &ProjectGraph) -> String {
     }
 }
 
+pub fn graph_cost_locked(graph: &ProjectGraph) -> bool {
+    !graph.can_read_costs
+}
+
 pub fn graph_visible_actuals(graph: &ProjectGraph) -> Vec<&GraphActual> {
     graph
         .actuals
@@ -3273,6 +3303,9 @@ fn graph_detail(graph: &ProjectGraph) -> Element {
         p { class: "proj-muted", "{totals}" }
         if !graph.is_project_owner {
             p { class: "proj-muted", "Member view" }
+        }
+        if graph_cost_locked(graph) {
+            p { class: "proj-muted", role: "status", "{COST_LOCKED_TEXT}" }
         }
         div { class: "proj-rows", aria_label: "Work packages",
             for package in graph.packages.clone() {
@@ -8931,6 +8964,8 @@ fn Actuals(
         on_saved.call(());
     });
     let time_denied = list_denied((*got_logs).as_ref());
+    let costs_denied = list_denied((*got_costs).as_ref());
+    let sources_denied = list_denied((*got_sources).as_ref());
     rsx! {
         div {
             if time_denied {
@@ -8948,7 +8983,11 @@ fn Actuals(
             h3 { class: "proj-h3", "Time entries" }
             match view((*got_logs).as_ref()) {
                 View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
-                View::Fail(error) => fail_block(error, retry_logs),
+                View::Fail(error) => rsx! {
+                    if section_fail_visible((*got_logs).as_ref()) {
+                        {fail_block(error, retry_logs)}
+                    }
+                },
                 View::Ready(page) => rsx! {
                     if page.items.is_empty() {
                         div { class: "proj-empty",
@@ -8998,10 +9037,19 @@ fn Actuals(
                 },
             }
             h3 { class: "proj-h3", "Cost allocations" }
-            p { class: "proj-muted", "Cost actuals need the finance read permission. Without it the server refuses the list." }
+            if costs_denied {
+                p { class: "proj-muted", role: "status", "{COST_LOCKED_TEXT}" }
+            }
+            if !costs_denied {
+                p { class: "proj-muted", "Cost actuals need the finance read permission. Without it the server refuses the list." }
+            }
             match view((*got_costs).as_ref()) {
                 View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
-                View::Fail(error) => fail_block(error, retry_costs),
+                View::Fail(error) => rsx! {
+                    if section_fail_visible((*got_costs).as_ref()) {
+                        {fail_block(error, retry_costs)}
+                    }
+                },
                 View::Ready(page) => rsx! {
                     if page.items.is_empty() {
                         div { class: "proj-empty",
@@ -9051,10 +9099,19 @@ fn Actuals(
                 },
             }
             h3 { class: "proj-h3", "Posted expense lines" }
-            p { class: "proj-muted", "Posted finance expense lines with an unallocated balance. Allocating needs the finance write permission; the server refuses without it." }
+            if sources_denied {
+                p { class: "proj-muted", role: "status", "{SOURCE_LOCKED_TEXT}" }
+            }
+            if !sources_denied {
+                p { class: "proj-muted", "Posted finance expense lines with an unallocated balance. Allocating needs the finance write permission; the server refuses without it." }
+            }
             match view((*got_sources).as_ref()) {
                 View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
-                View::Fail(error) => fail_block(error, retry_sources),
+                View::Fail(error) => rsx! {
+                    if section_fail_visible((*got_sources).as_ref()) {
+                        {fail_block(error, retry_sources)}
+                    }
+                },
                 View::Ready(page) => rsx! {
                     if page.items.is_empty() {
                         div { class: "proj-empty",
@@ -9234,7 +9291,11 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         Some(Ok(Some(found))) => Some(found.can_write),
         _ => None,
     };
-    let edit_denied = write_denied(can_write);
+    let edit_denied = project_edit_denied(
+        can_write,
+        (*got_members).as_ref(),
+        (*got_record).as_ref(),
+    );
     let reload_home = Callback::new(move |_: ()| {
         let mut p = projects;
         p.restart();
@@ -9593,7 +9654,11 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
     };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
     let got_access = access.read();
-    let edit_denied = write_denied(access_write((*got_access).as_ref()));
+    let edit_denied = project_edit_denied(
+        access_write((*got_access).as_ref()),
+        (*got_members).as_ref(),
+        (*got_record).as_ref(),
+    );
     let reload_project = Callback::new(move |_: ()| {
         let mut l = list;
         l.restart();
@@ -9885,6 +9950,15 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                             }
                         }
                     }
+                    if current_tab == "graph" {
+                        div { role: "tabpanel", id: "proj-panel-graph", aria_labelledby: "{tab_id(&current_tab)}",
+                            GraphPanel {
+                                key: "graph-{id}",
+                                port: EditorPort(port.clone()),
+                                project_id: id.clone(),
+                            }
+                        }
+                    }
                     if current_tab == "actuals" {
                         div { role: "tabpanel", id: "proj-panel-actuals", aria_labelledby: "{tab_id(&current_tab)}",
                             ActualsPanel {
@@ -9990,7 +10064,11 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
         }
     });
     let got_access = access.read();
-    let edit_denied = write_denied(access_write((*got_access).as_ref()));
+    let edit_denied = project_edit_denied(
+        access_write((*got_access).as_ref()),
+        (*got_members).as_ref(),
+        (*got).as_ref(),
+    );
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -10110,7 +10188,6 @@ pub fn MilestoneList(
         .zip(want.as_ref())
         .and_then(|(page, id)| find_milestone(page, id).cloned());
     let got_access = access.read();
-    let edit_denied = write_denied(access_write((*got_access).as_ref()));
     let reload_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -10158,6 +10235,13 @@ pub fn MilestoneList(
         let mut r = record;
         r.restart();
     });
+    let edit_denied = project_edit_denied(
+        access_write((*got_access).as_ref()),
+        (*got_members).as_ref(),
+        (*got_record).as_ref(),
+    );
+    let members_fail_visible = section_fail_visible((*got_members).as_ref());
+    let record_fail_visible = section_fail_visible((*got_record).as_ref());
     rsx! {
         div { class: "proj-root",
             style { "{CSS}" }
@@ -10193,11 +10277,15 @@ pub fn MilestoneList(
             }
             section { class: "proj-card", aria_label: "Add milestone",
                 h2 { class: "proj-h2", "Add milestone" }
-                if let Some(error) = &members_error {
-                    {fail_block(error, retry_members)}
+                if members_fail_visible {
+                    if let Some(error) = &members_error {
+                        {fail_block(error, retry_members)}
+                    }
                 }
-                if let Some(error) = &record_error {
-                    {fail_block(error, retry_record)}
+                if record_fail_visible {
+                    if let Some(error) = &record_error {
+                        {fail_block(error, retry_record)}
+                    }
                 }
                 if edit_denied {
                     p { class: "proj-muted", role: "status", "{MILESTONE_LOCKED_TEXT}" }
@@ -10400,6 +10488,26 @@ pub fn ProjectGraphRecord(
     holding_slug: String,
     project_id: String,
 ) -> Element {
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Project graph", &holding_slug)}
+            GraphPanel {
+                key: "graph-{project_id}",
+                port: EditorPort(port.clone()),
+                project_id: project_id.clone(),
+            }
+        }
+    }
+}
+
+#[component]
+fn GraphPanel(port: EditorPort, project_id: String) -> Element {
+    Graph(port.0, project_id)
+}
+
+#[allow(non_snake_case)]
+fn Graph(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
     let first = port.clone();
     let want = project_id.clone();
     let record = use_resource(move || {
@@ -10419,16 +10527,12 @@ pub fn ProjectGraphRecord(
         r.restart();
     });
     rsx! {
-        div { class: "proj-root",
-            style { "{CSS}" }
-            {head("Project graph", &holding_slug)}
-            section { class: "proj-card", aria_label: "Project graph record",
-                match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(graph)) => graph_detail(graph),
-                    View::Ready(None) => not_found("Project graph not found"),
-                }
+        section { class: "proj-card", aria_label: "Project graph record",
+            match view((*got).as_ref()) {
+                View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry),
+                View::Ready(Some(graph)) => graph_detail(graph),
+                View::Ready(None) => not_found("Project graph not found"),
             }
         }
     }
@@ -10635,6 +10739,11 @@ fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         let mut r = record;
         r.restart();
     });
+    let prepare_denied = prepare_denied
+        || list_denied((*got_members).as_ref())
+        || list_denied((*got_record).as_ref());
+    let members_fail_visible = section_fail_visible((*got_members).as_ref());
+    let record_fail_visible = section_fail_visible((*got_record).as_ref());
     rsx! {
         div {
             section { class: "proj-card", aria_label: "Project handoffs",
@@ -10668,11 +10777,15 @@ fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
             }
             section { class: "proj-card", aria_label: "Prepare handoff",
                 h2 { class: "proj-h2", "Prepare handoff" }
-                if let Some(error) = &members_error {
-                    {fail_block(error, retry_members)}
+                if members_fail_visible {
+                    if let Some(error) = &members_error {
+                        {fail_block(error, retry_members)}
+                    }
                 }
-                if let Some(error) = &record_error {
-                    {fail_block(error, retry_record)}
+                if record_fail_visible {
+                    if let Some(error) = &record_error {
+                        {fail_block(error, retry_record)}
+                    }
                 }
                 if prepare_denied {
                     p { class: "proj-muted", role: "status", "{HANDOFF_LOCKED_TEXT}" }
@@ -10842,6 +10955,10 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         let mut r = record;
         r.restart();
     });
+    let create_denied =
+        task_create_denied((*got_members).as_ref()) || list_denied((*got_record).as_ref());
+    let members_fail_visible = section_fail_visible((*got_members).as_ref());
+    let record_fail_visible = section_fail_visible((*got_record).as_ref());
     rsx! {
         div {
             section { class: "proj-card", aria_label: "Project tasks",
@@ -10875,12 +10992,20 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
             }
             section { class: "proj-card", aria_label: "Create a task",
                 h2 { class: "proj-h2", "Create a task" }
-                if let Some(error) = &members_error {
-                    {fail_block(error, retry_members)}
+                if members_fail_visible {
+                    if let Some(error) = &members_error {
+                        {fail_block(error, retry_members)}
+                    }
                 }
-                if let Some(error) = &record_error {
-                    {fail_block(error, retry_record)}
+                if record_fail_visible {
+                    if let Some(error) = &record_error {
+                        {fail_block(error, retry_record)}
+                    }
                 }
+                if create_denied {
+                    p { class: "proj-muted", role: "status", "{TASK_LOCKED_TEXT}" }
+                }
+                if !create_denied {
                 ProjectTaskCreatePanel {
                     key: "task-new-{project_id}-{roster_key}-v{project_version}-{project_state.clone().unwrap_or_default()}",
                     port: EditorPort(port.clone()),
@@ -10890,6 +11015,7 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                     members: roster_ids.clone(),
                     members_ready: roster_ready,
                     on_saved: reload_tasks,
+                }
                 }
             }
             if let Some(id) = &want {
@@ -11040,6 +11166,7 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
     let structure_denied = !owner_write_visible((*got_access).as_ref());
     let owner_proof = access_owner((*got_access).as_ref());
     let got_record = record.read();
+    let structure_denied = structure_denied || list_denied((*got_record).as_ref());
     let (project_state, project_version) = match (*got_record).as_ref() {
         Some(Ok(Some(project))) => (Some(project.state.clone()), project.version),
         _ => (None, 0),
@@ -11085,6 +11212,9 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
     );
     let link_sources = linkable_actual_options(&sources, owner_proof);
     let link_visible = link_panel_visible(owner_proof, link_sources.len(), sources_ready);
+    let logs_fail_visible = section_fail_visible((*got_logs).as_ref());
+    let costs_fail_visible = section_fail_visible((*got_costs).as_ref());
+    let record_fail_visible = section_fail_visible((*got_record).as_ref());
     rsx! {
         div {
             section { class: "proj-card", aria_label: "Work packages",
@@ -11123,14 +11253,20 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                         Some(milestone) => rsx! {
                             div { key: "structure-{milestone.id}-v{milestone.version}-pv{project_version}",
                                 {milestone_detail(milestone)}
-                                if let Some(error) = &record_error {
-                                    {fail_block(error, retry_record)}
+                                if record_fail_visible {
+                                    if let Some(error) = &record_error {
+                                        {fail_block(error, retry_record)}
+                                    }
                                 }
-                                if let Some(error) = &logs_error {
-                                    {fail_block(error, retry_logs)}
+                                if logs_fail_visible {
+                                    if let Some(error) = &logs_error {
+                                        {fail_block(error, retry_logs)}
+                                    }
                                 }
-                                if let Some(error) = &costs_error {
-                                    {fail_block(error, retry_costs)}
+                                if costs_fail_visible {
+                                    if let Some(error) = &costs_error {
+                                        {fail_block(error, retry_costs)}
+                                    }
                                 }
                                 if structure_denied {
                                     p { class: "proj-muted", role: "status", "{STRUCTURE_LOCKED_TEXT}" }
@@ -11285,7 +11421,9 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
         a.restart();
     });
     let got_access = access.read();
-    let documents_denied = !owner_write_visible((*got_access).as_ref());
+    let documents_denied =
+        !owner_write_visible((*got_access).as_ref()) || list_denied((*got_record).as_ref());
+    let record_fail_visible = section_fail_visible((*got_record).as_ref());
     let supersedes_now = match (&page, &picked_set) {
         (Some(found), Some(set)) => supersede_options(found, set),
         _ => Vec::new(),
@@ -11325,8 +11463,10 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
                         }
                     }
                 }
-                if let Some(error) = &record_error {
-                    {fail_block(error, retry_record)}
+                if record_fail_visible {
+                    if let Some(error) = &record_error {
+                        {fail_block(error, retry_record)}
+                    }
                 }
                 if documents_denied {
                     p { class: "proj-muted", role: "status", "{DOCUMENT_LOCKED_TEXT}" }
@@ -11463,6 +11603,7 @@ fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
     let got = record.read();
     let got_accounts = accounts.read();
     let got_people = people.read();
+    let denied = worker_denied((*got).as_ref());
     let view_ready = match (*got).as_ref() {
         Some(Ok(view)) => Some(view.clone()),
         _ => None,
@@ -11493,6 +11634,10 @@ fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
             section { class: "proj-card", aria_label: "Worker preparation",
                 h2 { class: "proj-h2", "Prepare a Project worker" }
                 p { class: "proj-muted", "Use an existing Company account and a real employee profile. Placement is HR-only; it grants no system access, compensation, pay group or leave entitlement. Ordinary Project roles cannot edit personnel records; the server refuses without HR authority." }
+                if denied {
+                    p { class: "proj-muted", role: "status", "{WORKER_LOCKED_TEXT}" }
+                }
+                if !denied {
                 h3 { class: "proj-h3", "Company accounts" }
                 div { class: "proj-form",
                     label { class: "proj-label", r#for: "worker-account-query", "Search Company accounts" }
@@ -11597,12 +11742,20 @@ fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
                         }
                     },
                 }
+                }
             }
             section { class: "proj-card", aria_label: "Worker status",
                 h2 { class: "proj-h2", "Worker status" }
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry_view),
+                    View::Fail(error) => rsx! {
+                        if denied {
+                            p { class: "proj-muted", role: "status", "{WORKER_LOCKED_TEXT}" }
+                        }
+                        if !denied {
+                            {fail_block(error, retry_view)}
+                        }
+                    },
                     View::Ready(view) => rsx! {
                         {worker_startup_detail(view)}
                         div { class: "proj-tabs", role: "group", aria_label: "Available worker actions",
@@ -11789,6 +11942,7 @@ mod tests {
         assert_eq!(tab_id("members"), "proj-tab-members");
         assert_eq!(tab_id("tasks"), "proj-tab-tasks");
         assert_eq!(tab_id("structure"), "proj-tab-structure");
+        assert_eq!(tab_id("graph"), "proj-tab-graph");
         assert_eq!(tab_id("actuals"), "proj-tab-actuals");
         assert_eq!(tab_id("handoff"), "proj-tab-handoff");
         assert_eq!(tab_id("documents"), "proj-tab-documents");
@@ -11798,6 +11952,7 @@ mod tests {
         assert_eq!(tab_label("members"), "Members");
         assert_eq!(tab_label("tasks"), "Tasks");
         assert_eq!(tab_label("structure"), "Structure");
+        assert_eq!(tab_label("graph"), "Graph");
         assert_eq!(tab_label("actuals"), "Actuals");
         assert_eq!(tab_label("handoff"), "Handoff");
         assert_eq!(tab_label("documents"), "Documents");
@@ -11810,6 +11965,7 @@ mod tests {
                 "members",
                 "tasks",
                 "structure",
+                "graph",
                 "actuals",
                 "handoff",
                 "documents",
@@ -11820,7 +11976,8 @@ mod tests {
         assert_eq!(step_tab("milestones", true), Some("members"));
         assert_eq!(step_tab("members", true), Some("tasks"));
         assert_eq!(step_tab("tasks", true), Some("structure"));
-        assert_eq!(step_tab("structure", true), Some("actuals"));
+        assert_eq!(step_tab("structure", true), Some("graph"));
+        assert_eq!(step_tab("graph", true), Some("actuals"));
         assert_eq!(step_tab("actuals", true), Some("handoff"));
         assert_eq!(step_tab("handoff", true), Some("documents"));
         assert_eq!(step_tab("documents", true), Some("workers"));
@@ -11828,7 +11985,8 @@ mod tests {
         assert_eq!(step_tab("workers", false), Some("documents"));
         assert_eq!(step_tab("documents", false), Some("handoff"));
         assert_eq!(step_tab("handoff", false), Some("actuals"));
-        assert_eq!(step_tab("actuals", false), Some("structure"));
+        assert_eq!(step_tab("actuals", false), Some("graph"));
+        assert_eq!(step_tab("graph", false), Some("structure"));
         assert_eq!(step_tab("structure", false), Some("tasks"));
         assert_eq!(step_tab("tasks", false), Some("members"));
         assert_eq!(step_tab("members", false), Some("milestones"));
@@ -11914,6 +12072,164 @@ mod tests {
         assert!(!list_denied(Some(&down)));
         assert!(!list_denied(Some(&invalid)));
         assert!(!list_denied::<Vec<String>>(None));
+    }
+
+    #[test]
+    fn section_fail_visible_hides_only_explicit_denial() {
+        let loaded: Result<Vec<String>, ProjectsError> = Ok(Vec::new());
+        let forbidden: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let missing: Result<Vec<String>, ProjectsError> = Err(ProjectsError::NotFound);
+        let signed_out: Result<Vec<String>, ProjectsError> = Err(ProjectsError::Unauthorized);
+        let conflict: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Conflict("stale".to_owned()));
+        let down: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let invalid: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Invalid("bad".to_owned()));
+        assert!(!section_fail_visible(Some(&loaded)));
+        assert!(!section_fail_visible(Some(&forbidden)));
+        assert!(!section_fail_visible(Some(&missing)));
+        assert!(section_fail_visible(Some(&signed_out)));
+        assert!(section_fail_visible(Some(&conflict)));
+        assert!(section_fail_visible(Some(&down)));
+        assert!(section_fail_visible(Some(&invalid)));
+        assert!(!section_fail_visible::<Vec<String>>(None));
+    }
+
+    #[test]
+    fn task_create_denied_only_hides_on_explicit_refusal() {
+        let loaded: Result<MemberPage, ProjectsError> = Ok(member_page());
+        let forbidden: Result<MemberPage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let missing: Result<MemberPage, ProjectsError> = Err(ProjectsError::NotFound);
+        let signed_out: Result<MemberPage, ProjectsError> =
+            Err(ProjectsError::Unauthorized);
+        let conflict: Result<MemberPage, ProjectsError> =
+            Err(ProjectsError::Conflict("stale".to_owned()));
+        let down: Result<MemberPage, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let invalid: Result<MemberPage, ProjectsError> =
+            Err(ProjectsError::Invalid("bad".to_owned()));
+        assert!(!task_create_denied(Some(&loaded)));
+        assert!(task_create_denied(Some(&forbidden)));
+        assert!(task_create_denied(Some(&missing)));
+        assert!(!task_create_denied(Some(&signed_out)));
+        assert!(!task_create_denied(Some(&conflict)));
+        assert!(!task_create_denied(Some(&down)));
+        assert!(!task_create_denied(Some(&invalid)));
+        assert!(!task_create_denied::<MemberPage>(None));
+    }
+
+    #[test]
+    fn worker_denied_only_hides_on_explicit_refusal() {
+        let loaded: Result<Vec<String>, ProjectsError> = Ok(Vec::new());
+        let forbidden: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let missing: Result<Vec<String>, ProjectsError> = Err(ProjectsError::NotFound);
+        let signed_out: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Unauthorized);
+        let conflict: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Conflict("stale".to_owned()));
+        let down: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let invalid: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Invalid("bad".to_owned()));
+        assert!(!worker_denied(Some(&loaded)));
+        assert!(worker_denied(Some(&forbidden)));
+        assert!(worker_denied(Some(&missing)));
+        assert!(!worker_denied(Some(&signed_out)));
+        assert!(!worker_denied(Some(&conflict)));
+        assert!(!worker_denied(Some(&down)));
+        assert!(!worker_denied(Some(&invalid)));
+        assert!(!worker_denied::<Vec<String>>(None));
+    }
+
+    #[test]
+    fn project_edit_denied_locks_on_write_roster_or_record_refusal_only() {
+        let ok_members: Result<MemberPage, ProjectsError> = Ok(member_page());
+        let ok_record: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        let missing_record: Result<Option<Project>, ProjectsError> = Ok(None);
+        let forbidden_members: Result<MemberPage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let missing_members: Result<MemberPage, ProjectsError> = Err(ProjectsError::NotFound);
+        let down_members: Result<MemberPage, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let signed_out_members: Result<MemberPage, ProjectsError> =
+            Err(ProjectsError::Unauthorized);
+        let forbidden_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let down_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert!(!project_edit_denied(
+            Some(true),
+            Some(&ok_members),
+            Some(&ok_record)
+        ));
+        assert!(!project_edit_denied(
+            Some(true),
+            Some(&ok_members),
+            Some(&missing_record)
+        ));
+        assert!(!project_edit_denied(None, Some(&ok_members), Some(&ok_record)));
+        assert!(project_edit_denied(
+            Some(false),
+            Some(&ok_members),
+            Some(&ok_record)
+        ));
+        assert!(project_edit_denied(
+            Some(true),
+            Some(&forbidden_members),
+            Some(&ok_record)
+        ));
+        assert!(project_edit_denied(
+            Some(true),
+            Some(&missing_members),
+            Some(&ok_record)
+        ));
+        assert!(!project_edit_denied(
+            Some(true),
+            Some(&down_members),
+            Some(&ok_record)
+        ));
+        assert!(!project_edit_denied(
+            Some(true),
+            Some(&signed_out_members),
+            Some(&ok_record)
+        ));
+        assert!(project_edit_denied(
+            Some(true),
+            Some(&ok_members),
+            Some(&forbidden_record)
+        ));
+        assert!(!project_edit_denied(
+            Some(true),
+            Some(&ok_members),
+            Some(&down_record)
+        ));
+        assert!(!project_edit_denied(Some(true), None, None));
+        assert!(project_edit_denied(Some(false), None, None));
+    }
+
+    #[test]
+    fn graph_cost_locked_follows_finance_read_gate() {
+        let mut graph = ProjectGraph {
+            project: proj("active", 1),
+            packages: Vec::new(),
+            tasks: Vec::new(),
+            actuals: Vec::new(),
+            edges: Vec::new(),
+            unassigned_tasks: Vec::new(),
+            can_read_costs: false,
+            is_project_owner: false,
+            totals: crate::port::GraphTotals {
+                approved_minutes: 0,
+                cost_by_currency: Vec::new(),
+            },
+        };
+        assert!(graph_cost_locked(&graph));
+        graph.can_read_costs = true;
+        assert!(!graph_cost_locked(&graph));
     }
 
     #[test]
