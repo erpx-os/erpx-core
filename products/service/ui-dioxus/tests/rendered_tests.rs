@@ -265,7 +265,7 @@ impl Fake {
         fake
     }
 
-    fn ready<T>(&self, value: T) -> Fut<'_, T> {
+    fn ready<'a, T: std::marker::Send + 'a>(&'a self, value: T) -> Fut<'a, T> {
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
@@ -815,5 +815,7 @@ fn collaboration_list_read_only_shows_view_only() {
     assert_has(&rendered, "records cannot be linked here");
     assert_has(&rendered, "action cards cannot be created here");
     assert_lacks(&rendered, "Create link");
-    assert_lacks(&rendered, "Create action card");
+    assert_lacks(&rendered, "Service order id");
+    assert_lacks(&rendered, "What must be done?");
+    assert_lacks(&rendered, "Choose owner");
 }

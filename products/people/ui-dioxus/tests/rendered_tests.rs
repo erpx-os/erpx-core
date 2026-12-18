@@ -498,12 +498,14 @@ impl Fake {
             ],
             runs: vec![Run {
                 id: "run-1".to_owned(),
+                pay_group_id: "group-1".to_owned(),
                 period_start: "2026-01-01".to_owned(),
                 period_end: "2026-01-31".to_owned(),
                 pay_date: "2026-02-10".to_owned(),
                 currency: "THB".to_owned(),
                 state: "posted".to_owned(),
                 net_minor: Some(428_050_000),
+                version: 3,
             }],
             payslips: vec![
                 sample_payslip("payslip-1", "run-1", "Ada Lovelace", 90_000),
@@ -587,7 +589,7 @@ impl Fake {
         }
     }
 
-    fn ready<T>(&self, value: T) -> Fut<'_, T> {
+    fn ready<'a, T: std::marker::Send + 'a>(&'a self, value: T) -> Fut<'a, T> {
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
