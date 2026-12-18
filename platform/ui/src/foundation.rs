@@ -615,6 +615,8 @@ fn in_area(row: &Row, area: &str) -> bool {
 enum FinanceRecord {
     Invoice(String),
     Journal(String),
+    Payment(String),
+    Refund(String),
 }
 
 fn finance_record(row: &Row) -> Option<FinanceRecord> {
@@ -630,6 +632,8 @@ fn finance_record(row: &Row) -> Option<FinanceRecord> {
     match parts[1] {
         "invoices" => Some(FinanceRecord::Invoice(id.to_owned())),
         "journals" => Some(FinanceRecord::Journal(id.to_owned())),
+        "payments" => Some(FinanceRecord::Payment(id.to_owned())),
+        "refunds" => Some(FinanceRecord::Refund(id.to_owned())),
         _ => None,
     }
 }
@@ -1942,7 +1946,7 @@ impl Live {
         method: &str,
         url: &str,
         headers: &[(String, String)],
-        body: Option<&str>,
+        body: Option<&[u8]>,
     ) -> Result<erpx_client::TransportResponse, String> {
         use std::io::Write;
         if let Some(error) = &self.blocked {
@@ -1955,7 +1959,7 @@ impl Live {
         };
         let config = curl_config(headers)?;
         let body_file = match body {
-            Some(data) => Some(write_private_temp(data.as_bytes())?),
+            Some(data) => Some(write_private_temp(data)?),
             None => None,
         };
         let mut cmd = std::process::Command::new(tool);
@@ -2040,7 +2044,7 @@ impl erpx_client::Transport for Live {
         headers: &[(String, String)],
         body: &str,
     ) -> Result<erpx_client::TransportResponse, String> {
-        self.send("POST", url, headers, Some(body))
+        self.send("POST", url, headers, Some(body.as_bytes()))
     }
 
     fn patch(
@@ -2049,7 +2053,7 @@ impl erpx_client::Transport for Live {
         headers: &[(String, String)],
         body: &str,
     ) -> Result<erpx_client::TransportResponse, String> {
-        self.send("PATCH", url, headers, Some(body))
+        self.send("PATCH", url, headers, Some(body.as_bytes()))
     }
 }
 
@@ -2907,6 +2911,11 @@ enum FinanceScreen {
     DueDrafts,
     BookAdjustments,
     Accruals,
+    YearClosings,
+    Periods,
+    Engines,
+    AssetPolicies,
+    AccountingProfiles,
     App,
 }
 
@@ -2996,6 +3005,31 @@ fn BookAdjustmentsView(port: FinPort, slug: String) -> Element {
 #[component]
 fn AccrualsView(port: FinPort, slug: String) -> Element {
     erpx_finance_product_ui::Accruals(port.0, slug)
+}
+
+#[component]
+fn YearClosingsView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::YearClosings(port.0, slug)
+}
+
+#[component]
+fn PeriodsView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::Periods(port.0, slug)
+}
+
+#[component]
+fn EnginesView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::Engines(port.0, slug)
+}
+
+#[component]
+fn AssetPoliciesView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::AssetPolicies(port.0, slug)
+}
+
+#[component]
+fn AccountingProfilesView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::AccountingProfiles(port.0, slug)
 }
 
 #[component]
@@ -3147,6 +3181,46 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
                 button {
+                    class: if now == FinanceScreen::YearClosings { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::YearClosings { "true" } else { "false" },
+                    aria_label: "Open fiscal closings",
+                    onclick: move |_| screen.set(FinanceScreen::YearClosings),
+                    span { class: "fx-tile-label", "Fiscal closings" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::Periods { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Periods { "true" } else { "false" },
+                    aria_label: "Open periods",
+                    onclick: move |_| screen.set(FinanceScreen::Periods),
+                    span { class: "fx-tile-label", "Periods" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::Engines { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Engines { "true" } else { "false" },
+                    aria_label: "Open calculations",
+                    onclick: move |_| screen.set(FinanceScreen::Engines),
+                    span { class: "fx-tile-label", "Calculations" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::AssetPolicies { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::AssetPolicies { "true" } else { "false" },
+                    aria_label: "Open asset policies",
+                    onclick: move |_| screen.set(FinanceScreen::AssetPolicies),
+                    span { class: "fx-tile-label", "Asset policies" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == FinanceScreen::AccountingProfiles { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::AccountingProfiles { "true" } else { "false" },
+                    aria_label: "Open accounting profiles",
+                    onclick: move |_| screen.set(FinanceScreen::AccountingProfiles),
+                    span { class: "fx-tile-label", "Accounting profiles" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
                     class: if now == FinanceScreen::App { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::App { "true" } else { "false" },
                     aria_label: "Open finance app",
@@ -3293,6 +3367,21 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 FinanceScreen::Accruals => rsx! {
                     AccrualsView { port: port.clone(), slug: slug.clone() }
                 },
+                FinanceScreen::YearClosings => rsx! {
+                    YearClosingsView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Periods => rsx! {
+                    PeriodsView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Engines => rsx! {
+                    EnginesView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::AssetPolicies => rsx! {
+                    AssetPoliciesView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::AccountingProfiles => rsx! {
+                    AccountingProfilesView { port: port.clone(), slug: slug.clone() }
+                },
                 FinanceScreen::App => rsx! {
                     FinanceAppView { port: port.clone(), slug: slug.clone() }
                 },
@@ -3303,6 +3392,12 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 },
                 Some(FinanceRecord::Journal(id)) if !(now == FinanceScreen::Journal && journal.as_ref() == Some(id)) => rsx! {
                     JournalRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::Payment(id)) if !(now == FinanceScreen::Payment && payment.as_ref() == Some(id)) => rsx! {
+                    PaymentRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::Refund(id)) if !(now == FinanceScreen::Refund && refund.as_ref() == Some(id)) => rsx! {
+                    RefundRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                 },
                 _ => rsx! {},
             }
@@ -5525,6 +5620,14 @@ enum MfgScreen {
     Scenario,
     Orders,
     Order,
+    OrderList,
+    Resources,
+    Settings,
+    PostingSettings,
+    PostingPreparation,
+    ExistingPostingSetup,
+    InitialStock,
+    InitialStockRecord,
 }
 
 fn mfg_id(text: &str) -> Option<String> {
@@ -5582,6 +5685,46 @@ fn MfgOrderRecordView(port: ManufacturingPort, slug: String, id: String) -> Elem
 }
 
 #[component]
+fn MfgOrderListView(port: ManufacturingPort, slug: String) -> Element {
+    erpx_manufacturing_product_ui::OrderList(port.0, slug)
+}
+
+#[component]
+fn MfgResourceListView(port: ManufacturingPort, slug: String) -> Element {
+    erpx_manufacturing_product_ui::ResourceList(port.0, slug)
+}
+
+#[component]
+fn MfgSettingsView(port: ManufacturingPort, slug: String) -> Element {
+    erpx_manufacturing_product_ui::ManufacturingSettings(port.0, slug)
+}
+
+#[component]
+fn MfgPostingSettingsView(port: ManufacturingPort, slug: String) -> Element {
+    erpx_manufacturing_product_ui::PostingSettings(port.0, slug)
+}
+
+#[component]
+fn MfgPostingPreparationView(port: ManufacturingPort, slug: String) -> Element {
+    erpx_manufacturing_product_ui::PostingPreparation(port.0, slug)
+}
+
+#[component]
+fn MfgExistingPostingSetupView(port: ManufacturingPort, slug: String) -> Element {
+    erpx_manufacturing_product_ui::ExistingPostingSetup(port.0, slug)
+}
+
+#[component]
+fn MfgInitialStockSettingsView(port: ManufacturingPort, slug: String) -> Element {
+    erpx_manufacturing_product_ui::InitialStockSettings(port.0, slug)
+}
+
+#[component]
+fn MfgInitialStockRecordView(port: ManufacturingPort, slug: String, id: String) -> Element {
+    erpx_manufacturing_product_ui::InitialStockRecord(port.0, slug, id)
+}
+
+#[component]
 fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
     let mut screen = use_signal(|| MfgScreen::Home);
     let mut spec_text = use_signal(String::new);
@@ -5592,15 +5735,19 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
     let mut order_id = use_signal(|| None::<String>);
     let mut orders_text = use_signal(String::new);
     let mut orders_id = use_signal(|| None::<String>);
+    let mut stock_text = use_signal(String::new);
+    let mut stock_id = use_signal(|| None::<String>);
     let now = *screen.read();
     let spec_value = spec_text.read().clone();
     let scenario_value = scenario_text.read().clone();
     let order_value = order_text.read().clone();
     let orders_value = orders_text.read().clone();
+    let stock_value = stock_text.read().clone();
     let spec = spec_id.read().clone();
     let scenario = scenario_id.read().clone();
     let order = order_id.read().clone();
     let orders = orders_id.read().clone();
+    let stock = stock_id.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Manufacturing",
             nav { class: "fx-tiles", aria_label: "Manufacturing screens",
@@ -5658,6 +5805,70 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open work order",
                     onclick: move |_| screen.set(MfgScreen::Order),
                     span { class: "fx-tile-label", "Work order" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == MfgScreen::OrderList { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::OrderList { "true" } else { "false" },
+                    aria_label: "Open work order list",
+                    onclick: move |_| screen.set(MfgScreen::OrderList),
+                    span { class: "fx-tile-label", "Work order list" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == MfgScreen::Resources { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::Resources { "true" } else { "false" },
+                    aria_label: "Open resources",
+                    onclick: move |_| screen.set(MfgScreen::Resources),
+                    span { class: "fx-tile-label", "Resources" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == MfgScreen::Settings { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::Settings { "true" } else { "false" },
+                    aria_label: "Open settings",
+                    onclick: move |_| screen.set(MfgScreen::Settings),
+                    span { class: "fx-tile-label", "Settings" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == MfgScreen::PostingSettings { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::PostingSettings { "true" } else { "false" },
+                    aria_label: "Open posting settings",
+                    onclick: move |_| screen.set(MfgScreen::PostingSettings),
+                    span { class: "fx-tile-label", "Posting settings" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == MfgScreen::PostingPreparation { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::PostingPreparation { "true" } else { "false" },
+                    aria_label: "Open posting preparation",
+                    onclick: move |_| screen.set(MfgScreen::PostingPreparation),
+                    span { class: "fx-tile-label", "Posting preparation" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == MfgScreen::ExistingPostingSetup { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::ExistingPostingSetup { "true" } else { "false" },
+                    aria_label: "Open existing posting setup",
+                    onclick: move |_| screen.set(MfgScreen::ExistingPostingSetup),
+                    span { class: "fx-tile-label", "Existing posting setup" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == MfgScreen::InitialStock { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::InitialStock { "true" } else { "false" },
+                    aria_label: "Open initial stock settings",
+                    onclick: move |_| screen.set(MfgScreen::InitialStock),
+                    span { class: "fx-tile-label", "Initial stock settings" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == MfgScreen::InitialStockRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == MfgScreen::InitialStockRecord { "true" } else { "false" },
+                    aria_label: "Open initial stock count",
+                    onclick: move |_| screen.set(MfgScreen::InitialStockRecord),
+                    span { class: "fx-tile-label", "Initial stock count" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
             }
@@ -5773,6 +5984,53 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                         }
                     } else {
                         p { class: "fx-muted", "Enter a work order id to open the work order." }
+                    }
+                },
+                MfgScreen::OrderList => rsx! {
+                    MfgOrderListView { port: port.clone(), slug: slug.clone() }
+                },
+                MfgScreen::Resources => rsx! {
+                    MfgResourceListView { port: port.clone(), slug: slug.clone() }
+                },
+                MfgScreen::Settings => rsx! {
+                    MfgSettingsView { port: port.clone(), slug: slug.clone() }
+                },
+                MfgScreen::PostingSettings => rsx! {
+                    MfgPostingSettingsView { port: port.clone(), slug: slug.clone() }
+                },
+                MfgScreen::PostingPreparation => rsx! {
+                    MfgPostingPreparationView { port: port.clone(), slug: slug.clone() }
+                },
+                MfgScreen::ExistingPostingSetup => rsx! {
+                    MfgExistingPostingSetupView { port: port.clone(), slug: slug.clone() }
+                },
+                MfgScreen::InitialStock => rsx! {
+                    MfgInitialStockSettingsView { port: port.clone(), slug: slug.clone() }
+                },
+                MfgScreen::InitialStockRecord => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{stock_value}",
+                            placeholder: "Initial stock id",
+                            aria_label: "Initial stock id",
+                            oninput: move |evt| stock_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: mfg_id(&stock_value).is_none(),
+                            onclick: move |_| stock_id.set(mfg_id(&stock_text.read())),
+                            "Open initial stock count"
+                        }
+                    }
+                    if let Some(id) = &stock {
+                        div { key: "{id}",
+                            MfgInitialStockRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an initial stock id to open the initial stock count." }
                     }
                 },
             }
@@ -15829,6 +16087,38 @@ mod tests {
             finance_record(&bare[0]),
             Some(FinanceRecord::Journal("jv-2".to_owned()))
         );
+        let cash = snapshot(&[
+            fin_item(
+                9,
+                "Payment",
+                "finance · payment",
+                Some("/finance/payments/pay-1"),
+                Some("pay-1"),
+            ),
+            fin_item(
+                10,
+                "Refund",
+                "finance · refund",
+                Some("/finance/refunds/ref-1"),
+                Some("ref-1"),
+            ),
+            fin_item(
+                11,
+                "Refund mismatch",
+                "finance · refund",
+                Some("/finance/refunds/ref-9"),
+                Some("ref-1"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&cash[0]),
+            Some(FinanceRecord::Payment("pay-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&cash[1]),
+            Some(FinanceRecord::Refund("ref-1".to_owned()))
+        );
+        assert_eq!(finance_record(&cash[2]), None);
     }
 
     #[test]
