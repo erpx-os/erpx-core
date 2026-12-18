@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn hdrs(
-    p: &review::Prepared,
     token: &erpx_identity_access_server::public::OpaqueSecret,
     assignment: &str,
     assignment_version: &str,
@@ -37,7 +36,6 @@ fn hdrs(
     if let Some(key) = key {
         headers.push(("idempotency-key".to_owned(), key.to_owned()));
     }
-    let _ = p;
     headers
 }
 
@@ -218,7 +216,7 @@ async fn manufacturing_live_specification_round_trip_and_denied_role() {
         let addr = serve(router(&p)).await;
         let pool = p.system.holdings[0].raw();
 
-        let mut ch = hdrs(&p, &p.maker_token, "finance-fixture-a", "4", Some("mfg-live-spec-1"));
+        let mut ch = hdrs(&p.maker_token, "finance-fixture-a", "4", Some("mfg-live-spec-1"));
         ch.push(("content-type".to_owned(), "application/json".to_owned()));
         let (status, created) = call(
             addr,
@@ -235,7 +233,6 @@ async fn manufacturing_live_specification_round_trip_and_denied_role() {
         assert_eq!(created["data"]["version"], 1, "{created}");
 
         let mut ah = hdrs(
-            &p,
             &p.reviewer_token,
             "finance-fixture-b",
             "3",
@@ -262,7 +259,7 @@ async fn manufacturing_live_specification_round_trip_and_denied_role() {
             addr,
             "GET",
             "/api/v1/holdings/acme/manufacturing/specifications",
-            hdrs(&p, &p.maker_token, "finance-fixture-a", "4", None),
+            hdrs(&p.maker_token, "finance-fixture-a", "4", None),
             None,
         )
         .await;
@@ -340,7 +337,7 @@ async fn manufacturing_live_specification_round_trip_and_denied_role() {
         )
         .await;
 
-        let mut dh = hdrs(&p, &p.maker_token, "finance-fixture-a", "5", Some("mfg-live-denied-spec-1"));
+        let mut dh = hdrs(&p.maker_token, "finance-fixture-a", "5", Some("mfg-live-denied-spec-1"));
         dh.push(("content-type".to_owned(), "application/json".to_owned()));
         let (status, denied) = call(
             addr,
@@ -353,7 +350,6 @@ async fn manufacturing_live_specification_round_trip_and_denied_role() {
         assert_eq!(status, 403, "{denied}");
 
         let mut dah = hdrs(
-            &p,
             &p.maker_token,
             "finance-fixture-a",
             "5",

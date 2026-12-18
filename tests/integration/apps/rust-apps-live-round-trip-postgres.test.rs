@@ -20,10 +20,7 @@ fn hdrs(
 ) -> Vec<(String, String)> {
     let mut headers = vec![
         ("origin".to_owned(), "https://acme.example.test".to_owned()),
-        (
-            "cookie".to_owned(),
-            format!("__Host-erpx-product={token}"),
-        ),
+        ("cookie".to_owned(), format!("__Host-erpx-product={token}")),
         ("x-erpx-context-company".to_owned(), "company".to_owned()),
         (
             "x-erpx-context-assignment".to_owned(),
@@ -183,10 +180,7 @@ async fn grant(p: &review::Prepared, revision: i64, permissions: &[&str], versio
 }
 
 fn json_headers(headers: &mut Vec<(String, String)>) {
-    headers.push((
-        "content-type".to_owned(),
-        "application/json".to_owned(),
-    ));
+    headers.push(("content-type".to_owned(), "application/json".to_owned()));
 }
 
 #[tokio::test]
@@ -211,12 +205,7 @@ async fn apps_live_notice_round_trip_and_denied_broadcast() {
         let maker = p.maker_token.expose().to_owned();
         let reviewer = p.reviewer_token.expose().to_owned();
 
-        let mut nh = hdrs(
-            &maker,
-            "finance-fixture-a",
-            "4",
-            Some("apps-live-notice-1"),
-        );
+        let mut nh = hdrs(&maker, "finance-fixture-a", "4", Some("apps-live-notice-1"));
         json_headers(&mut nh);
         let (status, sent) = call(
             addr,
@@ -338,7 +327,11 @@ async fn apps_live_notice_round_trip_and_denied_broadcast() {
         .await;
         assert_eq!(status, 200, "{stated}");
         assert_eq!(stated["data"]["id"], delivery, "{stated}");
-        assert_eq!(stated["data"]["archivedAt"], serde_json::Value::Null, "{stated}");
+        assert_eq!(
+            stated["data"]["archivedAt"],
+            serde_json::Value::Null,
+            "{stated}"
+        );
         let read_at = stated["data"]["readAt"].as_i64().expect("read stamp");
 
         let (status, page) = call(
@@ -447,4 +440,3 @@ async fn apps_live_notice_round_trip_and_denied_broadcast() {
     })
     .await;
 }
-
