@@ -25,6 +25,9 @@ const SIGN_IN_TEXT: &str =
 const FORBIDDEN_TEXT: &str = "This area is not open to your access.";
 const EDIT_LOCKED_TEXT: &str = "Only the project owner can edit this project.";
 const MILESTONE_LOCKED_TEXT: &str = "Only the project owner can change milestones.";
+const STRUCTURE_LOCKED_TEXT: &str = "Only the project owner can assign or unassign tasks here.";
+const HANDOFF_LOCKED_TEXT: &str = "Only the project owner can prepare a handoff.";
+const DOCUMENT_LOCKED_TEXT: &str = "Only the project owner can stage or bind project files.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -91,6 +94,17 @@ pub fn access_write(value: Option<&Result<ProjectAccess, ProjectsError>>) -> Opt
 
 pub fn write_denied(can_write: Option<bool>) -> bool {
     can_write == Some(false)
+}
+
+pub fn owner_write_visible(value: Option<&Result<ProjectAccess, ProjectsError>>) -> bool {
+    !write_denied(access_write(value))
+}
+
+pub fn access_owner(value: Option<&Result<ProjectAccess, ProjectsError>>) -> Option<bool> {
+    match value {
+        Some(Ok(access)) => Some(access.is_owner),
+        _ => None,
+    }
 }
 
 pub fn retryable(error: &ProjectsError) -> bool {
@@ -2144,6 +2158,29 @@ pub fn actual_label(kind: &str) -> &'static str {
         "cost_allocation" => "Cost allocation",
         _ => "Actual source",
     }
+}
+
+pub fn linkable_actual_options(
+    sources: &[ActualOption],
+    is_owner: Option<bool>,
+) -> Vec<ActualOption> {
+    if is_owner == Some(false) {
+        sources
+            .iter()
+            .filter(|option| option.kind == "cost_allocation")
+            .cloned()
+            .collect()
+    } else {
+        sources.to_vec()
+    }
+}
+
+pub fn link_panel_visible(
+    is_owner: Option<bool>,
+    linkable_len: usize,
+    sources_ready: bool,
+) -> bool {
+    is_owner != Some(false) || linkable_len > 0 || !sources_ready
 }
 
 pub fn assign_task_key(nonce: &str) -> String {
@@ -10505,6 +10542,19 @@ fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
             }
         }
     });
+    let fourth = port.clone();
+    let want_access = project_id.clone();
+    let access = use_resource(move || {
+        let p = fourth.clone();
+        let want_access = want_access.clone();
+        async move {
+            if want_access.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.project_access(&want_access).await
+            }
+        }
+    });
     let mut picked = use_signal(|| None::<String>);
     let got = list.read();
     let (page, rows, list_error) = match view((*got).as_ref()) {
@@ -10529,7 +10579,11 @@ fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         m.restart();
         let mut p = record;
         p.restart();
+        let mut a = access;
+        a.restart();
     });
+    let got_access = access.read();
+    let prepare_denied = !owner_write_visible((*got_access).as_ref());
     let got_members = members.read();
     let got_record = record.read();
     let (roster_ids, roster_ready) = match (*got_members).as_ref() {
@@ -10606,6 +10660,10 @@ fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                 if let Some(error) = &record_error {
                     {fail_block(error, retry_record)}
                 }
+                if prepare_denied {
+                    p { class: "proj-muted", role: "status", "{HANDOFF_LOCKED_TEXT}" }
+                }
+                if !prepare_denied {
                 HandoffPreparePanel {
                     key: "handoff-new-{project_id}-{roster_key}-v{project_version}-{project_state.clone().unwrap_or_default()}",
                     port: EditorPort(port.clone()),
@@ -10616,6 +10674,7 @@ fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                     members: roster_ids.clone(),
                     members_ready: roster_ready,
                     on_saved: reload_handoffs,
+                }
                 }
             }
             if let Some(id) = &want {
@@ -10921,6 +10980,19 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
             }
         }
     });
+    let fifth = port.clone();
+    let want_access = project_id.clone();
+    let access = use_resource(move || {
+        let p = fifth.clone();
+        let want_access = want_access.clone();
+        async move {
+            if want_access.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.project_access(&want_access).await
+            }
+        }
+    });
     let mut picked = use_signal(|| None::<String>);
     let got = list.read();
     let (page, rows, list_error) = match view((*got).as_ref()) {
@@ -10947,7 +11019,12 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         w.restart();
         let mut c = costs;
         c.restart();
+        let mut a = access;
+        a.restart();
     });
+    let got_access = access.read();
+    let structure_denied = !owner_write_visible((*got_access).as_ref());
+    let owner_proof = access_owner((*got_access).as_ref());
     let got_record = record.read();
     let (project_state, project_version) = match (*got_record).as_ref() {
         Some(Ok(Some(project))) => (Some(project.state.clone()), project.version),
@@ -10992,6 +11069,8 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
             .collect::<Vec<String>>()
             .join(",")
     );
+    let link_sources = linkable_actual_options(&sources, owner_proof);
+    let link_visible = link_panel_visible(owner_proof, link_sources.len(), sources_ready);
     rsx! {
         div {
             section { class: "proj-card", aria_label: "Work packages",
@@ -11039,6 +11118,10 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                                 if let Some(error) = &costs_error {
                                     {fail_block(error, retry_costs)}
                                 }
+                                if structure_denied {
+                                    p { class: "proj-muted", role: "status", "{STRUCTURE_LOCKED_TEXT}" }
+                                }
+                                if !structure_denied {
                                 TaskAssignPanel {
                                     key: "structure-assign-{milestone.id}-v{milestone.version}-pv{project_version}-{project_state.clone().unwrap_or_default()}",
                                     port: EditorPort(port.clone()),
@@ -11048,6 +11131,8 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                                     milestone: milestone.clone(),
                                     on_saved: reload_structure,
                                 }
+                                }
+                                if !structure_denied {
                                 TaskUnassignPanel {
                                     key: "structure-unassign-{milestone.id}-v{milestone.version}-pv{project_version}-{project_state.clone().unwrap_or_default()}",
                                     port: EditorPort(port.clone()),
@@ -11057,16 +11142,19 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                                     milestone: milestone.clone(),
                                     on_saved: reload_structure,
                                 }
+                                }
+                                if link_visible {
                                 LinkActualPanel {
-                                    key: "structure-link-{milestone.id}-v{milestone.version}-pv{project_version}-{project_state.clone().unwrap_or_default()}-{sources_key}",
+                                    key: "structure-link-{milestone.id}-v{milestone.version}-pv{project_version}-{project_state.clone().unwrap_or_default()}-{sources_key}-own{owner_proof != Some(false)}-{link_sources.len()}",
                                     port: EditorPort(port.clone()),
                                     project_id: project_id.clone(),
                                     project_state: project_state.clone(),
                                     project_version,
                                     milestone: milestone.clone(),
-                                    sources: sources.clone(),
+                                    sources: link_sources.clone(),
                                     sources_ready,
                                     on_saved: reload_structure,
+                                }
                                 }
                             }
                         },
@@ -11131,6 +11219,19 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
             }
         }
     });
+    let third = port.clone();
+    let want_access = project_id.clone();
+    let access = use_resource(move || {
+        let p = third.clone();
+        let want_access = want_access.clone();
+        async move {
+            if want_access.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.project_access(&want_access).await
+            }
+        }
+    });
     let mut picked = use_signal(|| None::<String>);
     let got = list.read();
     let (page, rows, list_error) = match view((*got).as_ref()) {
@@ -11166,7 +11267,11 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
         r.restart();
         let mut p = record;
         p.restart();
+        let mut a = access;
+        a.restart();
     });
+    let got_access = access.read();
+    let documents_denied = !owner_write_visible((*got_access).as_ref());
     let supersedes_now = match (&page, &picked_set) {
         (Some(found), Some(set)) => supersede_options(found, set),
         _ => Vec::new(),
@@ -11209,12 +11314,17 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
                 if let Some(error) = &record_error {
                     {fail_block(error, retry_record)}
                 }
+                if documents_denied {
+                    p { class: "proj-muted", role: "status", "{DOCUMENT_LOCKED_TEXT}" }
+                }
                 if let Some(project) = &project_now {
+                    if !documents_denied {
                     AttachmentSetCreatePanel {
                         key: "attach-create-{project.id}-v{project.version}",
                         port: EditorPort(port.clone()),
                         project: project.clone(),
                         on_saved: reload_sets,
+                    }
                     }
                 }
             }
@@ -11236,6 +11346,10 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
                                         }
                                     }
                                 }
+                                if documents_denied {
+                                    p { class: "proj-muted", role: "status", "{DOCUMENT_LOCKED_TEXT}" }
+                                }
+                                if !documents_denied {
                                 AttachmentStagePanel {
                                     key: "attach-stage-{set.id}-v{set.expected_target_version}-{set.state}-{set.links.len()}-{supersede_key}",
                                     port: EditorPort(port.clone()),
@@ -11244,11 +11358,14 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
                                     supersedes: supersedes_now.clone(),
                                     on_saved: reload_sets,
                                 }
+                                }
+                                if !documents_denied {
                                 AttachmentBindPanel {
                                     port: EditorPort(port.clone()),
                                     set: set.clone(),
                                     project: project_now.clone(),
                                     on_saved: reload_sets,
+                                }
                                 }
                             }
                         },
@@ -11742,6 +11859,77 @@ mod tests {
         assert!(write_denied(access_write(Some(&denied))));
         assert!(!write_denied(access_write(Some(&allowed))));
         assert!(!write_denied(access_write(Some(&failed))));
+    }
+
+    #[test]
+    fn owner_write_visible_only_hides_on_explicit_member_proof() {
+        let allowed = Ok(ProjectAccess {
+            is_owner: true,
+            can_write: true,
+        });
+        let denied = Ok(ProjectAccess {
+            is_owner: false,
+            can_write: false,
+        });
+        let failed: Result<ProjectAccess, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert!(owner_write_visible(Some(&allowed)));
+        assert!(!owner_write_visible(Some(&denied)));
+        assert!(owner_write_visible(Some(&failed)));
+        assert!(owner_write_visible(None));
+    }
+
+    #[test]
+    fn access_owner_reads_is_owner_independent_of_can_write() {
+        let owner_no_write = Ok(ProjectAccess {
+            is_owner: true,
+            can_write: false,
+        });
+        let member = Ok(ProjectAccess {
+            is_owner: false,
+            can_write: false,
+        });
+        let failed: Result<ProjectAccess, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert_eq!(access_owner(Some(&owner_no_write)), Some(true));
+        assert_eq!(access_owner(Some(&member)), Some(false));
+        assert_eq!(access_owner(Some(&failed)), None);
+        assert_eq!(access_owner(None), None);
+    }
+
+    #[test]
+    fn linkable_options_split_work_log_owner_from_cost_finance() {
+        let sources = vec![
+            ActualOption {
+                kind: "work_log",
+                id: "log-1".to_owned(),
+                version: 2,
+            },
+            ActualOption {
+                kind: "cost_allocation",
+                id: "cost-1".to_owned(),
+                version: 3,
+            },
+        ];
+        assert_eq!(linkable_actual_options(&sources, Some(true)).len(), 2);
+        assert_eq!(linkable_actual_options(&sources, None).len(), 2);
+        let member = linkable_actual_options(&sources, Some(false));
+        assert_eq!(member.len(), 1);
+        assert_eq!(member[0].kind, "cost_allocation");
+        assert_eq!(member[0].id, "cost-1");
+        assert!(linkable_actual_options(&[], Some(false)).is_empty());
+        assert!(linkable_actual_options(&[], Some(true)).is_empty());
+    }
+
+    #[test]
+    fn link_panel_visible_matches_owner_and_finance_paths() {
+        assert!(link_panel_visible(Some(true), 0, true));
+        assert!(link_panel_visible(Some(true), 2, true));
+        assert!(link_panel_visible(None, 0, true));
+        assert!(link_panel_visible(None, 0, false));
+        assert!(link_panel_visible(Some(false), 1, true));
+        assert!(link_panel_visible(Some(false), 0, false));
+        assert!(!link_panel_visible(Some(false), 0, true));
     }
 
     fn mile(state: &str, version: i64) -> Milestone {
