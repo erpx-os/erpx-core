@@ -124,9 +124,109 @@ impl Screen {
     }
 }
 
-fn ready(text: &str) -> bool {
+fn id_ok(text: &str) -> bool {
     let text = text.trim();
-    !text.is_empty() && text.chars().count() <= 100
+    !text.is_empty()
+        && text.len() <= 200
+        && text.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'-'
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b':'
+        })
+}
+
+fn clean_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    id_ok(text).then(|| text.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Rfq(String),
+    Bill(String),
+    Transfer(String),
+    Count(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/supply/") {
+        return Entry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "supply" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "supply" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || !id_ok(id) {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "rfq" => Entry::Link(Link::Rfq(id.to_owned())),
+        "bill" => Entry::Link(Link::Bill(id.to_owned())),
+        "transfer" => Entry::Link(Link::Transfer(id.to_owned())),
+        "count" => Entry::Link(Link::Count(id.to_owned())),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        let raw = format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        );
+        Some(raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_SUPPLY_ROUTE") {
+            return Some(route);
+        }
+        synthesized_route(slug)
+    }
+}
+
+fn synthesized_route(slug: &str) -> Option<String> {
+    if slug.is_empty() {
+        return None;
+    }
+    if let Some(id) = crate::select::setting("ERPX_SUPPLY_RFQ_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/supply/{slug}/rfq/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_SUPPLY_BILL_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/supply/{slug}/bill/{id}"));
+    }
+    if let Some(id) = crate::select::setting("ERPX_SUPPLY_TRANSFER_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/supply/{slug}/transfer/{id}"));
+    }
+    crate::select::setting("ERPX_SUPPLY_COUNT_ID")
+        .and_then(|value| clean_id(&value))
+        .map(|id| format!("/supply/{slug}/count/{id}"))
 }
 
 fn lookup(
@@ -149,8 +249,7 @@ fn lookup(
                     oninput: move |evt| text.set(evt.value()),
                     onkeydown: move |event| {
                         if event.key() == Key::Named(NamedKey::Enter) {
-                            let query = text.read().trim().to_owned();
-                            if ready(&query) {
+                            if let Some(query) = clean_id(&text.read()) {
                                 picked.set(Some(query));
                             }
                         }
@@ -159,10 +258,9 @@ fn lookup(
                 button {
                     class: "sup-btn sup-btn-ghost",
                     type: "button",
-                    disabled: !ready(&value),
+                    disabled: !id_ok(&value),
                     onclick: move |_| {
-                        let query = text.read().trim().to_owned();
-                        if ready(&query) {
+                        if let Some(query) = clean_id(&text.read()) {
                             picked.set(Some(query));
                         }
                     },
@@ -421,22 +519,46 @@ pub fn SupplyStandalone() -> Element {
         http = http.with_context(context);
     }
     let port: Arc<dyn SupplyPort> = Arc::new(http);
+    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let mut screen = use_signal(|| Screen::Home);
-    let mut rfq_text = use_signal(String::new);
-    let mut rfq_id = use_signal(|| None::<String>);
+    let linked_screen = match &entry {
+        Entry::Link(Link::Rfq(_)) => Screen::Rfq,
+        Entry::Link(Link::Bill(_)) => Screen::Bill,
+        Entry::Link(Link::Transfer(_)) => Screen::Transfer,
+        Entry::Link(Link::Count(_)) => Screen::Count,
+        Entry::Nav | Entry::Unavailable => Screen::Home,
+    };
+    let linked_rfq = match &entry {
+        Entry::Link(Link::Rfq(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_bill = match &entry {
+        Entry::Link(Link::Bill(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_transfer = match &entry {
+        Entry::Link(Link::Transfer(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_count = match &entry {
+        Entry::Link(Link::Count(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let mut screen = use_signal(|| linked_screen);
+    let mut rfq_text = use_signal(|| linked_rfq.clone().unwrap_or_default());
+    let mut rfq_id = use_signal(|| linked_rfq.clone());
     let rfq_act_text = use_signal(String::new);
     let rfq_act_id = use_signal(|| None::<String>);
-    let mut bill_text = use_signal(String::new);
-    let mut bill_id = use_signal(|| None::<String>);
+    let mut bill_text = use_signal(|| linked_bill.clone().unwrap_or_default());
+    let mut bill_id = use_signal(|| linked_bill.clone());
     let bill_decision_text = use_signal(String::new);
     let bill_decision_id = use_signal(|| None::<String>);
-    let mut transfer_text = use_signal(String::new);
-    let mut transfer_id = use_signal(|| None::<String>);
+    let mut transfer_text = use_signal(|| linked_transfer.clone().unwrap_or_default());
+    let mut transfer_id = use_signal(|| linked_transfer.clone());
     let transfer_transition_text = use_signal(String::new);
     let transfer_transition_id = use_signal(|| None::<String>);
-    let mut count_text = use_signal(String::new);
-    let mut count_id = use_signal(|| None::<String>);
+    let mut count_text = use_signal(|| linked_count.clone().unwrap_or_default());
+    let mut count_id = use_signal(|| linked_count.clone());
     let count_revise_text = use_signal(String::new);
     let count_revise_id = use_signal(|| None::<String>);
     let count_transition_text = use_signal(String::new);
@@ -492,6 +614,16 @@ pub fn SupplyStandalone() -> Element {
         count_id.set(Some(id));
         screen.set(Screen::Count);
     });
+    if entry == Entry::Unavailable {
+        return rsx! {
+            div { class: "sup-root",
+                section { class: "sup-card", aria_label: "Supply record link unavailable",
+                    h2 { class: "sup-h2", "Record link unavailable" }
+                    p { class: "sup-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                }
+            }
+        };
+    }
     let body = match active {
         Screen::Home => rsx! {
             div { key: "{Screen::Home.key()}",
@@ -645,7 +777,7 @@ pub fn SupplyStandalone() -> Element {
 
 #[cfg(test)]
 mod screen_tests {
-    use super::{Screen, ready};
+    use super::{Entry, Link, Screen, clean_id, entry_for, id_ok, synthesized_route};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -659,11 +791,91 @@ mod screen_tests {
     }
 
     #[test]
-    fn lookup_ready_needs_short_nonblank_text() {
-        assert!(ready("rfq-1"));
-        assert!(ready("  rfq-1  "));
-        assert!(!ready(""));
-        assert!(!ready("   "));
-        assert!(!ready(&"x".repeat(101)));
+    fn lookup_open_requires_a_bounded_valid_id() {
+        assert!(id_ok("rfq-1"));
+        assert!(id_ok("  rfq-1  "));
+        assert!(id_ok("bill:2026.01_1"));
+        assert!(id_ok(&"x".repeat(200)));
+        assert!(!id_ok(""));
+        assert!(!id_ok("   "));
+        assert!(!id_ok("rfq\n1"));
+        assert!(!id_ok("rfq 1"));
+        assert!(!id_ok("rfq/1"));
+        assert!(!id_ok(&"x".repeat(201)));
+        assert_eq!(clean_id("  rfq-1  ").as_deref(), Some("rfq-1"));
+        assert_eq!(clean_id(""), None);
+        assert_eq!(clean_id("   "), None);
+        assert_eq!(clean_id("rfq 1"), None);
+        assert_eq!(clean_id(&"x".repeat(201)), None);
+    }
+
+    #[test]
+    fn entry_links_open_typed_records_in_the_matching_workspace() {
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/supply/acme/rfq/rfq-1".to_owned())),
+            Entry::Link(Link::Rfq("rfq-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/supply/acme/bill/bill-1".to_owned())),
+            Entry::Link(Link::Bill("bill-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/supply/acme/transfer/transfer-1".to_owned())),
+            Entry::Link(Link::Transfer("transfer-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/supply/acme/count/count-1".to_owned())),
+            Entry::Link(Link::Count("count-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/supply/acme/rfq/rfq-1?tab=lines".to_owned())),
+            Entry::Link(Link::Rfq("rfq-1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/supply/acme".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/nowhere".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(synthesized_route(""), None);
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
+        assert_eq!(
+            entry_for("acme", Some("/supply/other/rfq/rfq-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/supply/acme/rfq/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/supply/acme/rfq".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/supply/acme/bogus/record-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/supply//acme/rfq/rfq-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/supply/acme/bill/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/supply/acme/transfer/{}", "x".repeat(201)))
+            ),
+            Entry::Unavailable
+        );
     }
 }
