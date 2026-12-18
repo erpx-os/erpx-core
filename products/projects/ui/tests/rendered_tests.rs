@@ -419,6 +419,7 @@ impl ProjectsPort for Fake {
 fn project_list_renders_rows() {
     let rendered = render(project_list_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Projects · acme");
+    assert_has(&rendered, "Search projects");
     assert_has(&rendered, "Alpha");
     assert_has(&rendered, "Beta");
     assert_has(&rendered, "active · user-1");
@@ -469,7 +470,8 @@ fn project_members_renders_rows() {
 #[test]
 fn wbs_record_renders_project_and_milestones() {
     let rendered = render(wbs_root, props(Fake::sample(), "project-1"));
-    assert_has(&rendered, "Work breakdown · acme");
+    assert_has(&rendered, "Projects · acme");
+    assert_has(&rendered, "Work breakdown");
     assert_has(&rendered, "Alpha");
     assert_has(&rendered, "Site build");
     assert_has(&rendered, "Foundation");

@@ -5,15 +5,17 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_service_product_ui::port::{
-    Card, CardAct, CollabPage, CollabReceipt, DispatchAction, DispatchRoster, Exception,
+    Card, CardAct, CollabPage, CollabReceipt, CustomerConfirmation, CustomerCurrency,
+    CustomerPreparation, CustomerReference, DispatchAction, DispatchRoster, Exception,
     ExceptionAction, ExceptionDetail, ExceptionPage, Fut, HttpServicePort, Job, JobDetail,
     JobPage, OpenContext, Person, Policy, Relation, Reservation, ServiceError, ServicePort,
     Support, SupportDetail,
 };
 use erpx_service_product_ui::screens::{
-    actions_for, card_actions, card_row, error_line, exception_actions_for, exception_rows,
-    job_rows, quantity_milli_of, relation_row, reserve_draft_ok, reserve_open, retryable,
-    spare_choices, stamp,
+    actions_for, card_actions, card_row, customer_create_open, customer_draft_ok,
+    customer_terms_of, customer_unavailable_text, error_line, exception_actions_for,
+    exception_rows, job_rows, quantity_milli_of, relation_row, reserve_draft_ok, reserve_open,
+    retryable, spare_choices, stamp,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -107,10 +109,14 @@ struct Mock {
     supports: Vec<SupportDetail>,
     relations: Vec<Relation>,
     cards: Vec<Card>,
+    preparation: CustomerPreparation,
     can_write: bool,
     can_review: bool,
     fail: Option<ServiceError>,
 }
+
+const CUSTOMER_CONTEXT_KEY: &str =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 impl Mock {
     fn sample() -> Self {
@@ -198,6 +204,29 @@ impl Mock {
                 version: 2,
                 completion_evidence: None,
             }],
+            preparation: CustomerPreparation {
+                company_id: "co1".to_owned(),
+                available: true,
+                context_key: Some(CUSTOMER_CONTEXT_KEY.to_owned()),
+                can_create: true,
+                currencies: vec![
+                    CustomerCurrency {
+                        code: "THB".to_owned(),
+                        name: "Thai baht".to_owned(),
+                    },
+                    CustomerCurrency {
+                        code: "USD".to_owned(),
+                        name: "US dollar".to_owned(),
+                    },
+                ],
+                customers: vec![CustomerReference {
+                    id: "party-existing".to_owned(),
+                    code: "CO-EXIST".to_owned(),
+                    name: "Existing Co".to_owned(),
+                    currency: "THB".to_owned(),
+                }],
+                unavailable_reason: None,
+            },
             can_write: true,
             can_review: true,
             fail: None,
@@ -489,6 +518,48 @@ impl ServicePort for Mock {
             }
         })
     }
+
+    fn get_customer_preparation<'a>(&'a self) -> Fut<'a, CustomerPreparation> {
+        let preparation = self.preparation.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(preparation),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_customer<'a>(
+        &'a self,
+        _expected_version: i64,
+        _context_key: &'a str,
+        code: &'a str,
+        name: &'a str,
+        currency: &'a str,
+        _tax_registration: Option<&'a str>,
+        _payment_terms_days: i64,
+        _credit_limit: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CustomerConfirmation> {
+        let confirmation = CustomerConfirmation {
+            command_id: key.to_owned(),
+            company_id: "co1".to_owned(),
+            id: format!("party-{key}"),
+            status: "active".to_owned(),
+            code: code.to_owned(),
+            name: name.to_owned(),
+            currency: currency.to_owned(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(confirmation),
+            }
+        })
+    }
 }
 
 #[test]
@@ -550,6 +621,15 @@ fn empty_pages_have_no_rows() {
         supports: Vec::new(),
         relations: Vec::new(),
         cards: Vec::new(),
+        preparation: CustomerPreparation {
+            company_id: "co1".to_owned(),
+            available: false,
+            context_key: None,
+            can_create: false,
+            currencies: Vec::new(),
+            customers: Vec::new(),
+            unavailable_reason: Some("authority-required".to_owned()),
+        },
         can_write: false,
         can_review: false,
         fail: None,
@@ -3742,13 +3822,13 @@ fn http_change_card_result_unknown_when_reread_stale() {
     assert_eq!(seq.calls().len(), 2);
 }
 
-fn texts(mutations: &dioxus::prelude::Mutations) -> Vec<String> {
+fn texts(mutations: &dioxus::dioxus_vdom::Mutations) -> Vec<String> {
     mutations
         .edits
         .iter()
         .filter_map(|edit| match edit {
-            dioxus::prelude::Mutation::CreateText { value }
-            | dioxus::prelude::Mutation::SetText { value } => Some(value.clone()),
+            dioxus::dioxus_vdom::Mutation::CreateText { value }
+            | dioxus::dioxus_vdom::Mutation::SetText { value } => Some(value.clone()),
             _ => None,
         })
         .collect()
@@ -3812,6 +3892,10 @@ fn collab_root(props: ListProps) -> dioxus::prelude::Element {
     erpx_service_product_ui::screens::CollaborationList(props.port, props.slug)
 }
 
+fn customer_root(props: ListProps) -> dioxus::prelude::Element {
+    erpx_service_product_ui::screens::CustomerPreparationScreen(props.port, props.slug)
+}
+
 #[derive(Clone)]
 struct RecordProps {
     port: Arc<dyn ServicePort>,
@@ -3850,6 +3934,15 @@ fn empty_mock() -> Mock {
         supports: Vec::new(),
         relations: Vec::new(),
         cards: Vec::new(),
+        preparation: CustomerPreparation {
+            company_id: "co1".to_owned(),
+            available: false,
+            context_key: None,
+            can_create: false,
+            currencies: Vec::new(),
+            customers: Vec::new(),
+            unavailable_reason: Some("authority-required".to_owned()),
+        },
         can_write: false,
         can_review: false,
         fail: None,
@@ -4042,4 +4135,270 @@ fn rendered_collaboration_empty_state() {
     let (_, all) = rendered(collab_root, list_props(arc_port(empty_mock())));
     has(&all, "No links yet");
     has(&all, "No action cards yet");
+}
+
+const CUSTOMER_PREP_OK: &str = r#"{"data":{"companyId":"co1","available":true,"contextKey":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","canCreate":true,"currencies":[{"code":"THB","name":"Thai baht"},{"code":"USD","name":"US dollar"}],"customers":[{"id":"party-existing","code":"CO-EXIST","name":"Existing Co","currency":"THB"}],"unavailableReason":null},"context":{}}"#;
+
+const CUSTOMER_PREP_UNAVAILABLE: &str = r#"{"data":{"companyId":"co1","available":false,"contextKey":null,"canCreate":false,"currencies":[],"customers":[],"unavailableReason":"authority-required"},"context":{}}"#;
+
+const CUSTOMER_CREATE_OK: &str = r#"{"data":{"id":"party-cust1","kind":"customer","code":"CUST-1","name":"Acme Parts","currency":"THB","taxRegistration":"010555","paymentTermsDays":30,"creditLimit":"1000.50","creditLimitMinor":100050},"context":{}}"#;
+
+const CUSTOMER_CONFIRM_OK: &str = r#"{"data":{"commandId":"kcust1","companyId":"co1","id":"party-cust1","kind":"customer","status":"active","code":"CUST-1","name":"Acme Parts","currency":"THB"},"context":{}}"#;
+
+fn customer_create(
+    port: &HttpServicePort<SeqB>,
+    key: &str,
+) -> Result<CustomerConfirmation, ServiceError> {
+    run(port.create_customer(
+        0,
+        CUSTOMER_CONTEXT_KEY,
+        "CUST-1",
+        "Acme Parts",
+        "THB",
+        Some("010555"),
+        30,
+        "1000.50",
+        key,
+    ))
+}
+
+#[test]
+fn http_get_customer_preparation_parse_and_unavailable_shape() {
+    let url = api("/customer-preparation");
+    let map = Map::new(&[(url.as_str(), 200, CUSTOMER_PREP_OK)]);
+    let port = http_map(map.clone());
+    let prep = run(port.get_customer_preparation()).expect("preparation");
+    assert!(prep.available);
+    assert!(prep.can_create);
+    assert_eq!(prep.company_id, "co1");
+    assert_eq!(prep.context_key.as_deref(), Some(CUSTOMER_CONTEXT_KEY));
+    assert_eq!(prep.currencies.len(), 2);
+    assert_eq!(prep.currencies[0].code, "THB");
+    assert_eq!(prep.customers.len(), 1);
+    assert_eq!(prep.customers[0].code, "CO-EXIST");
+    assert_eq!(prep.unavailable_reason, None);
+    let calls = map.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, url);
+    let map = Map::new(&[(url.as_str(), 200, CUSTOMER_PREP_UNAVAILABLE)]);
+    let port = http_map(map);
+    let prep = run(port.get_customer_preparation()).expect("unavailable preparation");
+    assert!(!prep.available);
+    assert!(!prep.can_create);
+    assert_eq!(prep.context_key, None);
+    assert_eq!(
+        prep.unavailable_reason.as_deref(),
+        Some("authority-required")
+    );
+    assert!(prep.currencies.is_empty());
+    assert!(prep.customers.is_empty());
+}
+
+#[test]
+fn http_customer_preparation_malformed_foreign_and_denied_fail_closed() {
+    let url = api("/customer-preparation");
+    let foreign = CUSTOMER_PREP_OK.replace("\"co1\"", "\"other-co\"");
+    let map = Map::new(&[(url.as_str(), 200, foreign.as_str())]);
+    let port = http_map(map);
+    let err = run(port.get_customer_preparation()).expect_err("foreign company must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    let malformed = r#"{"data":{"companyId":"co1","available":true,"contextKey":null,"canCreate":true,"currencies":[],"customers":[],"unavailableReason":"authority-required"},"context":{}}"#;
+    let map = Map::new(&[(url.as_str(), 200, malformed)]);
+    let port = http_map(map);
+    let err = run(port.get_customer_preparation()).expect_err("malformed shape must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    let map = Map::new(&[(url.as_str(), 403, r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#)]);
+    let port = http_map(map);
+    let err = run(port.get_customer_preparation()).expect_err("denied read must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+}
+
+#[test]
+fn http_create_customer_posts_then_confirms() {
+    let seq = SeqB::new(&[(201, CUSTOMER_CREATE_OK), (200, CUSTOMER_CONFIRM_OK)]);
+    let port = seq_http(seq.clone());
+    let receipt = customer_create(&port, "kcust1").expect("customer receipt");
+    assert_eq!(receipt.command_id, "kcust1");
+    assert_eq!(receipt.company_id, "co1");
+    assert_eq!(receipt.id, "party-cust1");
+    assert_eq!(receipt.status, "active");
+    assert_eq!(receipt.code, "CUST-1");
+    assert_eq!(receipt.name, "Acme Parts");
+    assert_eq!(receipt.currency, "THB");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, api("/customer-preparation"));
+    assert_eq!(calls[1].1, api("/customer-preparation/confirmations"));
+    assert_eq!(calls[0].0, calls[1].0);
+    for call in &calls {
+        assert!(call.0.contains(r#""expectedVersion":0"#));
+        assert!(call.0.contains(CUSTOMER_CONTEXT_KEY));
+        assert!(call.0.contains(r#""kind":"customer""#));
+        assert!(call.0.contains(r#""code":"CUST-1""#));
+        assert!(call.0.contains(r#""taxRegistration":"010555""#));
+        assert!(call.0.contains(r#""paymentTermsDays":30"#));
+        assert!(call.0.contains(r#""creditLimit":"1000.50""#));
+        assert_eq!(header(&call.2, "idempotency-key"), Some("kcust1"));
+    }
+}
+
+#[test]
+fn http_create_customer_validation_skips_network() {
+    let seq = SeqB::new(&[]);
+    let port = seq_http(seq.clone());
+    for (version, context, terms, credit, code) in [
+        (1, CUSTOMER_CONTEXT_KEY, 30, "1000.50", "CUST-1"),
+        (0, "not-a-context-key", 30, "1000.50", "CUST-1"),
+        (0, CUSTOMER_CONTEXT_KEY, 366, "1000.50", "CUST-1"),
+        (0, CUSTOMER_CONTEXT_KEY, 30, "1.005", "CUST-1"),
+        (0, CUSTOMER_CONTEXT_KEY, 30, "1000.50", ""),
+    ] {
+        let err = run(port.create_customer(
+            version,
+            context,
+            code,
+            "Acme Parts",
+            "THB",
+            Some("010555"),
+            terms,
+            credit,
+            "kcust-val",
+        ))
+        .expect_err("invalid customer must fail locally");
+        assert!(matches!(err, ServiceError::Invalid(_)), "{err:?}");
+    }
+    assert!(seq.calls().is_empty());
+}
+
+#[test]
+fn http_create_customer_forbidden_stops_after_post() {
+    let seq = SeqB::new(&[W_FORBIDDEN]);
+    let port = seq_http(seq.clone());
+    let err = customer_create(&port, "kcust-forbid").expect_err("denied create must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, api("/customer-preparation"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kcust-forbid"));
+}
+
+#[test]
+fn http_create_customer_replay_same_key_same_receipt() {
+    let seq = SeqB::new(&[
+        (201, CUSTOMER_CREATE_OK),
+        (200, CUSTOMER_CONFIRM_OK),
+        (200, CUSTOMER_CREATE_OK),
+        (200, CUSTOMER_CONFIRM_OK),
+    ]);
+    let port = seq_http(seq.clone());
+    let first = customer_create(&port, "kcust1").expect("first receipt");
+    let second = customer_create(&port, "kcust1").expect("replay receipt");
+    assert_eq!(first, second);
+    assert_eq!(first.id, "party-cust1");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 4);
+    assert!(calls
+        .iter()
+        .all(|call| header(&call.2, "idempotency-key") == Some("kcust1")));
+    assert_eq!(calls[0].0, calls[2].0);
+    assert_eq!(calls[1].0, calls[3].0);
+}
+
+#[test]
+fn http_create_customer_result_unknown_on_create_receipt_mismatch() {
+    let wrong = CUSTOMER_CREATE_OK.replace("100050", "999");
+    let seq = SeqB::new(&[(201, wrong.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = customer_create(&port, "kcust1").expect_err("mismatched receipt must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 1);
+}
+
+#[test]
+fn http_create_customer_result_unknown_on_confirmation_mismatch() {
+    let wrong = CUSTOMER_CONFIRM_OK.replace("\"kcust1\"", "\"other-key\"");
+    let seq = SeqB::new(&[(201, CUSTOMER_CREATE_OK), (200, wrong.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = customer_create(&port, "kcust1").expect_err("mismatched confirmation must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn mock_customer_preparation_gates_receipt_and_draft_rules() {
+    let mock = Mock::sample();
+    let prep = run(mock.get_customer_preparation()).expect("preparation");
+    assert!(customer_create_open(&prep));
+    assert!(customer_draft_ok(
+        &prep, "CUST-9", "New Co", "THB", "", "30", "0"
+    ));
+    assert!(!customer_draft_ok(
+        &prep, "CUST-9", "New Co", "EUR", "", "30", "0"
+    ));
+    assert!(!customer_draft_ok(
+        &prep, "", "New Co", "THB", "", "30", "0"
+    ));
+    assert!(!customer_draft_ok(
+        &prep, "CUST-9", "New Co", "THB", "", "366", "0"
+    ));
+    assert!(!customer_draft_ok(
+        &prep, "CUST-9", "New Co", "THB", "", "30", "1.005"
+    ));
+    assert_eq!(customer_terms_of("30"), Some(30));
+    assert_eq!(customer_terms_of(" 365 "), Some(365));
+    assert_eq!(customer_terms_of("-1"), None);
+    let mut denied = prep.clone();
+    denied.can_create = false;
+    assert!(!customer_create_open(&denied));
+    let mut unavailable = prep.clone();
+    unavailable.available = false;
+    unavailable.context_key = None;
+    assert!(!customer_create_open(&unavailable));
+    assert_eq!(
+        customer_unavailable_text(Some("purchase-required")),
+        customer_unavailable_text(Some("purchase-required"))
+    );
+    assert_ne!(
+        customer_unavailable_text(Some("purchase-required")),
+        customer_unavailable_text(Some("authority-required"))
+    );
+    let receipt = run(mock.create_customer(
+        0,
+        CUSTOMER_CONTEXT_KEY,
+        "CUST-9",
+        "New Co",
+        "THB",
+        None,
+        30,
+        "0",
+        "kmock-cust",
+    ))
+    .expect("mock receipt");
+    assert_eq!(receipt.command_id, "kmock-cust");
+    assert_eq!(receipt.id, "party-kmock-cust");
+    assert_eq!(receipt.status, "active");
+    assert_eq!(receipt.code, "CUST-9");
+}
+
+#[test]
+fn rendered_customer_preparation_form_from_fake_port() {
+    let (_, all) = rendered(
+        customer_root,
+        list_props(arc_port(Mock::sample())),
+    );
+    has(&all, "Service customers");
+    has(&all, "Prepare a customer before drafting a service agreement");
+    has(&all, "CO-EXIST · Existing Co · THB");
+    has(&all, "Customer code");
+    has(&all, "Currency");
+    has(&all, "Prepare customer");
+}
+
+#[test]
+fn rendered_customer_preparation_view_only_without_create_right() {
+    let (_, all) = rendered(customer_root, list_props(arc_port(empty_mock())));
+    has(&all, "Service customers");
+    has(&all, "View only");
+    has(&all, "Ask a current Company Finance preparer");
 }
