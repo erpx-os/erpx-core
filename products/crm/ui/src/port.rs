@@ -425,6 +425,39 @@ pub struct CalendarLeadFactsQuery {
     pub limit: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpportunityCount {
+    pub customer_id: String,
+    pub count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpportunityCountsQuery {
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub customer_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenOpportunity {
+    pub id: String,
+    pub title: String,
+    pub due_date: String,
+    pub stage: String,
+    pub close_date: String,
+    pub expected_minor: i64,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenOpportunitiesQuery {
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub customer_id: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReportFilters {
     pub from: Option<String>,
@@ -761,6 +794,26 @@ pub trait CrmPort: Send + Sync {
         Box::pin(async move {
             Err(CrmError::Unavailable(
                 "CRM calendar leads are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_opportunity_counts<'a>(
+        &'a self,
+        _query: &'a OpportunityCountsQuery,
+    ) -> Fut<'a, Vec<OpportunityCount>> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "CRM opportunity counts are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_open_opportunities<'a>(
+        &'a self,
+        _query: &'a OpenOpportunitiesQuery,
+    ) -> Fut<'a, Vec<OpenOpportunity>> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "CRM open opportunities are unavailable in this port".into(),
             ))
         })
     }
@@ -3138,6 +3191,203 @@ fn calendar_suffix_of(query: &CalendarLeadFactsQuery) -> Result<String, CrmError
     Ok(format!("/calendar-lead-facts?{}", parts.join("&")))
 }
 
+const PROJECTION_CUSTOMERS_LIMIT: usize = 8_192;
+const PROJECTION_CUSTOMERS_COUNT_LIMIT: usize = 1_024;
+const OPEN_OPPORTUNITIES_LIMIT: usize = 30;
+
+fn projection_invalid() -> CrmError {
+    CrmError::Invalid("Use one bounded CRM sales-projection read.".into())
+}
+
+fn validate_projection_scope(
+    company_id: &str,
+    branch_id: &Option<String>,
+    department_id: &Option<String>,
+) -> Result<(), CrmError> {
+    if !valid_case_event_id(company_id)
+        || branch_id.as_deref().is_some_and(|value| !valid_case_event_id(value))
+        || department_id
+            .as_deref()
+            .is_some_and(|value| !valid_case_event_id(value))
+    {
+        return Err(projection_invalid());
+    }
+    Ok(())
+}
+
+fn validate_opportunity_counts(query: &OpportunityCountsQuery) -> Result<(), CrmError> {
+    validate_projection_scope(&query.company_id, &query.branch_id, &query.department_id)?;
+    let joined = query.customer_ids.join(",");
+    if query.customer_ids.is_empty()
+        || query.customer_ids.len() > PROJECTION_CUSTOMERS_COUNT_LIMIT
+        || joined.encode_utf16().count() > PROJECTION_CUSTOMERS_LIMIT
+        || !query
+            .customer_ids
+            .iter()
+            .all(|id| valid_case_event_id(id) && !id.contains(','))
+    {
+        return Err(projection_invalid());
+    }
+    Ok(())
+}
+
+fn validate_open_opportunities(query: &OpenOpportunitiesQuery) -> Result<(), CrmError> {
+    validate_projection_scope(&query.company_id, &query.branch_id, &query.department_id)?;
+    if !valid_case_event_id(&query.customer_id) {
+        return Err(projection_invalid());
+    }
+    Ok(())
+}
+
+fn projection_scope_parts(
+    parts: &mut Vec<String>,
+    company_id: &str,
+    branch_id: &Option<String>,
+    department_id: &Option<String>,
+) {
+    parts.push(format!("company={}", escape(company_id)));
+    if let Some(value) = branch_id {
+        parts.push(format!("branch={}", escape(value)));
+    }
+    if let Some(value) = department_id {
+        parts.push(format!("department={}", escape(value)));
+    }
+}
+
+fn opportunity_counts_suffix(query: &OpportunityCountsQuery) -> Result<String, CrmError> {
+    validate_opportunity_counts(query)?;
+    let mut parts = Vec::new();
+    projection_scope_parts(
+        &mut parts,
+        &query.company_id,
+        &query.branch_id,
+        &query.department_id,
+    );
+    parts.push(format!("customers={}", escape(&query.customer_ids.join(","))));
+    Ok(format!(
+        "/sales-projection/opportunity-counts?{}",
+        parts.join("&")
+    ))
+}
+
+fn open_opportunities_suffix(query: &OpenOpportunitiesQuery) -> Result<String, CrmError> {
+    validate_open_opportunities(query)?;
+    let mut parts = Vec::new();
+    projection_scope_parts(
+        &mut parts,
+        &query.company_id,
+        &query.branch_id,
+        &query.department_id,
+    );
+    parts.push(format!("customer={}", escape(&query.customer_id)));
+    Ok(format!(
+        "/sales-projection/open-opportunities?{}",
+        parts.join("&")
+    ))
+}
+
+fn opportunity_count_of(row: &Value) -> Option<OpportunityCount> {
+    if !exact_keys(row, &["customer_id", "count"]) {
+        return None;
+    }
+    let customer_id = row.get("customer_id")?.as_str()?;
+    let count = row.get("count")?.as_i64()?;
+    if !valid_case_event_id(customer_id) || count < 0 {
+        return None;
+    }
+    Some(OpportunityCount {
+        customer_id: customer_id.to_owned(),
+        count,
+    })
+}
+
+fn opportunity_counts_of(
+    body: &str,
+    requested: &[String],
+) -> Result<Vec<OpportunityCount>, CrmError> {
+    let bad = || CrmError::Unavailable("malformed CRM opportunity counts in CRM response".into());
+    let data = data_of(body)?;
+    let rows = data.as_array().ok_or_else(bad)?;
+    if rows.len() > requested.len() {
+        return Err(bad());
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let count = opportunity_count_of(row).ok_or_else(bad)?;
+        if !requested.iter().any(|id| id == &count.customer_id)
+            || !seen.insert(count.customer_id.clone())
+        {
+            return Err(bad());
+        }
+        out.push(count);
+    }
+    Ok(out)
+}
+
+fn open_opportunity_of(row: &Value) -> Option<OpenOpportunity> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "title",
+            "due_date",
+            "stage",
+            "close_date",
+            "expected_minor",
+            "currency",
+        ],
+    ) {
+        return None;
+    }
+    let id = row.get("id")?.as_str()?;
+    let title = row.get("title")?.as_str()?;
+    let due_date = row.get("due_date")?.as_str()?;
+    let stage = row.get("stage")?.as_str()?;
+    let close_date = row.get("close_date")?.as_str()?;
+    let expected_minor = row.get("expected_minor")?.as_i64()?;
+    let currency = row.get("currency")?.as_str()?;
+    if !valid_case_event_id(id)
+        || !valid_history_text(title)
+        || !valid_case_event_id(due_date)
+        || !valid_case_event_id(stage)
+        || !valid_case_event_id(close_date)
+        || expected_minor < 0
+        || !valid_case_event_id(currency)
+    {
+        return None;
+    }
+    Some(OpenOpportunity {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        due_date: due_date.to_owned(),
+        stage: stage.to_owned(),
+        close_date: close_date.to_owned(),
+        expected_minor,
+        currency: currency.to_owned(),
+    })
+}
+
+fn open_opportunities_of(body: &str) -> Result<Vec<OpenOpportunity>, CrmError> {
+    let bad =
+        || CrmError::Unavailable("malformed CRM open opportunities in CRM response".into());
+    let data = data_of(body)?;
+    let rows = data.as_array().ok_or_else(bad)?;
+    if rows.len() > OPEN_OPPORTUNITIES_LIMIT {
+        return Err(bad());
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let opportunity = open_opportunity_of(row).ok_or_else(bad)?;
+        if !seen.insert(opportunity.id.clone()) {
+            return Err(bad());
+        }
+        out.push(opportunity);
+    }
+    Ok(out)
+}
+
 fn minor_of(row: &Value) -> Option<i64> {
     row.get("expected_minor").and_then(Value::as_i64).or_else(|| {
         row.get("expected_minor")
@@ -3912,6 +4162,28 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             calendar_facts_of(&reply.body, query.limit)
         })
     }
+
+    fn get_opportunity_counts<'a>(
+        &'a self,
+        query: &'a OpportunityCountsQuery,
+    ) -> Fut<'a, Vec<OpportunityCount>> {
+        Box::pin(async move {
+            let suffix = opportunity_counts_suffix(query)?;
+            let reply = self.get(&suffix)?;
+            opportunity_counts_of(&reply.body, &query.customer_ids)
+        })
+    }
+
+    fn get_open_opportunities<'a>(
+        &'a self,
+        query: &'a OpenOpportunitiesQuery,
+    ) -> Fut<'a, Vec<OpenOpportunity>> {
+        Box::pin(async move {
+            let suffix = open_opportunities_suffix(query)?;
+            let reply = self.get(&suffix)?;
+            open_opportunities_of(&reply.body)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -3928,8 +4200,9 @@ mod tests {
         IdentityAccountCreate,
         IdentityContactCreate, IdentityGuestSharing, IdentityLinkFinance, IdentityLinkGuest,
         IdentityReceipt, LeadCreate, LeadCreateReceipt, LeadQualify, LeadQualifyReceipt,
-        LeadReassign, LeadReassignReceipt, LeadStateChange, LeadStateReceipt, OpportunityChange,
-        OpportunityReceipt,
+        LeadReassign, LeadReassignReceipt, LeadStateChange, LeadStateReceipt, OpenOpportunitiesQuery,
+        OpportunityChange, OpportunityCountsQuery, OpportunityReceipt, open_opportunities_suffix,
+        opportunity_counts_suffix,
         activity_change_context_of, activity_change_key, activity_change_receipt_matches,
         activity_create_receipt_matches, activity_key, command_key, guest_sharing_key,
         guest_sharing_receipt_matches, identity_account_key, identity_account_receipt_matches,
@@ -5628,6 +5901,291 @@ mod tests {
     fn default_port_calendar_is_unavailable() {
         assert!(matches!(
             run(BarePort.list_calendar_leads(&cal_query())),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    fn proj_counts_query() -> OpportunityCountsQuery {
+        OpportunityCountsQuery {
+            company_id: "company-1".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            department_id: Some("dept-1".to_owned()),
+            customer_ids: vec!["customer-1".to_owned(), "customer-2".to_owned()],
+        }
+    }
+
+    fn proj_open_query() -> OpenOpportunitiesQuery {
+        OpenOpportunitiesQuery {
+            company_id: "company-1".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            department_id: None,
+            customer_id: "customer-1".to_owned(),
+        }
+    }
+
+    fn proj_count_row_json() -> Value {
+        serde_json::json!({"customer_id": "customer-1", "count": 2})
+    }
+
+    fn proj_open_row_json() -> Value {
+        serde_json::json!({
+            "id": "lead-1",
+            "title": "Deal",
+            "due_date": "2026-01-15",
+            "stage": "discovery",
+            "close_date": "2026-02-01",
+            "expected_minor": 12500,
+            "currency": "THB",
+        })
+    }
+
+    #[test]
+    fn http_opportunity_counts_request_shape_and_parse() {
+        let mut second = proj_count_row_json();
+        second["customer_id"] = serde_json::json!("customer-2");
+        second["count"] = serde_json::json!(0);
+        let (port, log) = hist_http(Ok((200, cal_body(vec![proj_count_row_json(), second]))));
+        let counts = run(port.get_opportunity_counts(&proj_counts_query())).expect("counts");
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["https://host.test/api/v1/holdings/acme/crm/sales-projection/opportunity-counts?company=company-1&branch=branch-1&department=dept-1&customers=customer-1%2Ccustomer-2"]
+        );
+        assert_eq!(counts.len(), 2);
+        assert_eq!(counts[0].customer_id, "customer-1");
+        assert_eq!(counts[0].count, 2);
+        assert_eq!(counts[1].customer_id, "customer-2");
+        assert_eq!(counts[1].count, 0);
+    }
+
+    #[test]
+    fn http_open_opportunities_request_shape_and_parse() {
+        let (port, log) = hist_http(Ok((200, cal_body(vec![proj_open_row_json()]))));
+        let rows = run(port.get_open_opportunities(&proj_open_query())).expect("open");
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["https://host.test/api/v1/holdings/acme/crm/sales-projection/open-opportunities?company=company-1&branch=branch-1&customer=customer-1"]
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "lead-1");
+        assert_eq!(rows[0].title, "Deal");
+        assert_eq!(rows[0].due_date, "2026-01-15");
+        assert_eq!(rows[0].stage, "discovery");
+        assert_eq!(rows[0].close_date, "2026-02-01");
+        assert_eq!(rows[0].expected_minor, 12_500);
+        assert_eq!(rows[0].currency, "THB");
+    }
+
+    #[test]
+    fn http_projection_minimal_queries_omit_optionals() {
+        let mut counts = proj_counts_query();
+        counts.branch_id = None;
+        counts.department_id = None;
+        counts.customer_ids = vec!["customer-1".to_owned()];
+        let (port, log) = hist_http(Ok((200, cal_body(Vec::new()))));
+        assert!(run(port.get_opportunity_counts(&counts))
+            .expect("minimal counts")
+            .is_empty());
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["https://host.test/api/v1/holdings/acme/crm/sales-projection/opportunity-counts?company=company-1&customers=customer-1"]
+        );
+        let mut open = proj_open_query();
+        open.branch_id = None;
+        let (port, log) = hist_http(Ok((200, cal_body(Vec::new()))));
+        assert!(run(port.get_open_opportunities(&open))
+            .expect("minimal open")
+            .is_empty());
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["https://host.test/api/v1/holdings/acme/crm/sales-projection/open-opportunities?company=company-1&customer=customer-1"]
+        );
+    }
+
+    #[test]
+    fn projection_validate_mirrors_server_bounds() {
+        let mut at_ceiling = proj_counts_query();
+        at_ceiling.customer_ids = (0..1_024).map(|index| format!("c{index}")).collect();
+        assert!(opportunity_counts_suffix(&at_ceiling).is_ok());
+        assert!(open_opportunities_suffix(&proj_open_query()).is_ok());
+        let bad_counts = |mutate: &dyn Fn(&mut OpportunityCountsQuery)| {
+            let mut query = proj_counts_query();
+            mutate(&mut query);
+            let (port, log) = hist_http(Ok((200, cal_body(Vec::new()))));
+            assert!(matches!(
+                run(port.get_opportunity_counts(&query)),
+                Err(CrmError::Invalid(_))
+            ));
+            assert!(log.lock().expect("log lock").is_empty());
+        };
+        bad_counts(&|query| query.company_id = String::new());
+        bad_counts(&|query| query.company_id = "x".repeat(201));
+        bad_counts(&|query| query.branch_id = Some("a\u{0001}".to_owned()));
+        bad_counts(&|query| query.department_id = Some(String::new()));
+        bad_counts(&|query| query.customer_ids = Vec::new());
+        bad_counts(&|query| query.customer_ids = vec!["a,b".to_owned()]);
+        bad_counts(&|query| query.customer_ids = vec!["a\u{0001}".to_owned()]);
+        bad_counts(&|query| {
+            query.customer_ids = (0..1_025).map(|index| format!("c{index}")).collect();
+        });
+        bad_counts(&|query| query.customer_ids = vec!["x".repeat(200); 42]);
+        let bad_open = |mutate: &dyn Fn(&mut OpenOpportunitiesQuery)| {
+            let mut query = proj_open_query();
+            mutate(&mut query);
+            let (port, log) = hist_http(Ok((200, cal_body(Vec::new()))));
+            assert!(matches!(
+                run(port.get_open_opportunities(&query)),
+                Err(CrmError::Invalid(_))
+            ));
+            assert!(log.lock().expect("log lock").is_empty());
+        };
+        bad_open(&|query| query.company_id = String::new());
+        bad_open(&|query| query.branch_id = Some("a\nb".to_owned()));
+        bad_open(&|query| query.customer_id = String::new());
+        bad_open(&|query| query.customer_id = "x".repeat(201));
+    }
+
+    #[test]
+    fn http_projection_malformed_replies_are_unavailable() {
+        let bad_counts = |body: String| {
+            let (port, _) = hist_http(Ok((200, body)));
+            matches!(
+                run(port.get_opportunity_counts(&proj_counts_query())),
+                Err(CrmError::Unavailable(_))
+            )
+        };
+        assert!(bad_counts("{}".to_owned()));
+        assert!(bad_counts("not json".to_owned()));
+        assert!(bad_counts(r#"{"data":{},"context":{}}"#.to_owned()));
+        let mut missing = proj_count_row_json();
+        missing.as_object_mut().expect("object").remove("count");
+        assert!(bad_counts(cal_body(vec![missing])));
+        let mut extra = proj_count_row_json();
+        extra["unexpected"] = serde_json::json!("x");
+        assert!(bad_counts(cal_body(vec![extra])));
+        let mut negative = proj_count_row_json();
+        negative["count"] = serde_json::json!(-1);
+        assert!(bad_counts(cal_body(vec![negative])));
+        let mut fractional = proj_count_row_json();
+        fractional["count"] = serde_json::json!(1.5);
+        assert!(bad_counts(cal_body(vec![fractional])));
+        let mut control = proj_count_row_json();
+        control["customer_id"] = serde_json::json!("a\u{0001}b");
+        assert!(bad_counts(cal_body(vec![control])));
+        assert!(bad_counts(cal_body(vec![
+            proj_count_row_json(),
+            proj_count_row_json()
+        ])));
+        let mut unrequested = proj_count_row_json();
+        unrequested["customer_id"] = serde_json::json!("customer-9");
+        assert!(bad_counts(cal_body(vec![unrequested])));
+        let bad_open = |body: String| {
+            let (port, _) = hist_http(Ok((200, body)));
+            matches!(
+                run(port.get_open_opportunities(&proj_open_query())),
+                Err(CrmError::Unavailable(_))
+            )
+        };
+        assert!(bad_open("{}".to_owned()));
+        let mut missing = proj_open_row_json();
+        missing.as_object_mut().expect("object").remove("currency");
+        assert!(bad_open(cal_body(vec![missing])));
+        let mut extra = proj_open_row_json();
+        extra["unexpected"] = serde_json::json!("x");
+        assert!(bad_open(cal_body(vec![extra])));
+        let mut negative = proj_open_row_json();
+        negative["expected_minor"] = serde_json::json!(-1);
+        assert!(bad_open(cal_body(vec![negative])));
+        let mut text_minor = proj_open_row_json();
+        text_minor["expected_minor"] = serde_json::json!("12500");
+        assert!(bad_open(cal_body(vec![text_minor])));
+        let mut title = proj_open_row_json();
+        title["title"] = serde_json::json!("x".repeat(2_001));
+        assert!(bad_open(cal_body(vec![title])));
+        let mut stage = proj_open_row_json();
+        stage["stage"] = serde_json::json!("");
+        assert!(bad_open(cal_body(vec![stage])));
+        assert!(bad_open(cal_body(vec![
+            proj_open_row_json(),
+            proj_open_row_json()
+        ])));
+    }
+
+    #[test]
+    fn http_projection_over_bounds_are_unavailable() {
+        let mut second = proj_count_row_json();
+        second["customer_id"] = serde_json::json!("customer-2");
+        let mut third = proj_count_row_json();
+        third["customer_id"] = serde_json::json!("customer-3");
+        let (port, _) = hist_http(Ok((200, cal_body(vec![
+            proj_count_row_json(),
+            second,
+            third,
+        ]))));
+        assert!(matches!(
+            run(port.get_opportunity_counts(&proj_counts_query())),
+            Err(CrmError::Unavailable(_))
+        ));
+        let rows: Vec<Value> = (0..31)
+            .map(|index| {
+                let mut row = proj_open_row_json();
+                row["id"] = serde_json::json!(format!("lead-{index}"));
+                row
+            })
+            .collect();
+        let (port, _) = hist_http(Ok((200, cal_body(rows))));
+        assert!(matches!(
+            run(port.get_open_opportunities(&proj_open_query())),
+            Err(CrmError::Unavailable(_))
+        ));
+        let rows: Vec<Value> = (0..30)
+            .map(|index| {
+                let mut row = proj_open_row_json();
+                row["id"] = serde_json::json!(format!("lead-{index}"));
+                row
+            })
+            .collect();
+        let (port, _) = hist_http(Ok((200, cal_body(rows))));
+        assert_eq!(
+            run(port.get_open_opportunities(&proj_open_query()))
+                .expect("thirty rows")
+                .len(),
+            30
+        );
+    }
+
+    #[test]
+    fn http_projection_denied_unauthorized_invalid_and_transport_map() {
+        let error_body = r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#;
+        let (port, _) = hist_http(Ok((403, error_body.to_owned())));
+        assert!(matches!(
+            run(port.get_opportunity_counts(&proj_counts_query())),
+            Err(CrmError::Denied(_))
+        ));
+        let (port, _) = hist_http(Ok((401, error_body.to_owned())));
+        assert!(matches!(
+            run(port.get_open_opportunities(&proj_open_query())),
+            Err(CrmError::Unauthorized)
+        ));
+        let (port, _) = hist_http(Ok((422, error_body.to_owned())));
+        assert!(matches!(
+            run(port.get_opportunity_counts(&proj_counts_query())),
+            Err(CrmError::Invalid(_))
+        ));
+        let (port, _) = hist_http(Err("down".to_owned()));
+        assert!(matches!(
+            run(port.get_open_opportunities(&proj_open_query())),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn default_port_projection_is_unavailable() {
+        assert!(matches!(
+            run(BarePort.get_opportunity_counts(&proj_counts_query())),
+            Err(CrmError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(BarePort.get_open_opportunities(&proj_open_query())),
             Err(CrmError::Unavailable(_))
         ));
     }

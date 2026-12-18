@@ -11,6 +11,7 @@ use crate::port::{
     IdentityContactCreate, IdentityGuestLink, IdentityGuestSharing, IdentityLinkFinance,
     IdentityLinkGuest, Lead, LeadCreate, LeadPage, LeadQualify, LeadReassign, LeadStateChange,
     LinkedSales,
+    OpenOpportunitiesQuery, OpenOpportunity, OpportunityCount, OpportunityCountsQuery,
     Opportunity, OpportunityChange, QualifyCustomer, ReportAccess, ReportBreak, ReportFilters,
     ReportMetric, ReportOutcome, ReportValue, ReportView, WorkEntry,
     activity_change_receipt_matches,
@@ -379,6 +380,134 @@ pub fn build_calendar_query(
         search: search.to_owned(),
         limit: CALENDAR_LIMIT,
     })
+}
+
+const PROJECTION_COMPANY_BLOCKED: &str =
+    "Your company scope is not known yet — reload the workspace before viewing open opportunities.";
+
+fn projection_optional_id(value: &str) -> Result<Option<String>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if !valid_case_event_id(value) {
+        return Err("One of the opportunity filters is not valid.".to_owned());
+    }
+    Ok(Some(value.to_owned()))
+}
+
+fn projection_company(company_id: &str) -> Result<String, String> {
+    let company_id = company_id.trim();
+    if !valid_case_event_id(company_id) {
+        return Err(PROJECTION_COMPANY_BLOCKED.to_owned());
+    }
+    Ok(company_id.to_owned())
+}
+
+pub fn build_opportunity_counts_query(
+    company_id: &str,
+    branch_id: &str,
+    department_id: &str,
+    customers: &str,
+) -> Result<OpportunityCountsQuery, String> {
+    let company_id = projection_company(company_id)?;
+    let mut customer_ids: Vec<String> = Vec::new();
+    for part in customers.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            return Err(
+                "Enter at least one customer, with no empty entries between commas.".to_owned(),
+            );
+        }
+        if !valid_case_event_id(part) {
+            return Err("One of the customer ids is not valid.".to_owned());
+        }
+        if !customer_ids.iter().any(|seen| seen == part) {
+            customer_ids.push(part.to_owned());
+        }
+    }
+    if customer_ids.len() > 1_024 {
+        return Err("Use at most 1,024 customers.".to_owned());
+    }
+    if customer_ids.join(",").encode_utf16().count() > 8_192 {
+        return Err("The customer list is too long — use fewer or shorter customer ids.".to_owned());
+    }
+    Ok(OpportunityCountsQuery {
+        company_id,
+        branch_id: projection_optional_id(branch_id)?,
+        department_id: projection_optional_id(department_id)?,
+        customer_ids,
+    })
+}
+
+pub fn build_open_opportunities_query(
+    company_id: &str,
+    branch_id: &str,
+    department_id: &str,
+    customer_id: &str,
+) -> Result<OpenOpportunitiesQuery, String> {
+    let customer_id = customer_id.trim();
+    if !valid_case_event_id(customer_id) {
+        return Err("Enter one valid customer to show its open opportunities.".to_owned());
+    }
+    Ok(OpenOpportunitiesQuery {
+        company_id: projection_company(company_id)?,
+        branch_id: projection_optional_id(branch_id)?,
+        department_id: projection_optional_id(department_id)?,
+        customer_id: customer_id.to_owned(),
+    })
+}
+
+pub fn opportunity_count_row(count: &OpportunityCount) -> Row {
+    Row {
+        id: count.customer_id.clone(),
+        title: "Open opportunities".to_owned(),
+        sub: String::new(),
+        amount: count.count.to_string(),
+    }
+}
+
+pub fn opportunity_count_rows(
+    query: &OpportunityCountsQuery,
+    counts: &[OpportunityCount],
+) -> Vec<Row> {
+    query
+        .customer_ids
+        .iter()
+        .enumerate()
+        .map(|(index, customer_id)| {
+            let found = counts
+                .iter()
+                .find(|count| &count.customer_id == customer_id);
+            let mut row = match found {
+                Some(count) => opportunity_count_row(count),
+                None => Row {
+                    id: customer_id.clone(),
+                    title: "Open opportunities".to_owned(),
+                    sub: String::new(),
+                    amount: "0".to_owned(),
+                },
+            };
+            row.sub = format!("Customer {}", index + 1);
+            row
+        })
+        .collect()
+}
+
+pub fn open_opportunity_row(opportunity: &OpenOpportunity) -> Row {
+    Row {
+        id: opportunity.id.clone(),
+        title: opportunity.title.clone(),
+        sub: join_bits(&[
+            stage_label(&opportunity.stage).as_str(),
+            opportunity.due_date.as_str(),
+        ]),
+        amount: money(opportunity.expected_minor, &opportunity.currency),
+    }
+}
+
+pub fn open_opportunity_rows(opportunities: &[OpenOpportunity]) -> Vec<Row> {
+    opportunities.iter().map(open_opportunity_row).collect()
 }
 
 pub fn qualified_count(page: &LeadPage) -> usize {
@@ -5917,6 +6046,256 @@ pub fn CalendarPanel(
 }
 
 #[allow(non_snake_case)]
+pub fn SalesProjectionPanel(
+    port: Arc<dyn CrmPort>,
+    holding_slug: String,
+    company_id: String,
+) -> Element {
+    let first = port.clone();
+    let second = port.clone();
+    let mut counts_pending = use_signal(|| None::<OpportunityCountsQuery>);
+    let counts = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match counts_pending.read().clone() {
+                Some(query) => p.get_opportunity_counts(&query).await,
+                None => Ok(Vec::new()),
+            }
+        }
+    });
+    let mut open_pending = use_signal(|| None::<OpenOpportunitiesQuery>);
+    let open = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match open_pending.read().clone() {
+                Some(query) => p.get_open_opportunities(&query).await,
+                None => Ok(Vec::new()),
+            }
+        }
+    });
+    let mut branch = use_signal(String::new);
+    let mut department = use_signal(String::new);
+    let mut customers = use_signal(String::new);
+    let mut customer = use_signal(String::new);
+    let mut counts_validation = use_signal(|| None::<String>);
+    let mut open_validation = use_signal(|| None::<String>);
+    let counts_retry = Callback::new(move |_: ()| {
+        let mut r = counts;
+        r.restart();
+    });
+    let open_retry = Callback::new(move |_: ()| {
+        let mut r = open;
+        r.restart();
+    });
+    let counts_got = counts.read();
+    let counts_queried = counts_pending.read().is_some();
+    let (found_counts, counts_error) = if !counts_queried {
+        (Vec::new(), None)
+    } else {
+        match view((*counts_got).as_ref()) {
+            View::Ready(found) => (found.clone(), None),
+            View::Fail(found_error) => (Vec::new(), Some(found_error.clone())),
+            View::Wait => (Vec::new(), None),
+        }
+    };
+    let counts_waiting = counts_queried && (*counts_got).is_none();
+    let counts_rows = match counts_pending.read().clone() {
+        Some(query) => opportunity_count_rows(&query, &found_counts),
+        None => Vec::new(),
+    };
+    let counts_total: i64 = found_counts.iter().map(|count| count.count).sum();
+    let open_got = open.read();
+    let open_queried = open_pending.read().is_some();
+    let (found_open, open_error) = if !open_queried {
+        (Vec::new(), None)
+    } else {
+        match view((*open_got).as_ref()) {
+            View::Ready(found) => (found.clone(), None),
+            View::Fail(found_error) => (Vec::new(), Some(found_error.clone())),
+            View::Wait => (Vec::new(), None),
+        }
+    };
+    let open_waiting = open_queried && (*open_got).is_none();
+    let open_rows: Vec<(OpenOpportunity, Row)> = found_open
+        .iter()
+        .map(|opportunity| (opportunity.clone(), open_opportunity_row(opportunity)))
+        .collect();
+    let branch_now = branch.read().clone();
+    let department_now = department.read().clone();
+    let customers_now = customers.read().clone();
+    let customer_now = customer.read().clone();
+    let counts_validation_now = counts_validation.read().clone();
+    let open_validation_now = open_validation.read().clone();
+    let company_counts = company_id.clone();
+    let company_open = company_id.clone();
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("Open opportunities", &holding_slug)}
+            section { class: "crm-card", aria_label: "Customer open opportunities",
+                h2 { class: "crm-h2", "Open opportunities" }
+                p { class: "crm-muted",
+                    "Open opportunity counts per customer and the open deals for one customer."
+                }
+                label { class: "crm-form-label", r#for: "crm-proj-branch",
+                    "Branch filter"
+                    input {
+                        id: "crm-proj-branch",
+                        class: "crm-input",
+                        value: "{branch_now}",
+                        disabled: counts_waiting || open_waiting,
+                        oninput: move |event| branch.set(event.value()),
+                    }
+                }
+                label { class: "crm-form-label", r#for: "crm-proj-department",
+                    "Department filter"
+                    input {
+                        id: "crm-proj-department",
+                        class: "crm-input",
+                        value: "{department_now}",
+                        disabled: counts_waiting || open_waiting,
+                        oninput: move |event| department.set(event.value()),
+                    }
+                }
+                label { class: "crm-form-label", r#for: "crm-proj-customers",
+                    "Customers for counts"
+                    input {
+                        id: "crm-proj-customers",
+                        class: "crm-input",
+                        value: "{customers_now}",
+                        placeholder: "customer-1, customer-2",
+                        disabled: counts_waiting,
+                        oninput: move |event| customers.set(event.value()),
+                    }
+                }
+                if let Some(message) = &counts_validation_now {
+                    p { class: "crm-error", role: "alert", "{message}" }
+                }
+                if let Some(found_error) = &counts_error {
+                    {fail_block(found_error, counts_retry)}
+                }
+                button {
+                    class: "crm-btn",
+                    type: "button",
+                    disabled: counts_waiting,
+                    onclick: move |_| {
+                        match build_opportunity_counts_query(
+                            &company_counts,
+                            &branch.read(),
+                            &department.read(),
+                            &customers.read(),
+                        ) {
+                            Ok(query) => {
+                                counts_validation.set(None);
+                                counts_pending.set(Some(query));
+                                let mut r = counts;
+                                r.restart();
+                            }
+                            Err(message) => counts_validation.set(Some(message)),
+                        }
+                    },
+                    if counts_waiting { "Loading…" } else { "Show counts" }
+                }
+                if !counts_queried {
+                    p { class: "crm-muted",
+                        "Enter one or more customers, then show their open opportunity counts."
+                    }
+                }
+                if counts_queried && !counts_waiting && counts_error.is_none() {
+                    p { class: "crm-muted", "{counts_total} open opportunities in total" }
+                }
+                div { class: "crm-rows",
+                    for row in counts_rows.clone() {
+                        div {
+                            key: "count-{row.id}",
+                            class: "crm-row",
+                            span {
+                                span { class: "crm-row-title", "{row.title}" }
+                                span { class: "crm-row-sub", "{row.sub}" }
+                            }
+                            span { class: "crm-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                label { class: "crm-form-label", r#for: "crm-proj-customer",
+                    "Customer for open deals"
+                    input {
+                        id: "crm-proj-customer",
+                        class: "crm-input",
+                        value: "{customer_now}",
+                        disabled: open_waiting,
+                        oninput: move |event| customer.set(event.value()),
+                    }
+                }
+                if let Some(message) = &open_validation_now {
+                    p { class: "crm-error", role: "alert", "{message}" }
+                }
+                if let Some(found_error) = &open_error {
+                    {fail_block(found_error, open_retry)}
+                }
+                button {
+                    class: "crm-btn",
+                    type: "button",
+                    disabled: open_waiting,
+                    onclick: move |_| {
+                        match build_open_opportunities_query(
+                            &company_open,
+                            &branch.read(),
+                            &department.read(),
+                            &customer.read(),
+                        ) {
+                            Ok(query) => {
+                                open_validation.set(None);
+                                open_pending.set(Some(query));
+                                let mut r = open;
+                                r.restart();
+                            }
+                            Err(message) => open_validation.set(Some(message)),
+                        }
+                    },
+                    if open_waiting { "Loading…" } else { "Show open opportunities" }
+                }
+                if !open_queried {
+                    p { class: "crm-muted",
+                        "Enter one customer, then show its open opportunities."
+                    }
+                }
+                if open_waiting {
+                    p { class: "crm-muted", "Loading…" }
+                }
+                if open_queried && !open_waiting && open_error.is_none() && found_open.is_empty() {
+                    div { class: "crm-empty",
+                        p { class: "crm-empty-title", "No open opportunities" }
+                        p { class: "crm-muted",
+                            "This customer has no open opportunities in the chosen scope."
+                        }
+                    }
+                }
+                if !found_open.is_empty() {
+                    p { class: "crm-muted", "{found_open.len()} open opportunities" }
+                }
+                div { class: "crm-rows",
+                    for (opportunity, row) in open_rows.clone() {
+                        div {
+                            key: "open-{opportunity.id}",
+                            class: "crm-row",
+                            span {
+                                a {
+                                    href: "/crm/{opportunity.id}",
+                                    span { class: "crm-row-title", "{row.title}" }
+                                }
+                                span { class: "crm-row-sub", "{row.sub}" }
+                            }
+                            span { class: "crm-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn LeadRecord(
     port: Arc<dyn CrmPort>,
     holding_slug: String,
@@ -6381,6 +6760,8 @@ mod tests {
         case_event_date, case_event_label, case_event_row, case_event_rows, report_outcome_row,
         work_kind_label, work_queue_label, work_row, work_rows, build_calendar_query,
         calendar_mode_label, calendar_row, calendar_rows, CALENDAR_LIMIT,
+        build_open_opportunities_query, build_opportunity_counts_query, open_opportunity_row,
+        open_opportunity_rows, opportunity_count_row, opportunity_count_rows,
         report_rows, reviewed_customers, stage_actions, stage_filter_label, unlinked_accounts,
         definitive_error, forget_intent, held_locked, intent_bound, opp_matches_held,
         remember_intent, restore_intent, stored_intent,
@@ -6393,7 +6774,8 @@ mod tests {
         IdentityContact, IdentityGuestLink, Lead, LeadPage, Opportunity, OpportunityChange,
         QualifyCustomer,
         ReportAccess, ReportBreak, ReportDefinition, ReportMetric, ReportOption, ReportOutcome,
-        ReportValue, ReportView, WorkEntry, LEAD_SEARCH_LIMIT, valid_lead_stage_filter,
+        OpenOpportunity, OpportunityCount, ReportValue, ReportView, WorkEntry, LEAD_SEARCH_LIMIT,
+        valid_lead_stage_filter,
     };
 
     fn ctx(
@@ -7697,5 +8079,132 @@ mod tests {
         assert_eq!(calendar_mode_label("mine"), "Mine");
         assert_eq!(calendar_mode_label("team"), "Team");
         assert_eq!(calendar_mode_label("all"), "all");
+    }
+
+    #[test]
+    fn opportunity_counts_builder_parses_trims_dedupes_and_scopes() {
+        let query = build_opportunity_counts_query(
+            " company-1 ",
+            " branch-1 ",
+            "",
+            "customer-1, customer-2 ,customer-1",
+        )
+        .expect("counts query");
+        assert_eq!(query.company_id, "company-1");
+        assert_eq!(query.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(query.department_id, None);
+        assert_eq!(query.customer_ids, ["customer-1", "customer-2"]);
+        let scoped = build_opportunity_counts_query("company-1", "", " dept-1 ", "customer-1")
+            .expect("scoped counts query");
+        assert_eq!(scoped.branch_id, None);
+        assert_eq!(scoped.department_id.as_deref(), Some("dept-1"));
+    }
+
+    #[test]
+    fn opportunity_counts_builder_rejects_bad_inputs() {
+        let bad_company =
+            build_opportunity_counts_query("", "", "", "customer-1").expect_err("company gate");
+        assert!(bad_company.contains("company scope"));
+        let empty = build_opportunity_counts_query("company-1", "", "", " ").expect_err("empty");
+        assert!(empty.contains("at least one customer"));
+        let gap =
+            build_opportunity_counts_query("company-1", "", "", "customer-1,,customer-2")
+                .expect_err("gap gate");
+        assert!(gap.contains("empty entries"));
+        let control =
+            build_opportunity_counts_query("company-1", "", "", "a\u{0001}b").expect_err("control");
+        assert!(control.contains("customer ids is not valid"));
+        let bad_branch =
+            build_opportunity_counts_query("company-1", "a\u{0001}", "", "customer-1")
+                .expect_err("branch gate");
+        assert!(bad_branch.contains("filters is not valid"));
+        let many = (0..1_025)
+            .map(|index| format!("customer-{index}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let too_many =
+            build_opportunity_counts_query("company-1", "", "", &many).expect_err("count gate");
+        assert!(too_many.contains("1,024"));
+        let long = (0..42)
+            .map(|index| format!("{}-{index}", "x".repeat(195)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let too_long =
+            build_opportunity_counts_query("company-1", "", "", &long).expect_err("length gate");
+        assert!(too_long.contains("too long"));
+    }
+
+    #[test]
+    fn open_opportunities_builder_gates_customer_scope_and_filters() {
+        let query =
+            build_open_opportunities_query("company-1", "", "dept-1", " customer-1 ").expect("open query");
+        assert_eq!(query.company_id, "company-1");
+        assert_eq!(query.branch_id, None);
+        assert_eq!(query.department_id.as_deref(), Some("dept-1"));
+        assert_eq!(query.customer_id, "customer-1");
+        let bad_customer =
+            build_open_opportunities_query("company-1", "", "", " ").expect_err("customer gate");
+        assert!(bad_customer.contains("one valid customer"));
+        let bad_company =
+            build_open_opportunities_query("", "", "", "customer-1").expect_err("company gate");
+        assert!(bad_company.contains("company scope"));
+        let bad_department =
+            build_open_opportunities_query("company-1", "", "a\nb", "customer-1")
+                .expect_err("department gate");
+        assert!(bad_department.contains("filters is not valid"));
+    }
+
+    #[test]
+    fn opportunity_count_rows_zero_fill_in_requested_order() {
+        let query =
+            build_opportunity_counts_query("company-1", "", "", "customer-1,customer-2,customer-3")
+                .expect("counts query");
+        let rows = opportunity_count_rows(
+            &query,
+            &[OpportunityCount {
+                customer_id: "customer-2".to_owned(),
+                count: 3,
+            }],
+        );
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, "customer-1");
+        assert_eq!(rows[0].title, "Open opportunities");
+        assert_eq!(rows[0].sub, "Customer 1");
+        assert_eq!(rows[0].amount, "0");
+        assert_eq!(rows[1].sub, "Customer 2");
+        assert_eq!(rows[1].amount, "3");
+        assert_eq!(rows[2].amount, "0");
+        let single = opportunity_count_row(&OpportunityCount {
+            customer_id: "customer-9".to_owned(),
+            count: 7,
+        });
+        assert_eq!(single.id, "customer-9");
+        assert_eq!(single.amount, "7");
+    }
+
+    fn open_opportunity() -> OpenOpportunity {
+        OpenOpportunity {
+            id: "lead-1".to_owned(),
+            title: "Deal".to_owned(),
+            due_date: "2026-01-15".to_owned(),
+            stage: "negotiation".to_owned(),
+            close_date: "2026-02-01".to_owned(),
+            expected_minor: 125_000,
+            currency: "THB".to_owned(),
+        }
+    }
+
+    #[test]
+    fn open_opportunity_rows_show_stage_due_and_money() {
+        let row = open_opportunity_row(&open_opportunity());
+        assert_eq!(row.id, "lead-1");
+        assert_eq!(row.title, "Deal");
+        assert_eq!(row.sub, "Negotiation · 2026-01-15");
+        assert_eq!(row.amount, "1,250.00 THB");
+        let mut bare = open_opportunity();
+        bare.stage = "custom_stage".to_owned();
+        let rows = open_opportunity_rows(&[open_opportunity(), bare]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].sub, "custom_stage · 2026-01-15");
     }
 }
