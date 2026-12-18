@@ -5,7 +5,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_recruit_product_ui::port::{
     Application, ApplicationAction, ApplicationDetail, ApplicationPage, Candidate,
-    CandidatePrivacy, Fut, HttpRecruitPort, OfferAction, Owner, PrivacyAction, PrivacyReceipt,
+    CandidatePrivacy, Fut, HireConsume, HirePayGroupCreate, HttpRecruitPort, OfferAction, Owner,
+    PrivacyAction, PrivacyReceipt,
     ProposalAction, Recommendation, RecruitError, RecruitPort, Requisition, RequisitionAction,
     RequisitionDetail, RequisitionEvent, RequisitionPage, RequisitionReceipt, Workspace,
 };
@@ -372,6 +373,7 @@ impl RecruitPort for Mock {
                     created_by: None,
                     history: Vec::new(),
                     handoff: None,
+                    purchases: None,
                 })),
             }
         })
@@ -966,6 +968,41 @@ fn http_get_application_detail_request_and_full_parse() {
         "http://127.0.0.1:4100/api/v1/holdings/acme/talent/applications/app1/detail"
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_application_detail_parses_purchases_and_rejects_malformed() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"interview","candidate_name":"Jane Doe"},"canWrite":true,"canReview":true,"actorId":"user-1","owners":[],"history":[],"purchases":{"recruit.applications":{"newWork":false,"settleExisting":true,"history":true,"revision":"r2"},"recruit.offers":{"newWork":true,"settleExisting":false,"history":false,"revision":"r3"}}},"context":{}}"#,
+    ));
+    let detail = run(port.get_application_detail("app1"))
+        .expect("detail")
+        .expect("some detail");
+    let buys = detail.purchases.expect("purchases");
+    assert_eq!(buys.len(), 2);
+    let apps = buys.get("recruit.applications").expect("applications");
+    assert!(!apps.new_work && apps.settle_existing && apps.history);
+    assert_eq!(apps.revision, "r2");
+    let offers = buys.get("recruit.offers").expect("offers");
+    assert!(offers.new_work && !offers.settle_existing && !offers.history);
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"interview","candidate_name":"Jane Doe"},"canWrite":true,"purchases":{"recruit.unknown":{"newWork":true,"settleExisting":true,"history":true,"revision":"r"}}},"context":{}}"#,
+    ));
+    let err = run(port.get_application_detail("app1")).expect_err("malformed purchases must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed application detail".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"interview","candidate_name":"Jane Doe"},"canWrite":true,"purchases":null},"context":{}}"#,
+    ));
+    let bare = run(port.get_application_detail("app1"))
+        .expect("bare detail")
+        .expect("some detail");
+    assert_eq!(bare.purchases, None);
 }
 
 #[test]
@@ -3627,4 +3664,367 @@ fn hire_handoff_and_privacy_pane_section_gates() {
         assert!(!gate("Overview"));
         assert!(!gate(" overview"));
     }
+}
+
+fn hire_workspace_body() -> &'static str {
+    r#"{"companyId":"co1","handoff":{"id":"hire1","applicationId":"app1","offerVersion":4,"candidateVersion":3,"legalName":"Jane Doe","email":"jane.doe@example.com","jobTitle":"Engineer","currency":"THB","baseAmountMinor":6500000,"startDate":"2027-03-01"},"receipt":null,"payGroups":[{"id":"pg-1","name":"Monthly","currency":"THB","frequency":"monthly"}],"people":[{"id":"person-1","legalName":"Jane Doe","version":2,"status":"active","mergedIntoId":null}],"canConsume":true,"canCreatePayGroup":false,"purchase":{"newWork":true,"settleExisting":true,"history":true,"revision":"r1"}}"#
+}
+
+fn hire_pay_group_req() -> HirePayGroupCreate {
+    HirePayGroupCreate {
+        handoff_id: "hire1".to_owned(),
+        expected_offer_version: 4,
+        expected_candidate_version: 3,
+        name: "Monthly salaries".to_owned(),
+        country_code: "th".to_owned(),
+        currency: "thb".to_owned(),
+        frequency: "monthly".to_owned(),
+        timezone: Some("Asia/Bangkok".to_owned()),
+        overtime_multiplier_bps: Some(15_000),
+        proration_method: Some("calendar_days".to_owned()),
+    }
+}
+
+fn hire_consume_req() -> HireConsume {
+    HireConsume {
+        handoff_id: "hire1".to_owned(),
+        expected_offer_version: 4,
+        expected_candidate_version: 3,
+        country_code: "TH".to_owned(),
+        pay_group_id: "pg-1".to_owned(),
+        reconcile_person_id: Some("person-1".to_owned()),
+        expected_person_version: Some(2),
+        evidence_ref: "signed offer and HR review".to_owned(),
+    }
+}
+
+#[test]
+fn http_get_hire_workspace_request_and_parse() {
+    let rec = Rec::new(
+        200,
+        &format!(r#"{{"data":{},"context":{{}}}}"#, hire_workspace_body()),
+    );
+    let port = http(rec.clone());
+    let found = run(port.get_hire_workspace("hire1"))
+        .expect("hire workspace read")
+        .expect("workspace present");
+    assert_eq!(found.company_id, "co1");
+    assert_eq!(found.handoff.id, "hire1");
+    assert_eq!(found.handoff.offer_version, 4);
+    assert_eq!(found.handoff.candidate_version, 3);
+    assert_eq!(found.handoff.currency, "THB");
+    assert_eq!(found.handoff.base_amount_minor, 6_500_000);
+    assert_eq!(found.handoff.start_date, "2027-03-01");
+    assert!(found.receipt.is_none());
+    assert_eq!(found.pay_groups.len(), 1);
+    assert_eq!(found.pay_groups[0].id, "pg-1");
+    assert_eq!(found.people.len(), 1);
+    assert_eq!(found.people[0].id, "person-1");
+    assert_eq!(found.people[0].version, 2);
+    assert!(found.can_consume);
+    assert_eq!(found.can_create_pay_group, Some(false));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/hire-handoffs/hire1/pay-groups"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_hire_workspace_denied_and_malformed_fail_closed() {
+    for (status, want) in [
+        (401, RecruitError::Unauthorized),
+        (403, RecruitError::Forbidden),
+        (404, RecruitError::NotFound),
+    ] {
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"HR_SETTINGS_FORBIDDEN","message":"denied"}}"#,
+        ));
+        assert_eq!(
+            run(port.get_hire_workspace("hire1")).expect_err("denied workspace must fail"),
+            want
+        );
+    }
+    let rec = Rec::new(200, r#"{"data":{},"context":{}}"#);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_hire_workspace("")).expect_err("empty handoff id must fail"),
+        RecruitError::Invalid("hire handoff id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    for body in [
+        r#"{"data":{"companyId":"co1","handoff":{"id":"other","offerVersion":4,"candidateVersion":3,"legalName":"Jane Doe","email":"jane.doe@example.com","jobTitle":"Engineer","currency":"THB","baseAmountMinor":6500000,"startDate":"2027-03-01"},"receipt":null,"payGroups":[],"people":[],"canConsume":true},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","handoff":{"id":"hire1","offerVersion":4,"candidateVersion":3,"legalName":"Jane Doe","email":"jane.doe@example.com","jobTitle":"Engineer","currency":"THB","baseAmountMinor":6500000,"startDate":"2027-03-01"},"receipt":null,"payGroups":[{"id":"pg-1","name":"Monthly","currency":"USD","frequency":"monthly"}],"people":[],"canConsume":true},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","handoff":{"id":"hire1","offerVersion":4,"candidateVersion":3,"legalName":"Jane Doe","email":"not-an-email","jobTitle":"Engineer","currency":"THB","baseAmountMinor":6500000,"startDate":"2027-03-01"},"receipt":null,"payGroups":[],"people":[],"canConsume":true},"context":{}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_hire_workspace("hire1"))
+            .expect_err("malformed workspace must fail closed");
+        assert!(matches!(err, RecruitError::Unavailable(_)), "{err:?}");
+    }
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_hire_workspace("hire1")).expect_err("transport failure must fail");
+    assert!(matches!(err, RecruitError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn http_create_hire_pay_group_request_shape_receipt_and_replay() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"pg-1","handoffId":"hire1","status":"active","currency":"THB"},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    for _ in 0..2 {
+        let created = run(
+            port.create_hire_pay_group(&hire_pay_group_req(), "rec-hire-pay-group-abc123"),
+        )
+        .expect("pay group create");
+        assert_eq!(created.id, "pg-1");
+        assert_eq!(created.handoff_id, "hire1");
+        assert_eq!(created.status, "active");
+        assert_eq!(created.currency, "THB");
+    }
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert!(calls[0].0.starts_with("POST "), "{}", calls[0].0);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/hire-handoffs/hire1/pay-groups"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-hire-pay-group-abc123")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let body: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("body json");
+    assert_eq!(body["expectedOfferVersion"], 4);
+    assert_eq!(body["expectedCandidateVersion"], 3);
+    assert_eq!(body["input"]["name"], "Monthly salaries");
+    assert_eq!(body["input"]["countryCode"], "TH");
+    assert_eq!(body["input"]["currency"], "THB");
+    assert_eq!(body["input"]["frequency"], "monthly");
+    assert_eq!(body["input"]["timezone"], "Asia/Bangkok");
+    assert_eq!(body["input"]["overtimeMultiplierBps"], 15_000);
+    assert_eq!(body["input"]["prorationMethod"], "calendar_days");
+}
+
+#[test]
+fn http_create_hire_pay_group_validation_forbidden_and_malformed() {
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"HR_SETTINGS_FORBIDDEN","message":"Your role cannot access this HR setting."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.create_hire_pay_group(&hire_pay_group_req(), "rec-hire-pay-group-abc123"))
+            .expect_err("forbidden pay group create must fail"),
+        RecruitError::Forbidden
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        422,
+        r#"{"error":{"code":"VALIDATION","message":"Choose a valid pay frequency."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_hire_pay_group(&hire_pay_group_req(), "rec-hire-pay-group-abc123"))
+        .expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("Choose a valid pay frequency.".to_owned())
+    );
+    assert_not_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    for body in [
+        r#"{"data":{"id":"pg-1","handoffId":"other","status":"active","currency":"THB"},"context":{}}"#,
+        r#"{"data":{"id":"pg-1","handoffId":"hire1","status":"draft","currency":"THB"},"context":{}}"#,
+        r#"{"data":{"id":"pg-1","handoffId":"hire1","status":"active","currency":"USD"},"context":{}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.create_hire_pay_group(&hire_pay_group_req(), "rec-hire-pay-group-abc123"))
+            .expect_err("malformed pay group result must fail closed");
+        assert!(matches!(err, RecruitError::Unavailable(_)), "{err:?}");
+    }
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let base = hire_pay_group_req();
+    let variants = [
+        HirePayGroupCreate {
+            expected_offer_version: 0,
+            ..base.clone()
+        },
+        HirePayGroupCreate {
+            name: "   ".to_owned(),
+            ..base.clone()
+        },
+        HirePayGroupCreate {
+            country_code: "THA".to_owned(),
+            ..base.clone()
+        },
+        HirePayGroupCreate {
+            currency: "TH".to_owned(),
+            ..base.clone()
+        },
+        HirePayGroupCreate {
+            frequency: "daily".to_owned(),
+            ..base.clone()
+        },
+        HirePayGroupCreate {
+            overtime_multiplier_bps: Some(9_999),
+            ..base.clone()
+        },
+        HirePayGroupCreate {
+            proration_method: Some("weekly".to_owned()),
+            ..base.clone()
+        },
+    ];
+    for req in &variants {
+        let err = run(port.create_hire_pay_group(req, "rec-hire-pay-group-abc123"))
+            .expect_err("invalid pay group input must fail locally");
+        assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+        assert_not_locks(&err);
+    }
+    let err = run(port.create_hire_pay_group(&base, "short"))
+        .expect_err("short idempotency key must fail locally");
+    assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_consume_hire_handoff_request_shape_receipt_and_replay() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"hire-consumption-k1","handoffId":"hire1","personId":"person-1","engagementId":"eng-1","compensationId":"comp-1","status":"consumed","version":1,"reconciled":true},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    for _ in 0..2 {
+        let consumed = run(port.consume_hire_handoff(&hire_consume_req(), "rec-hire-consume-abc123"))
+            .expect("hire consume");
+        assert_eq!(consumed.id, "hire-consumption-k1");
+        assert_eq!(consumed.handoff_id, "hire1");
+        assert_eq!(consumed.person_id, "person-1");
+        assert_eq!(consumed.engagement_id, "eng-1");
+        assert_eq!(consumed.compensation_id, "comp-1");
+        assert_eq!(consumed.status, "consumed");
+        assert_eq!(consumed.version, 1);
+        assert!(consumed.reconciled);
+    }
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/hire-handoffs/consume"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-hire-consume-abc123")
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("body json");
+    assert_eq!(body["handoffId"], "hire1");
+    assert_eq!(body["expectedOfferVersion"], 4);
+    assert_eq!(body["expectedCandidateVersion"], 3);
+    assert_eq!(body["countryCode"], "TH");
+    assert_eq!(body["payGroupId"], "pg-1");
+    assert_eq!(body["reconcilePersonId"], "person-1");
+    assert_eq!(body["expectedPersonVersion"], 2);
+    assert_eq!(body["evidenceRef"], "signed offer and HR review");
+}
+
+#[test]
+fn http_consume_hire_handoff_validation_forbidden_and_malformed() {
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"HR_SETTINGS_FORBIDDEN","message":"Your role cannot access this HR setting."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.consume_hire_handoff(&hire_consume_req(), "rec-hire-consume-abc123"))
+            .expect_err("forbidden consume must fail"),
+        RecruitError::Forbidden
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        409,
+        r#"{"error":{"code":"VERSION_CONFLICT","message":"Handoff changed; reload it."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.consume_hire_handoff(&hire_consume_req(), "rec-hire-consume-abc123"))
+        .expect_err("conflicting consume must fail");
+    assert_eq!(
+        err,
+        RecruitError::Conflict("Handoff changed; reload it.".to_owned())
+    );
+    assert_not_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+    for body in [
+        r#"{"data":{"id":"x","handoffId":"other","personId":"person-1","engagementId":"eng-1","compensationId":"comp-1","status":"consumed","version":1,"reconciled":true},"context":{}}"#,
+        r#"{"data":{"id":"x","handoffId":"hire1","personId":"person-1","engagementId":"eng-1","compensationId":"comp-1","status":"consumed","version":2,"reconciled":true},"context":{}}"#,
+        r#"{"data":{"id":"x","handoffId":"hire1","personId":"person-1","engagementId":"eng-1","compensationId":"comp-1","status":"open","version":1,"reconciled":true},"context":{}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.consume_hire_handoff(&hire_consume_req(), "rec-hire-consume-abc123"))
+            .expect_err("malformed consumption must fail closed");
+        assert!(matches!(err, RecruitError::Unavailable(_)), "{err:?}");
+    }
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let base = hire_consume_req();
+    let variants = [
+        HireConsume {
+            expected_candidate_version: 0,
+            ..base.clone()
+        },
+        HireConsume {
+            country_code: "THA".to_owned(),
+            ..base.clone()
+        },
+        HireConsume {
+            pay_group_id: "  ".to_owned(),
+            ..base.clone()
+        },
+        HireConsume {
+            expected_person_version: None,
+            ..base.clone()
+        },
+        HireConsume {
+            reconcile_person_id: None,
+            ..base.clone()
+        },
+        HireConsume {
+            evidence_ref: "short".to_owned(),
+            ..base.clone()
+        },
+    ];
+    for req in &variants {
+        let err = run(port.consume_hire_handoff(req, "rec-hire-consume-abc123"))
+            .expect_err("invalid consume input must fail locally");
+        assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+        assert_not_locks(&err);
+    }
+    let err = run(port.consume_hire_handoff(&base, "short"))
+        .expect_err("short idempotency key must fail locally");
+    assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_hire_commands_unknown_result_locks_held_draft() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.create_hire_pay_group(&hire_pay_group_req(), "rec-hire-pay-group-abc123"))
+        .expect_err("unknown pay group result must fail");
+    assert!(matches!(err, RecruitError::Unavailable(_)), "{err:?}");
+    assert_locks(&err);
+    let err = run(port.consume_hire_handoff(&hire_consume_req(), "rec-hire-consume-abc123"))
+        .expect_err("unknown consumption result must fail");
+    assert!(matches!(err, RecruitError::Unavailable(_)), "{err:?}");
+    assert_locks(&err);
 }

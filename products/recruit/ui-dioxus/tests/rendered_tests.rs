@@ -4,8 +4,10 @@ use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::*;
 use erpx_recruit_product_ui::port::{
     Application, ApplicationDetail, ApplicationEvent, ApplicationPage, Candidate,
-    CandidatePrivacy, Fut, HireHandoffDetail, HireHandoffQueueRow, Offer, Owner, PrivacyEvent,
-    Proposal, RecruitError, RecruitPort, Requisition, RequisitionDetail, RequisitionEvent,
+    CandidatePrivacy, Fut, HireHandoffDetail, HireHandoffQueueRow, HirePayGroupOption,
+    HirePersonMatch, HireReceipt, HireWorkspace, HireWorkspaceHandoff, Offer, Owner,
+    PrivacyEvent, PrivacyPurchase, Proposal, RecruitError, RecruitPort, Requisition,
+    RequisitionDetail, RequisitionEvent,
     RequisitionPage, Workspace,
 };
 use erpx_recruit_product_ui::screens::{
@@ -302,6 +304,7 @@ fn sample_detail() -> ApplicationDetail {
             created_at: 1730000000,
         }],
         handoff: None,
+        purchases: None,
     }
 }
 
@@ -382,6 +385,8 @@ struct Fake {
     privacy: Option<CandidatePrivacy>,
     handoffs: Vec<HireHandoffQueueRow>,
     handoff: Option<HireHandoffDetail>,
+    hire_workspace: Option<HireWorkspace>,
+    hire_workspace_fail: Option<RecruitError>,
     workspace: Option<Workspace>,
     fail: Option<RecruitError>,
 }
@@ -417,8 +422,20 @@ impl Fake {
             privacy: Some(sample_privacy()),
             handoffs: sample_handoff_queue(),
             handoff: Some(sample_handoff()),
+            hire_workspace: None,
+            hire_workspace_fail: None,
             fail: None,
         }
+    }
+
+    fn with_hire_workspace(mut self, workspace: HireWorkspace) -> Self {
+        self.hire_workspace = Some(workspace);
+        self
+    }
+
+    fn hire_workspace_failing(mut self, error: RecruitError) -> Self {
+        self.hire_workspace_fail = Some(error);
+        self
     }
 
     fn failing(error: RecruitError) -> Self {
@@ -562,6 +579,21 @@ impl RecruitPort for Fake {
         })
     }
 
+    fn get_hire_workspace<'a>(&'a self, id: &'a str) -> Fut<'a, Option<HireWorkspace>> {
+        let found = self
+            .hire_workspace
+            .clone()
+            .filter(|workspace| workspace.handoff.id == id);
+        let own_fail = self.hire_workspace_fail.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            if let Some(error) = own_fail.or(fail) {
+                return Err(error);
+            }
+            Ok(found)
+        })
+    }
+
     fn get_workspace<'a>(&'a self) -> Fut<'a, Workspace> {
         let found = self.workspace.clone();
         let fail = self.fail.clone();
@@ -654,6 +686,39 @@ fn application_record_renders_detail_proposal_and_review() {
     assert_has(&rendered, "Reject proposal");
     assert_has(&rendered, "Withdraw candidate");
     assert_has(&rendered, "Version 2 · interview · Scheduled panel");
+}
+
+fn buys(new_work: bool, settle_existing: bool) -> PrivacyPurchase {
+    PrivacyPurchase {
+        new_work,
+        settle_existing,
+        history: true,
+        revision: "rev-1".to_owned(),
+    }
+}
+
+#[test]
+fn application_record_purchase_denial_hides_denied_actions() {
+    let mut fake = Fake::sample();
+    let detail = fake.detail.as_mut().expect("detail");
+    detail.purchases = Some(std::collections::BTreeMap::from([(
+        "recruit.applications".to_owned(),
+        buys(false, false),
+    )]));
+    let rendered = render(application_record_root, props(fake, "app1"));
+    assert_lacks(&rendered, "Accept proposal");
+    assert_lacks(&rendered, "Reject proposal");
+    assert_lacks(&rendered, "Withdraw candidate");
+    let mut fake = Fake::sample();
+    let detail = fake.detail.as_mut().expect("detail");
+    detail.purchases = Some(std::collections::BTreeMap::from([(
+        "recruit.applications".to_owned(),
+        buys(false, true),
+    )]));
+    let rendered = render(application_record_root, props(fake, "app1"));
+    assert_has(&rendered, "Reject proposal");
+    assert_lacks(&rendered, "Accept proposal");
+    assert_has(&rendered, "Withdraw candidate");
 }
 
 #[test]
@@ -1152,4 +1217,116 @@ fn candidate_privacy_record_pane_section_unknown_hides_record() {
     let rendered = render(privacy_record_pane_section_root, root_props);
     assert_has(&rendered, "Candidate not found");
     assert_lacks(&rendered, "cand1");
+}
+
+fn sample_hire_workspace() -> HireWorkspace {
+    HireWorkspace {
+        company_id: "co1".to_owned(),
+        handoff: HireWorkspaceHandoff {
+            id: "hire1".to_owned(),
+            application_id: Some("app1".to_owned()),
+            offer_version: 4,
+            candidate_version: 3,
+            legal_name: "Jane Doe".to_owned(),
+            email: "jane.doe@example.com".to_owned(),
+            job_title: "Engineer".to_owned(),
+            currency: "THB".to_owned(),
+            base_amount_minor: 6_500_000,
+            start_date: "2027-03-01".to_owned(),
+        },
+        receipt: None,
+        pay_groups: vec![HirePayGroupOption {
+            id: "pg-1".to_owned(),
+            name: "Monthly".to_owned(),
+            currency: "THB".to_owned(),
+            frequency: "monthly".to_owned(),
+        }],
+        people: vec![HirePersonMatch {
+            id: "person-1".to_owned(),
+            legal_name: "Jane Doe".to_owned(),
+            version: 2,
+            status: "active".to_owned(),
+            merged_into_id: None,
+        }],
+        can_consume: true,
+        can_create_pay_group: Some(false),
+        purchase: None,
+    }
+}
+
+#[test]
+fn hire_handoff_record_renders_pay_group_form() {
+    let mut workspace = sample_hire_workspace();
+    workspace.pay_groups.clear();
+    workspace.people.clear();
+    workspace.can_consume = false;
+    workspace.can_create_pay_group = Some(true);
+    let fake = Fake::sample().with_hire_workspace(workspace);
+    let rendered = render(hire_handoff_record_root, props(fake, "hire1"));
+    assert_has(&rendered, "HR onboarding");
+    assert_has(&rendered, "Pay group name");
+    assert_has(&rendered, "Create pay group");
+    assert_has(&rendered, "An active same-currency Company pay group is required.");
+    assert_lacks(&rendered, "Consume accepted hire");
+}
+
+#[test]
+fn hire_handoff_record_renders_consume_form_with_reconcile() {
+    let fake = Fake::sample().with_hire_workspace(sample_hire_workspace());
+    let rendered = render(hire_handoff_record_root, props(fake, "hire1"));
+    assert_has(&rendered, "HR onboarding");
+    assert_has(&rendered, "Monthly");
+    assert_has(&rendered, "Company pay group");
+    assert_has(&rendered, "Existing matching identity");
+    assert_has(&rendered, "HR intake evidence");
+    assert_has(&rendered, "Consume accepted hire");
+    assert_lacks(&rendered, "Create pay group");
+}
+
+#[test]
+fn hire_handoff_record_onboarding_denied_hides_both_forms() {
+    let mut workspace = sample_hire_workspace();
+    workspace.can_consume = false;
+    let fake = Fake::sample().with_hire_workspace(workspace);
+    let rendered = render(hire_handoff_record_root, props(fake, "hire1"));
+    assert_has(&rendered, "HR onboarding");
+    assert_has(&rendered, "Review the accepted offer revision");
+    assert_lacks(&rendered, "Create pay group");
+    assert_lacks(&rendered, "Pay group name");
+    assert_lacks(&rendered, "Consume accepted hire");
+    assert_lacks(&rendered, "Company pay group");
+}
+
+#[test]
+fn hire_handoff_record_consumed_shows_receipt() {
+    let mut workspace = sample_hire_workspace();
+    workspace.can_consume = false;
+    workspace.receipt = Some(HireReceipt {
+        id: "rcpt1".to_owned(),
+        person_id: "person-1".to_owned(),
+        engagement_id: "eng-1".to_owned(),
+        compensation_id: "comp-1".to_owned(),
+        source_offer_version: 4,
+        source_candidate_version: 3,
+        created_at: 99,
+    });
+    let fake = Fake::sample().with_hire_workspace(workspace);
+    let rendered = render(hire_handoff_record_root, props(fake, "hire1"));
+    assert_has(&rendered, "HR onboarding");
+    assert_has(&rendered, "Consumed");
+    assert_has(&rendered, "rcpt1");
+    assert_has(&rendered, "eng-1");
+    assert_lacks(&rendered, "Create pay group");
+    assert_lacks(&rendered, "Consume accepted hire");
+}
+
+#[test]
+fn hire_handoff_record_workspace_forbidden_shows_access_denied() {
+    let fake = Fake::sample().hire_workspace_failing(RecruitError::Forbidden);
+    let rendered = render(hire_handoff_record_root, props(fake, "hire1"));
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "jane.doe@example.com");
+    assert_has(&rendered, "Access denied");
+    assert_lacks(&rendered, "Create pay group");
+    assert_lacks(&rendered, "Consume accepted hire");
 }

@@ -3,12 +3,15 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Application, ApplicationAction, ApplicationDetail, ApplicationEvent, ApplicationPage,
-    ApplicationReceipt, Candidate, CandidateReceipt, CandidatePrivacy, HireHandoff,
-    HireHandoffDetail, HireHandoffQueueRow, OfferAction,
-    OfferReceipt, Owner, PrivacyAction, PrivacyEvent, PrivacyReceipt, ProposalAction,
-    ProposalReceipt, Recommendation, RecruitError, RecruitPort, Requisition, RequisitionAction,
-    RequisitionDetail, RequisitionEvent, RequisitionPage, RequisitionReceipt, Workspace,
+    Application, ApplicationAction, ApplicationDetail, ApplicationDocumentContext,
+    ApplicationEvent, ApplicationPage, ApplicationReceipt, Candidate, CandidateReceipt,
+    CandidatePrivacy, DocumentLink, DocumentPage, HireConsume, HireHandoff,
+    HireHandoffDetail, HireHandoffQueueRow, HirePayGroupCreate,
+    HirePayGroupOption, HirePersonMatch, HireWorkspace, OfferAction, OfferReceipt, Owner,
+    PrivacyAction, PrivacyEvent,
+    PrivacyReceipt, ProposalAction, ProposalReceipt, Recommendation, RecruitError, RecruitPort,
+    Requisition, RequisitionAction, RequisitionDetail, RequisitionEvent, RequisitionPage,
+    RequisitionReceipt, UploadFile, Workspace, upload_file_ok, upload_media_type,
 };
 
 const CSS: &str = include_str!("recruit.css");
@@ -36,6 +39,29 @@ pub fn view<'a, T>(value: Option<&'a Result<T, RecruitError>>) -> View<'a, T> {
         None => View::Wait,
         Some(Ok(page)) => View::Ready(page),
         Some(Err(error)) => View::Fail(error),
+    }
+}
+
+pub fn hire_handoff_view<'a>(
+    pending: bool,
+    value: Option<&'a Result<Option<HireHandoffDetail>, RecruitError>>,
+    want: Option<&str>,
+) -> View<'a, Option<HireHandoffDetail>> {
+    if pending {
+        return View::Wait;
+    }
+    match view(value) {
+        View::Ready(option) => {
+            let stale = option
+                .as_ref()
+                .is_some_and(|detail| want != Some(detail.id.as_str()));
+            if stale {
+                View::Wait
+            } else {
+                View::Ready(option)
+            }
+        }
+        other => other,
     }
 }
 
@@ -161,6 +187,7 @@ pub fn legal_actions(
             ApplicationAction::Interview,
             ApplicationAction::Reject,
             ApplicationAction::Withdraw,
+            ApplicationAction::Reassign,
         ],
         "interview" => {
             let mut actions = Vec::new();
@@ -168,9 +195,14 @@ pub fn legal_actions(
                 actions.push(ApplicationAction::Select);
             }
             actions.push(ApplicationAction::Withdraw);
+            actions.push(ApplicationAction::Reassign);
             actions
         }
-        "selected" => vec![ApplicationAction::Withdraw],
+        "selected" => vec![
+            ApplicationAction::Withdraw,
+            ApplicationAction::Reassign,
+        ],
+        "offered" => vec![ApplicationAction::Reassign],
         _ => Vec::new(),
     };
     if owner_eligible == Some(false) && !actions.contains(&ApplicationAction::Reassign) {
@@ -187,6 +219,27 @@ pub fn can_reject(detail: &ApplicationDetail) -> bool {
     )
 }
 
+pub fn purchase_ok(detail: &ApplicationDetail, capability: &str, settlement: bool) -> bool {
+    match &detail.purchases {
+        None => true,
+        Some(controls) => controls.get(capability).is_some_and(|row| {
+            if settlement {
+                row.settle_existing
+            } else {
+                row.new_work
+            }
+        }),
+    }
+}
+
+pub fn review_purchase_ok(detail: &ApplicationDetail, action: ProposalAction) -> bool {
+    purchase_ok(
+        detail,
+        "recruit.applications",
+        action == ProposalAction::Reject,
+    )
+}
+
 pub fn legal_actions_for(detail: &ApplicationDetail) -> Vec<ApplicationAction> {
     let allowed = can_reject(detail);
     legal_actions(
@@ -195,7 +248,20 @@ pub fn legal_actions_for(detail: &ApplicationDetail) -> Vec<ApplicationAction> {
         detail.proposal_status.as_deref(),
     )
     .into_iter()
-    .filter(|act| allowed || *act != ApplicationAction::Reject)
+    .filter(|act| {
+        (allowed || *act != ApplicationAction::Reject)
+            && (*act != ApplicationAction::Reassign || !detail.owners.is_empty())
+            && purchase_ok(
+                detail,
+                "recruit.applications",
+                matches!(
+                    act,
+                    ApplicationAction::Withdraw
+                        | ApplicationAction::Reject
+                        | ApplicationAction::Reassign
+                ),
+            )
+    })
     .collect()
 }
 
@@ -280,6 +346,7 @@ pub fn review_ok(reason: &str) -> bool {
 
 pub fn can_submit_proposal(detail: &ApplicationDetail) -> bool {
     detail.can_write == Some(true)
+        && purchase_ok(detail, "recruit.applications", false)
         && detail.application.state == "interview"
         && detail.proposal.is_none()
         && detail.version.is_some_and(|version| version >= 1)
@@ -294,6 +361,8 @@ pub fn can_review_proposal(detail: &ApplicationDetail) -> bool {
         return false;
     };
     detail.can_write == Some(true)
+        && (purchase_ok(detail, "recruit.applications", false)
+            || purchase_ok(detail, "recruit.applications", true))
         && detail.can_review == Some(true)
         && proposal.status == "submitted"
         && proposal.version >= 1
@@ -512,6 +581,7 @@ pub fn offer_action_label(action: OfferAction) -> &'static str {
 
 pub fn can_draft_offer(detail: &ApplicationDetail) -> bool {
     detail.can_write == Some(true)
+        && purchase_ok(detail, "recruit.offers", false)
         && detail.application.state == "selected"
         && detail.offer.is_none()
         && detail.version.is_some_and(|version| version >= 1)
@@ -531,7 +601,7 @@ pub fn legal_offer_actions(detail: &ApplicationDetail) -> Vec<OfferAction> {
             (Some(actor), Some(created))
                 if !actor.is_empty() && !created.is_empty() && actor != created
         );
-    match offer.status.as_str() {
+    let actions = match offer.status.as_str() {
         "draft" => {
             let mut actions = Vec::new();
             if independent {
@@ -547,7 +617,20 @@ pub fn legal_offer_actions(detail: &ApplicationDetail) -> Vec<OfferAction> {
             OfferAction::Withdraw,
         ],
         _ => Vec::new(),
-    }
+    };
+    actions
+        .into_iter()
+        .filter(|act| {
+            purchase_ok(
+                detail,
+                "recruit.offers",
+                matches!(
+                    act,
+                    OfferAction::Accept | OfferAction::Decline | OfferAction::Withdraw
+                ),
+            )
+        })
+        .collect()
 }
 
 pub fn privacy_status_label(status: &str) -> String {
@@ -716,6 +799,563 @@ pub fn hire_handoff_row(row: &HireHandoffQueueRow) -> Row {
 
 pub fn hire_handoff_rows(rows: &[HireHandoffQueueRow]) -> Vec<Row> {
     rows.iter().map(hire_handoff_row).collect()
+}
+
+pub const CANDIDATE_DOCUMENT_LABELS: [(&str, &str); 4] = [
+    ("cv", "CV / résumé"),
+    ("portfolio", "Portfolio"),
+    ("work_sample", "Work sample"),
+    ("background_document", "Background document"),
+];
+
+pub fn candidate_document_label(purpose: &str) -> &'static str {
+    CANDIDATE_DOCUMENT_LABELS
+        .iter()
+        .find(|(key, _)| *key == purpose)
+        .map(|(_, label)| *label)
+        .unwrap_or("Document")
+}
+
+const MAX_DOCUMENT_VERSION: i64 = 9_007_199_254_740_991;
+
+fn documents_readable(ctx: &ApplicationDocumentContext) -> bool {
+    match ctx.can_read_documents {
+        Some(readable) => readable,
+        None => ctx.can_manage_documents == Some(true),
+    }
+}
+
+pub fn can_read_candidate_documents(ctx: &ApplicationDocumentContext) -> bool {
+    documents_readable(ctx)
+        && ctx
+            .candidate_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+        && ctx
+            .candidate_version
+            .is_some_and(|version| (1..=MAX_DOCUMENT_VERSION).contains(&version))
+}
+
+pub fn can_manage_candidate_documents(ctx: &ApplicationDocumentContext) -> bool {
+    can_read_candidate_documents(ctx)
+        && ctx.can_manage_documents == Some(true)
+        && ctx.candidate_settle_existing != Some(false)
+}
+
+pub fn can_read_offer_documents(
+    ctx: &ApplicationDocumentContext,
+    detail: &ApplicationDetail,
+) -> bool {
+    documents_readable(ctx)
+        && detail
+            .offer
+            .as_ref()
+            .is_some_and(|offer| (1..=MAX_DOCUMENT_VERSION).contains(&offer.version))
+}
+
+pub const CANDIDATE_DOCUMENT_DESCRIPTIONS: [(&str, &str, &str); 4] = [
+    (
+        "cv",
+        "Attach the candidate-provided CV for this retained candidate record.",
+        "",
+    ),
+    (
+        "portfolio",
+        "Attach candidate portfolio material relevant to this application.",
+        "",
+    ),
+    (
+        "work_sample",
+        "Attach a candidate-provided work sample with recorded consent.",
+        "",
+    ),
+    (
+        "background_document",
+        "Attach authorized background or eligibility documents.",
+        "Restricted to the assigned Talent owner and dedicated Talent document managers.",
+    ),
+];
+
+pub const OFFER_DOCUMENT_DESCRIPTION: &str =
+    "Attach the reviewed or signed offer revision. Candidate acceptance text remains separate workflow evidence.";
+
+pub fn candidate_document_description(purpose: &str) -> &'static str {
+    CANDIDATE_DOCUMENT_DESCRIPTIONS
+        .iter()
+        .find(|(key, _, _)| *key == purpose)
+        .map(|(_, description, _)| *description)
+        .unwrap_or("")
+}
+
+pub fn candidate_document_visibility(purpose: &str) -> &'static str {
+    CANDIDATE_DOCUMENT_DESCRIPTIONS
+        .iter()
+        .find(|(key, _, _)| *key == purpose)
+        .map(|(_, _, visibility)| *visibility)
+        .unwrap_or("")
+}
+
+pub const HIRE_DELIVERY_NOTICE: &str = "Offer files remain read only until the original HR hire delivery is confirmed. Existing documents remain available. ไฟล์ข้อเสนอยังคงอ่านได้อย่างเดียวจนกว่าจะยืนยันการรับมอบผู้เข้าทำงานเดิมโดย HR เอกสารเดิมยังคงเปิดอ่านได้";
+
+pub fn hire_delivery_notice(
+    ctx: &ApplicationDocumentContext,
+    detail: &ApplicationDetail,
+) -> Option<&'static str> {
+    let accepted = detail
+        .offer
+        .as_ref()
+        .is_some_and(|offer| offer.status == "accepted");
+    (accepted
+        && ctx.can_manage_documents == Some(true)
+        && ctx.offer_documents_editable == Some(false))
+    .then_some(HIRE_DELIVERY_NOTICE)
+}
+
+pub fn candidate_row(candidate: &Candidate) -> Row {
+    Row {
+        id: candidate.id.clone(),
+        title: candidate.name.clone(),
+        sub: join_bits(&[
+            &privacy_status_label(&candidate.status),
+            &candidate.email,
+        ]),
+        amount: candidate.retention_until.clone(),
+    }
+}
+
+pub fn candidate_rows(candidates: &[Candidate]) -> Vec<Row> {
+    candidates.iter().map(candidate_row).collect()
+}
+
+pub fn can_manage_offer_documents(
+    ctx: &ApplicationDocumentContext,
+    detail: &ApplicationDetail,
+) -> bool {
+    can_read_offer_documents(ctx, detail)
+        && ctx.offer_documents_editable == Some(true)
+        && ctx.offer_settle_existing != Some(false)
+}
+
+pub fn hire_purchase_allows(purchase: Option<&crate::port::HirePurchase>, new_work: bool) -> bool {
+    match purchase {
+        None => true,
+        Some(found) => {
+            if new_work {
+                found.new_work
+            } else {
+                found.settle_existing
+            }
+        }
+    }
+}
+
+pub fn can_create_hire_pay_group(workspace: &HireWorkspace) -> bool {
+    workspace.can_create_pay_group == Some(true)
+        && workspace.receipt.is_none()
+        && workspace.pay_groups.is_empty()
+        && hire_purchase_allows(workspace.purchase.as_ref(), true)
+}
+
+pub fn can_consume_hire_handoff(workspace: &HireWorkspace) -> bool {
+    workspace.can_consume
+        && workspace.receipt.is_none()
+        && hire_purchase_allows(workspace.purchase.as_ref(), true)
+}
+
+pub fn hire_pay_group_row(group: &HirePayGroupOption) -> Row {
+    Row {
+        id: group.id.clone(),
+        title: group.name.clone(),
+        sub: group.frequency.clone(),
+        amount: group.currency.clone(),
+    }
+}
+
+pub fn hire_person_row(person: &HirePersonMatch) -> Row {
+    Row {
+        id: person.id.clone(),
+        title: person.legal_name.clone(),
+        sub: join_bits(&[&person.status, &format!("version {}", person.version)]),
+        amount: String::new(),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HirePayGroupForm {
+    pub name: String,
+    pub country_code: String,
+    pub currency: String,
+    pub frequency: String,
+    pub timezone: String,
+    pub overtime_bps: String,
+    pub proration_method: String,
+}
+
+impl HirePayGroupForm {
+    pub fn error(&self, workspace: &HireWorkspace) -> Option<String> {
+        if !can_create_hire_pay_group(workspace) {
+            return Some("This handoff cannot create a pay group.".to_owned());
+        }
+        let name_ok = !self.name.trim().is_empty() && self.name.trim().chars().count() <= 120;
+        if !name_ok {
+            return Some("Enter a pay group name between 1 and 120 characters.".to_owned());
+        }
+        let country = self.country_code.trim();
+        if country.len() != 2 || !country.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            return Some("Enter a two-letter country code.".to_owned());
+        }
+        if !self
+            .currency
+            .trim()
+            .eq_ignore_ascii_case(&workspace.handoff.currency)
+        {
+            return Some("Enter the handoff currency.".to_owned());
+        }
+        if !crate::port::HIRE_PAY_GROUP_FREQUENCIES.contains(&self.frequency.trim()) {
+            return Some("Choose a valid pay frequency.".to_owned());
+        }
+        let tz = self.timezone.trim();
+        if !tz.is_empty() && (tz.chars().count() > 80 || tz.chars().any(char::is_control)) {
+            return Some("Enter a valid timezone.".to_owned());
+        }
+        let bps = self.overtime_bps.trim();
+        if !bps.is_empty() {
+            match bps.parse::<i64>() {
+                Ok(value) if (10_000..=50_000).contains(&value) => {}
+                _ => {
+                    return Some(
+                        "Enter an overtime multiplier between 10000 and 50000.".to_owned(),
+                    );
+                }
+            }
+        }
+        let method = self.proration_method.trim();
+        if !method.is_empty() && !crate::port::HIRE_PRORATION_METHODS.contains(&method) {
+            return Some("Choose a valid proration method.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self, workspace: &HireWorkspace) -> bool {
+        self.error(workspace).is_none()
+    }
+
+    pub fn request(&self, workspace: &HireWorkspace) -> Option<HirePayGroupCreate> {
+        if !self.ok(workspace) {
+            return None;
+        }
+        Some(HirePayGroupCreate {
+            handoff_id: workspace.handoff.id.clone(),
+            expected_offer_version: workspace.handoff.offer_version,
+            expected_candidate_version: workspace.handoff.candidate_version,
+            name: self.name.trim().to_owned(),
+            country_code: self.country_code.trim().to_owned(),
+            currency: self.currency.trim().to_owned(),
+            frequency: self.frequency.trim().to_owned(),
+            timezone: (!self.timezone.trim().is_empty()).then(|| self.timezone.trim().to_owned()),
+            overtime_multiplier_bps: (!self.overtime_bps.trim().is_empty())
+                .then(|| self.overtime_bps.trim().parse().ok())
+                .flatten(),
+            proration_method: (!self.proration_method.trim().is_empty())
+                .then(|| self.proration_method.trim().to_owned()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HirePayGroupDraft {
+    pub req: HirePayGroupCreate,
+    pub key: String,
+}
+
+pub fn hire_pay_group_key() -> Option<String> {
+    mint_proposal_key("rec-hire-pay-group-")
+}
+
+pub fn hire_consume_key() -> Option<String> {
+    mint_proposal_key("rec-hire-consume-")
+}
+
+fn hire_key_ok(key: &str, prefix: &str) -> bool {
+    key.starts_with(prefix) && (8..=180).contains(&key.len())
+}
+
+pub fn plan_hire_pay_group_create(
+    current: &Option<HirePayGroupDraft>,
+    workspace: &HireWorkspace,
+    form: &HirePayGroupForm,
+) -> Option<HirePayGroupDraft> {
+    let req = form.request(workspace)?;
+    if let Some(held) = current {
+        if held.req == req && hire_key_ok(&held.key, "rec-hire-pay-group-") {
+            return Some(held.clone());
+        }
+    }
+    let key = hire_pay_group_key()?;
+    Some(HirePayGroupDraft { req, key })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HireConsumeForm {
+    pub pay_group_id: String,
+    pub country_code: String,
+    pub reconcile_person_id: String,
+    pub evidence_ref: String,
+}
+
+impl HireConsumeForm {
+    pub fn person<'a>(&self, workspace: &'a HireWorkspace) -> Option<&'a HirePersonMatch> {
+        let wanted = self.reconcile_person_id.trim();
+        if wanted.is_empty() {
+            return None;
+        }
+        workspace.people.iter().find(|person| person.id == wanted)
+    }
+
+    pub fn error(&self, workspace: &HireWorkspace) -> Option<String> {
+        if !can_consume_hire_handoff(workspace) {
+            return Some("This handoff cannot be consumed.".to_owned());
+        }
+        let group = self.pay_group_id.trim();
+        if group.is_empty() || !workspace.pay_groups.iter().any(|found| found.id == group) {
+            return Some("Choose an active same-currency company pay group.".to_owned());
+        }
+        let country = self.country_code.trim();
+        if !country.is_empty()
+            && (country.len() != 2 || !country.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        {
+            return Some("Enter a two-letter country code.".to_owned());
+        }
+        if !workspace.people.is_empty() {
+            match self.person(workspace) {
+                Some(person) if person.status == "active" && person.merged_into_id.is_none() => {}
+                _ => {
+                    return Some(
+                        "Reconcile the existing HR identity for this email before consuming."
+                            .to_owned(),
+                    );
+                }
+            }
+        } else if !self.reconcile_person_id.trim().is_empty() {
+            return Some("Reload this handoff before reconciling an identity.".to_owned());
+        }
+        let evidence = self.evidence_ref.trim();
+        if !(8..=2000).contains(&evidence.chars().count()) {
+            return Some(
+                "Enter identity, acceptance and onboarding review evidence of at least 8 characters."
+                    .to_owned(),
+            );
+        }
+        None
+    }
+
+    pub fn ok(&self, workspace: &HireWorkspace) -> bool {
+        self.error(workspace).is_none()
+    }
+
+    pub fn request(&self, workspace: &HireWorkspace) -> Option<HireConsume> {
+        if !self.ok(workspace) {
+            return None;
+        }
+        let person = self.person(workspace);
+        Some(HireConsume {
+            handoff_id: workspace.handoff.id.clone(),
+            expected_offer_version: workspace.handoff.offer_version,
+            expected_candidate_version: workspace.handoff.candidate_version,
+            country_code: self.country_code.trim().to_owned(),
+            pay_group_id: self.pay_group_id.trim().to_owned(),
+            reconcile_person_id: person.map(|found| found.id.clone()),
+            expected_person_version: person.map(|found| found.version),
+            evidence_ref: self.evidence_ref.trim().to_owned(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HireConsumeDraft {
+    pub req: HireConsume,
+    pub key: String,
+}
+
+pub fn plan_hire_consume(
+    current: &Option<HireConsumeDraft>,
+    workspace: &HireWorkspace,
+    form: &HireConsumeForm,
+) -> Option<HireConsumeDraft> {
+    let req = form.request(workspace)?;
+    if let Some(held) = current {
+        if held.req == req && hire_key_ok(&held.key, "rec-hire-consume-") {
+            return Some(held.clone());
+        }
+    }
+    let key = hire_consume_key()?;
+    Some(HireConsumeDraft { req, key })
+}
+
+pub fn size_text(bytes: Option<i64>) -> String {
+    match bytes {
+        Some(value) if value < 0 => "—".to_owned(),
+        Some(value) if value < 1024 => format!("{value} B"),
+        Some(value) if value < 1024 * 1024 => format!("{} KB", value.saturating_add(1023) / 1024),
+        Some(value) => format!("{} MB", value.saturating_add(524_288) / 1_048_576),
+        None => "—".to_owned(),
+    }
+}
+
+fn document_line(link: &DocumentLink) -> String {
+    let state = if link.ready() {
+        "Ready".to_owned()
+    } else {
+        link.link_state.clone()
+    };
+    join_bits(&[
+        &link.filename,
+        &link.media_type,
+        &size_text(link.bytes),
+        &state,
+    ])
+}
+
+pub fn document_lines(page: &DocumentPage) -> Vec<String> {
+    let mut out = Vec::new();
+    for set in &page.items {
+        for link in &set.links {
+            out.push(document_line(link));
+        }
+    }
+    out
+}
+
+pub fn document_active(link: &DocumentLink) -> bool {
+    !matches!(link.link_state.as_str(), "withdrawn" | "expired")
+}
+
+pub fn document_preview_ok(link: &DocumentLink) -> bool {
+    document_active(link) && link.preview_available && !link.id.trim().is_empty()
+}
+
+pub fn document_download_ok(link: &DocumentLink) -> bool {
+    document_active(link)
+        && link.source_state.as_deref() == Some("available")
+        && !link.id.trim().is_empty()
+}
+
+pub fn can_bind_document_set(page: &DocumentPage) -> Option<String> {
+    page.items
+        .iter()
+        .find(|set| {
+            set.state == "draft"
+                && !set.links.is_empty()
+                && set.links.iter().all(|link| {
+                    !matches!(link.link_state.as_str(), "withdrawn" | "expired")
+                        && link.source_state.as_deref() == Some("available")
+                })
+        })
+        .map(|set| set.id.clone())
+}
+
+pub fn document_add_key() -> Option<String> {
+    mint_proposal_key("rec-document-add-")
+}
+
+pub fn document_bind_key() -> Option<String> {
+    mint_proposal_key("rec-document-bind-")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentAddDraft {
+    pub target_id: String,
+    pub purpose: String,
+    pub expected_version: i64,
+    pub file: UploadFile,
+    pub key: String,
+}
+
+pub fn plan_document_add(
+    current: &Option<DocumentAddDraft>,
+    target_id: &str,
+    purpose: &str,
+    expected_version: i64,
+    file: &UploadFile,
+) -> Option<DocumentAddDraft> {
+    let target_id = target_id.trim();
+    if target_id.is_empty()
+        || target_id.chars().count() > 200
+        || purpose.trim().is_empty()
+        || !(1..=MAX_DOCUMENT_VERSION).contains(&expected_version)
+        || !upload_file_ok(file)
+    {
+        return None;
+    }
+    let key = match current {
+        Some(held)
+            if held.target_id == target_id
+                && held.purpose == purpose
+                && held.expected_version == expected_version
+                && held.file == *file =>
+        {
+            held.key.clone()
+        }
+        _ => document_add_key()?,
+    };
+    Some(DocumentAddDraft {
+        target_id: target_id.to_owned(),
+        purpose: purpose.to_owned(),
+        expected_version,
+        file: file.clone(),
+        key,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentBindDraft {
+    pub set_id: String,
+    pub target_id: String,
+    pub purpose: String,
+    pub expected_version: i64,
+    pub key: String,
+}
+
+pub fn plan_document_bind(
+    current: &Option<DocumentBindDraft>,
+    page: &DocumentPage,
+    target_id: &str,
+    purpose: &str,
+    expected_version: i64,
+) -> Option<DocumentBindDraft> {
+    let target_id = target_id.trim();
+    if target_id.is_empty()
+        || target_id.chars().count() > 200
+        || purpose.trim().is_empty()
+        || !(1..=MAX_DOCUMENT_VERSION).contains(&expected_version)
+    {
+        return None;
+    }
+    let set_id = can_bind_document_set(page)?;
+    let key = match current {
+        Some(held)
+            if held.set_id == set_id
+                && held.target_id == target_id
+                && held.purpose == purpose
+                && held.expected_version == expected_version =>
+        {
+            held.key.clone()
+        }
+        _ => document_bind_key()?,
+    };
+    Some(DocumentBindDraft {
+        set_id,
+        target_id: target_id.to_owned(),
+        purpose: purpose.to_owned(),
+        expected_version,
+        key,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentKind {
+    Candidate,
+    Offer,
 }
 
 pub fn privacy_change_key() -> Option<String> {
@@ -1202,7 +1842,7 @@ fn hire_handoff_detail_view(detail: &HireHandoffDetail) -> Element {
             div { class: "rec-field", dt { "Retention until" } dd { "{detail.retention_until}" } }
             div { class: "rec-field", dt { "State" } dd { "{handoff_status_label(&detail.status)}" } }
         }
-        p { class: "rec-muted", "Company HR completes onboarding in People. Recruit does not change this handoff." }
+        p { class: "rec-muted", "Company HR completes onboarding in People. Consume this accepted hire below, or review it in People." }
     }
 }
 
@@ -1355,7 +1995,7 @@ fn application_detail_full(detail: &ApplicationDetail) -> Element {
             section { class: "rec-actions", aria_label: "Onboarding handoff",
                 h3 { class: "rec-h3", "Onboarding handoff" }
                 p { class: "rec-muted", "{handoff_line(handoff)}" }
-                p { class: "rec-muted", "Company HR completes onboarding in People. Recruit does not change this handoff." }
+                p { class: "rec-muted", "Company HR completes onboarding in People. Open hire handoff {handoff.id} to consume this accepted hire into HR onboarding." }
             }
         }
     }
@@ -1698,19 +2338,21 @@ fn review_view(
             p { class: "rec-muted rec-actions", "{note}" }
         };
     }
-    let ready_ok = action.is_some() && review_ok(reason);
+    let ready_ok = action.is_some_and(|act| review_purchase_ok(detail, act)) && review_ok(reason);
     rsx! {
         div { class: "rec-actions",
             h3 { class: "rec-h3", "Review proposal" }
             div { class: "rec-stages", role: "group", aria_label: "Proposal review",
                 for act in [ProposalAction::Accept, ProposalAction::Reject] {
-                    button {
-                        key: "{act.wire()}",
-                        class: if Some(act) == action { "rec-stage rec-stage-active" } else { "rec-stage" },
-                        aria_pressed: if Some(act) == action { "true" } else { "false" },
-                        disabled: saving,
-                        onclick: move |_| h.pick.call(act),
-                        span { class: "rec-stage-label", "{review_action_label(act)}" }
+                    if review_purchase_ok(detail, act) {
+                        button {
+                            key: "{act.wire()}",
+                            class: if Some(act) == action { "rec-stage rec-stage-active" } else { "rec-stage" },
+                            aria_pressed: if Some(act) == action { "true" } else { "false" },
+                            disabled: saving,
+                            onclick: move |_| h.pick.call(act),
+                            span { class: "rec-stage-label", "{review_action_label(act)}" }
+                        }
                     }
                 }
             }
@@ -1733,7 +2375,7 @@ fn review_view(
                     onclick: move |_| h.submit.call(()),
                     if saving {
                         "Saving…"
-                    } else if let Some(act) = action {
+                    } else if let Some(act) = action.filter(|act| review_purchase_ok(detail, *act)) {
                         "{review_action_label(act)}"
                     } else {
                         "Review proposal"
@@ -2574,6 +3216,496 @@ fn not_found(title: &str) -> Element {
 }
 
 #[allow(non_snake_case)]
+#[allow(non_snake_case)]
+pub fn DocumentSection(
+    port: Arc<dyn RecruitPort>,
+    kind: DocumentKind,
+    target_id: String,
+    expected_version: i64,
+    editable: bool,
+    visible: bool,
+) -> Element {
+    let is_candidate = kind == DocumentKind::Candidate;
+    let title = if is_candidate {
+        "Candidate documents"
+    } else {
+        "Offer documents"
+    };
+    let input_id = if is_candidate {
+        "rec-candidate-documents-file"
+    } else {
+        "rec-offer-documents-file"
+    };
+    let mut purpose_pick = use_signal(|| "cv".to_owned());
+    let purpose_now = if is_candidate {
+        let picked = purpose_pick.read().clone();
+        if CANDIDATE_DOCUMENT_LABELS
+            .iter()
+            .any(|(key, _)| *key == picked.as_str())
+        {
+            picked
+        } else {
+            "cv".to_owned()
+        }
+    } else {
+        crate::port::OFFER_DOCUMENT_PURPOSE.to_owned()
+    };
+    let want_target = target_id.clone();
+    let list_port = port.clone();
+    let docs = use_resource(move || {
+        let p = list_port.clone();
+        let target = want_target.clone();
+        async move {
+            let purpose = if is_candidate {
+                let picked = purpose_pick.read().clone();
+                if CANDIDATE_DOCUMENT_LABELS
+                    .iter()
+                    .any(|(key, _)| *key == picked.as_str())
+                {
+                    picked
+                } else {
+                    "cv".to_owned()
+                }
+            } else {
+                crate::port::OFFER_DOCUMENT_PURPOSE.to_owned()
+            };
+            if !visible
+                || target.trim().is_empty()
+                || !(1..=MAX_DOCUMENT_VERSION).contains(&expected_version)
+            {
+                return Ok(None);
+            }
+            let page = if is_candidate {
+                p.list_candidate_documents(target.trim(), &purpose, expected_version)
+                    .await?
+            } else {
+                p.list_offer_documents(target.trim(), expected_version)
+                    .await?
+            };
+            Ok(Some(page))
+        }
+    });
+    let mut doc_picked = use_signal(|| None::<dioxus::html::FileData>);
+    let mut doc_add_draft = use_signal(|| None::<DocumentAddDraft>);
+    let mut doc_bind_draft = use_signal(|| None::<DocumentBindDraft>);
+    let available_port = port.clone();
+    let doc_available = use_resource(move || {
+        let p = available_port.clone();
+        async move {
+            if editable {
+                p.document_upload_available().await
+            } else {
+                Ok(false)
+            }
+        }
+    });
+    let doc_pick_read = use_resource(move || {
+        let picked = doc_picked;
+        async move {
+            match picked.read().clone() {
+                Some(data) => {
+                    let name = data.name();
+                    let size = data.size();
+                    match upload_media_type(&name, data.content_type().as_deref()) {
+                        Some(media_type) if (1..=10_485_760u64).contains(&size) => {
+                            match data.read_bytes().await {
+                                Ok(bytes) => match UploadFile::new(name, media_type, bytes.to_vec())
+                                {
+                                    Some(file) => Ok(Some(file)),
+                                    None => Err(
+                                        "Select a PDF or image between 1 byte and 10 MB."
+                                            .to_owned(),
+                                    ),
+                                },
+                                Err(_) => Err("The selected file could not be read.".to_owned()),
+                            }
+                        }
+                        _ => Err("Select a PDF or image between 1 byte and 10 MB.".to_owned()),
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let add_port = port.clone();
+    let doc_add = use_resource(move || {
+        let p = add_port.clone();
+        async move {
+            let current = doc_add_draft.read().clone();
+            match current {
+                Some(want) => {
+                    let page = if is_candidate {
+                        p.add_candidate_document(
+                            &want.file,
+                            &want.target_id,
+                            &want.purpose,
+                            want.expected_version,
+                            &want.key,
+                        )
+                        .await?
+                    } else {
+                        p.add_offer_document(
+                            &want.file,
+                            &want.target_id,
+                            want.expected_version,
+                            &want.key,
+                        )
+                        .await?
+                    };
+                    Ok(Some(page))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let bind_port = port.clone();
+    let doc_bind = use_resource(move || {
+        let p = bind_port.clone();
+        async move {
+            let current = doc_bind_draft.read().clone();
+            match current {
+                Some(want) => {
+                    let page = if is_candidate {
+                        p.bind_candidate_documents(
+                            &want.set_id,
+                            &want.target_id,
+                            &want.purpose,
+                            want.expected_version,
+                            &want.key,
+                        )
+                        .await?
+                    } else {
+                        p.bind_offer_documents(
+                            &want.set_id,
+                            &want.target_id,
+                            want.expected_version,
+                            &want.key,
+                        )
+                        .await?
+                    };
+                    Ok(Some(page))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_docs = docs.read();
+    let docs_page = match view((*got_docs).as_ref()) {
+        View::Ready(Some(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let docs_error = match view((*got_docs).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let docs_waiting = visible && (*got_docs).is_none() && docs_page.is_none();
+    let retry_docs = Callback::new(move |_: ()| {
+        let mut d = docs;
+        d.restart();
+    });
+    let got_available = doc_available.read();
+    let upload_ok = matches!(view((*got_available).as_ref()), View::Ready(true));
+    let ready_file = match &*doc_pick_read.read() {
+        Some(Ok(Some(file))) => Some(file.clone()),
+        _ => None,
+    };
+    let pick_error = match &*doc_pick_read.read() {
+        Some(Err(message)) => Some(message.clone()),
+        _ => None,
+    };
+    let got_add = doc_add.read();
+    let add_saved = match view((*got_add).as_ref()) {
+        View::Ready(Some(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let add_error = match view((*got_add).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let got_bind = doc_bind.read();
+    let bind_saved = match view((*got_bind).as_ref()) {
+        View::Ready(Some(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let bind_error = match view((*got_bind).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let effective_page = bind_saved
+        .clone()
+        .or_else(|| add_saved.clone())
+        .or_else(|| docs_page.clone());
+    let write_error = bind_error.clone().or_else(|| add_error.clone());
+    let held = held_uncertain(doc_add_draft.read().is_some(), add_error.as_ref())
+        || held_uncertain(doc_bind_draft.read().is_some(), bind_error.as_ref());
+    let busy = (doc_add_draft.read().is_some() && (*got_add).is_none())
+        || (doc_bind_draft.read().is_some() && (*got_bind).is_none());
+    let bindable_set = effective_page.as_ref().and_then(can_bind_document_set);
+    let retry_add_error = add_error.clone();
+    let retry_bind_error = bind_error.clone();
+    let retry_write = Callback::new(move |_: ()| {
+        if held_uncertain(doc_bind_draft.read().is_some(), retry_bind_error.as_ref()) {
+            let mut r = doc_bind;
+            r.restart();
+            return;
+        }
+        if held_uncertain(doc_add_draft.read().is_some(), retry_add_error.as_ref()) {
+            let mut r = doc_add;
+            r.restart();
+            return;
+        }
+        doc_add_draft.set(None);
+        doc_bind_draft.set(None);
+        let mut a = doc_add;
+        a.restart();
+        let mut b = doc_bind;
+        b.restart();
+        let mut d = docs;
+        d.restart();
+    });
+    let refresh_docs = Callback::new(move |_: ()| {
+        doc_add_draft.set(None);
+        doc_bind_draft.set(None);
+        doc_picked.set(None);
+        let mut a = doc_add;
+        a.restart();
+        let mut b = doc_bind;
+        b.restart();
+        let mut p = doc_pick_read;
+        p.restart();
+        let mut d = docs;
+        d.restart();
+    });
+    let submit_add = {
+        let target_for_submit = target_id.clone();
+        let purpose_for_submit = purpose_now.clone();
+        let file_for_submit = ready_file.clone();
+        let error_for_submit = add_error.clone();
+        Callback::new(move |_: ()| {
+            if held_uncertain(doc_add_draft.read().is_some(), error_for_submit.as_ref()) {
+                return;
+            }
+            if conflict_blocked(error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(doc_add_draft.read().is_some(), error_for_submit.as_ref()) {
+                return;
+            }
+            if held_uncertain(doc_bind_draft.read().is_some(), error_for_submit.as_ref()) {
+                return;
+            }
+            let Some(file) = file_for_submit.clone() else {
+                return;
+            };
+            let Some(planned) = plan_document_add(
+                &doc_add_draft.read().clone(),
+                &target_for_submit,
+                &purpose_for_submit,
+                expected_version,
+                &file,
+            ) else {
+                return;
+            };
+            doc_add_draft.set(Some(planned));
+        })
+    };
+    let submit_bind = {
+        let target_for_bind = target_id.clone();
+        let purpose_for_bind = purpose_now.clone();
+        let page_for_bind = effective_page.clone();
+        let error_for_bind = bind_error.clone();
+        Callback::new(move |_: ()| {
+            if held_uncertain(doc_bind_draft.read().is_some(), error_for_bind.as_ref()) {
+                return;
+            }
+            if conflict_blocked(error_for_bind.as_ref()) {
+                return;
+            }
+            if held_without_error(doc_bind_draft.read().is_some(), error_for_bind.as_ref()) {
+                return;
+            }
+            if held_uncertain(doc_add_draft.read().is_some(), error_for_bind.as_ref()) {
+                return;
+            }
+            let Some(page) = page_for_bind.clone() else {
+                return;
+            };
+            let Some(planned) = plan_document_bind(
+                &doc_bind_draft.read().clone(),
+                &page,
+                &target_for_bind,
+                &purpose_for_bind,
+                expected_version,
+            ) else {
+                return;
+            };
+            doc_bind_draft.set(Some(planned));
+        })
+    };
+    if !visible {
+        return rsx! {};
+    }
+    let links: Vec<DocumentLink> = effective_page
+        .as_ref()
+        .map(|page| {
+            page.items
+                .iter()
+                .flat_map(|set| set.links.iter().cloned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let write_failed = matches!(write_error, Some(RecruitError::Conflict(_)));
+    rsx! {
+        div { class: "rec-actions",
+            h3 { class: "rec-h3", "{title}" }
+            if is_candidate {
+                div { class: "rec-stages", role: "group", aria_label: "Candidate document type",
+                    for (key, label) in CANDIDATE_DOCUMENT_LABELS {
+                        button {
+                            key: "{key}",
+                            class: if key == purpose_now.as_str() { "rec-stage rec-stage-active" } else { "rec-stage" },
+                            aria_pressed: if key == purpose_now.as_str() { "true" } else { "false" },
+                            disabled: busy || held,
+                            onclick: move |_| purpose_pick.set(key.to_owned()),
+                            span { class: "rec-stage-label", "{label}" }
+                        }
+                    }
+                }
+            }
+            if is_candidate {
+                p { class: "rec-muted", "{candidate_document_description(&purpose_now)}" }
+                if !candidate_document_visibility(&purpose_now).is_empty() {
+                    p { class: "rec-muted", "{candidate_document_visibility(&purpose_now)}" }
+                }
+            } else {
+                p { class: "rec-muted", "{OFFER_DOCUMENT_DESCRIPTION}" }
+            }
+            if docs_waiting {
+                p { class: "rec-muted", "Loading documents…" }
+            }
+            if let Some(error) = &docs_error {
+                {fail_block(error, retry_docs)}
+            }
+            if effective_page.is_some() {
+                if links.is_empty() {
+                    p { class: "rec-muted", "No documents yet." }
+                }
+                div { class: "rec-rows",
+                    for link in links.clone() {
+                        div { key: "{link.id}", class: "rec-row rec-row-static",
+                            span {
+                                span { class: "rec-row-title", "{document_line(&link)}" }
+                            }
+                            span { class: "rec-row-amount",
+                                if document_preview_ok(&link) {
+                                    if let Some(href) = port.document_href(&link.id, true) {
+                                        a {
+                                            class: "rec-btn rec-btn-ghost",
+                                            href: "{href}",
+                                            target: "_blank",
+                                            rel: "noopener noreferrer",
+                                            aria_label: "Open sanitized preview of {link.filename}",
+                                            "Preview"
+                                        }
+                                    }
+                                }
+                                if document_download_ok(&link) {
+                                    if let Some(href) = port.document_href(&link.id, false) {
+                                        a {
+                                            class: "rec-btn rec-btn-ghost",
+                                            href: "{href}",
+                                            aria_label: "Download {link.filename}",
+                                            "Download"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if editable {
+                if !upload_ok {
+                    p { class: "rec-muted", "Adding documents is not available in this workspace." }
+                }
+                if upload_ok {
+                    div { class: "rec-filter",
+                        label { class: "rec-label", r#for: "{input_id}", "Document (PDF or image, up to 10 MB)" }
+                        input {
+                            id: "{input_id}",
+                            class: "rec-input",
+                            r#type: "file",
+                            accept: ".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif",
+                            disabled: busy || held,
+                            onchange: move |event| {
+                                if let Some(data) = event.files().into_iter().next() {
+                                    doc_picked.set(Some(data));
+                                    let mut r = doc_pick_read;
+                                    r.restart();
+                                }
+                            },
+                        }
+                    }
+                    if let Some(file) = &ready_file {
+                        p { class: "rec-muted", "{file.name} · {file.bytes.len()} bytes" }
+                    }
+                    if let Some(message) = &pick_error {
+                        p { class: "rec-error", role: "alert", "{message}" }
+                    }
+                    div { class: "rec-change-actions",
+                        button {
+                            class: "rec-btn",
+                            disabled: busy || held || ready_file.is_none(),
+                            onclick: move |_| submit_add.call(()),
+                            if busy { "Adding…" } else { "Add document" }
+                        }
+                        if bindable_set.is_some() {
+                            button {
+                                class: "rec-btn rec-btn-ghost",
+                                disabled: busy || held,
+                                onclick: move |_| submit_bind.call(()),
+                                "Bind documents"
+                            }
+                        }
+                        if held {
+                            button {
+                                class: "rec-btn rec-btn-ghost",
+                                disabled: busy,
+                                onclick: move |_| retry_write.call(()),
+                                "Retry submitted document action"
+                            }
+                        }
+                    }
+                }
+                if (add_saved.is_some() || bind_saved.is_some()) && !held && !write_failed {
+                    div { class: "rec-change-actions",
+                        p { class: "rec-muted", role: "status", "Document saved." }
+                        button {
+                            class: "rec-btn rec-btn-ghost",
+                            onclick: move |_| refresh_docs.call(()),
+                            "Refresh documents"
+                        }
+                    }
+                }
+                if let Some(error) = &write_error {
+                    if matches!(error, RecruitError::Conflict(_)) {
+                        div { class: "rec-load-error",
+                            p { class: "rec-error", role: "alert", "{error_line(error)}" }
+                            button {
+                                class: "rec-btn rec-btn-ghost",
+                                onclick: move |_| refresh_docs.call(()),
+                                "Refresh documents"
+                            }
+                        }
+                    } else {
+                        {fail_block(error, retry_write)}
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn RecruitHome(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let requisitions = use_resource(move || {
@@ -2585,6 +3717,18 @@ pub fn RecruitHome(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element 
         let p = second.clone();
         async move { p.list_applications().await }
     });
+    let third = port.clone();
+    let workspace = use_resource(move || {
+        let p = third.clone();
+        async move { p.get_workspace().await }
+    });
+    let fourth = port.clone();
+    let handoffs = use_resource(move || {
+        let p = fourth.clone();
+        async move { p.list_hire_handoffs().await }
+    });
+    let mut picked_candidate = use_signal(|| None::<String>);
+    let mut picked_handoff = use_signal(|| None::<String>);
     let got_reqs = requisitions.read();
     let (req_value, req_caption) = tile(view((*got_reqs).as_ref()), |page: &RequisitionPage| {
         page.items.len()
@@ -2593,6 +3737,46 @@ pub fn RecruitHome(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element 
     let (app_value, app_caption) = tile(view((*got_apps).as_ref()), |page: &ApplicationPage| {
         page.items.len()
     });
+    let got_workspace = workspace.read();
+    let (cand_value, cand_caption) = tile(view((*got_workspace).as_ref()), |page: &Workspace| {
+        page.candidates.len()
+    });
+    let candidates_now = match view((*got_workspace).as_ref()) {
+        View::Ready(found) => found.candidates.clone(),
+        _ => Vec::new(),
+    };
+    let workspace_error = match view((*got_workspace).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let got_handoffs = handoffs.read();
+    let handoff_rows_now = match view((*got_handoffs).as_ref()) {
+        View::Ready(rows) => rows.clone(),
+        _ => Vec::new(),
+    };
+    let pending_handoffs: Vec<Row> = handoff_rows_now
+        .iter()
+        .filter(|row| !row.consumed)
+        .map(hire_handoff_row)
+        .collect();
+    let handoffs_error = match view((*got_handoffs).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let retry_workspace = Callback::new(move |_: ()| {
+        let mut r = workspace;
+        r.restart();
+    });
+    let retry_handoffs = Callback::new(move |_: ()| {
+        let mut r = handoffs;
+        r.restart();
+    });
+    let want_candidate = picked_candidate.read().clone();
+    let want_handoff = picked_handoff.read().clone();
+    let picked_candidate_detail = candidates_now
+        .iter()
+        .find(|candidate| Some(&candidate.id) == want_candidate.as_ref())
+        .cloned();
     rsx! {
         div { class: "rec-root",
             style { "{CSS}" }
@@ -2607,6 +3791,77 @@ pub fn RecruitHome(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element 
                     span { class: "rec-tile-label", "Applications" }
                     span { class: "rec-tile-value", "{app_value}" }
                     span { class: "rec-tile-caption", "{app_caption}" }
+                }
+                div { class: "rec-tile",
+                    span { class: "rec-tile-label", "Candidates" }
+                    span { class: "rec-tile-value", "{cand_value}" }
+                    span { class: "rec-tile-caption", "{cand_caption}" }
+                }
+            }
+            section { class: "rec-card", aria_label: "Candidates",
+                h2 { class: "rec-h2", "Candidates" }
+                if (*got_workspace).is_none() {
+                    p { class: "rec-muted", "Loading…" }
+                }
+                if let Some(error) = &workspace_error {
+                    {fail_block(error, retry_workspace)}
+                }
+                if workspace_error.is_none() && candidates_now.is_empty() && (*got_workspace).is_some() {
+                    div { class: "rec-empty",
+                        p { class: "rec-empty-title", "No candidates yet" }
+                        p { class: "rec-muted", "Candidates appear here once they are recorded." }
+                    }
+                }
+                div { class: "rec-rows",
+                    for row in candidate_rows(&candidates_now) {
+                        button {
+                            key: "{row.id}",
+                            class: if want_candidate.as_ref() == Some(&row.id) { "rec-row rec-row-active" } else { "rec-row" },
+                            aria_pressed: if want_candidate.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked_candidate.set(Some(row.id.clone())),
+                            span {
+                                span { class: "rec-row-title", "{row.title}" }
+                                span { class: "rec-row-sub", "{row.sub}" }
+                            }
+                            span { class: "rec-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                if let Some(candidate) = &picked_candidate_detail {
+                    { candidate_detail(candidate) }
+                }
+            }
+            section { class: "rec-card", aria_label: "Consume accepted offers",
+                h2 { class: "rec-h2", "Consume accepted offers into HR onboarding" }
+                if (*got_handoffs).is_none() {
+                    p { class: "rec-muted", "Loading…" }
+                }
+                if let Some(error) = &handoffs_error {
+                    {fail_block(error, retry_handoffs)}
+                }
+                if handoffs_error.is_none() && pending_handoffs.is_empty() && (*got_handoffs).is_some() {
+                    div { class: "rec-empty",
+                        p { class: "rec-empty-title", "No accepted offers waiting" }
+                        p { class: "rec-muted", "Accepted offers appear here once their handoff is recorded." }
+                    }
+                }
+                div { class: "rec-rows",
+                    for row in pending_handoffs.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want_handoff.as_ref() == Some(&row.id) { "rec-row rec-row-active" } else { "rec-row" },
+                            aria_pressed: if want_handoff.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked_handoff.set(Some(row.id.clone())),
+                            span {
+                                span { class: "rec-row-title", "{row.title}" }
+                                span { class: "rec-row-sub", "{row.sub}" }
+                            }
+                            span { class: "rec-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                if let Some(id) = &want_handoff {
+                    { HireWorkspaceActions(port.clone(), id.clone()) }
                 }
             }
         }
@@ -3186,6 +4441,16 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
             }
         }
     });
+    let doc_port = port.clone();
+    let doc_context = use_resource(move || {
+        let p = doc_port.clone();
+        async move {
+            match picked.read().clone() {
+                Some(id) => p.get_application_document_context(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
     let mut action_pick = use_signal(|| None::<ApplicationAction>);
     let mut owner_pick = use_signal(String::new);
     let mut reason_pick = use_signal(String::new);
@@ -3398,6 +4663,11 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     let got_record = record.read();
     let detail_now = match view((*got_record).as_ref()) {
         View::Ready(Some(detail)) => Some(detail.clone()),
+        _ => None,
+    };
+    let got_doc_context = doc_context.read();
+    let document_context = match view((*got_doc_context).as_ref()) {
+        View::Ready(Some(ctx)) => Some(ctx.clone()),
         _ => None,
     };
     let got_change = change.read();
@@ -4435,12 +5705,31 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                         View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! {
+                            if let Some(ctx) = &document_context {
+                                if let Some(note) = hire_delivery_notice(ctx, detail) {
+                                    p { class: "rec-muted", role: "status", "{note}" }
+                                }
+                            }
                             {application_detail_full(detail)}
                             {application_change_view(detail, action_now, &reason_now, &owner_now, saving, saved.as_ref(), change_error.as_ref(), change_handlers)}
                         {proposal_view(detail, recommendation_now, &score_now, &evidence_now, proposal_saving, proposal_saved.as_ref(), proposal_error.as_ref(), proposal_handlers)}
                         {review_view(detail, review_action_now, &review_reason_now, review_saving, review_saved.as_ref(), review_error.as_ref(), review_handlers)}
                         {offer_view(detail, &offer_currency_now, &offer_amount_now, &offer_start_now, &offer_expires_now, &offer_terms_now, offer_saving, offer_saved.as_ref(), offer_error.as_ref(), offer_handlers)}
                         {offer_change_view(detail, offer_action_now, &offer_reason_now, &offer_evidence_now, offer_change_saving, offer_change_saved.as_ref(), offer_change_error.as_ref(), offer_change_handlers)}
+                        if let Some(ctx) = &document_context {
+                            if can_read_candidate_documents(ctx) {
+                                div { key: "rec-docs-candidate-{ctx.candidate_id.as_deref().unwrap_or(\"\")}-{ctx.candidate_version.unwrap_or(0)}-{can_manage_candidate_documents(ctx)}",
+                                    { DocumentSection(port.clone(), DocumentKind::Candidate, ctx.candidate_id.clone().unwrap_or_default(), ctx.candidate_version.unwrap_or(0), can_manage_candidate_documents(ctx), true) }
+                                }
+                            }
+                            if can_read_offer_documents(ctx, detail) {
+                                if let Some(offer) = &detail.offer {
+                                    div { key: "rec-docs-offer-{offer.id}-{offer.version}-{can_manage_offer_documents(ctx, detail)}",
+                                        { DocumentSection(port.clone(), DocumentKind::Offer, offer.id.clone(), offer.version, can_manage_offer_documents(ctx, detail), true) }
+                                    }
+                                }
+                            }
+                        }
                         },
                         View::Ready(None) => not_found("Application not found"),
                     }
@@ -4469,6 +5758,19 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                 Ok(None)
             } else {
                 p.get_application_detail(&want).await
+            }
+        }
+    });
+    let doc_port = port.clone();
+    let doc_want = id.clone();
+    let doc_context = use_resource(move || {
+        let p = doc_port.clone();
+        let want = doc_want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                p.get_application_document_context(&want).await
             }
         }
     });
@@ -4607,6 +5909,11 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     });
     let detail_now = match view((*got).as_ref()) {
         View::Ready(Some(detail)) => Some(detail.clone()),
+        _ => None,
+    };
+    let got_doc_context = doc_context.read();
+    let document_context = match view((*got_doc_context).as_ref()) {
+        View::Ready(Some(ctx)) => Some(ctx.clone()),
         _ => None,
     };
     let got_change = change.read();
@@ -5176,12 +6483,31 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                     View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
+                        if let Some(ctx) = &document_context {
+                            if let Some(note) = hire_delivery_notice(ctx, detail) {
+                                p { class: "rec-muted", role: "status", "{note}" }
+                            }
+                        }
                         {application_detail_full(detail)}
                         {application_change_view(detail, action_now, &reason_now, &owner_now, saving, saved.as_ref(), change_error.as_ref(), change_handlers)}
                         {proposal_view(detail, recommendation_now, &score_now, &evidence_now, proposal_saving, proposal_saved.as_ref(), proposal_error.as_ref(), proposal_handlers)}
                         {review_view(detail, review_action_now, &review_reason_now, review_saving, review_saved.as_ref(), review_error.as_ref(), review_handlers)}
                         {offer_view(detail, &offer_currency_now, &offer_amount_now, &offer_start_now, &offer_expires_now, &offer_terms_now, offer_saving, offer_saved.as_ref(), offer_error.as_ref(), offer_handlers)}
                         {offer_change_view(detail, offer_action_now, &offer_reason_now, &offer_evidence_now, offer_change_saving, offer_change_saved.as_ref(), offer_change_error.as_ref(), offer_change_handlers)}
+                        if let Some(ctx) = &document_context {
+                            if can_read_candidate_documents(ctx) {
+                                div { key: "rec-docs-candidate-{ctx.candidate_id.as_deref().unwrap_or(\"\")}-{ctx.candidate_version.unwrap_or(0)}-{can_manage_candidate_documents(ctx)}",
+                                    { DocumentSection(port.clone(), DocumentKind::Candidate, ctx.candidate_id.clone().unwrap_or_default(), ctx.candidate_version.unwrap_or(0), can_manage_candidate_documents(ctx), true) }
+                                }
+                            }
+                            if can_read_offer_documents(ctx, detail) {
+                                if let Some(offer) = &detail.offer {
+                                    div { key: "rec-docs-offer-{offer.id}-{offer.version}-{can_manage_offer_documents(ctx, detail)}",
+                                        { DocumentSection(port.clone(), DocumentKind::Offer, offer.id.clone(), offer.version, can_manage_offer_documents(ctx, detail), true) }
+                                    }
+                                }
+                            }
+                        }
                     },
                     View::Ready(None) => not_found("Application not found"),
                 }
@@ -5499,6 +6825,30 @@ pub fn CandidatePrivacyRecord(port: Arc<dyn RecruitPort>, holding_slug: String, 
 }
 
 #[allow(non_snake_case)]
+pub fn CandidatePrivacyRecordSection(
+    port: Arc<dyn RecruitPort>,
+    holding_slug: String,
+    candidate_id: String,
+    section: String,
+) -> Element {
+    if candidate_privacy_record_section_ok(&section) {
+        rsx! {
+            { CandidatePrivacyRecord(port, holding_slug, candidate_id) }
+        }
+    } else {
+        rsx! {
+            div { class: "rec-root",
+                style { "{CSS}" }
+                {head("Candidate privacy", &holding_slug)}
+                section { class: "rec-card", aria_label: "Candidate privacy",
+                    {not_found("Candidate not found")}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn CandidatePrivacyRecordPane(
     port: Arc<dyn RecruitPort>,
     holding_slug: String,
@@ -5533,6 +6883,476 @@ pub fn CandidatePrivacyRecordPaneSection(
     }
 }
 
+fn hire_workspace_detail(workspace: &HireWorkspace) -> Element {
+    let handoff = &workspace.handoff;
+    rsx! {
+        dl { class: "rec-fields",
+            div { class: "rec-field", dt { "Candidate" } dd { "{handoff.legal_name}" } }
+            div { class: "rec-field", dt { "Email" } dd { "{handoff.email}" } }
+            div { class: "rec-field", dt { "Job title" } dd { "{handoff.job_title}" } }
+            div { class: "rec-field", dt { "Base amount" } dd { "{amount_label(handoff.base_amount_minor, &handoff.currency)}" } }
+            div { class: "rec-field", dt { "Start date" } dd { "{handoff.start_date}" } }
+            div { class: "rec-field", dt { "Offer version" } dd { "{handoff.offer_version}" } }
+            div { class: "rec-field", dt { "Candidate version" } dd { "{handoff.candidate_version}" } }
+        }
+        if !workspace.pay_groups.is_empty() {
+            div { class: "rec-rows",
+                for group in workspace.pay_groups.clone() {
+                    div { key: "{group.id}", class: "rec-row rec-row-static",
+                        span {
+                            span { class: "rec-row-title", "{group.name}" }
+                            span { class: "rec-row-sub", "{group.frequency}" }
+                        }
+                        span { class: "rec-row-amount", "{group.currency}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn HireWorkspaceActions(port: Arc<dyn RecruitPort>, id: String) -> Element {
+    let want = id.clone();
+    let ws_port = port.clone();
+    let workspace = use_resource(move || {
+        let p = ws_port.clone();
+        let want = want.clone();
+        async move {
+            if want.trim().is_empty() {
+                Ok(None)
+            } else {
+                p.get_hire_workspace(&want).await
+            }
+        }
+    });
+    let mut pg_name = use_signal(String::new);
+    let mut pg_country = use_signal(String::new);
+    let mut pg_currency = use_signal(String::new);
+    let mut pg_frequency = use_signal(|| "monthly".to_owned());
+    let mut pg_timezone = use_signal(String::new);
+    let mut pg_overtime = use_signal(String::new);
+    let mut pg_proration = use_signal(String::new);
+    let mut pg_draft = use_signal(|| None::<HirePayGroupDraft>);
+    let pg_port = port.clone();
+    let pg_create = use_resource(move || {
+        let p = pg_port.clone();
+        async move {
+            let current = pg_draft.read().clone();
+            match current {
+                Some(draft) => p.create_hire_pay_group(&draft.req, &draft.key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut cs_group = use_signal(String::new);
+    let mut cs_country = use_signal(String::new);
+    let mut cs_person = use_signal(String::new);
+    let mut cs_evidence = use_signal(String::new);
+    let mut cs_draft = use_signal(|| None::<HireConsumeDraft>);
+    let cs_port = port.clone();
+    let cs_create = use_resource(move || {
+        let p = cs_port.clone();
+        async move {
+            let current = cs_draft.read().clone();
+            match current {
+                Some(draft) => p.consume_hire_handoff(&draft.req, &draft.key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let retry_workspace = Callback::new(move |_: ()| {
+        let mut r = workspace;
+        r.restart();
+    });
+    let refresh_workspace = Callback::new(move |_: ()| {
+        pg_draft.set(None);
+        cs_draft.set(None);
+        let mut r = workspace;
+        r.restart();
+        let mut p = pg_create;
+        p.restart();
+        let mut c = cs_create;
+        c.restart();
+    });
+    let retry_pay_group = Callback::new(move |_: ()| {
+        let mut r = pg_create;
+        r.restart();
+    });
+    let retry_consume = Callback::new(move |_: ()| {
+        let mut r = cs_create;
+        r.restart();
+    });
+    let got = workspace.read();
+    let ws_now = match view((*got).as_ref()) {
+        View::Ready(Some(found)) => Some(found.clone()),
+        _ => None,
+    };
+    let pg_draft_now = pg_draft.read().clone();
+    let got_pg = pg_create.read();
+    let pg_saved = match view((*got_pg).as_ref()) {
+        View::Ready(Some(receipt)) => pg_draft_now
+            .as_ref()
+            .filter(|draft| receipt.handoff_id == draft.req.handoff_id)
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let pg_error = match view((*got_pg).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let pg_saving = held_locked(
+        pg_draft_now.is_some(),
+        (*got_pg).is_none(),
+        pg_error.as_ref(),
+    );
+    let cs_draft_now = cs_draft.read().clone();
+    let got_cs = cs_create.read();
+    let cs_saved = match view((*got_cs).as_ref()) {
+        View::Ready(Some(receipt)) => cs_draft_now
+            .as_ref()
+            .filter(|draft| receipt.handoff_id == draft.req.handoff_id)
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let cs_error = match view((*got_cs).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let cs_saving = held_locked(
+        cs_draft_now.is_some(),
+        (*got_cs).is_none(),
+        cs_error.as_ref(),
+    );
+    let submit_pay_group = {
+        let ws_for_submit = ws_now.clone();
+        let pg_error_for_submit = pg_error.clone();
+        Callback::new(move |_: ()| {
+            if held_uncertain(pg_draft.read().is_some(), pg_error_for_submit.as_ref()) {
+                return;
+            }
+            if conflict_blocked(pg_error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(pg_draft.read().is_some(), pg_error_for_submit.as_ref()) {
+                return;
+            }
+            let Some(found) = &ws_for_submit else {
+                return;
+            };
+            let country = pg_country.read().trim().to_owned();
+            let currency = pg_currency.read().trim().to_owned();
+            let form = HirePayGroupForm {
+                name: pg_name.read().trim().to_owned(),
+                country_code: if country.is_empty() {
+                    "TH".to_owned()
+                } else {
+                    country
+                },
+                currency: if currency.is_empty() {
+                    found.handoff.currency.clone()
+                } else {
+                    currency
+                },
+                frequency: pg_frequency.read().trim().to_owned(),
+                timezone: pg_timezone.read().trim().to_owned(),
+                overtime_bps: pg_overtime.read().trim().to_owned(),
+                proration_method: pg_proration.read().trim().to_owned(),
+            };
+            let current = pg_draft.read().clone();
+            if let Some(planned) = plan_hire_pay_group_create(&current, found, &form) {
+                pg_draft.set(Some(planned));
+            }
+        })
+    };
+    let submit_consume = {
+        let ws_for_submit = ws_now.clone();
+        let cs_error_for_submit = cs_error.clone();
+        Callback::new(move |_: ()| {
+            if held_uncertain(cs_draft.read().is_some(), cs_error_for_submit.as_ref()) {
+                return;
+            }
+            if conflict_blocked(cs_error_for_submit.as_ref()) {
+                return;
+            }
+            if held_without_error(cs_draft.read().is_some(), cs_error_for_submit.as_ref()) {
+                return;
+            }
+            let Some(found) = &ws_for_submit else {
+                return;
+            };
+            let form = HireConsumeForm {
+                pay_group_id: cs_group.read().trim().to_owned(),
+                country_code: cs_country.read().trim().to_owned(),
+                reconcile_person_id: cs_person.read().trim().to_owned(),
+                evidence_ref: cs_evidence.read().trim().to_owned(),
+            };
+            let current = cs_draft.read().clone();
+            if let Some(planned) = plan_hire_consume(&current, found, &form) {
+                cs_draft.set(Some(planned));
+            }
+        })
+    };
+    let name_now = pg_name.read().clone();
+    let country_now = pg_country.read().clone();
+    let currency_now = pg_currency.read().clone();
+    let frequency_now = pg_frequency.read().clone();
+    let timezone_now = pg_timezone.read().clone();
+    let overtime_now = pg_overtime.read().clone();
+    let proration_now = pg_proration.read().clone();
+    let group_now = cs_group.read().clone();
+    let cs_country_now = cs_country.read().clone();
+    let person_now = cs_person.read().clone();
+    let evidence_now = cs_evidence.read().clone();
+    rsx! {
+        section { class: "rec-actions", aria_label: "HR onboarding",
+            h3 { class: "rec-h3", "HR onboarding" }
+            match view((*got).as_ref()) {
+                View::Wait => rsx! { p { class: "rec-muted", "Loading hire workspace…" } },
+                View::Fail(error) => fail_block(error, retry_workspace),
+                View::Ready(None) => rsx! {},
+                View::Ready(Some(found)) => rsx! {
+                    { hire_workspace_detail(found) }
+                    if let Some(receipt) = &found.receipt {
+                        p { class: "rec-muted", role: "status",
+                            "Consumed · receipt {receipt.id} · person {receipt.person_id} · onboarding engagement {receipt.engagement_id} · draft compensation {receipt.compensation_id}"
+                        }
+                    } else if let Some(receipt) = &cs_saved {
+                        div { class: "rec-done", role: "status",
+                            p { class: "rec-done-title", "Accepted hire consumed" }
+                            p { class: "rec-muted",
+                                "Receipt {receipt.id} · person {receipt.person_id} · engagement {receipt.engagement_id} · compensation {receipt.compensation_id}"
+                            }
+                            button {
+                                class: "rec-btn rec-btn-ghost",
+                                onclick: move |_| refresh_workspace.call(()),
+                                "Refresh handoff"
+                            }
+                        }
+                    } else {
+                        if !found.can_consume {
+                            p { class: "rec-muted", "Review the accepted offer revision and current candidate consent before HR intake." }
+                        }
+                        if found.pay_groups.is_empty() {
+                            p { class: "rec-muted", "An active same-currency Company pay group is required." }
+                        }
+                        if !found.people.is_empty() {
+                            p { class: "rec-muted", "Explicit reconciliation of the existing Company identity is required. This handoff does not merge identities." }
+                        }
+                        if can_create_hire_pay_group(found) {
+                            div { class: "rec-filters",
+                                div { class: "rec-filter",
+                                    label { class: "rec-label", r#for: "rec-hire-pg-name", "Pay group name" }
+                                    input {
+                                        id: "rec-hire-pg-name",
+                                        class: "rec-input",
+                                        value: "{name_now}",
+                                        disabled: pg_saving,
+                                        oninput: move |event| pg_name.set(event.value()),
+                                    }
+                                }
+                                div { class: "rec-filter",
+                                    label { class: "rec-label", r#for: "rec-hire-pg-country", "Country code" }
+                                    input {
+                                        id: "rec-hire-pg-country",
+                                        class: "rec-input",
+                                        value: "{country_now}",
+                                        placeholder: "TH",
+                                        disabled: pg_saving,
+                                        oninput: move |event| pg_country.set(event.value()),
+                                    }
+                                }
+                                div { class: "rec-filter",
+                                    label { class: "rec-label", r#for: "rec-hire-pg-currency", "Currency" }
+                                    input {
+                                        id: "rec-hire-pg-currency",
+                                        class: "rec-input",
+                                        value: if currency_now.trim().is_empty() { found.handoff.currency.clone() } else { currency_now.clone() },
+                                        disabled: pg_saving,
+                                        oninput: move |event| pg_currency.set(event.value()),
+                                    }
+                                }
+                                div { class: "rec-filter",
+                                    label { class: "rec-label", r#for: "rec-hire-pg-frequency", "Pay frequency" }
+                                    select {
+                                        id: "rec-hire-pg-frequency",
+                                        class: "rec-input",
+                                        value: "{frequency_now}",
+                                        disabled: pg_saving,
+                                        onchange: move |event| pg_frequency.set(event.value()),
+                                        for frequency in crate::port::HIRE_PAY_GROUP_FREQUENCIES {
+                                            option { key: "{frequency}", value: "{frequency}", "{frequency}" }
+                                        }
+                                    }
+                                }
+                                div { class: "rec-filter",
+                                    label { class: "rec-label", r#for: "rec-hire-pg-timezone", "Timezone (optional)" }
+                                    input {
+                                        id: "rec-hire-pg-timezone",
+                                        class: "rec-input",
+                                        value: "{timezone_now}",
+                                        disabled: pg_saving,
+                                        oninput: move |event| pg_timezone.set(event.value()),
+                                    }
+                                }
+                                div { class: "rec-filter",
+                                    label { class: "rec-label", r#for: "rec-hire-pg-overtime", "Overtime multiplier bps (optional)" }
+                                    input {
+                                        id: "rec-hire-pg-overtime",
+                                        class: "rec-input",
+                                        value: "{overtime_now}",
+                                        disabled: pg_saving,
+                                        oninput: move |event| pg_overtime.set(event.value()),
+                                    }
+                                }
+                                div { class: "rec-filter",
+                                    label { class: "rec-label", r#for: "rec-hire-pg-proration", "Proration method (optional)" }
+                                    select {
+                                        id: "rec-hire-pg-proration",
+                                        class: "rec-input",
+                                        value: "{proration_now}",
+                                        disabled: pg_saving,
+                                        onchange: move |event| pg_proration.set(event.value()),
+                                        option { value: "", "None" }
+                                        for method in crate::port::HIRE_PRORATION_METHODS {
+                                            option { key: "{method}", value: "{method}", "{method}" }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "rec-change-actions",
+                                button {
+                                    class: "rec-btn",
+                                    disabled: pg_saving || !HirePayGroupForm { name: name_now.clone(), country_code: if country_now.trim().is_empty() { "TH".to_owned() } else { country_now.clone() }, currency: if currency_now.trim().is_empty() { found.handoff.currency.clone() } else { currency_now.clone() }, frequency: frequency_now.clone(), timezone: timezone_now.clone(), overtime_bps: overtime_now.clone(), proration_method: proration_now.clone() }.ok(found),
+                                    onclick: move |_| submit_pay_group.call(()),
+                                    if pg_saving { "Creating pay group…" } else { "Create pay group" }
+                                }
+                                if pg_saved.is_some() {
+                                    span { class: "rec-muted", role: "status", "Pay group saved." }
+                                    button {
+                                        class: "rec-btn rec-btn-ghost",
+                                        onclick: move |_| refresh_workspace.call(()),
+                                        "Refresh handoff"
+                                    }
+                                }
+                                if held_uncertain(pg_draft_now.is_some(), pg_error.as_ref()) {
+                                    button {
+                                        class: "rec-btn rec-btn-ghost",
+                                        disabled: pg_saving,
+                                        onclick: move |_| retry_pay_group.call(()),
+                                        "Retry submitted pay group request"
+                                    }
+                                }
+                            }
+                            if let Some(error) = &pg_error {
+                                if matches!(error, RecruitError::Conflict(_)) {
+                                    div { class: "rec-load-error",
+                                        p { class: "rec-error", role: "alert", "{error_line(error)}" }
+                                        button {
+                                            class: "rec-btn rec-btn-ghost",
+                                            onclick: move |_| refresh_workspace.call(()),
+                                            "Refresh handoff"
+                                        }
+                                    }
+                                } else {
+                                    {fail_block(error, retry_pay_group)}
+                                }
+                            }
+                        }
+                        if can_consume_hire_handoff(found) {
+                            div { class: "rec-filters",
+                                div { class: "rec-filter",
+                                    label { class: "rec-label", r#for: "rec-hire-cs-group", "Company pay group" }
+                                    select {
+                                        id: "rec-hire-cs-group",
+                                        class: "rec-input",
+                                        value: "{group_now}",
+                                        disabled: cs_saving,
+                                        onchange: move |event| cs_group.set(event.value()),
+                                        option { value: "", "Choose pay group" }
+                                        for group in found.pay_groups.clone() {
+                                            option { key: "{group.id}", value: "{group.id}", "{group.name} · {group.currency} · {group.frequency}" }
+                                        }
+                                    }
+                                }
+                                div { class: "rec-filter",
+                                    label { class: "rec-label", r#for: "rec-hire-cs-country", "Country code" }
+                                    input {
+                                        id: "rec-hire-cs-country",
+                                        class: "rec-input",
+                                        value: "{cs_country_now}",
+                                        placeholder: "TH",
+                                        disabled: cs_saving,
+                                        oninput: move |event| cs_country.set(event.value()),
+                                    }
+                                }
+                                if !found.people.is_empty() {
+                                    div { class: "rec-filter",
+                                        label { class: "rec-label", r#for: "rec-hire-cs-person", "Existing matching identity" }
+                                        select {
+                                            id: "rec-hire-cs-person",
+                                            class: "rec-input",
+                                            value: "{person_now}",
+                                            disabled: cs_saving,
+                                            onchange: move |event| cs_person.set(event.value()),
+                                            option { value: "", "Choose identity" }
+                                            for person in found.people.clone() {
+                                                if person.status == "active" && person.merged_into_id.is_none() {
+                                                    option { key: "{person.id}", value: "{person.id}", "{person.legal_name} · revision {person.version}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "rec-filter",
+                                    label { class: "rec-label", r#for: "rec-hire-cs-evidence", "HR intake evidence" }
+                                    textarea {
+                                        id: "rec-hire-cs-evidence",
+                                        class: "rec-input",
+                                        value: "{evidence_now}",
+                                        disabled: cs_saving,
+                                        oninput: move |event| cs_evidence.set(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "rec-change-actions",
+                                button {
+                                    class: "rec-btn",
+                                    disabled: cs_saving || !HireConsumeForm { pay_group_id: group_now.clone(), country_code: cs_country_now.clone(), reconcile_person_id: person_now.clone(), evidence_ref: evidence_now.clone() }.ok(found),
+                                    onclick: move |_| submit_consume.call(()),
+                                    if cs_saving { "Consuming…" } else { "Consume accepted hire" }
+                                }
+                                if held_uncertain(cs_draft_now.is_some(), cs_error.as_ref()) {
+                                    button {
+                                        class: "rec-btn rec-btn-ghost",
+                                        disabled: cs_saving,
+                                        onclick: move |_| retry_consume.call(()),
+                                        "Retry submitted hire handoff"
+                                    }
+                                }
+                            }
+                            if let Some(error) = &cs_error {
+                                if matches!(error, RecruitError::Conflict(_)) {
+                                    div { class: "rec-load-error",
+                                        p { class: "rec-error", role: "alert", "{error_line(error)}" }
+                                        button {
+                                            class: "rec-btn rec-btn-ghost",
+                                            onclick: move |_| refresh_workspace.call(()),
+                                            "Refresh handoff"
+                                        }
+                                    }
+                                } else {
+                                    {fail_block(error, retry_consume)}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn HireHandoffQueue(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -5560,6 +7380,7 @@ pub fn HireHandoffQueue(port: Arc<dyn RecruitPort>, holding_slug: String) -> Ele
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
+    let record_pending = *record.state().read() == UseResourceState::Pending;
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
@@ -5606,11 +7427,12 @@ pub fn HireHandoffQueue(port: Arc<dyn RecruitPort>, holding_slug: String) -> Ele
             if let Some(id) = &want {
                 section { class: "rec-card", aria_label: "Hire handoff",
                     h2 { class: "rec-h2", "Hire handoff {id}" }
-                    match view((*got_record).as_ref()) {
+                    match hire_handoff_view(record_pending, (*got_record).as_ref(), want.as_deref()) {
                         View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! {
                             { hire_handoff_detail_view(detail) }
+                            { HireWorkspaceActions(port.clone(), detail.id.clone()) }
                         },
                         View::Ready(None) => not_found("Hire handoff not found"),
                     }
@@ -5650,6 +7472,7 @@ pub fn HireHandoffRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
                         { hire_handoff_detail_view(detail) }
+                        { HireWorkspaceActions(port.clone(), detail.id.clone()) }
                     },
                     View::Ready(None) => not_found("Hire handoff not found"),
                 }
@@ -5724,18 +7547,30 @@ mod tests {
         hire_handoff_row, hire_handoff_rows, legal_actions,
         legal_actions_for, legal_offer_actions,
         legal_privacy_actions, legal_requisition_actions, next_step, offer_action_label,
-        offer_change_ok, offer_draft_ok, privacy_action_label, privacy_action_note,
+        offer_change_ok, offer_draft_ok, privacy_action_label, privacy_action_note, purchase_ok,
+        review_purchase_ok,
         privacy_change_key, privacy_event_line, privacy_ok, privacy_status_label,
         offer_status_label, openings_of, pipeline_jobs, proposal_ok, recommendation_label,
         recommendation_of, requisition_action_label, requisition_change_key, requisition_create_key,
         requisition_draft_ok, requisition_status_label, review_ok, score_label, score_of,
-        stage_counts, stage_label,
+        stage_counts, stage_label, can_bind_document_set, can_manage_candidate_documents,
+        can_manage_offer_documents, can_read_candidate_documents, can_read_offer_documents,
+        can_consume_hire_handoff, can_create_hire_pay_group, candidate_document_description,
+        candidate_document_label, candidate_document_visibility, candidate_row, document_active,
+        document_add_key, document_bind_key, document_download_ok, document_lines,
+        document_preview_ok, hire_delivery_notice, hire_handoff_view, plan_document_add,
+        plan_document_bind, plan_hire_consume, plan_hire_pay_group_create, size_text,
+        HireConsumeForm, HirePayGroupForm,
     };
     use crate::port::{
-        Application, ApplicationAction, ApplicationDetail, ApplicationEvent, ApplicationPage,
-        CandidatePrivacy, HireHandoff, HireHandoffQueueRow, Offer, OfferAction, Owner,
-        PrivacyAction, PrivacyEvent,
-        PrivacyPurchase, Proposal, Recommendation, Requisition, RequisitionAction,
+        Application, ApplicationAction, ApplicationDetail, ApplicationDocumentContext,
+        ApplicationEvent, ApplicationPage, CandidatePrivacy, DocumentLink, DocumentPage,
+        Candidate, DocumentSet, HireHandoff, HireHandoffDetail, HireHandoffQueueRow,
+        HirePayGroupOption, HirePersonMatch, HirePurchase, HireReceipt, HireWorkspace,
+        HireWorkspaceHandoff, Offer, OfferAction, Owner, PrivacyAction,
+        PrivacyEvent, PrivacyPurchase, Proposal, ProposalAction, Recommendation, Requisition,
+        RequisitionAction,
+        UploadFile,
     };
 
     fn app(id: &str, title: &str, candidate: &str, state: &str) -> Application {
@@ -5799,19 +7634,24 @@ mod tests {
         use ApplicationAction::{Interview, Reassign, Reject, Select, Withdraw};
         assert_eq!(
             legal_actions("applied", Some(true), None),
-            vec![Interview, Reject, Withdraw]
+            vec![Interview, Reject, Withdraw, Reassign]
         );
         assert_eq!(
             legal_actions("interview", Some(true), Some("accepted")),
-            vec![Select, Withdraw]
+            vec![Select, Withdraw, Reassign]
         );
         assert_eq!(
             legal_actions("interview", Some(true), Some("submitted")),
-            vec![Withdraw]
+            vec![Withdraw, Reassign]
         );
-        assert_eq!(legal_actions("selected", Some(true), None), vec![Withdraw]);
+        assert_eq!(
+            legal_actions("selected", Some(true), None),
+            vec![Withdraw, Reassign]
+        );
+        assert_eq!(legal_actions("offered", Some(true), None), vec![Reassign]);
         assert!(legal_actions("accepted", Some(true), None).is_empty());
         assert!(legal_actions("rejected", Some(true), None).is_empty());
+        assert!(legal_actions("withdrawn", Some(true), None).is_empty());
         assert_eq!(
             legal_actions("applied", Some(false), None),
             vec![Interview, Reject, Withdraw, Reassign]
@@ -5889,6 +7729,7 @@ mod tests {
             created_by: None,
             history: Vec::new(),
             handoff: None,
+            purchases: None,
         }
     }
 
@@ -5961,6 +7802,72 @@ mod tests {
             Some("user-1"),
         );
         assert!(!can_review_proposal(&accepted));
+    }
+
+    fn buy(
+        capability: &str,
+        new_work: bool,
+        settle_existing: bool,
+    ) -> std::collections::BTreeMap<String, PrivacyPurchase> {
+        std::collections::BTreeMap::from([(
+            capability.to_owned(),
+            PrivacyPurchase {
+                new_work,
+                settle_existing,
+                history: true,
+                revision: "rev-1".to_owned(),
+            },
+        )])
+    }
+
+    #[test]
+    fn detail_purchase_gates_follow_capability_and_purpose() {
+        let mut open = detail(
+            "interview",
+            None,
+            Some(true),
+            Some("user-1"),
+            Some("user-1"),
+        );
+        assert!(purchase_ok(&open, "recruit.applications", false));
+        assert!(can_submit_proposal(&open));
+        open.purchases = Some(buy("recruit.applications", false, true));
+        assert!(!purchase_ok(&open, "recruit.applications", false));
+        assert!(purchase_ok(&open, "recruit.applications", true));
+        assert!(!can_submit_proposal(&open));
+        assert!(!legal_actions_for(&open).contains(&ApplicationAction::Select));
+        assert!(legal_actions_for(&open).contains(&ApplicationAction::Withdraw));
+        open.purchases = Some(buy("recruit.offers", true, true));
+        assert!(!can_submit_proposal(&open));
+        assert!(legal_actions_for(&open).is_empty());
+        let mut submitted = detail(
+            "interview",
+            Some(proposal("submitted", "user-1")),
+            Some(true),
+            Some("user-2"),
+            Some("user-1"),
+        );
+        submitted.purchases = Some(buy("recruit.applications", false, true));
+        assert!(can_review_proposal(&submitted));
+        assert!(!review_purchase_ok(&submitted, ProposalAction::Accept));
+        assert!(review_purchase_ok(&submitted, ProposalAction::Reject));
+        submitted.purchases = Some(buy("recruit.applications", false, false));
+        assert!(!can_review_proposal(&submitted));
+        let mut chosen = selected_detail(None);
+        chosen.purchases = Some(buy("recruit.offers", false, true));
+        assert!(!can_draft_offer(&chosen));
+        let mut sent = selected_detail(Some(offer_row("sent", "user-1")));
+        sent.purchases = Some(buy("recruit.offers", true, false));
+        assert!(legal_offer_actions(&sent).is_empty());
+        sent.purchases = Some(buy("recruit.offers", false, true));
+        assert_eq!(
+            legal_offer_actions(&sent),
+            vec![
+                OfferAction::Accept,
+                OfferAction::Decline,
+                OfferAction::Withdraw
+            ]
+        );
     }
 
     #[test]
@@ -6528,11 +8435,106 @@ mod tests {
             "Owner left the company",
             "user-9"
         ));
-        assert!(!super::change_submit_ok(
+        assert!(super::change_submit_ok(
             &seen,
             ApplicationAction::Reassign,
             "Owner left the company",
             "user-2"
+        ));
+    }
+
+    fn handoff_detail(id: &str) -> HireHandoffDetail {
+        HireHandoffDetail {
+            id: id.to_owned(),
+            company_id: "co1".to_owned(),
+            branch_id: "br1".to_owned(),
+            department_id: None,
+            offer_id: "off1".to_owned(),
+            offer_version: 2,
+            offer_status: "accepted".to_owned(),
+            source_offer_version: 2,
+            application_id: "app1".to_owned(),
+            candidate_id: "cand1".to_owned(),
+            candidate_version: 3,
+            candidate_status: "selected".to_owned(),
+            retention_until: "2028-01-01".to_owned(),
+            legal_name: "Jane Doe".to_owned(),
+            email: "jane@example.com".to_owned(),
+            phone: Some("0812345678".to_owned()),
+            consent_evidence: "consent-1".to_owned(),
+            accepted_evidence: None,
+            currency: "THB".to_owned(),
+            base_amount_minor: 100,
+            start_date: "2027-01-04".to_owned(),
+            job_title: "Engineer".to_owned(),
+            status: "open".to_owned(),
+            created_at: 1,
+        }
+    }
+
+    #[test]
+    fn hire_handoff_view_hides_pending_and_stale_detail() {
+        use super::View;
+        use crate::port::RecruitError;
+        let matching = Ok(Some(handoff_detail("hand-1")));
+        let stale = Ok(Some(handoff_detail("hand-2")));
+        assert!(matches!(
+            hire_handoff_view(true, Some(&matching), Some("hand-1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            hire_handoff_view(true, Some(&Ok(None)), Some("hand-1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            hire_handoff_view(false, Some(&stale), Some("hand-1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            hire_handoff_view(false, Some(&matching), None),
+            View::Wait
+        ));
+        match hire_handoff_view(false, Some(&matching), Some("hand-1")) {
+            View::Ready(Some(detail)) => assert_eq!(detail.id, "hand-1"),
+            View::Ready(None) => panic!("matching detail must be ready"),
+            View::Wait => panic!("matching detail must not wait"),
+            View::Fail(_) => panic!("matching detail must not fail"),
+        }
+        assert!(matches!(
+            hire_handoff_view(false, Some(&Ok(None)), Some("hand-9")),
+            View::Ready(None)
+        ));
+        let failed = Err(RecruitError::Forbidden);
+        assert!(matches!(
+            hire_handoff_view(false, Some(&failed), Some("hand-1")),
+            View::Fail(error) if *error == RecruitError::Forbidden
+        ));
+        assert!(matches!(
+            hire_handoff_view(false, None, Some("hand-1")),
+            View::Wait
+        ));
+    }
+
+    #[test]
+    fn voluntary_reassign_needs_a_listed_owner() {
+        let mut seen = detail("offered", None, Some(true), Some("user-2"), Some("user-1"));
+        assert!(!legal_actions_for(&seen).contains(&ApplicationAction::Reassign));
+        seen.owners = vec![Owner {
+            id: "user-2".to_owned(),
+            name: "Recruiter".to_owned(),
+        }];
+        assert!(legal_actions_for(&seen).contains(&ApplicationAction::Reassign));
+        assert!(super::change_submit_ok(
+            &seen,
+            ApplicationAction::Reassign,
+            "Owner left the company",
+            "user-2"
+        ));
+        assert!(!super::change_submit_ok(
+            &seen,
+            ApplicationAction::Reassign,
+            "Owner left the company",
+            "user-9"
         ));
     }
 
@@ -6654,5 +8656,368 @@ mod tests {
             ..event
         };
         assert!(privacy_event_line(&unknown).contains("Privacy decision"));
+    }
+
+    fn doc_context() -> ApplicationDocumentContext {
+        ApplicationDocumentContext {
+            candidate_id: Some("cand1".to_owned()),
+            candidate_version: Some(3),
+            can_read_documents: None,
+            can_manage_documents: Some(true),
+            offer_documents_editable: Some(true),
+            candidate_settle_existing: None,
+            offer_settle_existing: None,
+        }
+    }
+
+    fn doc_link(state: &str, source: Option<&str>, preview: bool) -> DocumentLink {
+        DocumentLink {
+            id: "link1".to_owned(),
+            filename: "cv.pdf".to_owned(),
+            media_type: "application/pdf".to_owned(),
+            bytes: Some(2048),
+            source_state: source.map(str::to_owned),
+            link_state: state.to_owned(),
+            preview_available: preview,
+            created_at: 1,
+            expires_at: 2,
+        }
+    }
+
+    fn doc_page(state: &str, source: &str) -> DocumentPage {
+        DocumentPage {
+            items: vec![DocumentSet {
+                id: "set1".to_owned(),
+                state: state.to_owned(),
+                required_count: 0,
+                expected_target_version: 3,
+                links: vec![doc_link("draft", Some(source), true)],
+            }],
+        }
+    }
+
+    #[test]
+    fn document_gates_follow_manage_facts_and_purchases() {
+        let mut ctx = doc_context();
+        assert!(can_read_candidate_documents(&ctx));
+        assert!(can_manage_candidate_documents(&ctx));
+        ctx.candidate_settle_existing = Some(false);
+        assert!(can_read_candidate_documents(&ctx));
+        assert!(!can_manage_candidate_documents(&ctx));
+        ctx.candidate_settle_existing = Some(true);
+        ctx.can_manage_documents = Some(false);
+        assert!(!can_read_candidate_documents(&ctx));
+        assert!(!can_manage_candidate_documents(&ctx));
+        ctx.can_read_documents = Some(true);
+        assert!(can_read_candidate_documents(&ctx));
+        assert!(!can_manage_candidate_documents(&ctx));
+        ctx.can_read_documents = Some(false);
+        ctx.can_manage_documents = Some(true);
+        assert!(!can_read_candidate_documents(&ctx));
+        assert!(!can_manage_candidate_documents(&ctx));
+        ctx.can_read_documents = None;
+        ctx.can_manage_documents = None;
+        assert!(!can_read_candidate_documents(&ctx));
+        let mut ctx = doc_context();
+        ctx.candidate_id = None;
+        assert!(!can_read_candidate_documents(&ctx));
+        ctx.candidate_id = Some("cand1".to_owned());
+        ctx.candidate_version = Some(0);
+        assert!(!can_read_candidate_documents(&ctx));
+    }
+
+    #[test]
+    fn offer_document_gates_follow_editable_fact_and_offer() {
+        let detail = selected_detail(Some(offer_row("accepted", "creator-1")));
+        let mut ctx = doc_context();
+        assert!(can_read_offer_documents(&ctx, &detail));
+        assert!(can_manage_offer_documents(&ctx, &detail));
+        ctx.offer_documents_editable = Some(false);
+        assert!(can_read_offer_documents(&ctx, &detail));
+        assert!(!can_manage_offer_documents(&ctx, &detail));
+        ctx.offer_documents_editable = Some(true);
+        ctx.offer_settle_existing = Some(false);
+        assert!(!can_manage_offer_documents(&ctx, &detail));
+        ctx.offer_settle_existing = None;
+        ctx.can_manage_documents = Some(false);
+        assert!(!can_read_offer_documents(&ctx, &detail));
+        let empty = selected_detail(None);
+        let ctx = doc_context();
+        assert!(!can_read_offer_documents(&ctx, &empty));
+    }
+
+    fn hire_workspace_fixture(
+        with_group: bool,
+        can_create: bool,
+        with_person: bool,
+    ) -> HireWorkspace {
+        HireWorkspace {
+            company_id: "co1".to_owned(),
+            handoff: HireWorkspaceHandoff {
+                id: "hand-1".to_owned(),
+                application_id: Some("app1".to_owned()),
+                offer_version: 4,
+                candidate_version: 3,
+                legal_name: "Jane Doe".to_owned(),
+                email: "jane.doe@example.com".to_owned(),
+                job_title: "Engineer".to_owned(),
+                currency: "THB".to_owned(),
+                base_amount_minor: 6500000,
+                start_date: "2027-03-01".to_owned(),
+            },
+            receipt: None,
+            pay_groups: if with_group {
+                vec![HirePayGroupOption {
+                    id: "pg-1".to_owned(),
+                    name: "Monthly".to_owned(),
+                    currency: "THB".to_owned(),
+                    frequency: "monthly".to_owned(),
+                }]
+            } else {
+                Vec::new()
+            },
+            people: if with_person {
+                vec![HirePersonMatch {
+                    id: "person-1".to_owned(),
+                    legal_name: "Jane Doe".to_owned(),
+                    version: 2,
+                    status: "active".to_owned(),
+                    merged_into_id: None,
+                }]
+            } else {
+                Vec::new()
+            },
+            can_consume: true,
+            can_create_pay_group: Some(can_create),
+            purchase: None,
+        }
+    }
+
+    fn hire_pg_form() -> HirePayGroupForm {
+        HirePayGroupForm {
+            name: "Monthly salaries".to_owned(),
+            country_code: "TH".to_owned(),
+            currency: "THB".to_owned(),
+            frequency: "monthly".to_owned(),
+            timezone: String::new(),
+            overtime_bps: String::new(),
+            proration_method: String::new(),
+        }
+    }
+
+    fn hire_consume_form() -> HireConsumeForm {
+        HireConsumeForm {
+            pay_group_id: "pg-1".to_owned(),
+            country_code: "TH".to_owned(),
+            reconcile_person_id: String::new(),
+            evidence_ref: "signed offer and HR review".to_owned(),
+        }
+    }
+
+    #[test]
+    fn hire_workspace_gates_follow_receipt_purchase_and_groups() {
+        let no_group = hire_workspace_fixture(false, true, false);
+        assert!(can_create_hire_pay_group(&no_group));
+        assert!(can_consume_hire_handoff(&no_group));
+        let grouped = hire_workspace_fixture(true, true, false);
+        assert!(!can_create_hire_pay_group(&grouped));
+        assert!(can_consume_hire_handoff(&grouped));
+        let mut consumed = hire_workspace_fixture(false, true, false);
+        consumed.receipt = Some(HireReceipt {
+            id: "r1".to_owned(),
+            person_id: "p1".to_owned(),
+            engagement_id: "e1".to_owned(),
+            compensation_id: "c1".to_owned(),
+            source_offer_version: 4,
+            source_candidate_version: 3,
+            created_at: 1,
+        });
+        assert!(!can_create_hire_pay_group(&consumed));
+        assert!(!can_consume_hire_handoff(&consumed));
+        let mut no_work = hire_workspace_fixture(false, true, false);
+        no_work.purchase = Some(HirePurchase {
+            new_work: false,
+            settle_existing: true,
+            history: true,
+            revision: "r1".to_owned(),
+        });
+        assert!(!can_create_hire_pay_group(&no_work));
+        assert!(!can_consume_hire_handoff(&no_work));
+    }
+
+    #[test]
+    fn hire_pay_group_and_consume_plans_reuse_held_keys() {
+        let no_group = hire_workspace_fixture(false, true, false);
+        let form = hire_pg_form();
+        let draft = plan_hire_pay_group_create(&None, &no_group, &form).expect("pg draft");
+        assert!(draft.key.starts_with("rec-hire-pay-group-"));
+        let again = plan_hire_pay_group_create(&Some(draft.clone()), &no_group, &form)
+            .expect("pg held reuse");
+        assert_eq!(again.key, draft.key);
+        let mut changed = form.clone();
+        changed.name = "Weekly salaries".to_owned();
+        let reminted = plan_hire_pay_group_create(&Some(draft.clone()), &no_group, &changed)
+            .expect("pg remint");
+        assert_ne!(reminted.key, draft.key);
+        let mut bad = form.clone();
+        bad.frequency = "daily".to_owned();
+        assert!(plan_hire_pay_group_create(&None, &no_group, &bad).is_none());
+        let grouped = hire_workspace_fixture(true, true, false);
+        assert!(plan_hire_pay_group_create(&None, &grouped, &form).is_none());
+        let consume_form = hire_consume_form();
+        assert!(plan_hire_consume(&None, &grouped, &consume_form).is_some());
+        let draft = plan_hire_consume(&None, &grouped, &consume_form).expect("consume draft");
+        assert!(draft.key.starts_with("rec-hire-consume-"));
+        assert_eq!(draft.req.expected_offer_version, 4);
+        assert_eq!(draft.req.expected_candidate_version, 3);
+        let again = plan_hire_consume(&Some(draft.clone()), &grouped, &consume_form)
+            .expect("consume held reuse");
+        assert_eq!(again.key, draft.key);
+        let with_person = hire_workspace_fixture(true, true, true);
+        assert!(plan_hire_consume(&None, &with_person, &consume_form).is_none());
+        let mut reconciled = consume_form.clone();
+        reconciled.reconcile_person_id = "person-1".to_owned();
+        let draft =
+            plan_hire_consume(&None, &with_person, &reconciled).expect("reconciled draft");
+        assert_eq!(draft.req.reconcile_person_id.as_deref(), Some("person-1"));
+        assert_eq!(draft.req.expected_person_version, Some(2));
+    }
+
+    #[test]
+    fn hire_delivery_notice_requires_accepted_locked_offer() {
+        let detail = selected_detail(Some(offer_row("accepted", "creator-1")));
+        let mut ctx = doc_context();
+        ctx.offer_documents_editable = Some(false);
+        assert!(hire_delivery_notice(&ctx, &detail).is_some());
+        assert!(hire_delivery_notice(&ctx, &detail)
+            .is_some_and(|note| note.contains("Offer files remain read only")));
+        ctx.offer_documents_editable = Some(true);
+        assert!(hire_delivery_notice(&ctx, &detail).is_none());
+        ctx.offer_documents_editable = Some(false);
+        let draft = selected_detail(Some(offer_row("draft", "creator-1")));
+        assert!(hire_delivery_notice(&ctx, &draft).is_none());
+    }
+
+    #[test]
+    fn document_descriptions_cover_every_purpose() {
+        assert!(candidate_document_description("cv").contains("CV"));
+        assert!(candidate_document_description("portfolio").contains("portfolio"));
+        assert!(candidate_document_description("work_sample").contains("work sample"));
+        assert!(candidate_document_description("background_document").contains("background"));
+        assert!(candidate_document_visibility("background_document").contains("Restricted"));
+        assert!(candidate_document_visibility("cv").is_empty());
+        assert_eq!(candidate_document_description("unknown"), "");
+    }
+
+    #[test]
+    fn candidate_rows_follow_candidate_facts() {
+        let candidate = Candidate {
+            id: "cand1".to_owned(),
+            name: "Jane Doe".to_owned(),
+            email: "jane.doe@example.com".to_owned(),
+            phone: None,
+            retention_until: "2028-01-01".to_owned(),
+            status: "active".to_owned(),
+            version: 3,
+            updated_at: 5,
+        };
+        let row = candidate_row(&candidate);
+        assert_eq!(row.id, "cand1");
+        assert_eq!(row.title, "Jane Doe");
+        assert_eq!(row.sub, "Active · jane.doe@example.com");
+        assert_eq!(row.amount, "2028-01-01");
+    }
+
+    #[test]
+    fn document_lines_and_open_gates_follow_link_states() {
+        let ready = DocumentLink {
+            link_state: "bound".to_owned(),
+            ..doc_link("bound", Some("available"), true)
+        };
+        assert!(ready.ready());
+        assert!(document_active(&ready));
+        assert!(document_preview_ok(&ready));
+        assert!(document_download_ok(&ready));
+        let withdrawn = doc_link("withdrawn", Some("available"), true);
+        assert!(!document_active(&withdrawn));
+        assert!(!document_preview_ok(&withdrawn));
+        assert!(!document_download_ok(&withdrawn));
+        let scanning = doc_link("draft", Some("scan_pending"), false);
+        assert!(document_active(&scanning));
+        assert!(!document_preview_ok(&scanning));
+        assert!(!document_download_ok(&scanning));
+        let page = doc_page("draft", "available");
+        let lines = document_lines(&page);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("cv.pdf"));
+        assert!(lines[0].contains("application/pdf"));
+        assert!(lines[0].contains("2 KB"));
+        assert_eq!(size_text(None), "—");
+        assert_eq!(size_text(Some(-1)), "—");
+        assert_eq!(size_text(Some(512)), "512 B");
+        assert!(size_text(Some(2 * 1024 * 1024)).contains("MB"));
+    }
+
+    #[test]
+    fn document_bind_gate_requires_available_draft_links() {
+        assert_eq!(
+            can_bind_document_set(&doc_page("draft", "available")),
+            Some("set1".to_owned())
+        );
+        assert_eq!(can_bind_document_set(&doc_page("draft", "scan_pending")), None);
+        assert_eq!(can_bind_document_set(&doc_page("bound", "available")), None);
+        let empty = DocumentPage {
+            items: vec![DocumentSet {
+                links: Vec::new(),
+                ..doc_page("draft", "available").items.into_iter().next().unwrap()
+            }],
+        };
+        assert_eq!(can_bind_document_set(&empty), None);
+    }
+
+    #[test]
+    fn plan_document_add_and_bind_reuse_keys_for_same_input() {
+        let file = UploadFile::new(
+            "cv.pdf".to_owned(),
+            "application/pdf".to_owned(),
+            vec![1, 2, 3],
+        )
+        .expect("document file");
+        let planned =
+            plan_document_add(&None, "cand1", "cv", 3, &file).expect("valid document add");
+        assert!(planned.key.starts_with("rec-document-add-"));
+        let replayed =
+            plan_document_add(&Some(planned.clone()), "cand1", "cv", 3, &file)
+                .expect("replayed add");
+        assert_eq!(replayed.key, planned.key);
+        let other_purpose =
+            plan_document_add(&Some(planned.clone()), "cand1", "portfolio", 3, &file)
+                .expect("other purpose");
+        assert_ne!(other_purpose.key, planned.key);
+        assert!(plan_document_add(&None, "", "cv", 3, &file).is_none());
+        assert!(plan_document_add(&None, "cand1", "cv", 0, &file).is_none());
+        assert!(plan_document_add(&None, "cand1", "", 3, &file).is_none());
+        let oversized = UploadFile {
+            name: "cv.pdf".to_owned(),
+            media_type: "application/pdf".to_owned(),
+            bytes: std::sync::Arc::new(vec![0u8; 10_485_761]),
+        };
+        assert!(plan_document_add(&None, "cand1", "cv", 3, &oversized).is_none());
+        let page = doc_page("draft", "available");
+        let bind = plan_document_bind(&None, &page, "cand1", "cv", 3).expect("valid bind");
+        assert_eq!(bind.set_id, "set1");
+        assert!(bind.key.starts_with("rec-document-bind-"));
+        let replayed_bind =
+            plan_document_bind(&Some(bind.clone()), &page, "cand1", "cv", 3).expect("replayed bind");
+        assert_eq!(replayed_bind.key, bind.key);
+        assert!(plan_document_bind(&None, &doc_page("draft", "scan_pending"), "cand1", "cv", 3).is_none());
+        assert!(plan_document_bind(&None, &page, "cand1", "portfolio", 3).is_some());
+        let add_key = document_add_key().expect("add key");
+        let bind_key = document_bind_key().expect("bind key");
+        assert!((8..=180).contains(&add_key.len()));
+        assert!((8..=180).contains(&bind_key.len()));
+        assert_eq!(candidate_document_label("cv"), "CV / résumé");
+        assert_eq!(candidate_document_label("background_document"), "Background document");
+        assert_eq!(candidate_document_label("unknown"), "Document");
     }
 }

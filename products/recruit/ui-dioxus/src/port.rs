@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
 use erpx_client::{Context, Transport, TransportResponse};
@@ -305,6 +307,119 @@ pub struct HireHandoffDetail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HirePayGroupOption {
+    pub id: String,
+    pub name: String,
+    pub currency: String,
+    pub frequency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HirePersonMatch {
+    pub id: String,
+    pub legal_name: String,
+    pub version: i64,
+    pub status: String,
+    pub merged_into_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HireReceipt {
+    pub id: String,
+    pub person_id: String,
+    pub engagement_id: String,
+    pub compensation_id: String,
+    pub source_offer_version: i64,
+    pub source_candidate_version: i64,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HireWorkspaceHandoff {
+    pub id: String,
+    pub application_id: Option<String>,
+    pub offer_version: i64,
+    pub candidate_version: i64,
+    pub legal_name: String,
+    pub email: String,
+    pub job_title: String,
+    pub currency: String,
+    pub base_amount_minor: i64,
+    pub start_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HirePurchase {
+    pub new_work: bool,
+    pub settle_existing: bool,
+    pub history: bool,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HireWorkspace {
+    pub company_id: String,
+    pub handoff: HireWorkspaceHandoff,
+    pub receipt: Option<HireReceipt>,
+    pub pay_groups: Vec<HirePayGroupOption>,
+    pub people: Vec<HirePersonMatch>,
+    pub can_consume: bool,
+    pub can_create_pay_group: Option<bool>,
+    pub purchase: Option<HirePurchase>,
+}
+
+pub const HIRE_PAY_GROUP_FREQUENCIES: [&str; 4] =
+    ["weekly", "fortnightly", "semimonthly", "monthly"];
+
+pub const HIRE_PRORATION_METHODS: [&str; 2] = ["calendar_days", "none"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HirePayGroupCreate {
+    pub handoff_id: String,
+    pub expected_offer_version: i64,
+    pub expected_candidate_version: i64,
+    pub name: String,
+    pub country_code: String,
+    pub currency: String,
+    pub frequency: String,
+    pub timezone: Option<String>,
+    pub overtime_multiplier_bps: Option<i64>,
+    pub proration_method: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HirePayGroupCreated {
+    pub id: String,
+    pub handoff_id: String,
+    pub status: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HireConsume {
+    pub handoff_id: String,
+    pub expected_offer_version: i64,
+    pub expected_candidate_version: i64,
+    pub country_code: String,
+    pub pay_group_id: String,
+    pub reconcile_person_id: Option<String>,
+    pub expected_person_version: Option<i64>,
+    pub evidence_ref: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HireConsumed {
+    pub id: String,
+    pub handoff_id: String,
+    pub person_id: String,
+    pub engagement_id: String,
+    pub compensation_id: String,
+    pub status: String,
+    pub version: i64,
+    pub reconciled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplicationDetail {
     pub application: Application,
     pub requisition_id: Option<String>,
@@ -323,6 +438,7 @@ pub struct ApplicationDetail {
     pub created_by: Option<String>,
     pub history: Vec<ApplicationEvent>,
     pub handoff: Option<HireHandoff>,
+    pub purchases: Option<BTreeMap<String, PrivacyPurchase>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -447,6 +563,160 @@ pub struct CandidateReceipt {
     pub id: String,
     pub status: String,
     pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplicationDocumentContext {
+    pub candidate_id: Option<String>,
+    pub candidate_version: Option<i64>,
+    pub can_read_documents: Option<bool>,
+    pub can_manage_documents: Option<bool>,
+    pub offer_documents_editable: Option<bool>,
+    pub candidate_settle_existing: Option<bool>,
+    pub offer_settle_existing: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentLink {
+    pub id: String,
+    pub filename: String,
+    pub media_type: String,
+    pub bytes: Option<i64>,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub preview_available: bool,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+impl DocumentLink {
+    pub fn ready(&self) -> bool {
+        self.source_state.as_deref() == Some("available") && self.link_state == "bound"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentSet {
+    pub id: String,
+    pub state: String,
+    pub required_count: i64,
+    pub expected_target_version: i64,
+    pub links: Vec<DocumentLink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentPage {
+    pub items: Vec<DocumentSet>,
+}
+
+pub const UPLOAD_MAX_BYTES: i64 = 10 * 1024 * 1024;
+pub const CANDIDATE_DOCUMENT_PURPOSES: [&str; 4] = [
+    "cv",
+    "portfolio",
+    "work_sample",
+    "background_document",
+];
+pub const OFFER_DOCUMENT_PURPOSE: &str = "offer_document";
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct UploadFile {
+    pub name: String,
+    pub media_type: String,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+impl UploadFile {
+    pub fn new(name: String, media_type: String, bytes: Vec<u8>) -> Option<Self> {
+        let file = Self {
+            name,
+            media_type,
+            bytes: Arc::new(bytes),
+        };
+        upload_file_ok(&file).then_some(file)
+    }
+}
+
+impl fmt::Debug for UploadFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UploadFile")
+            .field("name", &self.name)
+            .field("media_type", &self.media_type)
+            .field("bytes_len", &self.bytes.len())
+            .finish()
+    }
+}
+
+pub fn upload_media_type(name: &str, content_type: Option<&str>) -> Option<String> {
+    const MEDIA: [&str; 6] = [
+        "application/pdf",
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/heic",
+        "image/heif",
+    ];
+    if let Some(content_type) = content_type {
+        let lowered = content_type.trim().to_lowercase();
+        if MEDIA.contains(&lowered.as_str()) {
+            return Some(lowered);
+        }
+    }
+    let lowered = name.to_lowercase();
+    let media = if lowered.ends_with(".pdf") {
+        "application/pdf"
+    } else if lowered.ends_with(".jpg") || lowered.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lowered.ends_with(".png") {
+        "image/png"
+    } else if lowered.ends_with(".webp") {
+        "image/webp"
+    } else if lowered.ends_with(".heic") {
+        "image/heic"
+    } else if lowered.ends_with(".heif") {
+        "image/heif"
+    } else {
+        return None;
+    };
+    Some(media.to_owned())
+}
+
+pub fn upload_file_ok(file: &UploadFile) -> bool {
+    let name = file.name.trim();
+    !name.is_empty()
+        && name.chars().count() <= 255
+        && !name.chars().any(char::is_control)
+        && upload_media_type(&file.name, Some(&file.media_type)).as_deref()
+            == Some(file.media_type.as_str())
+        && (1..=UPLOAD_MAX_BYTES as usize).contains(&file.bytes.len())
+}
+
+pub fn document_key(parts: &[&str]) -> String {
+    erpx_client::wire::command_key("recruit-document", parts)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentReservation {
+    pub upload_intent_id: String,
+    pub attachment_link_id: String,
+    pub upload_url: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentUpload {
+    pub upload_intent_id: String,
+    pub attachment_link_id: String,
+    pub source_id: String,
+    pub state: String,
+}
+
+pub trait BytesTransport: Send + Sync {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -697,6 +967,128 @@ pub trait RecruitPort: Send + Sync {
             ))
         })
     }
+    fn get_hire_workspace<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<HireWorkspace>> {
+        Box::pin(async move { Ok(None) })
+    }
+    fn create_hire_pay_group<'a>(
+        &'a self,
+        _req: &'a HirePayGroupCreate,
+        _key: &'a str,
+    ) -> Fut<'a, HirePayGroupCreated> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Hire pay groups are unavailable here.".into(),
+            ))
+        })
+    }
+    fn consume_hire_handoff<'a>(
+        &'a self,
+        _req: &'a HireConsume,
+        _key: &'a str,
+    ) -> Fut<'a, HireConsumed> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Hire consumption is unavailable here.".into(),
+            ))
+        })
+    }
+    fn get_application_document_context<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Fut<'a, Option<ApplicationDocumentContext>> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Application documents are unavailable here.".into(),
+            ))
+        })
+    }
+    fn list_candidate_documents<'a>(
+        &'a self,
+        _candidate_id: &'a str,
+        _purpose: &'a str,
+        _expected_version: i64,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Candidate documents are unavailable here.".into(),
+            ))
+        })
+    }
+    fn list_offer_documents<'a>(
+        &'a self,
+        _offer_id: &'a str,
+        _expected_version: i64,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Offer documents are unavailable here.".into(),
+            ))
+        })
+    }
+    fn document_upload_available<'a>(&'a self) -> Fut<'a, bool> {
+        Box::pin(async move { Ok(false) })
+    }
+    fn document_href(&self, _link_id: &str, _preview: bool) -> Option<String> {
+        None
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn add_candidate_document<'a>(
+        &'a self,
+        _file: &'a UploadFile,
+        _candidate_id: &'a str,
+        _purpose: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            Err(RecruitError::Invalid(
+                "Adding candidate documents is not available in this workspace.".into(),
+            ))
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn add_offer_document<'a>(
+        &'a self,
+        _file: &'a UploadFile,
+        _offer_id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            Err(RecruitError::Invalid(
+                "Adding offer documents is not available in this workspace.".into(),
+            ))
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn bind_candidate_documents<'a>(
+        &'a self,
+        _set_id: &'a str,
+        _candidate_id: &'a str,
+        _purpose: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            Err(RecruitError::Invalid(
+                "Binding candidate documents is not available in this workspace.".into(),
+            ))
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn bind_offer_documents<'a>(
+        &'a self,
+        _set_id: &'a str,
+        _offer_id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            Err(RecruitError::Invalid(
+                "Binding offer documents is not available in this workspace.".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -714,6 +1106,7 @@ pub struct HttpRecruitPort<T: Transport> {
     headers: Vec<(String, String)>,
     context: Option<Context>,
     transport: T,
+    documents: Option<Arc<dyn BytesTransport>>,
 }
 
 impl<T: Transport> HttpRecruitPort<T> {
@@ -729,11 +1122,17 @@ impl<T: Transport> HttpRecruitPort<T> {
             headers,
             context: None,
             transport,
+            documents: None,
         }
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_document_transport(mut self, transport: Arc<dyn BytesTransport>) -> Self {
+        self.documents = Some(transport);
         self
     }
 
@@ -781,13 +1180,22 @@ impl<T: Transport> HttpRecruitPort<T> {
         )
     }
 
-    fn send(&self, suffix: &str) -> Result<TransportResponse, Fetch> {
+    fn files_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn send_url(&self, url: &str) -> Result<TransportResponse, Fetch> {
         if self.slug.is_empty() {
             return Err(Fetch::Invalid("holding slug is required".into()));
         }
         let reply = self
             .transport
-            .get(&self.url(suffix), &self.send_headers())
+            .get(url, &self.send_headers())
             .map_err(Fetch::Transport)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -798,6 +1206,10 @@ impl<T: Transport> HttpRecruitPort<T> {
             code: error_code(&reply.body),
             message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
         })
+    }
+
+    fn send(&self, suffix: &str) -> Result<TransportResponse, Fetch> {
+        self.send_url(&self.url(suffix))
     }
 
     fn get(&self, suffix: &str) -> Result<TransportResponse, RecruitError> {
@@ -820,7 +1232,12 @@ impl<T: Transport> HttpRecruitPort<T> {
         }
     }
 
-    fn post(&self, suffix: &str, body: &str, key: &str) -> Result<TransportResponse, RecruitError> {
+    fn post_url(
+        &self,
+        url: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<TransportResponse, RecruitError> {
         if self.slug.is_empty() {
             return Err(RecruitError::Invalid("holding slug is required".into()));
         }
@@ -833,7 +1250,7 @@ impl<T: Transport> HttpRecruitPort<T> {
         headers.push(("idempotency-key".to_owned(), key.to_owned()));
         let reply = self
             .transport
-            .post(&self.url(suffix), &headers, body)
+            .post(url, &headers, body)
             .map_err(Fetch::Transport)
             .map_err(Fetch::into_error)?;
         if !(200..300).contains(&reply.status) {
@@ -847,6 +1264,632 @@ impl<T: Transport> HttpRecruitPort<T> {
         }
         Ok(reply)
     }
+
+    fn post(&self, suffix: &str, body: &str, key: &str) -> Result<TransportResponse, RecruitError> {
+        let url = self.url(suffix);
+        self.post_url(&url, body, key)
+    }
+
+    fn get_files(&self, suffix: &str) -> Result<TransportResponse, RecruitError> {
+        let url = self.files_url(suffix);
+        self.send_url(&url).map_err(Fetch::into_error)
+    }
+
+    fn post_files(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<TransportResponse, RecruitError> {
+        let url = self.files_url(suffix);
+        self.post_url(&url, body, key)
+    }
+
+    fn list_documents(
+        &self,
+        target_type: &str,
+        target_id: &str,
+        purpose: &str,
+        expected_version: i64,
+    ) -> Result<DocumentPage, RecruitError> {
+        let suffix = format!(
+            "/attachment-sets?targetType={}&purposeKey={}&componentKind=record&targetId={}&expectedTargetVersion={}",
+            escape(target_type),
+            escape(purpose),
+            escape(target_id),
+            expected_version,
+        );
+        let reply = self.get_files(&suffix)?;
+        let data = data_of(&reply.body)?;
+        document_page_of(&data, target_type, target_id, purpose, expected_version)
+    }
+
+    fn check_document_write(
+        &self,
+        target_id: &str,
+        missing: &str,
+        expected_version: i64,
+        key: &str,
+        adding: bool,
+    ) -> Result<String, RecruitError> {
+        check_id(target_id, missing)?;
+        if self.slug.is_empty() {
+            return Err(RecruitError::Invalid("holding slug is required".into()));
+        }
+        if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
+            return Err(RecruitError::Invalid(
+                if adding {
+                    "Refresh the record before adding documents."
+                } else {
+                    "Refresh the record before binding documents."
+                }
+                .into(),
+            ));
+        }
+        let key = key.trim();
+        if !valid_command_key(key) {
+            return Err(RecruitError::Invalid(
+                "Use a valid Idempotency-Key for this action.".into(),
+            ));
+        }
+        Ok(key.to_owned())
+    }
+
+    fn create_document_set(
+        &self,
+        target_type: &str,
+        target_id: &str,
+        purpose: &str,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<String, RecruitError> {
+        let body = serde_json::json!({
+            "targetType": target_type,
+            "targetId": target_id.trim(),
+            "componentKind": "record",
+            "purposeKey": purpose,
+            "expectedTargetVersion": expected_version,
+        });
+        let reply = self.post_files("/attachment-sets", &body.to_string(), key)?;
+        created_set_id_of(
+            &data_of(&reply.body)?,
+            target_type,
+            target_id.trim(),
+            purpose,
+            expected_version,
+        )
+    }
+
+    fn reserve_document_file(
+        &self,
+        set_id: &str,
+        file: &UploadFile,
+        key: &str,
+    ) -> Result<DocumentReservation, RecruitError> {
+        let body = serde_json::json!({
+            "filename": file.name.trim(),
+            "mediaType": file.media_type,
+            "bytes": file.bytes.len() as i64,
+        });
+        let suffix = format!("/attachment-sets/{}/files", escape(set_id));
+        let reply = self.post_files(&suffix, &body.to_string(), key)?;
+        reservation_of(&data_of(&reply.body)?)
+    }
+
+    fn document_upload_url_for(
+        &self,
+        reservation: &DocumentReservation,
+    ) -> Result<String, RecruitError> {
+        let malformed = || RecruitError::Unavailable("malformed document response".into());
+        let expected = format!(
+            "/api/v1/holdings/{}/uploads/{}/content",
+            escape(&self.slug),
+            escape(&reservation.upload_intent_id)
+        );
+        if reservation.upload_url == expected {
+            return Ok(format!("{}{expected}", self.base));
+        }
+        if reservation
+            .upload_url
+            .strip_prefix(self.base.as_str())
+            .is_some_and(|path| path == expected)
+        {
+            return Ok(reservation.upload_url.clone());
+        }
+        Err(malformed())
+    }
+
+    fn upload_document_bytes(
+        &self,
+        reservation: &DocumentReservation,
+        file: &UploadFile,
+    ) -> Result<DocumentUpload, RecruitError> {
+        let transport = self.documents.as_ref().ok_or_else(|| {
+            RecruitError::Invalid("Adding documents is not available in this workspace.".into())
+        })?;
+        let url = self.document_upload_url_for(reservation)?;
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("content-length")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+        });
+        headers.push(("content-type".to_owned(), file.media_type.clone()));
+        headers.push((
+            "content-length".to_owned(),
+            file.bytes.len().to_string(),
+        ));
+        let reply = transport
+            .put_bytes(&url, &headers, &file.bytes)
+            .map_err(Fetch::Transport)
+            .map_err(Fetch::into_error)?;
+        if !(200..300).contains(&reply.status) {
+            return Err(Fetch::Http {
+                status: reply.status,
+                code: error_code(&reply.body),
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {}", reply.status)),
+            }
+            .into_error());
+        }
+        upload_of(&data_of(&reply.body)?, reservation)
+    }
+
+    fn add_document(
+        &self,
+        target_type: &str,
+        target_id: &str,
+        purpose: &str,
+        expected_version: i64,
+        file: &UploadFile,
+        key: &str,
+    ) -> Result<DocumentPage, RecruitError> {
+        let missing = document_missing(target_type);
+        let key = self.check_document_write(target_id, missing, expected_version, key, true)?;
+        if !upload_file_ok(file) {
+            return Err(RecruitError::Invalid(
+                "Select a document between 1 byte and 10 MB.".into(),
+            ));
+        }
+        if self.documents.is_none() {
+            return Err(RecruitError::Invalid(
+                "Adding documents is not available in this workspace.".into(),
+            ));
+        }
+        let target_id = target_id.trim();
+        let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
+        let set_id = match page.items.iter().find(|set| set.state == "draft") {
+            Some(set) => set.id.clone(),
+            None => {
+                let version = expected_version.to_string();
+                let create_key = document_key(&[
+                    "create",
+                    target_type,
+                    target_id,
+                    purpose,
+                    version.as_str(),
+                    key.as_str(),
+                ]);
+                self.create_document_set(
+                    target_type,
+                    target_id,
+                    purpose,
+                    expected_version,
+                    &create_key,
+                )?
+            }
+        };
+        let len = file.bytes.len().to_string();
+        let reserve_key = document_key(&[
+            "reserve",
+            set_id.as_str(),
+            file.name.trim(),
+            len.as_str(),
+            key.as_str(),
+        ]);
+        let reservation = self.reserve_document_file(&set_id, file, &reserve_key)?;
+        self.upload_document_bytes(&reservation, file)?;
+        let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
+        let appeared = page
+            .items
+            .iter()
+            .any(|set| set.links.iter().any(|link| link.id == reservation.attachment_link_id));
+        if !appeared {
+            return Err(RecruitError::Unavailable(
+                "The uploaded document did not appear after saving. Refresh the documents."
+                    .into(),
+            ));
+        }
+        Ok(page)
+    }
+
+    fn bind_document(
+        &self,
+        target_type: &str,
+        target_id: &str,
+        purpose: &str,
+        expected_version: i64,
+        set_id: &str,
+        key: &str,
+    ) -> Result<DocumentPage, RecruitError> {
+        let missing = document_missing(target_type);
+        let key = self.check_document_write(target_id, missing, expected_version, key, false)?;
+        if !doc_id(set_id) {
+            return Err(RecruitError::Invalid("document set is required".into()));
+        }
+        let target_id = target_id.trim();
+        let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
+        let set = page
+            .items
+            .iter()
+            .find(|item| item.id == set_id)
+            .ok_or_else(|| {
+                RecruitError::Unavailable("The document set is no longer available.".into())
+            })?;
+        if set.state != "draft"
+            || set.links.is_empty()
+            || !set.links.iter().all(|link| {
+                !matches!(link.link_state.as_str(), "withdrawn" | "expired")
+                    && link.source_state.as_deref() == Some("available")
+            })
+        {
+            return Err(RecruitError::Invalid(
+                "Wait for every selected file to pass its security scan.".into(),
+            ));
+        }
+        let link_ids: Vec<String> = set.links.iter().map(|link| link.id.clone()).collect();
+        let body = serde_json::json!({ "expectedTargetVersion": expected_version });
+        let suffix = format!("/attachment-sets/{}/bind", escape(set_id));
+        let reply = self.post_files(&suffix, &body.to_string(), &key)?;
+        bind_manifest_ok(&data_of(&reply.body)?, set_id, purpose, &link_ids)?;
+        let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
+        let bound = page.items.iter().any(|item| {
+            item.id == set_id
+                && item.state == "bound"
+                && !item.links.is_empty()
+                && item.links.iter().all(|link| link.ready())
+        });
+        if !bound {
+            return Err(RecruitError::Unavailable(
+                "The bound documents did not appear after saving. Refresh the documents.".into(),
+            ));
+        }
+        Ok(page)
+    }
+}
+
+fn document_missing(target_type: &str) -> &'static str {
+    match target_type {
+        "talent_candidate" => "candidate id is required",
+        "talent_offer" => "offer id is required",
+        _ => "record id is required",
+    }
+}
+
+const MAX_SAFE_VERSION: i64 = 9_007_199_254_740_991;
+
+fn doc_bounded(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+}
+
+fn doc_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.encode_utf16().count() <= 200
+        && !value.chars().any(char::is_control)
+}
+
+fn doc_opt_text(row: &Value, key: &str, max: usize) -> Option<Option<String>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if doc_bounded(text, max) => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn doc_opt_int(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(value) => value
+            .as_i64()
+            .filter(|found| (0..=MAX_SAFE_VERSION).contains(found))
+            .map(Some),
+        None => None,
+    }
+}
+
+fn document_link_of(row: &Value) -> Option<DocumentLink> {
+    let id = req_text(row, "id")?;
+    let filename = req_text(row, "filename")?;
+    let media_type = req_text(row, "mediaType")?;
+    let link_state = req_text(row, "linkState")?;
+    if !doc_id(&id)
+        || !doc_bounded(&filename, 255)
+        || !doc_bounded(&media_type, 100)
+        || !doc_bounded(&link_state, 64)
+    {
+        return None;
+    }
+    Some(DocumentLink {
+        id,
+        filename,
+        media_type,
+        bytes: doc_opt_int(row, "bytes")?,
+        source_state: doc_opt_text(row, "sourceState", 64)?,
+        link_state,
+        preview_available: row.get("previewAvailable").and_then(Value::as_bool)?,
+        created_at: row
+            .get("createdAt")
+            .and_then(Value::as_i64)
+            .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))?,
+        expires_at: row
+            .get("expiresAt")
+            .and_then(Value::as_i64)
+            .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))?,
+    })
+}
+
+fn document_set_of(
+    row: &Value,
+    target_type: &str,
+    target_id: &str,
+    purpose: &str,
+    expected_version: i64,
+) -> Option<DocumentSet> {
+    let id = req_text(row, "id")?;
+    let state = req_text(row, "state")?;
+    if !doc_id(&id)
+        || !doc_bounded(&state, 32)
+        || req_text(row, "targetType").as_deref() != Some(target_type)
+        || req_text(row, "targetId").as_deref() != Some(target_id)
+        || req_text(row, "componentKind").as_deref() != Some("record")
+        || req_text(row, "purposeKey").as_deref() != Some(purpose)
+    {
+        return None;
+    }
+    let version = row
+        .get("expectedTargetVersion")
+        .and_then(Value::as_i64)
+        .filter(|value| *value == expected_version)?;
+    let links = match row.get("links") {
+        Some(Value::Array(rows)) if rows.len() <= 100 => {
+            rows.iter().map(document_link_of).collect::<Option<Vec<_>>>()?
+        }
+        _ => return None,
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    if links.iter().any(|link| !seen.insert(link.id.clone())) {
+        return None;
+    }
+    Some(DocumentSet {
+        id,
+        state,
+        required_count: row
+            .get("requiredCount")
+            .and_then(Value::as_i64)
+            .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))?,
+        expected_target_version: version,
+        links,
+    })
+}
+
+fn document_page_of(
+    data: &Value,
+    target_type: &str,
+    target_id: &str,
+    purpose: &str,
+    expected_version: i64,
+) -> Result<DocumentPage, RecruitError> {
+    let malformed = || RecruitError::Unavailable("malformed document response".into());
+    let rows = data.as_array().ok_or_else(malformed)?;
+    if rows.len() > 20 {
+        return Err(malformed());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let set =
+            document_set_of(row, target_type, target_id, purpose, expected_version)
+                .ok_or_else(malformed)?;
+        if !seen.insert(set.id.clone()) {
+            return Err(malformed());
+        }
+        items.push(set);
+    }
+    Ok(DocumentPage { items })
+}
+
+fn created_set_id_of(
+    data: &Value,
+    target_type: &str,
+    target_id: &str,
+    purpose: &str,
+    expected_version: i64,
+) -> Result<String, RecruitError> {
+    let malformed = || RecruitError::Unavailable("malformed document response".into());
+    let id = req_text(data, "id").filter(|value| doc_id(value)).ok_or_else(malformed)?;
+    if req_text(data, "targetType").as_deref() != Some(target_type)
+        || req_text(data, "targetId").as_deref() != Some(target_id)
+        || req_text(data, "componentKind").as_deref() != Some("record")
+        || req_text(data, "purposeKey").as_deref() != Some(purpose)
+        || data
+            .get("expectedTargetVersion")
+            .and_then(Value::as_i64)
+            .filter(|value| *value == expected_version)
+            .is_none()
+        || req_text(data, "state").as_deref() != Some("draft")
+    {
+        return Err(malformed());
+    }
+    Ok(id)
+}
+
+fn reservation_of(data: &Value) -> Result<DocumentReservation, RecruitError> {
+    let malformed = || RecruitError::Unavailable("malformed document response".into());
+    Ok(DocumentReservation {
+        upload_intent_id: req_text(data, "uploadIntentId")
+            .filter(|value| doc_id(value))
+            .ok_or_else(malformed)?,
+        attachment_link_id: req_text(data, "attachmentLinkId")
+            .filter(|value| doc_id(value))
+            .ok_or_else(malformed)?,
+        upload_url: req_text(data, "uploadUrl")
+            .filter(|value| doc_bounded(value, 2048))
+            .ok_or_else(malformed)?,
+        expires_at: data
+            .get("expiresAt")
+            .and_then(Value::as_i64)
+            .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))
+            .ok_or_else(malformed)?,
+    })
+}
+
+fn upload_of(
+    data: &Value,
+    reservation: &DocumentReservation,
+) -> Result<DocumentUpload, RecruitError> {
+    let malformed = || RecruitError::Unavailable("malformed document response".into());
+    let upload = DocumentUpload {
+        upload_intent_id: req_text(data, "uploadIntentId").ok_or_else(malformed)?,
+        attachment_link_id: req_text(data, "attachmentLinkId").ok_or_else(malformed)?,
+        source_id: req_text(data, "sourceId")
+            .filter(|value| doc_id(value))
+            .ok_or_else(malformed)?,
+        state: req_text(data, "state")
+            .filter(|value| doc_bounded(value, 64))
+            .ok_or_else(malformed)?,
+    };
+    if upload.upload_intent_id != reservation.upload_intent_id
+        || upload.attachment_link_id != reservation.attachment_link_id
+        || req_text(data, "status").as_deref() != Some("scan_pending")
+    {
+        return Err(malformed());
+    }
+    Ok(upload)
+}
+
+fn bind_manifest_ok(
+    data: &Value,
+    set_id: &str,
+    purpose: &str,
+    link_ids: &[String],
+) -> Result<(), RecruitError> {
+    let malformed = || RecruitError::Unavailable("malformed document response".into());
+    if req_text(data, "setId").as_deref() != Some(set_id)
+        || data
+            .get("version")
+            .and_then(Value::as_i64)
+            .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))
+            .is_none()
+    {
+        return Err(malformed());
+    }
+    let rows = data
+        .get("manifest")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if rows.len() != link_ids.len() || rows.is_empty() || rows.len() > 100 {
+        return Err(malformed());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows {
+        let link_id = req_text(row, "linkId")
+            .filter(|value| doc_id(value))
+            .ok_or_else(malformed)?;
+        if !link_ids.iter().any(|known| known == &link_id) || !seen.insert(link_id) {
+            return Err(malformed());
+        }
+        let checksum = req_text(row, "checksumSha256").ok_or_else(malformed)?;
+        if checksum.len() != 64
+            || !checksum
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || req_text(row, "sourceId")
+                .filter(|value| doc_id(value))
+                .is_none()
+            || req_text(row, "purposeKey").as_deref() != Some(purpose)
+            || req_text(row, "mediaType")
+                .filter(|value| doc_bounded(value, 100))
+                .is_none()
+            || row.get("bytes")
+                .and_then(Value::as_i64)
+                .filter(|value| (1..=UPLOAD_MAX_BYTES).contains(value))
+                .is_none()
+        {
+            return Err(malformed());
+        }
+    }
+    Ok(())
+}
+
+fn purchases_of(
+    data: &Value,
+    malformed: &str,
+) -> Result<Option<BTreeMap<String, PrivacyPurchase>>, RecruitError> {
+    let err = || RecruitError::Unavailable(malformed.to_owned());
+    match data.get("purchases") {
+        None | Some(Value::Null) => Ok(None),
+        Some(controls @ Value::Object(_)) => {
+            let mut out = BTreeMap::new();
+            for (capability, row) in controls.as_object().ok_or_else(err)? {
+                if !PURCHASE_CAPABILITIES.contains(&capability.as_str()) {
+                    return Err(err());
+                }
+                if matches!(row, Value::Null) {
+                    continue;
+                }
+                let Value::Object(_) = row else {
+                    return Err(err());
+                };
+                let flag = |key: &str| -> Result<bool, RecruitError> {
+                    row.get(key).and_then(Value::as_bool).ok_or_else(err)
+                };
+                let revision = req_text(row, "revision").ok_or_else(err)?;
+                if revision.chars().count() > 4096 {
+                    return Err(err());
+                }
+                out.insert(
+                    capability.clone(),
+                    PrivacyPurchase {
+                        new_work: flag("newWork")?,
+                        settle_existing: flag("settleExisting")?,
+                        history: flag("history")?,
+                        revision,
+                    },
+                );
+            }
+            Ok(Some(out))
+        }
+        Some(_) => Err(err()),
+    }
+}
+
+fn document_context_of(data: &Value) -> Result<ApplicationDocumentContext, RecruitError> {
+    let malformed = || RecruitError::Unavailable("malformed application detail".into());
+    let raw = data.get("application").ok_or_else(malformed)?;
+    let candidate_version = match raw.get("candidate_version") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_i64()
+                .filter(|seen| *seen >= 1)
+                .ok_or_else(malformed)?,
+        ),
+    };
+    let purchases = purchases_of(data, "malformed application detail")?;
+    let settle = |capability: &str| -> Option<bool> {
+        purchases
+            .as_ref()
+            .map(|controls| controls.get(capability).is_some_and(|row| row.settle_existing))
+    };
+    Ok(ApplicationDocumentContext {
+        candidate_id: opt_text(raw, "candidate_id")?,
+        candidate_version,
+        can_read_documents: opt_flag(data, "canReadDocuments")?,
+        can_manage_documents: opt_flag(data, "canManageDocuments")?,
+        offer_documents_editable: opt_flag(data, "offerDocumentsEditable")?,
+        candidate_settle_existing: settle("recruit.candidates"),
+        offer_settle_existing: settle("recruit.offers"),
+    })
 }
 
 enum Fetch {
@@ -1393,6 +2436,371 @@ fn hire_handoff_detail_of(data: &Value, id: &str) -> Result<HireHandoffDetail, R
     })
 }
 
+fn hire_id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.encode_utf16().count() <= 200
+        && !value.chars().any(char::is_control)
+        && value.trim() == value
+}
+
+fn hire_email_ok(value: &str) -> bool {
+    if value.is_empty() || value.chars().count() > 320 || value.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let mut parts = value.split('@');
+    let local = parts.next().unwrap_or_default();
+    let domain = parts.next().unwrap_or_default();
+    parts.next().is_none()
+        && !local.is_empty()
+        && !domain.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+}
+
+fn hire_code_ok(value: &str, len: usize) -> bool {
+    value.len() == len && value.bytes().all(|byte| byte.is_ascii_alphabetic())
+}
+
+fn hire_text_ok(value: &str, min: usize, max: usize) -> bool {
+    let count = value.chars().count();
+    (min..=max).contains(&count)
+        && value.trim() == value
+        && !value.chars().any(|character| character.is_control())
+}
+
+fn hire_upper(value: &str) -> String {
+    value.trim().to_ascii_uppercase()
+}
+
+fn hire_opt_text(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if text.is_empty() => Some(None),
+        Some(Value::String(text)) => Some(Some(text.clone())),
+        Some(_) => None,
+    }
+}
+
+fn hire_pay_group_option_of(row: &Value) -> Option<HirePayGroupOption> {
+    let currency = req_text(row, "currency")?;
+    let frequency = req_text(row, "frequency")?;
+    let name = hire_opt_text(row, "name")??;
+    if !hire_code_ok(&currency, 3)
+        || !HIRE_PAY_GROUP_FREQUENCIES.contains(&frequency.as_str())
+        || name.trim().is_empty()
+    {
+        return None;
+    }
+    Some(HirePayGroupOption {
+        id: req_text(row, "id").filter(|id| hire_id_ok(id))?,
+        name,
+        currency,
+        frequency,
+    })
+}
+
+fn hire_person_match_of(row: &Value) -> Option<HirePersonMatch> {
+    let version = req_int(row, "version")?;
+    let status = hire_opt_text(row, "status")??;
+    let legal_name = hire_opt_text(row, "legalName")??;
+    if version < 1 || legal_name.trim().is_empty() {
+        return None;
+    }
+    Some(HirePersonMatch {
+        id: req_text(row, "id").filter(|id| hire_id_ok(id))?,
+        legal_name,
+        version,
+        status,
+        merged_into_id: hire_opt_text(row, "mergedIntoId")?,
+    })
+}
+
+fn hire_receipt_of(row: &Value) -> Option<HireReceipt> {
+    let source_offer_version = req_int(row, "sourceOfferVersion")?;
+    let source_candidate_version = req_int(row, "sourceCandidateVersion")?;
+    let created_at = req_int(row, "createdAt")?;
+    if source_offer_version < 1 || source_candidate_version < 1 || created_at < 0 {
+        return None;
+    }
+    Some(HireReceipt {
+        id: req_text(row, "id").filter(|id| hire_id_ok(id))?,
+        person_id: req_text(row, "personId").filter(|id| hire_id_ok(id))?,
+        engagement_id: req_text(row, "engagementId").filter(|id| hire_id_ok(id))?,
+        compensation_id: req_text(row, "compensationId").filter(|id| hire_id_ok(id))?,
+        source_offer_version,
+        source_candidate_version,
+        created_at,
+    })
+}
+
+fn hire_workspace_of(data: &Value, want_id: &str) -> Option<HireWorkspace> {
+    let company_id = req_text(data, "companyId")?;
+    if !hire_id_ok(&company_id) {
+        return None;
+    }
+    let row = data.get("handoff")?;
+    let currency = req_text(row, "currency")?;
+    let start_date = req_text(row, "start_date").or_else(|| req_text(row, "startDate"))?;
+    let offer_version = req_int(row, "offerVersion")?;
+    let candidate_version = req_int(row, "candidateVersion")?;
+    let base_amount_minor = req_int(row, "baseAmountMinor")?;
+    let legal_name = hire_opt_text(row, "legalName")??;
+    let email = hire_opt_text(row, "email")??;
+    let job_title = hire_opt_text(row, "jobTitle")??;
+    if req_text(row, "id")? != want_id
+        || offer_version < 1
+        || candidate_version < 1
+        || base_amount_minor < 0
+        || !hire_code_ok(&currency, 3)
+        || !valid_date(&start_date)
+        || legal_name.trim().is_empty()
+        || !hire_email_ok(email.trim())
+        || job_title.trim().is_empty()
+    {
+        return None;
+    }
+    let handoff = HireWorkspaceHandoff {
+        id: want_id.to_owned(),
+        application_id: hire_opt_text(row, "applicationId")?,
+        offer_version,
+        candidate_version,
+        legal_name,
+        email,
+        job_title,
+        currency: currency.clone(),
+        base_amount_minor,
+        start_date,
+    };
+    let receipt = match data.get("receipt")? {
+        Value::Null => None,
+        other => Some(hire_receipt_of(other)?),
+    };
+    let pay_groups = data
+        .get("payGroups")?
+        .as_array()?
+        .iter()
+        .map(hire_pay_group_option_of)
+        .collect::<Option<Vec<HirePayGroupOption>>>()?;
+    if pay_groups.iter().any(|group| group.currency != currency) {
+        return None;
+    }
+    let people = data
+        .get("people")?
+        .as_array()?
+        .iter()
+        .map(hire_person_match_of)
+        .collect::<Option<Vec<HirePersonMatch>>>()?;
+    let can_consume = data.get("canConsume")?.as_bool()?;
+    if receipt.is_some() && can_consume {
+        return None;
+    }
+    let can_create_pay_group = flag_of(data, "canCreatePayGroup")?;
+    let purchase = match data.get("purchase") {
+        None | Some(Value::Null) => None,
+        Some(value) if value.is_object() => Some(HirePurchase {
+            new_work: value.get("newWork")?.as_bool()?,
+            settle_existing: value.get("settleExisting")?.as_bool()?,
+            history: value.get("history")?.as_bool()?,
+            revision: req_text(value, "revision")?,
+        }),
+        Some(_) => return None,
+    };
+    Some(HireWorkspace {
+        company_id,
+        handoff,
+        receipt,
+        pay_groups,
+        people,
+        can_consume,
+        can_create_pay_group,
+        purchase,
+    })
+}
+
+fn hire_country_of(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        "TH".to_owned()
+    } else {
+        hire_upper(trimmed)
+    }
+}
+
+fn check_hire_pay_group_create(req: &HirePayGroupCreate) -> Result<(), RecruitError> {
+    if !hire_id_ok(req.handoff_id.trim()) {
+        return Err(RecruitError::Invalid("handoff id is required".into()));
+    }
+    if req.expected_offer_version < 1 || req.expected_candidate_version < 1 {
+        return Err(RecruitError::Invalid(
+            "Reload this handoff before creating a pay group.".into(),
+        ));
+    }
+    if !hire_text_ok(req.name.trim(), 1, 120) {
+        return Err(RecruitError::Invalid(
+            "Enter a pay group name between 1 and 120 characters.".into(),
+        ));
+    }
+    if !hire_code_ok(req.country_code.trim(), 2) {
+        return Err(RecruitError::Invalid(
+            "Enter a two-letter country code.".into(),
+        ));
+    }
+    if !hire_code_ok(req.currency.trim(), 3) {
+        return Err(RecruitError::Invalid(
+            "Enter a three-letter currency code.".into(),
+        ));
+    }
+    if !HIRE_PAY_GROUP_FREQUENCIES.contains(&req.frequency.trim()) {
+        return Err(RecruitError::Invalid("Choose a valid pay frequency.".into()));
+    }
+    if let Some(timezone) = &req.timezone {
+        if !hire_text_ok(timezone.trim(), 1, 80) {
+            return Err(RecruitError::Invalid("Enter a valid timezone.".into()));
+        }
+    }
+    if let Some(bps) = req.overtime_multiplier_bps {
+        if !(10_000..=50_000).contains(&bps) {
+            return Err(RecruitError::Invalid(
+                "Enter an overtime multiplier between 10000 and 50000.".into(),
+            ));
+        }
+    }
+    if let Some(method) = &req.proration_method {
+        if !HIRE_PRORATION_METHODS.contains(&method.trim()) {
+            return Err(RecruitError::Invalid(
+                "Choose a valid proration method.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn hire_pay_group_create_value(req: &HirePayGroupCreate) -> Value {
+    let mut input = serde_json::json!({
+        "name": req.name.trim(),
+        "countryCode": hire_upper(&req.country_code),
+        "currency": hire_upper(&req.currency),
+        "frequency": req.frequency.trim(),
+    });
+    if let Some(timezone) = &req.timezone {
+        input["timezone"] = Value::String(timezone.trim().to_owned());
+    }
+    if let Some(bps) = req.overtime_multiplier_bps {
+        input["overtimeMultiplierBps"] = serde_json::json!(bps);
+    }
+    if let Some(method) = &req.proration_method {
+        input["prorationMethod"] = Value::String(method.trim().to_owned());
+    }
+    serde_json::json!({
+        "expectedOfferVersion": req.expected_offer_version,
+        "expectedCandidateVersion": req.expected_candidate_version,
+        "input": input,
+    })
+}
+
+fn check_hire_consume(req: &HireConsume) -> Result<(), RecruitError> {
+    if !hire_id_ok(req.handoff_id.trim()) {
+        return Err(RecruitError::Invalid("handoff id is required".into()));
+    }
+    if req.expected_offer_version < 1 || req.expected_candidate_version < 1 {
+        return Err(RecruitError::Invalid(
+            "Reload this handoff before consuming it.".into(),
+        ));
+    }
+    if !hire_code_ok(&hire_country_of(&req.country_code), 2) {
+        return Err(RecruitError::Invalid(
+            "Enter a two-letter country code.".into(),
+        ));
+    }
+    if !hire_id_ok(req.pay_group_id.trim()) {
+        return Err(RecruitError::Invalid("Choose a company pay group.".into()));
+    }
+    if let Some(person) = &req.reconcile_person_id {
+        if !hire_id_ok(person.trim()) {
+            return Err(RecruitError::Invalid(
+                "Choose a valid HR identity to reconcile.".into(),
+            ));
+        }
+        match req.expected_person_version {
+            Some(version) if version >= 1 => {}
+            _ => {
+                return Err(RecruitError::Invalid(
+                    "Reload the HR identity before reconciling it.".into(),
+                ));
+            }
+        }
+    } else if req.expected_person_version.is_some() {
+        return Err(RecruitError::Invalid(
+            "Choose the HR identity to reconcile or reload this handoff.".into(),
+        ));
+    }
+    if !hire_text_ok(req.evidence_ref.trim(), 8, 2000) {
+        return Err(RecruitError::Invalid(
+            "Enter identity, acceptance and onboarding review evidence of at least 8 characters."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn hire_consume_value(req: &HireConsume) -> Value {
+    let mut value = serde_json::json!({
+        "handoffId": req.handoff_id.trim(),
+        "expectedOfferVersion": req.expected_offer_version,
+        "expectedCandidateVersion": req.expected_candidate_version,
+        "countryCode": hire_country_of(&req.country_code),
+        "payGroupId": req.pay_group_id.trim(),
+        "evidenceRef": req.evidence_ref.trim(),
+    });
+    if let Some(person) = &req.reconcile_person_id {
+        value["reconcilePersonId"] = Value::String(person.trim().to_owned());
+    }
+    if let Some(version) = req.expected_person_version {
+        value["expectedPersonVersion"] = serde_json::json!(version);
+    }
+    value
+}
+
+fn hire_pay_group_created_of(
+    data: &Value,
+    want_handoff: &str,
+    want_currency: &str,
+) -> Option<HirePayGroupCreated> {
+    let status = req_text(data, "status")?;
+    let currency = req_text(data, "currency")?;
+    if status != "active" || currency != want_currency {
+        return None;
+    }
+    Some(HirePayGroupCreated {
+        id: req_text(data, "id").filter(|id| hire_id_ok(id))?,
+        handoff_id: req_text(data, "handoffId")?,
+        status,
+        currency,
+    })
+    .filter(|created| created.handoff_id == want_handoff)
+}
+
+fn hire_consumed_of(data: &Value, want_handoff: &str) -> Option<HireConsumed> {
+    let status = req_text(data, "status")?;
+    let version = req_int(data, "version")?;
+    let reconciled = data.get("reconciled")?.as_bool()?;
+    if status != "consumed" || version != 1 {
+        return None;
+    }
+    Some(HireConsumed {
+        id: req_text(data, "id").filter(|id| hire_id_ok(id))?,
+        handoff_id: req_text(data, "handoffId")?,
+        person_id: req_text(data, "personId").filter(|id| hire_id_ok(id))?,
+        engagement_id: req_text(data, "engagementId").filter(|id| hire_id_ok(id))?,
+        compensation_id: req_text(data, "compensationId").filter(|id| hire_id_ok(id))?,
+        status,
+        version,
+        reconciled,
+    })
+    .filter(|done| done.handoff_id == want_handoff)
+}
+
 fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, RecruitError> {
     let application = application_of(row)
         .ok_or_else(|| RecruitError::Unavailable("malformed application".into()))?;
@@ -1443,6 +2851,10 @@ fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, Rec
         created_by: opt_text(row, "created_by")?,
         history,
         handoff,
+        purchases: match data {
+            Some(parent) => purchases_of(parent, "malformed application detail")?,
+            None => None,
+        },
     })
 }
 
@@ -2174,7 +3586,6 @@ const PURCHASE_CAPABILITIES: [&str; 4] = [
 ];
 
 fn workspace_of(data: &Value) -> Result<Workspace, RecruitError> {
-    let malformed = || RecruitError::Unavailable("malformed workspace".into());
     let requisitions = rows_of(data, "requisitions", "requisition")?
         .iter()
         .map(|row| {
@@ -2190,44 +3601,16 @@ fn workspace_of(data: &Value) -> Result<Workspace, RecruitError> {
         })
         .collect::<Result<Vec<Candidate>, RecruitError>>()?;
     let people = people_of(data)?;
-    let (purchases_present, candidate_new_work, application_new_work) =
-        match data.get("purchases") {
-            None | Some(Value::Null) => (false, false, false),
-            Some(controls @ Value::Object(_)) => {
-                for key in controls.as_object().map(|o| o.keys()).into_iter().flatten() {
-                    if !PURCHASE_CAPABILITIES.contains(&key.as_str()) {
-                        return Err(malformed());
-                    }
-                }
-                let new_work = |capability: &str| -> Result<bool, RecruitError> {
-                    match controls.get(capability) {
-                        None | Some(Value::Null) => Ok(false),
-                        Some(row @ Value::Object(_)) => {
-                            let revision = req_text(row, "revision").ok_or_else(malformed)?;
-                            if revision.chars().count() > 4096 {
-                                return Err(malformed());
-                            }
-                            for flag in ["newWork", "settleExisting", "history"] {
-                                row.get(flag)
-                                    .and_then(Value::as_bool)
-                                    .ok_or_else(malformed)?;
-                            }
-                            Ok(row
-                                .get("newWork")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false))
-                        }
-                        Some(_) => Err(malformed()),
-                    }
-                };
-                (
-                    true,
-                    new_work("recruit.candidates")?,
-                    new_work("recruit.applications")?,
-                )
-            }
-            Some(_) => return Err(malformed()),
-        };
+    let purchases = purchases_of(data, "malformed workspace")?;
+    let new_work = |capability: &str| -> bool {
+        purchases
+            .as_ref()
+            .and_then(|controls| controls.get(capability))
+            .is_some_and(|row| row.new_work)
+    };
+    let purchases_present = purchases.is_some();
+    let candidate_new_work = new_work("recruit.candidates");
+    let application_new_work = new_work("recruit.applications");
     Ok(Workspace {
         requisitions,
         candidates,
@@ -2813,6 +4196,239 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
             Ok(Some(hire_handoff_detail_of(&data, id)?))
         })
     }
+
+    fn get_hire_workspace<'a>(&'a self, id: &'a str) -> Fut<'a, Option<HireWorkspace>> {
+        Box::pin(async move {
+            check_id(id, "hire handoff id is required")?;
+            let suffix = format!("/people/hire-handoffs/{}/pay-groups", escape(id.trim()));
+            let reply = self.get_files(&suffix)?;
+            let data = data_of(&reply.body)?;
+            hire_workspace_of(&data, id.trim()).ok_or_else(|| {
+                RecruitError::Unavailable("malformed hire handoff workspace".into())
+            })
+            .map(Some)
+        })
+    }
+
+    fn create_hire_pay_group<'a>(
+        &'a self,
+        req: &'a HirePayGroupCreate,
+        key: &'a str,
+    ) -> Fut<'a, HirePayGroupCreated> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(RecruitError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            check_hire_pay_group_create(req)?;
+            let body = hire_pay_group_create_value(req).to_string();
+            let suffix = format!(
+                "/people/hire-handoffs/{}/pay-groups",
+                escape(req.handoff_id.trim())
+            );
+            let reply = self.post_files(&suffix, &body, key)?;
+            let data = data_of(&reply.body)?;
+            hire_pay_group_created_of(&data, req.handoff_id.trim(), &hire_upper(&req.currency))
+                .ok_or_else(|| {
+                    RecruitError::Unavailable("malformed hire pay group result".into())
+                })
+        })
+    }
+
+    fn consume_hire_handoff<'a>(
+        &'a self,
+        req: &'a HireConsume,
+        key: &'a str,
+    ) -> Fut<'a, HireConsumed> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(RecruitError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            check_hire_consume(req)?;
+            let body = hire_consume_value(req).to_string();
+            let reply = self.post_files("/people/hire-handoffs/consume", &body, key)?;
+            let data = data_of(&reply.body)?;
+            hire_consumed_of(&data, req.handoff_id.trim()).ok_or_else(|| {
+                RecruitError::Unavailable("malformed hire consumption result".into())
+            })
+        })
+    }
+
+    fn get_application_document_context<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<ApplicationDocumentContext>> {
+        Box::pin(async move {
+            check_id(id, "application id is required")?;
+            let suffix = format!("/applications/{}/detail", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["TALENT_APPLICATION_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let raw = data
+                .get("application")
+                .ok_or_else(|| RecruitError::Unavailable("missing application".into()))?;
+            let app_id = req_text(raw, "id")
+                .ok_or_else(|| RecruitError::Unavailable("malformed application".into()))?;
+            if app_id != id {
+                return Err(RecruitError::Unavailable("application id mismatch".into()));
+            }
+            Ok(Some(document_context_of(&data)?))
+        })
+    }
+
+    fn list_candidate_documents<'a>(
+        &'a self,
+        candidate_id: &'a str,
+        purpose: &'a str,
+        expected_version: i64,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            check_id(candidate_id, "candidate id is required")?;
+            if !CANDIDATE_DOCUMENT_PURPOSES.contains(&purpose) {
+                return Err(RecruitError::Invalid("Choose a document type.".into()));
+            }
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
+                return Err(RecruitError::Invalid(
+                    "Refresh the candidate before viewing its documents.".into(),
+                ));
+            }
+            self.list_documents(
+                "talent_candidate",
+                candidate_id.trim(),
+                purpose,
+                expected_version,
+            )
+        })
+    }
+
+    fn list_offer_documents<'a>(
+        &'a self,
+        offer_id: &'a str,
+        expected_version: i64,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            check_id(offer_id, "offer id is required")?;
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
+                return Err(RecruitError::Invalid(
+                    "Refresh the offer before viewing its documents.".into(),
+                ));
+            }
+            self.list_documents(
+                "talent_offer",
+                offer_id.trim(),
+                OFFER_DOCUMENT_PURPOSE,
+                expected_version,
+            )
+        })
+    }
+
+    fn document_upload_available<'a>(&'a self) -> Fut<'a, bool> {
+        Box::pin(async move { Ok(self.documents.is_some()) })
+    }
+
+    fn document_href(&self, link_id: &str, preview: bool) -> Option<String> {
+        let link_id = link_id.trim();
+        if self.slug.is_empty() || !doc_id(link_id) {
+            return None;
+        }
+        let variant = if preview { "preview" } else { "original" };
+        Some(self.files_url(&format!(
+            "/attachment-links/{}/content?variant={variant}",
+            escape(link_id)
+        )))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_candidate_document<'a>(
+        &'a self,
+        file: &'a UploadFile,
+        candidate_id: &'a str,
+        purpose: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            if !CANDIDATE_DOCUMENT_PURPOSES.contains(&purpose) {
+                return Err(RecruitError::Invalid("Choose a document type.".into()));
+            }
+            self.add_document(
+                "talent_candidate",
+                candidate_id,
+                purpose,
+                expected_version,
+                file,
+                key,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_offer_document<'a>(
+        &'a self,
+        file: &'a UploadFile,
+        offer_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            self.add_document(
+                "talent_offer",
+                offer_id,
+                OFFER_DOCUMENT_PURPOSE,
+                expected_version,
+                file,
+                key,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bind_candidate_documents<'a>(
+        &'a self,
+        set_id: &'a str,
+        candidate_id: &'a str,
+        purpose: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            if !CANDIDATE_DOCUMENT_PURPOSES.contains(&purpose) {
+                return Err(RecruitError::Invalid("Choose a document type.".into()));
+            }
+            self.bind_document(
+                "talent_candidate",
+                candidate_id,
+                purpose,
+                expected_version,
+                set_id,
+                key,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bind_offer_documents<'a>(
+        &'a self,
+        set_id: &'a str,
+        offer_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            self.bind_document(
+                "talent_offer",
+                offer_id,
+                OFFER_DOCUMENT_PURPOSE,
+                expected_version,
+                set_id,
+                key,
+            )
+        })
+    }
 }
 
 #[cfg(test)]
@@ -2829,8 +4445,91 @@ mod tests {
         proposal_create_receipt_of, proposal_review_receipt_of, application_change_receipt_of,
         receipt_of, requisition_body, requisition_change_body, requisition_change_receipt_of,
         requisition_create_receipt_of, requisition_detail_of, requisition_of, valid_command_key,
-        workspace_of,
+        workspace_of, document_context_of, document_page_of, upload_file_ok, upload_media_type,
+        UploadFile, HireConsume, HirePayGroupCreate, HttpRecruitPort, RecruitPort,
+        hire_workspace_of, hire_consumed_of, hire_pay_group_created_of, BytesTransport,
     };
+    use erpx_client::{Transport, TransportResponse};
+    use std::future::Future;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct Rec {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+        reply: Arc<Result<(u16, String), String>>,
+    }
+
+    impl Rec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                reply: Arc::new(Ok((status, body.to_owned()))),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            match self.reply.as_ref() {
+                Ok((status, body)) => Ok(TransportResponse {
+                    status: *status,
+                    body: body.clone(),
+                }),
+                Err(message) => Err(message.clone()),
+            }
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                format!("POST {body}"),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            match self.reply.as_ref() {
+                Ok((status, body)) => Ok(TransportResponse {
+                    status: *status,
+                    body: body.clone(),
+                }),
+                Err(message) => Err(message.clone()),
+            }
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used".to_owned())
+        }
+    }
 
     #[test]
     fn detail_parses_proven_aliases() {
@@ -4143,5 +5842,630 @@ mod tests {
             hire_handoff_detail_of(&json!({}), "hire1"),
             Err(RecruitError::Unavailable(_))
         ));
+    }
+
+    #[test]
+    fn document_context_parses_candidate_and_purchase_facts() {
+        let data = json!({
+            "application": {
+                "id": "app1", "candidate_id": "cand1", "candidate_version": 3,
+                "candidate_name": "Jane Doe", "job_title": "Engineer", "status": "selected"
+            },
+            "canManageDocuments": true,
+            "canReadDocuments": true,
+            "offerDocumentsEditable": false,
+            "purchases": {
+                "recruit.candidates": {"newWork": true, "settleExisting": false, "history": true, "revision": "r1"},
+                "recruit.offers": {"newWork": false, "settleExisting": true, "history": true, "revision": "r2"}
+            }
+        });
+        let ctx = document_context_of(&data).expect("document context");
+        assert_eq!(ctx.candidate_id.as_deref(), Some("cand1"));
+        assert_eq!(ctx.candidate_version, Some(3));
+        assert_eq!(ctx.can_manage_documents, Some(true));
+        assert_eq!(ctx.can_read_documents, Some(true));
+        assert_eq!(ctx.offer_documents_editable, Some(false));
+        assert_eq!(ctx.candidate_settle_existing, Some(false));
+        assert_eq!(ctx.offer_settle_existing, Some(true));
+        let bare = document_context_of(&json!({
+            "application": {"id": "app1", "candidate_id": "cand1", "candidate_version": 3},
+            "purchases": null
+        }))
+        .expect("bare context");
+        assert_eq!(bare.can_manage_documents, None);
+        assert_eq!(bare.can_read_documents, None);
+        assert_eq!(bare.candidate_settle_existing, None);
+        assert_eq!(bare.offer_settle_existing, None);
+        let mut bad = data.clone();
+        bad["purchases"]["recruit.unknown"] =
+            json!({"newWork": true, "settleExisting": true, "history": true, "revision": "r"});
+        assert!(matches!(
+            document_context_of(&bad),
+            Err(RecruitError::Unavailable(_))
+        ));
+        let mut bad_version = data.clone();
+        bad_version["application"]["candidate_version"] = json!(0);
+        assert!(matches!(
+            document_context_of(&bad_version),
+            Err(RecruitError::Unavailable(_))
+        ));
+        let mut bad_flag = data.clone();
+        bad_flag["canManageDocuments"] = json!("yes");
+        assert!(matches!(
+            document_context_of(&bad_flag),
+            Err(RecruitError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn detail_parses_purchases_and_rejects_malformed() {
+        let data = json!({
+            "application": {"id": "app1", "job_title": "Engineer", "candidate_name": "Jane Doe", "status": "interview", "version": 4},
+            "canWrite": true,
+            "canReview": true,
+            "actorId": "user-1",
+            "owners": [],
+            "history": [],
+            "purchases": {
+                "recruit.applications": {"newWork": false, "settleExisting": true, "history": true, "revision": "r2"},
+                "recruit.offers": {"newWork": true, "settleExisting": false, "history": false, "revision": "r3"}
+            }
+        });
+        let detail = detail_full(&data).expect("detail");
+        let buys = detail.purchases.expect("purchases");
+        assert_eq!(buys.len(), 2);
+        let apps = buys.get("recruit.applications").expect("applications");
+        assert!(!apps.new_work && apps.settle_existing && apps.history);
+        assert_eq!(apps.revision, "r2");
+        let offers = buys.get("recruit.offers").expect("offers");
+        assert!(offers.new_work && !offers.settle_existing);
+        let mut bare = data.clone();
+        bare["purchases"] = Value::Null;
+        assert!(detail_full(&bare).expect("bare detail").purchases.is_none());
+        let mut bad = data.clone();
+        bad["purchases"]["recruit.unknown"] =
+            json!({"newWork": true, "settleExisting": true, "history": true, "revision": "r"});
+        assert!(matches!(
+            detail_full(&bad),
+            Err(RecruitError::Unavailable(_))
+        ));
+        let mut bad_flag = data.clone();
+        bad_flag["purchases"]["recruit.offers"]["newWork"] = json!("yes");
+        assert!(matches!(
+            detail_full(&bad_flag),
+            Err(RecruitError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn document_page_parses_sets_and_rejects_mismatch() {
+        let data = json!([{
+            "id": "set1", "state": "draft", "targetType": "talent_candidate",
+            "targetId": "cand1", "componentKind": "record", "purposeKey": "cv",
+            "expectedTargetVersion": 3, "requiredCount": 0,
+            "links": [{
+                "id": "link1", "filename": "cv.pdf", "mediaType": "application/pdf",
+                "bytes": 2048, "sourceState": "available", "linkState": "draft",
+                "previewAvailable": true, "createdAt": 1, "expiresAt": 2
+            }]
+        }]);
+        let page = document_page_of(&data, "talent_candidate", "cand1", "cv", 3)
+            .expect("document page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "set1");
+        assert_eq!(page.items[0].links[0].filename, "cv.pdf");
+        assert!(matches!(
+            document_page_of(&data, "talent_candidate", "cand1", "portfolio", 3),
+            Err(RecruitError::Unavailable(_))
+        ));
+        assert!(matches!(
+            document_page_of(&data, "talent_candidate", "cand2", "cv", 3),
+            Err(RecruitError::Unavailable(_))
+        ));
+        assert!(matches!(
+            document_page_of(&data, "talent_offer", "cand1", "cv", 3),
+            Err(RecruitError::Unavailable(_))
+        ));
+        assert!(matches!(
+            document_page_of(&json!({}), "talent_candidate", "cand1", "cv", 3),
+            Err(RecruitError::Unavailable(_))
+        ));
+        let mut dup = data.clone();
+        dup.as_array_mut().unwrap().push(data[0].clone());
+        assert!(matches!(
+            document_page_of(&dup, "talent_candidate", "cand1", "cv", 3),
+            Err(RecruitError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn upload_validation_matches_server_document_policy() {
+        assert_eq!(
+            upload_media_type("CV.PDF", None).as_deref(),
+            Some("application/pdf")
+        );
+        assert_eq!(
+            upload_media_type("photo.heic", Some("image/heic")).as_deref(),
+            Some("image/heic")
+        );
+        assert_eq!(upload_media_type("notes.txt", None), None);
+        assert_eq!(upload_media_type("cv.pdf", Some("text/plain")).as_deref(), Some("application/pdf"));
+        let file = UploadFile::new(
+            "cv.pdf".to_owned(),
+            "application/pdf".to_owned(),
+            vec![1],
+        )
+        .expect("upload file");
+        assert!(upload_file_ok(&file));
+        let empty = UploadFile {
+            bytes: std::sync::Arc::new(Vec::new()),
+            ..file.clone()
+        };
+        assert!(!upload_file_ok(&empty));
+        let wrong_type = UploadFile {
+            media_type: "text/plain".to_owned(),
+            ..file.clone()
+        };
+        assert!(!upload_file_ok(&wrong_type));
+        assert_eq!(
+            upload_media_type("photo.png", Some("application/pdf")).as_deref(),
+            Some("application/pdf")
+        );
+    }
+
+    fn hire_workspace_body() -> Value {
+        json!({
+            "companyId": "co1",
+            "handoff": {
+                "id": "hand-1", "applicationId": "app1", "offerVersion": 4,
+                "candidateVersion": 3, "legalName": "Jane Doe",
+                "email": "jane.doe@example.com", "jobTitle": "Engineer",
+                "currency": "THB", "baseAmountMinor": 6500000, "startDate": "2027-03-01"
+            },
+            "receipt": null,
+            "payGroups": [{"id": "pg-1", "name": "Monthly", "currency": "THB", "frequency": "monthly"}],
+            "people": [{"id": "person-1", "legalName": "Jane Doe", "version": 2, "status": "active", "mergedIntoId": null}],
+            "canConsume": true,
+            "canCreatePayGroup": false,
+            "purchase": {"newWork": true, "settleExisting": true, "history": true, "revision": "r1"}
+        })
+    }
+
+    #[test]
+    fn hire_workspace_parses_and_fails_closed() {
+        let parsed = hire_workspace_of(&hire_workspace_body(), "hand-1").expect("workspace");
+        assert_eq!(parsed.handoff.id, "hand-1");
+        assert_eq!(parsed.handoff.offer_version, 4);
+        assert_eq!(parsed.handoff.candidate_version, 3);
+        assert_eq!(parsed.pay_groups.len(), 1);
+        assert_eq!(parsed.people[0].id, "person-1");
+        assert!(parsed.can_consume);
+        assert_eq!(parsed.can_create_pay_group, Some(false));
+        assert!(hire_workspace_of(&hire_workspace_body(), "hand-9").is_none());
+        let mut bad = hire_workspace_body();
+        bad["payGroups"][0]["currency"] = json!("USD");
+        assert!(hire_workspace_of(&bad, "hand-1").is_none());
+        let mut bad = hire_workspace_body();
+        bad["receipt"] = json!({"id": "r1", "personId": "p1", "engagementId": "e1", "compensationId": "c1", "sourceOfferVersion": 4, "sourceCandidateVersion": 3, "createdAt": 1});
+        assert!(hire_workspace_of(&bad, "hand-1").is_none());
+        let mut bad = hire_workspace_body();
+        bad["canConsume"] = json!("yes");
+        assert!(hire_workspace_of(&bad, "hand-1").is_none());
+    }
+
+    fn hire_consume_req() -> HireConsume {
+        HireConsume {
+            handoff_id: "hand-1".to_owned(),
+            expected_offer_version: 4,
+            expected_candidate_version: 3,
+            country_code: "TH".to_owned(),
+            pay_group_id: "pg-1".to_owned(),
+            reconcile_person_id: Some("person-1".to_owned()),
+            expected_person_version: Some(2),
+            evidence_ref: "signed offer and HR review".to_owned(),
+        }
+    }
+
+    fn hire_pay_group_req() -> HirePayGroupCreate {
+        HirePayGroupCreate {
+            handoff_id: "hand-1".to_owned(),
+            expected_offer_version: 4,
+            expected_candidate_version: 3,
+            name: "Monthly salaries".to_owned(),
+            country_code: "th".to_owned(),
+            currency: "thb".to_owned(),
+            frequency: "monthly".to_owned(),
+            timezone: None,
+            overtime_multiplier_bps: None,
+            proration_method: None,
+        }
+    }
+
+    #[test]
+    fn hire_receipt_parsers_bind_handoff_and_currency() {
+        let created = hire_pay_group_created_of(
+            &json!({"id": "pg-1", "handoffId": "hand-1", "status": "active", "currency": "THB"}),
+            "hand-1",
+            "THB",
+        )
+        .expect("created");
+        assert_eq!(created.id, "pg-1");
+        assert!(hire_pay_group_created_of(
+            &json!({"id": "pg-1", "handoffId": "hand-9", "status": "active", "currency": "THB"}),
+            "hand-1",
+            "THB",
+        )
+        .is_none());
+        let consumed = hire_consumed_of(
+            &json!({"id": "hire-consumption-k1", "handoffId": "hand-1", "personId": "person-1", "engagementId": "eng-1", "compensationId": "comp-1", "status": "consumed", "version": 1, "reconciled": true}),
+            "hand-1",
+        )
+        .expect("consumed");
+        assert_eq!(consumed.person_id, "person-1");
+        assert!(hire_consumed_of(
+            &json!({"id": "x", "handoffId": "hand-1", "personId": "person-1", "engagementId": "eng-1", "compensationId": "comp-1", "status": "consumed", "version": 2, "reconciled": true}),
+            "hand-1",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn http_hire_workspace_and_commands_use_people_routes_and_keys() {
+        let workspace_rec = Rec::new(200, &json!({"data": hire_workspace_body()}).to_string());
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), workspace_rec.clone());
+        let found = run(port.get_hire_workspace("hand-1"))
+            .expect("workspace read")
+            .expect("some workspace");
+        assert_eq!(found.handoff.id, "hand-1");
+        let calls = workspace_rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/api/v1/holdings/acme/people/hire-handoffs/hand-1/pay-groups"));
+
+        let pay_rec = Rec::new(200, r#"{"data":{"id":"pg-1","handoffId":"hand-1","status":"active","currency":"THB"}}"#);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), pay_rec.clone());
+        let created = run(port.create_hire_pay_group(&hire_pay_group_req(), "rec-hire-pay-group-abc123"))
+            .expect("pay group create");
+        assert_eq!(created.id, "pg-1");
+        let calls = pay_rec.calls();
+        assert!(calls[0].1.ends_with("/people/hire-handoffs/hand-1/pay-groups"));
+        assert!(calls[0].0.contains("\"expectedOfferVersion\":4"));
+        assert!(calls[0].0.contains("\"countryCode\":\"TH\""));
+        assert!(calls[0].0.contains("\"currency\":\"THB\""));
+        assert!(calls[0].2.iter().any(|(name, value)| name.eq_ignore_ascii_case("idempotency-key") && value == "rec-hire-pay-group-abc123"));
+
+        let bad = HirePayGroupCreate {
+            frequency: "daily".to_owned(),
+            ..hire_pay_group_req()
+        };
+        let err = run(port.create_hire_pay_group(&bad, "rec-hire-pay-group-abc123"))
+            .expect_err("invalid frequency rejected before transport");
+        assert!(matches!(err, RecruitError::Invalid(_)));
+
+        let consume_rec = Rec::new(200, r#"{"data":{"id":"hire-consumption-k1","handoffId":"hand-1","personId":"person-1","engagementId":"eng-1","compensationId":"comp-1","status":"consumed","version":1,"reconciled":true}}"#);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), consume_rec.clone());
+        let consumed = run(port.consume_hire_handoff(&hire_consume_req(), "rec-hire-consume-abc123"))
+            .expect("consume");
+        assert_eq!(consumed.engagement_id, "eng-1");
+        assert!(consumed.reconciled);
+        let calls = consume_rec.calls();
+        assert!(calls[0].1.ends_with("/people/hire-handoffs/consume"));
+        assert!(calls[0].0.contains("\"reconcilePersonId\":\"person-1\""));
+        assert!(calls[0].0.contains("\"expectedPersonVersion\":2"));
+        assert!(calls[0].2.iter().any(|(name, value)| name.eq_ignore_ascii_case("idempotency-key") && value == "rec-hire-consume-abc123"));
+
+        let mut bad = hire_consume_req();
+        bad.evidence_ref = "short".to_owned();
+        let err = run(port.consume_hire_handoff(&bad, "rec-hire-consume-abc123"))
+            .expect_err("short evidence rejected before transport");
+        assert!(matches!(err, RecruitError::Invalid(_)));
+    }
+
+    #[derive(Clone)]
+    struct Script {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+        replies: Arc<Mutex<std::collections::VecDeque<(u16, String)>>>,
+    }
+
+    impl Script {
+        fn new(replies: Vec<(u16, &str)>) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                replies: Arc::new(Mutex::new(
+                    replies
+                        .into_iter()
+                        .map(|(status, body)| (status, body.to_owned()))
+                        .collect(),
+                )),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+            self.log.lock().expect("log lock").clone()
+        }
+
+        fn next(&self) -> Result<TransportResponse, String> {
+            let (status, body) = self
+                .replies
+                .lock()
+                .expect("reply lock")
+                .pop_front()
+                .expect("scripted reply");
+            Ok(TransportResponse { status, body })
+        }
+    }
+
+    impl Transport for Script {
+        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            self.next()
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                format!("POST {body}"),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            self.next()
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used".to_owned())
+        }
+    }
+
+    #[derive(Clone)]
+    struct PutRec {
+        log: Arc<Mutex<Vec<(String, Vec<(String, String)>, Vec<u8>)>>>,
+        reply: Arc<(u16, String)>,
+    }
+
+    impl PutRec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                reply: Arc::new((status, body.to_owned())),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, Vec<(String, String)>, Vec<u8>)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl BytesTransport for PutRec {
+        fn put_bytes(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &[u8],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_vec(),
+            ));
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+    }
+
+    fn doc_file() -> UploadFile {
+        UploadFile::new(
+            "cv.pdf".to_owned(),
+            "application/pdf".to_owned(),
+            vec![1, 2, 3],
+        )
+        .expect("document file")
+    }
+
+    fn doc_set_json(state: &str, link_state: &str, source_state: &str) -> String {
+        json!({
+            "data": [{
+                "id": "set1", "state": state, "targetType": "talent_candidate",
+                "targetId": "cand1", "componentKind": "record", "purposeKey": "cv",
+                "expectedTargetVersion": 3, "requiredCount": 0,
+                "links": [{
+                    "id": "link1", "filename": "cv.pdf", "mediaType": "application/pdf",
+                    "bytes": 3, "sourceState": source_state, "linkState": link_state,
+                    "previewAvailable": true, "createdAt": 1, "expiresAt": 2
+                }]
+            }]
+        })
+        .to_string()
+    }
+
+    fn key_of(headers: &[(String, String)]) -> Option<String> {
+        headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+            .map(|(_, value)| value.clone())
+    }
+
+    #[test]
+    fn http_add_candidate_document_creates_set_reserves_uploads_and_verifies() {
+        let created = json!({"data": {"id": "set1", "state": "draft", "targetType": "talent_candidate", "targetId": "cand1", "componentKind": "record", "purposeKey": "cv", "expectedTargetVersion": 3}}).to_string();
+        let reserved = json!({"data": {"uploadIntentId": "intent1", "attachmentLinkId": "link1", "uploadUrl": "/api/v1/holdings/acme/uploads/intent1/content", "expiresAt": 99}}).to_string();
+        let uploaded = json!({"data": {"uploadIntentId": "intent1", "attachmentLinkId": "link1", "sourceId": "src1", "state": "scan_pending", "status": "scan_pending"}}).to_string();
+        let after = doc_set_json("draft", "draft", "available");
+        let key = "rec-document-add-0123456789abcdef0123456789abcdef";
+        let mut derived: Vec<(Option<String>, Option<String>)> = Vec::new();
+        for _ in 0..2 {
+            let script = Script::new(vec![
+                (200, r#"{"data":[]}"#),
+                (200, created.as_str()),
+                (200, reserved.as_str()),
+                (200, after.as_str()),
+            ]);
+            let put = PutRec::new(200, &uploaded);
+            let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone())
+                .with_document_transport(Arc::new(put.clone()));
+            let page = run(port.add_candidate_document(&doc_file(), "cand1", "cv", 3, key))
+                .expect("document add");
+            assert_eq!(page.items.len(), 1);
+            assert_eq!(page.items[0].links[0].id, "link1");
+            let calls = script.calls();
+            assert_eq!(calls.len(), 4);
+            assert_eq!(calls[0].0, "GET");
+            assert!(calls[0].1.contains("targetType=talent_candidate"));
+            assert!(calls[0].1.contains("purposeKey=cv"));
+            assert!(calls[0].1.contains("targetId=cand1"));
+            assert!(calls[0].1.contains("expectedTargetVersion=3"));
+            assert!(calls[1].1.ends_with("/api/v1/holdings/acme/attachment-sets"));
+            assert!(calls[1].0.contains("\"targetType\":\"talent_candidate\""));
+            assert!(calls[1].0.contains("\"purposeKey\":\"cv\""));
+            assert!(calls[2].1.ends_with("/attachment-sets/set1/files"));
+            assert!(calls[2].0.contains("\"filename\":\"cv.pdf\""));
+            assert!(calls[2].0.contains("\"mediaType\":\"application/pdf\""));
+            assert!(calls[2].0.contains("\"bytes\":3"));
+            assert_eq!(calls[3].0, "GET");
+            let puts = put.calls();
+            assert_eq!(puts.len(), 1);
+            assert_eq!(
+                puts[0].0,
+                "https://example.test/api/v1/holdings/acme/uploads/intent1/content"
+            );
+            assert_eq!(puts[0].2, vec![1u8, 2, 3]);
+            assert!(puts[0].1.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("content-type") && value == "application/pdf"
+            }));
+            assert!(key_of(&puts[0].1).is_none());
+            derived.push((key_of(&calls[1].2), key_of(&calls[2].2)));
+        }
+        assert_eq!(derived[0], derived[1]);
+        assert!(derived[0].0.is_some() && derived[0].1.is_some());
+        assert_ne!(derived[0].0, derived[0].1);
+    }
+
+    #[test]
+    fn http_add_candidate_document_reuses_existing_draft_set() {
+        let empty_draft = json!({"data": [{"id": "set1", "state": "draft", "targetType": "talent_candidate", "targetId": "cand1", "componentKind": "record", "purposeKey": "cv", "expectedTargetVersion": 3, "requiredCount": 0, "links": []}]}).to_string();
+        let reserved = json!({"data": {"uploadIntentId": "intent1", "attachmentLinkId": "link1", "uploadUrl": "/api/v1/holdings/acme/uploads/intent1/content", "expiresAt": 99}}).to_string();
+        let uploaded = json!({"data": {"uploadIntentId": "intent1", "attachmentLinkId": "link1", "sourceId": "src1", "state": "scan_pending", "status": "scan_pending"}}).to_string();
+        let after = doc_set_json("draft", "draft", "available");
+        let script = Script::new(vec![
+            (200, empty_draft.as_str()),
+            (200, reserved.as_str()),
+            (200, after.as_str()),
+        ]);
+        let put = PutRec::new(200, &uploaded);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone())
+            .with_document_transport(Arc::new(put));
+        let page = run(port.add_candidate_document(
+            &doc_file(),
+            "cand1",
+            "cv",
+            3,
+            "rec-document-add-0123456789abcdef0123456789abcdef",
+        ))
+        .expect("document add into draft");
+        assert_eq!(page.items[0].id, "set1");
+        let calls = script.calls();
+        assert_eq!(calls.len(), 3);
+        assert!(calls[1].1.ends_with("/attachment-sets/set1/files"));
+    }
+
+    #[test]
+    fn http_bind_candidate_documents_posts_version_and_verifies_bound_page() {
+        let draft = doc_set_json("draft", "draft", "available");
+        let bound = doc_set_json("bound", "bound", "available");
+        let manifest = json!({"data": {"setId": "set1", "version": 2, "manifest": [{"linkId": "link1", "checksumSha256": "a".repeat(64), "sourceId": "src1", "purposeKey": "cv", "mediaType": "application/pdf", "bytes": 3}]}}).to_string();
+        let script = Script::new(vec![
+            (200, draft.as_str()),
+            (200, manifest.as_str()),
+            (200, bound.as_str()),
+        ]);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone());
+        let page = run(port.bind_candidate_documents(
+            "set1",
+            "cand1",
+            "cv",
+            3,
+            "rec-document-bind-0123456789abcdef0123456789",
+        ))
+        .expect("document bind");
+        assert_eq!(page.items[0].state, "bound");
+        assert!(page.items[0].links[0].ready());
+        let calls = script.calls();
+        assert_eq!(calls.len(), 3);
+        assert!(calls[1].1.ends_with("/attachment-sets/set1/bind"));
+        assert!(calls[1].0.contains("\"expectedTargetVersion\":3"));
+        assert_eq!(
+            key_of(&calls[1].2).as_deref(),
+            Some("rec-document-bind-0123456789abcdef0123456789")
+        );
+    }
+
+    #[test]
+    fn http_document_writes_fail_closed_before_transport() {
+        let key = "rec-document-add-0123456789abcdef0123456789abcdef";
+        let quiet = Script::new(vec![]);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), quiet.clone())
+            .with_document_transport(Arc::new(PutRec::new(200, "{}")));
+        let err = run(port.add_candidate_document(&doc_file(), "cand1", "diploma", 3, key))
+            .expect_err("unknown purpose rejected");
+        assert!(matches!(err, RecruitError::Invalid(_)));
+        assert!(quiet.calls().is_empty());
+
+        let no_bytes =
+            HttpRecruitPort::new("https://example.test", "acme", Vec::new(), quiet.clone());
+        let err = run(no_bytes.add_candidate_document(&doc_file(), "cand1", "cv", 3, key))
+            .expect_err("missing byte transport rejected");
+        assert!(matches!(err, RecruitError::Invalid(_)));
+        assert!(quiet.calls().is_empty());
+
+        let pending = doc_set_json("draft", "draft", "scan_pending");
+        let script = Script::new(vec![(200, pending.as_str())]);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone());
+        let err = run(port.bind_candidate_documents(
+            "set1",
+            "cand1",
+            "cv",
+            3,
+            "rec-document-bind-0123456789abcdef0123456789",
+        ))
+        .expect_err("unscanned link cannot bind");
+        assert!(matches!(err, RecruitError::Invalid(_)));
+        assert_eq!(script.calls().len(), 1);
+    }
+
+    #[test]
+    fn http_add_candidate_document_rejects_foreign_upload_url_without_put() {
+        let created = json!({"data": {"id": "set1", "state": "draft", "targetType": "talent_candidate", "targetId": "cand1", "componentKind": "record", "purposeKey": "cv", "expectedTargetVersion": 3}}).to_string();
+        let reserved = json!({"data": {"uploadIntentId": "intent1", "attachmentLinkId": "link1", "uploadUrl": "https://evil.example.test/steal", "expiresAt": 99}}).to_string();
+        let script = Script::new(vec![
+            (200, r#"{"data":[]}"#),
+            (200, created.as_str()),
+            (200, reserved.as_str()),
+        ]);
+        let put = PutRec::new(200, "{}");
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone())
+            .with_document_transport(Arc::new(put.clone()));
+        let err = run(port.add_candidate_document(
+            &doc_file(),
+            "cand1",
+            "cv",
+            3,
+            "rec-document-add-0123456789abcdef0123456789abcdef",
+        ))
+        .expect_err("foreign upload url rejected");
+        assert!(matches!(err, RecruitError::Unavailable(_)));
+        assert!(put.calls().is_empty());
     }
 }
