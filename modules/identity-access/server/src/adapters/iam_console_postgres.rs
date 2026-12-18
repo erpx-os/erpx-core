@@ -49,11 +49,18 @@ type Biz = BusinessError;
 fn biz(error: PgTransactionError<Biz>) -> Biz {
     match error {
         PgTransactionError::Business(error) => error,
-        PgTransactionError::Persistence(_) => BusinessError::new(
-            FailureKind::Unavailable,
-            "IAM_CONSOLE_PERSISTENCE_UNAVAILABLE",
-            "Identity storage is unavailable.",
-        ),
+        PgTransactionError::Persistence(error) => {
+            eprintln!(
+                "iam console persistence failed code={} sql_state={}",
+                error.code,
+                error.sql_state().unwrap_or("none")
+            );
+            BusinessError::new(
+                FailureKind::Unavailable,
+                "IAM_CONSOLE_PERSISTENCE_UNAVAILABLE",
+                "Identity storage is unavailable.",
+            )
+        }
     }
 }
 
@@ -159,7 +166,7 @@ impl IamConsoleReadPorts for PgIamConsole<'_> {
         id: &'a str,
     ) -> IamConsoleFuture<'a, Option<Value>> {
         Box::pin(async move {
-            let sql = "SELECT r.id,r.name,v.published_revision revision,v.permissions_json permissions,v.grantable_json FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' LIMIT 1";
+            let sql = "SELECT r.id,r.name,r.published_revision revision,v.permissions_json permissions,v.grantable_json FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' LIMIT 1";
             let row = sqlx::query(sql)
                 .bind(id)
                 .bind(company_id)
@@ -887,7 +894,7 @@ impl IamMyAccessPorts for PgIamMyAccess<'_> {
             } else {
                 &mut *self.connection
             };
-            let sql = "SELECT r.id,r.name,v.published_revision revision,v.permissions_json permissions FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' ORDER BY CASE WHEN r.company_id=$2 THEN 0 ELSE 1 END LIMIT 1";
+            let sql = "SELECT r.id,r.name,r.published_revision revision,v.permissions_json permissions FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' ORDER BY CASE WHEN r.company_id=$2 THEN 0 ELSE 1 END LIMIT 1";
             let row = sqlx::query(sql)
                 .bind(id)
                 .bind(company_id)
