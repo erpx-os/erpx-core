@@ -3,8 +3,9 @@ use std::sync::Arc;
 use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::*;
 use erpx_learn_product_ui::port::{
-    Assignment, AssignmentDetail, AssignmentPage, Certificate, Course, CoursePage, Fut, Handoff,
-    HistoryEvent, LearnError, LearnPort, Person, WorkerSelection, WorkerView, WorkspaceAccess,
+    Assignment, AssignmentDetail, AssignmentPage, Certificate, Course, CoursePage,
+    DocumentLink, DocumentPage, DocumentSet, Fut, Handoff, HistoryEvent, LearnError, LearnPort,
+    Person, WorkerSelection, WorkerView, WorkspaceAccess,
 };
 use erpx_learn_product_ui::screens::{
     AssignmentList, AssignmentRecord, CourseList, CourseRecord, LearnHome, LearnerRecord,
@@ -255,12 +256,54 @@ fn sample_access() -> WorkspaceAccess {
     }
 }
 
+fn sample_document(filename: &str, id: &str) -> DocumentLink {
+    DocumentLink {
+        id: id.to_owned(),
+        filename: filename.to_owned(),
+        media_type: "application/pdf".to_owned(),
+        bytes: Some(2048),
+        source_state: Some("available".to_owned()),
+        link_state: "bound".to_owned(),
+        preview_available: true,
+        created_at: 10,
+        expires_at: 999,
+    }
+}
+
+fn sample_course_docs() -> DocumentPage {
+    DocumentPage {
+        items: vec![DocumentSet {
+            id: "set-1".to_owned(),
+            state: "bound".to_owned(),
+            required_count: 0,
+            expected_target_version: 1,
+            links: vec![sample_document("workbook.pdf", "link-1")],
+        }],
+    }
+}
+
+fn sample_cert_docs() -> DocumentPage {
+    DocumentPage {
+        items: vec![DocumentSet {
+            id: "set-9".to_owned(),
+            state: "bound".to_owned(),
+            required_count: 0,
+            expected_target_version: 3,
+            links: vec![sample_document("certificate.pdf", "link-9")],
+        }],
+    }
+}
+
 #[derive(Clone)]
 struct Fake {
     courses: Vec<Course>,
     assignments: Vec<Assignment>,
     fail: Option<LearnError>,
     pending: bool,
+    course_docs: DocumentPage,
+    cert_docs: DocumentPage,
+    docs_fail: Option<LearnError>,
+    own: bool,
 }
 
 impl Fake {
@@ -270,6 +313,10 @@ impl Fake {
             assignments: sample_assignments(),
             fail: None,
             pending: false,
+            course_docs: sample_course_docs(),
+            cert_docs: sample_cert_docs(),
+            docs_fail: None,
+            own: false,
         }
     }
 
@@ -285,6 +332,10 @@ impl Fake {
             assignments: Vec::new(),
             fail: None,
             pending: false,
+            course_docs: DocumentPage { items: Vec::new() },
+            cert_docs: DocumentPage { items: Vec::new() },
+            docs_fail: None,
+            own: false,
         }
     }
 
@@ -294,7 +345,36 @@ impl Fake {
             assignments: sample_assignments(),
             fail: None,
             pending: true,
+            course_docs: sample_course_docs(),
+            cert_docs: sample_cert_docs(),
+            docs_fail: None,
+            own: false,
         }
+    }
+
+    fn no_docs() -> Self {
+        let mut fake = Self::sample();
+        fake.course_docs = DocumentPage { items: Vec::new() };
+        fake.cert_docs = DocumentPage { items: Vec::new() };
+        fake
+    }
+
+    fn docs_denied() -> Self {
+        let mut fake = Self::sample();
+        fake.docs_fail = Some(LearnError::Unauthorized);
+        fake
+    }
+
+    fn completed_own() -> Self {
+        let mut fake = Self::sample();
+        fake.own = true;
+        fake
+    }
+
+    fn completed_own_no_docs() -> Self {
+        let mut fake = Self::completed_own();
+        fake.cert_docs = DocumentPage { items: Vec::new() };
+        fake
     }
 }
 
@@ -384,16 +464,55 @@ impl LearnPort for Fake {
         &'a self,
         id: &'a str,
     ) -> Fut<'a, Option<AssignmentDetail>> {
-        let found = self
-            .assignments
-            .iter()
-            .find(|item| item.id == id)
-            .map(sample_detail);
+        let own = self.own;
+        let found = self.assignments.iter().find(|item| item.id == id).map(|item| {
+            let mut detail = sample_detail(item);
+            if own {
+                detail.actor_id = "p1".to_owned();
+            }
+            detail
+        });
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn list_course_documents<'a>(
+        &'a self,
+        _course_id: &'a str,
+        _expected_version: i64,
+    ) -> Fut<'a, DocumentPage> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let page = self.course_docs.clone();
+        let fail = self.docs_fail.clone().or_else(|| self.fail.clone());
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn list_certificate_documents<'a>(
+        &'a self,
+        _assignment_id: &'a str,
+        _expected_version: i64,
+    ) -> Fut<'a, DocumentPage> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let page = self.cert_docs.clone();
+        let fail = self.docs_fail.clone().or_else(|| self.fail.clone());
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
             }
         })
     }
@@ -669,4 +788,60 @@ fn learner_record_unauthorized_shows_sign_in() {
     assert_has(&rendered, "Prepare a Learning learner");
     assert_has(&rendered, "Sign-in required");
     assert_has(&rendered, "session has expired");
+}
+
+#[test]
+fn course_record_renders_course_documents() {
+    let rendered = render(course_record_root, props(Fake::sample(), "c1"));
+    assert_has(&rendered, "Course material");
+    assert_has(&rendered, "workbook.pdf");
+    assert_has(&rendered, "application/pdf");
+    assert_has(&rendered, "Ready");
+    assert!(rendered.tags.iter().any(|tag| tag == "ul"));
+}
+
+#[test]
+fn course_record_empty_documents_shows_empty_state() {
+    let rendered = render(course_record_root, props(Fake::no_docs(), "c1"));
+    assert_has(&rendered, "Course material");
+    assert_has(&rendered, "No documents yet.");
+    assert_has(&rendered, "Safety basics");
+    assert_lacks(&rendered, "workbook.pdf");
+}
+
+#[test]
+fn course_record_denied_documents_shows_sign_in_without_files() {
+    let rendered = render(course_record_root, props(Fake::docs_denied(), "c1"));
+    assert_has(&rendered, "Course material");
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_has(&rendered, "Safety basics");
+    assert_lacks(&rendered, "workbook.pdf");
+}
+
+#[test]
+fn assignment_record_renders_certificate_documents_for_own_completion() {
+    let rendered = render(assignment_record_root, props(Fake::completed_own(), "a3"));
+    assert_has(&rendered, "Completion certificate");
+    assert_has(&rendered, "certificate.pdf");
+    assert_has(&rendered, "Ready");
+}
+
+#[test]
+fn assignment_record_hides_certificate_documents_for_other_actor() {
+    let rendered = render(assignment_record_root, props(Fake::sample(), "a3"));
+    assert_has(&rendered, "Safety basics");
+    assert_lacks(&rendered, "Completion certificate");
+    assert_lacks(&rendered, "certificate.pdf");
+}
+
+#[test]
+fn assignment_record_empty_certificate_documents_shows_empty_state() {
+    let rendered = render(
+        assignment_record_root,
+        props(Fake::completed_own_no_docs(), "a3"),
+    );
+    assert_has(&rendered, "Completion certificate");
+    assert_has(&rendered, "No documents yet.");
+    assert_lacks(&rendered, "certificate.pdf");
 }

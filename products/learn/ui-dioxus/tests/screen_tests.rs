@@ -6,16 +6,20 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_learn_product_ui::port::{
     Assignment, AssignmentAction, AssignmentChange, AssignmentDetail, AssignmentPage,
     AssignmentRequest, BenefitConsumption, CertificateRevocation, Course, CourseAction,
-    CourseChange, CoursePage, CourseRequest, EligibilityQuery, ExecutiveMetricKind,
+    CourseChange, CoursePage, CourseRequest, DocumentLink, DocumentPage, DocumentSet,
+    EligibilityQuery, ExecutiveMetricKind,
     ExecutiveMetricQuery, Fut, HttpLearnPort, LearnError, LearnPort, MetricBreakdown, MetricPage,
     MetricRow, WorkerAccount, WorkerDepartment, WorkerEngagement, WorkerNamed,
     WorkerPersonOption, WorkerPlacementRequest, WorkerPosition, WorkerPrepare, WorkerPreview,
     WorkerProfile, WorkerSelection, WorkerView,
 };
 use erpx_learn_product_ui::screens::{
+    can_read_certificate_documents, can_read_course_documents, document_lines, size_text,
+};
+use erpx_learn_product_ui::screens::{
     ChangeDraft, ConsumeDraft, CourseChangeDraft, CourseCreateDraft, EnrollDraft, RevokeDraft,
     WorkerCancelDraft, WorkerForm, WorkerMode, WorkerPrepareDraft, WorkerSubmitDraft, actions_for,
-    assignment_rows, can_cancel_worker, can_link, can_prepare, can_preview_worker,
+    assignment_rows, attachment_ids_of, can_cancel_worker, can_link, can_prepare, can_preview_worker,
     can_submit_worker, course_rows, day_ms, dur_text, effective_at_ms, effective_pick, error_line,
     metric_lines, plan_cancel, plan_draft, plan_metric, plan_prepare, plan_submit, readiness_text,
     replay_held, retryable, review_selection, same_company, score_text, worker_create_ok,
@@ -1236,6 +1240,9 @@ fn plan_draft_reuses_held_key_for_same_change_only() {
         "90",
         "evidence sheet",
         "done reason",
+        "",
+        "",
+        "",
     )
     .expect("complete draft");
     let held = Some(first.clone());
@@ -1247,6 +1254,9 @@ fn plan_draft_reuses_held_key_for_same_change_only() {
         "90",
         "evidence sheet",
         "done reason",
+        "",
+        "",
+        "",
     )
     .expect("held draft");
     assert_eq!(again.key, first.key);
@@ -1258,6 +1268,9 @@ fn plan_draft_reuses_held_key_for_same_change_only() {
         "90",
         "evidence sheet",
         "other reason",
+        "",
+        "",
+        "",
     )
     .expect("changed draft");
     assert_ne!(changed.key, first.key);
@@ -1269,6 +1282,9 @@ fn plan_draft_reuses_held_key_for_same_change_only() {
         "90",
         "evidence sheet",
         "no",
+        "",
+        "",
+        "",
     )
     .is_none());
 }
@@ -2428,6 +2444,9 @@ fn complete_change() -> AssignmentChange {
         attendance: Some("attended".to_owned()),
         score_bps: Some(9050),
         evidence: Some("score sheet".to_owned()),
+        attachment_set_ids: Vec::new(),
+        certificate_valid_from: None,
+        certificate_expires_on: None,
     }
 }
 
@@ -2439,6 +2458,9 @@ fn start_change() -> AssignmentChange {
         attendance: None,
         score_bps: None,
         evidence: None,
+        attachment_set_ids: Vec::new(),
+        certificate_valid_from: None,
+        certificate_expires_on: None,
     }
 }
 
@@ -2513,6 +2535,270 @@ fn http_change_assignment_success_posts_then_rereads() {
 }
 
 #[test]
+fn http_change_assignment_complete_binds_attachments_and_cert_dates() {
+    let rec = Rec::split(200, DETAIL_FULL_BODY, 200, ACK_BODY);
+    let port = http(rec.clone());
+    let mut change = complete_change();
+    change.attachment_set_ids = vec!["set-1".to_owned(), "set-2".to_owned()];
+    change.certificate_valid_from = Some("2026-01-15".to_owned());
+    change.certificate_expires_on = Some("2028-01-15".to_owned());
+    let detail = run(port.change_assignment("a1", &change, "learn-change-key-1"))
+        .expect("completed detail");
+    assert_eq!(detail.assignment.state, "completed");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls[0].0.contains(r#""attachmentSetIds":["set-1","set-2"]"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""certificateValidFrom":"2026-01-15""#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""certificateExpiresOn":"2028-01-15""#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("learn-change-key-1"));
+}
+
+#[test]
+fn http_change_assignment_waive_binds_attachments() {
+    let waived_body = DETAIL_FULL_BODY.replace("completed", "waived");
+    let rec = Rec::split(200, &waived_body, 200, ACK_BODY);
+    let port = http(rec.clone());
+    let change = AssignmentChange {
+        action: AssignmentAction::Waive,
+        expected_version: 2,
+        reason: "Learner excused from this course".to_owned(),
+        attendance: None,
+        score_bps: None,
+        evidence: None,
+        attachment_set_ids: vec!["set-9".to_owned()],
+        certificate_valid_from: None,
+        certificate_expires_on: None,
+    };
+    let detail = run(port.change_assignment("a1", &change, "learn-change-key-1"))
+        .expect("waived detail");
+    assert_eq!(detail.assignment.state, "waived");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls[0].0.contains(r#""attachmentSetIds":["set-9"]"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(!calls[0].0.contains("certificateValidFrom"), "{}", calls[0].0);
+}
+
+#[test]
+fn http_change_assignment_binding_validation_stays_local() {
+    let rec = Rec::split(200, DETAIL_FULL_BODY, 200, ACK_BODY);
+    let port = http(rec.clone());
+    let mut too_many = complete_change();
+    too_many.attachment_set_ids = (0..21).map(|index| format!("set-{index}")).collect();
+    let err = run(port.change_assignment("a1", &too_many, "learn-change-key-1"))
+        .expect_err("too many sets");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Attach up to 20 valid evidence files.".to_owned())
+    );
+    let mut bad_id = complete_change();
+    bad_id.attachment_set_ids = vec!["bad\u{1}id".to_owned()];
+    let err = run(port.change_assignment("a1", &bad_id, "learn-change-key-1"))
+        .expect_err("control id");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Attach up to 20 valid evidence files.".to_owned())
+    );
+    let mut start_bound = start_change();
+    start_bound.attachment_set_ids = vec!["set-1".to_owned()];
+    let err = run(port.change_assignment("a1", &start_bound, "learn-change-key-1"))
+        .expect_err("start bound");
+    assert_eq!(
+        err,
+        LearnError::Invalid(
+            "This action does not take attendance, score, evidence or certificate dates."
+                .to_owned()
+        )
+    );
+    let mut waive_dated = complete_change();
+    waive_dated.action = AssignmentAction::Waive;
+    waive_dated.attendance = None;
+    waive_dated.score_bps = None;
+    waive_dated.evidence = None;
+    waive_dated.certificate_valid_from = Some("2026-01-15".to_owned());
+    let err = run(port.change_assignment("a1", &waive_dated, "learn-change-key-1"))
+        .expect_err("waive dated");
+    assert_eq!(
+        err,
+        LearnError::Invalid(
+            "Waiving does not take attendance, score, evidence or certificate dates.".to_owned()
+        )
+    );
+    let mut reversed = complete_change();
+    reversed.certificate_valid_from = Some("2028-01-15".to_owned());
+    reversed.certificate_expires_on = Some("2026-01-15".to_owned());
+    let err = run(port.change_assignment("a1", &reversed, "learn-change-key-1"))
+        .expect_err("reversed dates");
+    assert_eq!(
+        err,
+        LearnError::Invalid(
+            "Certificate dates must be valid, with the end on or after the start.".to_owned()
+        )
+    );
+    let mut impossible = complete_change();
+    impossible.certificate_valid_from = Some("2026-02-30".to_owned());
+    let err = run(port.change_assignment("a1", &impossible, "learn-change-key-1"))
+        .expect_err("impossible date");
+    assert_eq!(
+        err,
+        LearnError::Invalid(
+            "Certificate dates must be valid, with the end on or after the start.".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_change_assignment_bound_forbidden_is_unauthorized() {
+    let rec = Rec::posting(403, FORBIDDEN_BODY);
+    let port = http(rec.clone());
+    let mut change = complete_change();
+    change.attachment_set_ids = vec!["set-1".to_owned()];
+    let err = run(port.change_assignment("a1", &change, "learn-change-key-1"))
+        .expect_err("forbidden");
+    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn plan_draft_binds_attachments_and_cert_dates_with_replay() {
+    let own_progress = detail("in_progress", "p1", "p1", true, true, false);
+    let first = plan_draft(
+        &None,
+        &own_progress,
+        AssignmentAction::Complete,
+        "attended",
+        "90",
+        "evidence sheet",
+        "done reason",
+        "set-1, set-2",
+        "2026-01-15",
+        "2028-01-15",
+    )
+    .expect("bound complete draft");
+    assert_eq!(
+        first.change.attachment_set_ids,
+        vec!["set-1".to_owned(), "set-2".to_owned()]
+    );
+    assert_eq!(
+        first.change.certificate_valid_from.as_deref(),
+        Some("2026-01-15")
+    );
+    assert_eq!(first.change.certificate_expires_on.as_deref(), Some("2028-01-15"));
+    assert_eq!(first.change.expected_version, 2);
+    let held = Some(first.clone());
+    let again = plan_draft(
+        &held,
+        &own_progress,
+        AssignmentAction::Complete,
+        "attended",
+        "90",
+        "evidence sheet",
+        "done reason",
+        "set-1, set-2",
+        "2026-01-15",
+        "2028-01-15",
+    )
+    .expect("held bound draft");
+    assert_eq!(again.key, first.key);
+    let changed = plan_draft(
+        &held,
+        &own_progress,
+        AssignmentAction::Complete,
+        "attended",
+        "90",
+        "evidence sheet",
+        "done reason",
+        "set-3",
+        "2026-01-15",
+        "2028-01-15",
+    )
+    .expect("changed bound draft");
+    assert_ne!(changed.key, first.key);
+    assert!(plan_draft(
+        &None,
+        &own_progress,
+        AssignmentAction::Complete,
+        "attended",
+        "90",
+        "evidence sheet",
+        "done reason",
+        "set-1",
+        "2028-01-15",
+        "2026-01-15",
+    )
+    .is_none());
+    let reviewer_view = detail("assigned", "p2", "p1", false, true, true);
+    let waived = plan_draft(
+        &None,
+        &reviewer_view,
+        AssignmentAction::Waive,
+        "",
+        "",
+        "",
+        "excused reason",
+        "set-9",
+        "2026-01-15",
+        "",
+    )
+    .expect("bound waive draft");
+    assert_eq!(waived.change.attachment_set_ids, vec!["set-9".to_owned()]);
+    assert_eq!(waived.change.certificate_valid_from, None);
+    assert_eq!(waived.change.certificate_expires_on, None);
+    let own_assigned = detail("assigned", "p1", "p1", true, true, false);
+    let started = plan_draft(
+        &None,
+        &own_assigned,
+        AssignmentAction::Start,
+        "",
+        "",
+        "",
+        "starting now",
+        "set-1",
+        "2026-01-15",
+        "",
+    )
+    .expect("start draft");
+    assert!(started.change.attachment_set_ids.is_empty());
+    assert_eq!(started.change.certificate_valid_from, None);
+}
+
+#[test]
+fn attachment_ids_parser_bounds() {
+    assert_eq!(attachment_ids_of(""), Some(Vec::new()));
+    assert_eq!(
+        attachment_ids_of("set-1, set-2;set-3\nset-4"),
+        Some(vec![
+            "set-1".to_owned(),
+            "set-2".to_owned(),
+            "set-3".to_owned(),
+            "set-4".to_owned(),
+        ])
+    );
+    let many = (0..21)
+        .map(|index| format!("set-{index}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(attachment_ids_of(&many), None);
+    assert_eq!(attachment_ids_of("bad\u{7}id"), None);
+}
+
+#[test]
 fn http_change_assignment_validation_stays_local() {
     let rec = Rec::split(200, DETAIL_FULL_BODY, 200, ACK_BODY);
     let port = http(rec.clone());
@@ -2571,7 +2857,10 @@ fn http_change_assignment_validation_stays_local() {
         .expect_err("start with score");
     assert_eq!(
         err,
-        LearnError::Invalid("This action does not take attendance, score or evidence.".to_owned())
+        LearnError::Invalid(
+            "This action does not take attendance, score, evidence or certificate dates."
+                .to_owned()
+        )
     );
     assert!(rec.calls().is_empty());
     let rec = Rec::posting(
@@ -3785,4 +4074,244 @@ fn http_worker_write_validation_keys_and_ids_stay_local() {
         )
     );
     assert!(rec.calls().is_empty());
+}
+
+const DOC_BODY: &str = r#"{"data":[{"id":"set-1","targetType":"learning_course","targetId":"c1","componentKind":"record","componentRef":null,"purposeKey":"course_material","expectedTargetVersion":1,"policyVersion":1,"classification":"confidential","requiredCount":0,"maxFiles":50,"state":"bound","createdAt":1,"updatedAt":1,"sanitizationAttested":null,"links":[{"id":"link-1","sourceId":"src-1","filename":"workbook.pdf","mediaType":"application/pdf","bytes":2048,"sourceState":"available","linkState":"bound","caption":null,"previewAvailable":true,"createdAt":10,"expiresAt":999,"boundAt":11},{"id":"link-2","sourceId":null,"filename":"draft-notes.pdf","mediaType":"application/pdf","bytes":null,"sourceState":"scanning","linkState":"draft","caption":null,"previewAvailable":false,"createdAt":12,"expiresAt":999,"boundAt":null}]}],"context":{}}"#;
+
+const DOC_EMPTY_BODY: &str = r#"{"data":[],"context":{}}"#;
+
+const DOC_CERT_BODY: &str = r#"{"data":[{"id":"set-9","targetType":"learning_assignment","targetId":"a1","componentKind":"record","componentRef":null,"purposeKey":"certificate","expectedTargetVersion":3,"policyVersion":1,"classification":"confidential","requiredCount":0,"maxFiles":10,"state":"bound","createdAt":1,"updatedAt":1,"sanitizationAttested":null,"links":[{"id":"link-9","sourceId":"src-9","filename":"certificate.pdf","mediaType":"application/pdf","bytes":512,"sourceState":"available","linkState":"bound","caption":null,"previewAvailable":false,"createdAt":10,"expiresAt":999,"boundAt":11}]}],"context":{}}"#;
+
+#[test]
+fn http_list_course_documents_populated() {
+    let rec = Rec::new(200, DOC_BODY);
+    let port = http(rec.clone());
+    let page = run(port.list_course_documents("c1", 1)).expect("documents");
+    assert_eq!(page.items.len(), 1);
+    let set = &page.items[0];
+    assert_eq!(set.id, "set-1");
+    assert_eq!(set.state, "bound");
+    assert_eq!(set.required_count, 0);
+    assert_eq!(set.expected_target_version, 1);
+    assert_eq!(set.links.len(), 2);
+    let first = &set.links[0];
+    assert_eq!(first.id, "link-1");
+    assert_eq!(first.filename, "workbook.pdf");
+    assert_eq!(first.media_type, "application/pdf");
+    assert_eq!(first.bytes, Some(2048));
+    assert_eq!(first.source_state.as_deref(), Some("available"));
+    assert_eq!(first.link_state, "bound");
+    assert!(first.preview_available);
+    assert!(first.ready());
+    assert_eq!(first.created_at, 10);
+    assert_eq!(first.expires_at, 999);
+    let second = &set.links[1];
+    assert_eq!(second.bytes, None);
+    assert_eq!(second.source_state.as_deref(), Some("scanning"));
+    assert_eq!(second.link_state, "draft");
+    assert!(!second.ready());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/attachment-sets?targetType=learning_course&purposeKey=course_material&componentKind=record&targetId=c1&expectedTargetVersion=1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let lines = document_lines(&page);
+    assert_eq!(
+        lines,
+        vec![
+            "workbook.pdf · application/pdf · 2 KB · Ready".to_owned(),
+            "draft-notes.pdf · application/pdf · — · draft".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn http_list_course_documents_empty_is_empty_not_error() {
+    let port = http(Rec::new(200, DOC_EMPTY_BODY));
+    let page = run(port.list_course_documents("c1", 1)).expect("empty documents");
+    assert!(page.items.is_empty());
+    assert!(document_lines(&page).is_empty());
+}
+
+#[test]
+fn http_list_certificate_documents_request_shape() {
+    let rec = Rec::new(200, DOC_CERT_BODY);
+    let port = http(rec.clone());
+    let page = run(port.list_certificate_documents("a1", 3)).expect("certificate documents");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].links.len(), 1);
+    assert_eq!(page.items[0].links[0].filename, "certificate.pdf");
+    assert!(page.items[0].links[0].ready());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/attachment-sets?targetType=learning_assignment&purposeKey=certificate&componentKind=record&targetId=a1&expectedTargetVersion=3"
+    );
+}
+
+#[test]
+fn http_list_documents_denied_is_unauthorized_not_empty() {
+    for status in [401, 403] {
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+        ));
+        let err = run(port.list_course_documents("c1", 1)).expect_err("denied documents");
+        assert_eq!(err, LearnError::Unauthorized, "status {status}");
+        let err = run(port.list_certificate_documents("a1", 3)).expect_err("denied certificates");
+        assert_eq!(err, LearnError::Unauthorized, "status {status}");
+    }
+}
+
+#[test]
+fn http_list_course_documents_malformed_is_unavailable_not_partial() {
+    let bodies = [
+        DOC_BODY.replace("\"targetId\":\"c1\"", "\"targetId\":\"c2\""),
+        DOC_BODY.replace("\"purposeKey\":\"course_material\"", "\"purposeKey\":\"other\""),
+        DOC_BODY.replace("\"targetType\":\"learning_course\"", "\"targetType\":\"other\""),
+        DOC_BODY.replace("\"componentKind\":\"record\"", "\"componentKind\":\"action\""),
+        DOC_BODY.replace("\"expectedTargetVersion\":1", "\"expectedTargetVersion\":2"),
+        DOC_BODY.replace("\"filename\":\"workbook.pdf\"", "\"filename\":\"\""),
+        DOC_BODY.replace("\"bytes\":2048", "\"bytes\":\"2048\""),
+        DOC_BODY.replace("\"previewAvailable\":true", "\"previewAvailable\":\"yes\""),
+        DOC_BODY.replace("\"id\":\"link-2\"", "\"id\":\"link-1\""),
+        DOC_BODY.replace("\"id\":\"set-1\"", "\"id\":\"\""),
+        r#"{"data":{},"context":{}}"#.to_owned(),
+    ];
+    for body in &bodies {
+        let port = http(Rec::new(200, body));
+        let err = run(port.list_course_documents("c1", 1)).expect_err("malformed documents");
+        assert_eq!(
+            err,
+            LearnError::Unavailable("malformed document response".into()),
+            "body: {body}"
+        );
+    }
+    let port = http(Rec::new(200, r#"{"context":{}}"#));
+    let err = run(port.list_course_documents("c1", 1)).expect_err("missing envelope");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("missing data envelope".into())
+    );
+}
+
+#[test]
+fn http_list_documents_invalid_version_is_invalid_without_call() {
+    let rec = Rec::new(200, DOC_BODY);
+    let port = http(rec.clone());
+    let err = run(port.list_course_documents("c1", 0)).expect_err("course version");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Refresh the course before viewing its documents.".into())
+    );
+    let err = run(port.list_certificate_documents("a1", 0)).expect_err("assignment version");
+    assert_eq!(
+        err,
+        LearnError::Invalid("Refresh the enrollment before viewing its documents.".into())
+    );
+    let err = run(port.list_course_documents("", 1)).expect_err("course id");
+    assert_eq!(err, LearnError::Invalid("course id is required".into()));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn default_port_document_reads_fail_closed() {
+    let mock = Mock::sample();
+    let err = run(mock.list_course_documents("c1", 1)).expect_err("course default");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("Course documents are not available in this workspace.".into())
+    );
+    let err = run(mock.list_certificate_documents("a1", 3)).expect_err("certificate default");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Certificate documents are not available in this workspace.".into()
+        )
+    );
+}
+
+#[test]
+fn document_gates_match_record_state() {
+    let mut course = sample_course();
+    course.version = 1;
+    assert!(can_read_course_documents(&course));
+    course.id = String::new();
+    assert!(!can_read_course_documents(&course));
+    course.id = "c1".to_owned();
+    course.version = 0;
+    assert!(!can_read_course_documents(&course));
+
+    let own_completed = detail("completed", "p1", "p1", true, true, false);
+    assert!(can_read_certificate_documents(&own_completed));
+    let other_completed = detail("completed", "p1", "u1", true, true, true);
+    assert!(!can_read_certificate_documents(&other_completed));
+    let own_progress = detail("in_progress", "p1", "p1", true, true, false);
+    assert!(!can_read_certificate_documents(&own_progress));
+    let own_assigned = detail("assigned", "p1", "p1", true, true, false);
+    assert!(!can_read_certificate_documents(&own_assigned));
+    let mut stale = detail("completed", "p1", "p1", true, true, false);
+    stale.version = 0;
+    assert!(!can_read_certificate_documents(&stale));
+}
+
+fn sample_course() -> Course {
+    Course {
+        id: "c1".to_owned(),
+        title: "Safety basics".to_owned(),
+        description: "Shop floor safety".to_owned(),
+        provider: "Acme Learn".to_owned(),
+        duration_min: 45,
+        required_for: "All staff".to_owned(),
+        state: "published".to_owned(),
+        version: 1,
+        created_by: "u1".to_owned(),
+    }
+}
+
+#[test]
+fn document_size_text_bounds() {
+    assert_eq!(size_text(None), "—");
+    assert_eq!(size_text(Some(-1)), "—");
+    assert_eq!(size_text(Some(0)), "0 B");
+    assert_eq!(size_text(Some(512)), "512 B");
+    assert_eq!(size_text(Some(1024)), "1 KB");
+    assert_eq!(size_text(Some(2048)), "2 KB");
+    assert_eq!(size_text(Some(1536)), "2 KB");
+    assert_eq!(size_text(Some(1_048_576)), "1 MB");
+    assert_eq!(size_text(Some(1_572_864)), "2 MB");
+}
+
+#[test]
+fn document_page_without_links_has_no_lines() {
+    let page = DocumentPage {
+        items: vec![DocumentSet {
+            id: "set-1".to_owned(),
+            state: "draft".to_owned(),
+            required_count: 0,
+            expected_target_version: 1,
+            links: vec![DocumentLink {
+                id: "link-1".to_owned(),
+                filename: "workbook.pdf".to_owned(),
+                media_type: "application/pdf".to_owned(),
+                bytes: Some(512),
+                source_state: Some("available".to_owned()),
+                link_state: "draft".to_owned(),
+                preview_available: false,
+                created_at: 10,
+                expires_at: 999,
+            }],
+        }],
+    };
+    assert!(!page.items[0].links[0].ready());
+    assert_eq!(
+        document_lines(&page),
+        vec!["workbook.pdf · application/pdf · 512 B · draft".to_owned()]
+    );
+    let empty = DocumentPage { items: Vec::new() };
+    assert!(document_lines(&empty).is_empty());
 }

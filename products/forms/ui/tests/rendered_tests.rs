@@ -496,12 +496,3 @@ fn public_form_route_not_found_for_an_invalid_form_id_makes_no_call() {
     assert_no_tag(&rendered, "form");
     assert!(rec.calls().is_empty());
 }
-    let rendered = render(entry_root, EntryProps { host_key: None });
-    assert_has(&rendered, "Not found");
-    assert_has(&rendered, "This page is not available.");
-    assert_lacks(
-        &rendered,
-        "Use the published form link supplied by the company.",
-    );
-    assert_no_tag(&rendered, "form");
-}

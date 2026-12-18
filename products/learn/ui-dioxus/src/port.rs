@@ -132,6 +132,9 @@ pub struct AssignmentChange {
     pub attendance: Option<String>,
     pub score_bps: Option<i64>,
     pub evidence: Option<String>,
+    pub attachment_set_ids: Vec<String>,
+    pub certificate_valid_from: Option<String>,
+    pub certificate_expires_on: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -527,6 +530,39 @@ pub struct AssignmentPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentLink {
+    pub id: String,
+    pub filename: String,
+    pub media_type: String,
+    pub bytes: Option<i64>,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub preview_available: bool,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+impl DocumentLink {
+    pub fn ready(&self) -> bool {
+        self.source_state.as_deref() == Some("available") && self.link_state == "bound"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentSet {
+    pub id: String,
+    pub state: String,
+    pub required_count: i64,
+    pub expected_target_version: i64,
+    pub links: Vec<DocumentLink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentPage {
+    pub items: Vec<DocumentSet>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LearnError {
     Unauthorized,
     NotFound,
@@ -574,6 +610,30 @@ pub trait LearnPort: Send + Sync {
         Box::pin(async move {
             Err(LearnError::Unavailable(
                 "Assignment detail is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn list_course_documents<'a>(
+        &'a self,
+        _course_id: &'a str,
+        _expected_version: i64,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            Err(LearnError::Unavailable(
+                "Course documents are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn list_certificate_documents<'a>(
+        &'a self,
+        _assignment_id: &'a str,
+        _expected_version: i64,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            Err(LearnError::Unavailable(
+                "Certificate documents are not available in this workspace.".into(),
             ))
         })
     }
@@ -858,6 +918,39 @@ impl<T: Transport> HttpLearnPort<T> {
         )
     }
 
+    fn files_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn get_files(&self, suffix: &str) -> Result<TransportResponse, LearnError> {
+        let url = self.files_url(suffix);
+        self.send_url(&url).map_err(FetchError::into_error)
+    }
+
+    fn list_documents(
+        &self,
+        target_type: &str,
+        target_id: &str,
+        purpose: &str,
+        expected_version: i64,
+    ) -> Result<DocumentPage, LearnError> {
+        let suffix = format!(
+            "/attachment-sets?targetType={}&purposeKey={}&componentKind=record&targetId={}&expectedTargetVersion={}",
+            escape(target_type),
+            escape(purpose),
+            escape(target_id),
+            expected_version,
+        );
+        let reply = self.get_files(&suffix)?;
+        let data = data_of(&reply.body)?;
+        document_page_of(&data, target_type, target_id, purpose, expected_version)
+    }
+
     fn send_url(&self, url: &str) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
             return Err(FetchError::Invalid("holding slug is required".into()));
@@ -1034,11 +1127,39 @@ fn change_body(change: &AssignmentChange) -> Result<String, LearnError> {
             "Give a reason of at least 3 characters.".into(),
         ));
     };
+    if change.attachment_set_ids.len() > 20
+        || change
+            .attachment_set_ids
+            .iter()
+            .any(|id| !doc_id(id))
+    {
+        return Err(LearnError::Invalid(
+            "Attach up to 20 valid evidence files.".into(),
+        ));
+    }
+    let cert_from = change
+        .certificate_valid_from
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let cert_until = change
+        .certificate_expires_on
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if cert_from.is_some_and(|value| !valid_due(value))
+        || cert_until.is_some_and(|value| !valid_due(value))
+        || matches!((cert_from, cert_until), (Some(from), Some(until)) if until < from)
+    {
+        return Err(LearnError::Invalid(
+            "Certificate dates must be valid, with the end on or after the start.".into(),
+        ));
+    }
     let mut body = serde_json::json!({
         "action": change.action.wire(),
         "expectedVersion": change.expected_version,
         "reason": reason,
-        "attachmentSetIds": [],
+        "attachmentSetIds": change.attachment_set_ids,
     });
     match change.action {
         AssignmentAction::Complete => {
@@ -1064,14 +1185,37 @@ fn change_body(change: &AssignmentChange) -> Result<String, LearnError> {
             body["attendance"] = serde_json::json!(attendance);
             body["scoreBps"] = serde_json::json!(score_bps);
             body["evidence"] = serde_json::json!(evidence);
+            if let Some(from) = cert_from {
+                body["certificateValidFrom"] = serde_json::json!(from);
+            }
+            if let Some(until) = cert_until {
+                body["certificateExpiresOn"] = serde_json::json!(until);
+            }
         }
-        AssignmentAction::Start | AssignmentAction::Waive | AssignmentAction::Cancel => {
+        AssignmentAction::Waive => {
             if change.attendance.is_some()
                 || change.score_bps.is_some()
                 || change.evidence.is_some()
+                || cert_from.is_some()
+                || cert_until.is_some()
             {
                 return Err(LearnError::Invalid(
-                    "This action does not take attendance, score or evidence.".into(),
+                    "Waiving does not take attendance, score, evidence or certificate dates."
+                        .into(),
+                ));
+            }
+        }
+        AssignmentAction::Start | AssignmentAction::Cancel => {
+            if change.attendance.is_some()
+                || change.score_bps.is_some()
+                || change.evidence.is_some()
+                || !change.attachment_set_ids.is_empty()
+                || cert_from.is_some()
+                || cert_until.is_some()
+            {
+                return Err(LearnError::Invalid(
+                    "This action does not take attendance, score, evidence or certificate dates."
+                        .into(),
                 ));
             }
         }
@@ -1647,6 +1791,140 @@ fn certificate_of(row: &Value) -> Option<Certificate> {
             .filter(|value| *value >= 1)?,
         revocation_id: req_nullable_text(row, "revocation_id")?,
     })
+}
+
+const MAX_SAFE_VERSION: i64 = 9_007_199_254_740_991;
+
+fn doc_bounded(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= max
+        && !value.chars().any(char::is_control)
+}
+
+fn doc_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.encode_utf16().count() <= 200
+        && !value.chars().any(char::is_control)
+}
+
+fn doc_opt_text(row: &Value, key: &str, max: usize) -> Option<Option<String>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if doc_bounded(text, max) => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn doc_opt_int(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(value) => value
+            .as_i64()
+            .filter(|found| (0..=MAX_SAFE_VERSION).contains(found))
+            .map(Some),
+        None => None,
+    }
+}
+
+fn document_link_of(row: &Value) -> Option<DocumentLink> {
+    let id = req_text(row, "id")?;
+    let filename = req_text(row, "filename")?;
+    let media_type = req_text(row, "mediaType")?;
+    let link_state = req_text(row, "linkState")?;
+    if !doc_id(&id)
+        || !doc_bounded(&filename, 255)
+        || !doc_bounded(&media_type, 100)
+        || !doc_bounded(&link_state, 64)
+    {
+        return None;
+    }
+    Some(DocumentLink {
+        id,
+        filename,
+        media_type,
+        bytes: doc_opt_int(row, "bytes")?,
+        source_state: doc_opt_text(row, "sourceState", 64)?,
+        link_state,
+        preview_available: row.get("previewAvailable").and_then(Value::as_bool)?,
+        created_at: row
+            .get("createdAt")
+            .and_then(Value::as_i64)
+            .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))?,
+        expires_at: row
+            .get("expiresAt")
+            .and_then(Value::as_i64)
+            .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))?,
+    })
+}
+
+fn document_set_of(
+    row: &Value,
+    target_type: &str,
+    target_id: &str,
+    purpose: &str,
+    expected_version: i64,
+) -> Option<DocumentSet> {
+    let id = req_text(row, "id")?;
+    let state = req_text(row, "state")?;
+    if !doc_id(&id)
+        || !doc_bounded(&state, 32)
+        || req_text(row, "targetType").as_deref() != Some(target_type)
+        || req_text(row, "targetId").as_deref() != Some(target_id)
+        || req_text(row, "componentKind").as_deref() != Some("record")
+        || req_text(row, "purposeKey").as_deref() != Some(purpose)
+    {
+        return None;
+    }
+    let version = row
+        .get("expectedTargetVersion")
+        .and_then(Value::as_i64)
+        .filter(|value| *value == expected_version)?;
+    let links = match row.get("links") {
+        Some(Value::Array(rows)) if rows.len() <= 100 => {
+            rows.iter().map(document_link_of).collect::<Option<Vec<_>>>()?
+        }
+        _ => return None,
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    if links.iter().any(|link| !seen.insert(link.id.clone())) {
+        return None;
+    }
+    Some(DocumentSet {
+        id,
+        state,
+        required_count: row
+            .get("requiredCount")
+            .and_then(Value::as_i64)
+            .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))?,
+        expected_target_version: version,
+        links,
+    })
+}
+
+fn document_page_of(
+    data: &Value,
+    target_type: &str,
+    target_id: &str,
+    purpose: &str,
+    expected_version: i64,
+) -> Result<DocumentPage, LearnError> {
+    let malformed = || LearnError::Unavailable("malformed document response".into());
+    let rows = data.as_array().ok_or_else(malformed)?;
+    if rows.len() > 20 {
+        return Err(malformed());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let set =
+            document_set_of(row, target_type, target_id, purpose, expected_version)
+                .ok_or_else(malformed)?;
+        if !seen.insert(set.id.clone()) {
+            return Err(malformed());
+        }
+        items.push(set);
+    }
+    Ok(DocumentPage { items })
 }
 
 fn valid_worker_id(value: &str) -> bool {
@@ -2432,6 +2710,48 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                 can_review,
                 actor_id,
             }))
+        })
+    }
+
+    fn list_course_documents<'a>(
+        &'a self,
+        course_id: &'a str,
+        expected_version: i64,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            self.check_record(course_id, "course id is required")?;
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
+                return Err(LearnError::Invalid(
+                    "Refresh the course before viewing its documents.".into(),
+                ));
+            }
+            self.list_documents(
+                "learning_course",
+                course_id.trim(),
+                "course_material",
+                expected_version,
+            )
+        })
+    }
+
+    fn list_certificate_documents<'a>(
+        &'a self,
+        assignment_id: &'a str,
+        expected_version: i64,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move {
+            self.check_record(assignment_id, "assignment id is required")?;
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
+                return Err(LearnError::Invalid(
+                    "Refresh the enrollment before viewing its documents.".into(),
+                ));
+            }
+            self.list_documents(
+                "learning_assignment",
+                assignment_id.trim(),
+                "certificate",
+                expected_version,
+            )
         })
     }
 

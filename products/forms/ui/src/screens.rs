@@ -59,6 +59,22 @@ pub fn view_for(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttemptPlan {
+    Replay,
+    Mint,
+    Blocked,
+}
+
+pub fn attempt_plan(view: &View, same: bool) -> AttemptPlan {
+    match view {
+        View::Uncertain(_) if same => AttemptPlan::Replay,
+        View::Uncertain(_) => AttemptPlan::Blocked,
+        View::Sending => AttemptPlan::Blocked,
+        _ => AttemptPlan::Mint,
+    }
+}
+
 pub fn intro_text(presentation: &Presentation) -> String {
     presentation
         .headline
@@ -300,18 +316,20 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                         return;
                     }
                 };
-                if let Some(current) = attempt.read().clone() {
-                    if current.submission == normalized
+                let same = attempt.read().clone().is_some_and(|current| {
+                    current.submission == normalized
                         && current.config.holding_slug == form_config.holding_slug
                         && current.config.form_id == form_config.form_id
                         && current.form_version == version_now
-                    {
+                });
+                match attempt_plan(&view_for_submit, same) {
+                    AttemptPlan::Replay => {
                         local_error.set(None);
                         let mut s = submit;
                         s.restart();
                         return;
                     }
-                    if matches!(view_for_submit, View::Uncertain(_)) {
+                    AttemptPlan::Blocked => {
                         local_error.set(Some((
                             None,
                             FormError::Invalid(
@@ -321,6 +339,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                         )));
                         return;
                     }
+                    AttemptPlan::Mint => {}
                 }
                 match mint_key() {
                     Some(key) => {

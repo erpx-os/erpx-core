@@ -2,10 +2,12 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use erpx_client::{Transport, TransportResponse};
-use erpx_forms_product_ui::port::{Config, Field, FormError, FormPort, HttpFormPort, Submission};
+use erpx_forms_product_ui::port::{
+    Config, Field, FormError, FormPort, HttpFormPort, Receipt, Submission,
+};
 use erpx_forms_product_ui::screens::{
-    Attempt, EntryView, Invalid, View, entry_text, entry_view, intro_text, invalid_fields,
-    media_url, route_config, show_approved, view_for,
+    Attempt, AttemptPlan, EntryView, Invalid, View, attempt_plan, entry_text, entry_view,
+    intro_text, invalid_fields, media_url, route_config, show_approved, view_for,
 };
 use serde_json::{Value, json};
 
@@ -758,4 +760,174 @@ fn route_screen_gates_before_constructing_the_real_port() {
     );
     assert!(!route.contains("Mock"));
     assert!(!route.contains("mock"));
+}
+
+fn key_of(call: &Call) -> Option<String> {
+    call.headers
+        .iter()
+        .find(|(name, _)| name == "idempotency-key")
+        .map(|(_, value)| value.clone())
+}
+
+#[test]
+fn attempt_plan_replays_only_the_exact_uncertain_attempt() {
+    let receipt = Receipt {
+        id: "lead-1".into(),
+        status: "pending".into(),
+    };
+    let uncertain = View::Uncertain(FormError::Unavailable("Down.".into()));
+    assert_eq!(attempt_plan(&uncertain, true), AttemptPlan::Replay);
+    assert_eq!(attempt_plan(&uncertain, false), AttemptPlan::Blocked);
+    assert_eq!(attempt_plan(&View::Sending, true), AttemptPlan::Blocked);
+    assert_eq!(attempt_plan(&View::Sending, false), AttemptPlan::Blocked);
+    let denied = View::Failed(FormError::Denied("Use the form website.".into()));
+    assert_eq!(attempt_plan(&denied, true), AttemptPlan::Mint);
+    assert_eq!(attempt_plan(&denied, false), AttemptPlan::Mint);
+    let invalid = View::Failed(FormError::Invalid("Bad request.".into()));
+    assert_eq!(attempt_plan(&invalid, true), AttemptPlan::Mint);
+    assert_eq!(
+        attempt_plan(&View::Recorded(receipt.clone(), true), true),
+        AttemptPlan::Mint
+    );
+    assert_eq!(
+        attempt_plan(&View::Recorded(receipt, false), true),
+        AttemptPlan::Mint
+    );
+    assert_eq!(attempt_plan(&View::Ready, false), AttemptPlan::Mint);
+}
+
+#[test]
+fn submit_replay_same_key_and_body_returns_the_same_receipt() {
+    let reply = json!({"data":{"id":"lead-1","status":"pending"}}).to_string();
+    let rec = Rec::new(vec![Ok((201, reply.clone())), Ok((201, reply))]);
+    let port = HttpFormPort::new(rec.clone());
+    let key = "pubform-0123456789abcdef0123456789abcdef";
+    let first = port.submit(&config(), 2, &submission(), key).unwrap();
+    let second = port.submit(&config(), 2, &submission(), key).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first.id, "lead-1");
+    assert_eq!(first.status, "pending");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].url, calls[1].url);
+    assert_eq!(calls[0].body, calls[1].body);
+    assert_eq!(key_of(&calls[0]), Some(key.to_owned()));
+    assert_eq!(key_of(&calls[0]), key_of(&calls[1]));
+}
+
+#[test]
+fn submit_same_key_with_a_different_body_conflicts_without_retry() {
+    let rec = Rec::new(vec![
+        Ok((
+            201,
+            json!({"data":{"id":"lead-1","status":"pending"}}).to_string(),
+        )),
+        Ok((
+            409,
+            err_body(
+                "IDEMPOTENCY_CONFLICT",
+                "This submission key belongs to a different form.",
+            ),
+        )),
+    ]);
+    let port = HttpFormPort::new(rec.clone());
+    let key = "pubform-0123456789abcdef0123456789abcdef";
+    port.submit(&config(), 2, &submission(), key).unwrap();
+    let mut changed = submission();
+    changed.brief = "A different request entirely".into();
+    let error = port.submit(&config(), 2, &changed, key).unwrap_err();
+    assert!(matches!(error, FormError::Conflict(_)), "{error:?}");
+    assert!(!error.retryable());
+    assert_eq!(
+        error.message(),
+        "This submission key belongs to a different form."
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(key_of(&calls[0]), key_of(&calls[1]));
+    assert_ne!(calls[0].body, calls[1].body);
+}
+
+#[test]
+fn denied_submit_is_failed_and_a_new_key_may_resubmit() {
+    let old_key = "pubform-0123456789abcdef0123456789abcdef";
+    let new_key = "pubform-fedcba9876543210fedcba9876543210";
+    let rec = Rec::new(vec![
+        Ok((403, err_body("ORIGIN_FORBIDDEN", "Use the form website."))),
+        Ok((
+            201,
+            json!({"data":{"id":"lead-9","status":"pending"}}).to_string(),
+        )),
+    ]);
+    let port = HttpFormPort::new(rec.clone());
+    let attempt = Attempt {
+        config: config(),
+        form_version: 2,
+        submission: submission(),
+        key: old_key.into(),
+        edits: 1,
+    };
+    let denied = port
+        .submit(&config(), 2, &submission(), old_key)
+        .unwrap_err();
+    assert!(matches!(denied, FormError::Denied(_)), "{denied:?}");
+    assert!(!denied.retryable());
+    assert_eq!(
+        view_for(Some(&attempt), Some(&Err(denied.clone())), 1),
+        View::Failed(denied)
+    );
+    assert_eq!(
+        attempt_plan(
+            &View::Failed(FormError::Denied("Use the form website.".into())),
+            true
+        ),
+        AttemptPlan::Mint
+    );
+    let receipt = port.submit(&config(), 2, &submission(), new_key).unwrap();
+    assert_eq!(receipt.id, "lead-9");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(key_of(&calls[0]), Some(old_key.to_owned()));
+    assert_eq!(key_of(&calls[1]), Some(new_key.to_owned()));
+}
+
+#[test]
+fn submit_version_bounds_make_no_call() {
+    for version in [-1, 9_007_199_254_740_992] {
+        let rec = Rec::new(vec![Ok((
+            201,
+            json!({"data":{"id":"lead-3","status":"pending"}}).to_string(),
+        ))]);
+        let port = HttpFormPort::new(rec.clone());
+        let error = port
+            .submit(
+                &config(),
+                version,
+                &submission(),
+                "pubform-0123456789abcdef0123456789abcdef",
+            )
+            .unwrap_err();
+        assert!(matches!(error, FormError::Invalid(_)), "{version} {error:?}");
+        assert!(rec.calls().is_empty(), "{version}");
+    }
+}
+
+#[test]
+fn submit_without_an_origin_makes_no_call() {
+    let bare = Config::new("https://acme.example.test", "acme", "form-1");
+    let rec = Rec::new(vec![Ok((
+        201,
+        json!({"data":{"id":"lead-3","status":"pending"}}).to_string(),
+    ))]);
+    let port = HttpFormPort::new(rec.clone());
+    let error = port
+        .submit(
+            &bare,
+            2,
+            &submission(),
+            "pubform-0123456789abcdef0123456789abcdef",
+        )
+        .unwrap_err();
+    assert!(matches!(error, FormError::Invalid(_)), "{error:?}");
+    assert!(rec.calls().is_empty());
 }

@@ -5,7 +5,8 @@ use dioxus::prelude::*;
 use crate::port::{
     Assignment, AssignmentAction, AssignmentChange, AssignmentDetail, AssignmentPage,
     AssignmentRequest, BenefitConsumption, BenefitReceipt, CertificateRevocation, Course,
-    CourseAction, CourseChange, CoursePage, CourseRequest, EligibilityCertificate,
+    CourseAction, CourseChange, CoursePage, CourseRequest, DocumentLink, DocumentPage,
+    EligibilityCertificate,
     EligibilityFacts, EligibilityQuery, ExecutiveMetricKind, ExecutiveMetricQuery, LearnError,
     LearnPort, MetricBreakdown, MetricPage, Person, WorkerAccount, WorkerOutcome,
     WorkerPersonOption, WorkerPlacementRequest, WorkerPrepare, WorkerPreview, WorkerProfile,
@@ -304,22 +305,64 @@ pub fn score_bps_of(text: &str) -> Option<i64> {
     }
 }
 
+pub fn attachment_ids_of(text: &str) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for token in text.split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace()) {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        if token.encode_utf16().count() > 200 || token.chars().any(char::is_control) {
+            return None;
+        }
+        out.push(token.to_owned());
+    }
+    if out.len() > 20 {
+        return None;
+    }
+    Some(out)
+}
+
+fn cert_date_of(text: &str) -> Option<Option<String>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(None);
+    }
+    if due_ok(text) {
+        return Some(Some(text.to_owned()));
+    }
+    None
+}
+
 pub fn change_ok(
     action: AssignmentAction,
     attendance: &str,
     score: &str,
     evidence: &str,
     reason: &str,
+    attachments: &str,
+    valid_from: &str,
+    expires_on: &str,
 ) -> bool {
     if !(3..=3000).contains(&reason.trim().chars().count()) {
         return false;
     }
-    if action != AssignmentAction::Complete {
-        return true;
+    match action {
+        AssignmentAction::Complete => {
+            matches!(attendance, "attended" | "absent")
+                && score_bps_of(score).is_some()
+                && (3..=3000).contains(&evidence.trim().chars().count())
+                && attachment_ids_of(attachments).is_some()
+                && cert_date_of(valid_from).is_some()
+                && cert_date_of(expires_on).is_some()
+                && match (cert_date_of(valid_from), cert_date_of(expires_on)) {
+                    (Some(Some(from)), Some(Some(until))) => until >= from,
+                    _ => true,
+                }
+        }
+        AssignmentAction::Waive => attachment_ids_of(attachments).is_some(),
+        AssignmentAction::Start | AssignmentAction::Cancel => true,
     }
-    matches!(attendance, "attended" | "absent")
-        && score_bps_of(score).is_some()
-        && (3..=3000).contains(&evidence.trim().chars().count())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -349,6 +392,7 @@ fn mint_key(id: &str, version: i64, action: AssignmentAction) -> Option<String> 
     mint_nonce_key(id, version, action.wire())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn plan_draft(
     current: &Option<ChangeDraft>,
     detail: &AssignmentDetail,
@@ -357,12 +401,24 @@ pub fn plan_draft(
     score: &str,
     evidence: &str,
     reason: &str,
+    attachments: &str,
+    valid_from: &str,
+    expires_on: &str,
 ) -> Option<ChangeDraft> {
-    if !change_ok(action, attendance, score, evidence, reason)
-        || !actions_for(detail).contains(&action)
+    if !change_ok(
+        action,
+        attendance,
+        score,
+        evidence,
+        reason,
+        attachments,
+        valid_from,
+        expires_on,
+    ) || !actions_for(detail).contains(&action)
     {
         return None;
     }
+    let bound = matches!(action, AssignmentAction::Complete | AssignmentAction::Waive);
     let change = AssignmentChange {
         action,
         expected_version: detail.version,
@@ -379,6 +435,21 @@ pub fn plan_draft(
         },
         evidence: if action == AssignmentAction::Complete {
             Some(evidence.trim().to_owned())
+        } else {
+            None
+        },
+        attachment_set_ids: if bound {
+            attachment_ids_of(attachments)?
+        } else {
+            Vec::new()
+        },
+        certificate_valid_from: if action == AssignmentAction::Complete {
+            cert_date_of(valid_from)?
+        } else {
+            None
+        },
+        certificate_expires_on: if action == AssignmentAction::Complete {
+            cert_date_of(expires_on)?
         } else {
             None
         },
@@ -413,6 +484,47 @@ pub fn can_revoke(detail: &AssignmentDetail) -> bool {
 
 pub fn revoke_ok(reason: &str) -> bool {
     (8..=2000).contains(&reason.trim().chars().count())
+}
+
+pub fn can_read_course_documents(course: &Course) -> bool {
+    !course.id.trim().is_empty()
+        && (1..=9_007_199_254_740_991).contains(&course.version)
+}
+
+pub fn can_read_certificate_documents(detail: &AssignmentDetail) -> bool {
+    detail.assignment.state == "completed"
+        && (1..=9_007_199_254_740_991).contains(&detail.version)
+        && !detail.actor_id.trim().is_empty()
+        && detail.learner_id == detail.actor_id
+}
+
+pub fn size_text(bytes: Option<i64>) -> String {
+    match bytes {
+        Some(value) if value < 0 => "—".to_owned(),
+        Some(value) if value < 1024 => format!("{value} B"),
+        Some(value) if value < 1024 * 1024 => format!("{} KB", (value + 1023) / 1024),
+        Some(value) => format!("{} MB", (value + 524_288) / 1_048_576),
+        None => "—".to_owned(),
+    }
+}
+
+fn document_line(link: &DocumentLink) -> String {
+    let state = if link.ready() {
+        "Ready".to_owned()
+    } else {
+        state_label(&link.link_state)
+    };
+    join_bits(&[&link.filename, &link.media_type, &size_text(link.bytes), &state])
+}
+
+pub fn document_lines(page: &DocumentPage) -> Vec<String> {
+    let mut out = Vec::new();
+    for set in &page.items {
+        for link in &set.links {
+            out.push(document_line(link));
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1559,6 +1671,9 @@ pub struct ActionHandlers {
     pub score: Callback<String>,
     pub evidence: Callback<String>,
     pub reason: Callback<String>,
+    pub attachments: Callback<String>,
+    pub valid_from: Callback<String>,
+    pub expires_on: Callback<String>,
     pub submit: Callback<()>,
     pub refresh: Callback<()>,
     pub retry: Callback<()>,
@@ -1579,6 +1694,7 @@ fn empty_text(detail: &AssignmentDetail) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn enrollment_actions(
     detail: &AssignmentDetail,
     pick: AssignmentAction,
@@ -1586,6 +1702,9 @@ fn enrollment_actions(
     score: &str,
     evidence: &str,
     reason: &str,
+    attachments: &str,
+    valid_from: &str,
+    expires_on: &str,
     saving: bool,
     locked: bool,
     saved: Option<&AssignmentDetail>,
@@ -1593,8 +1712,16 @@ fn enrollment_actions(
     h: ActionHandlers,
 ) -> Element {
     let actions = actions_for(detail);
-    let ready_ok =
-        change_ok(pick, attendance, score, evidence, reason) && actions.contains(&pick);
+    let ready_ok = change_ok(
+        pick,
+        attendance,
+        score,
+        evidence,
+        reason,
+        attachments,
+        valid_from,
+        expires_on,
+    ) && actions.contains(&pick);
     rsx! {
         div { class: "lrn-actions-block",
             h3 { class: "lrn-h3", "Record progress" }
@@ -1661,6 +1788,50 @@ fn enrollment_actions(
                                     value: "{evidence}",
                                     disabled: saving || locked,
                                     oninput: move |event| h.evidence.call(event.value()),
+                                }
+                            }
+                        }
+                    }
+                    if pick == AssignmentAction::Complete || pick == AssignmentAction::Waive {
+                        div { class: "lrn-form",
+                            div { class: "lrn-filter",
+                                label { class: "lrn-label", r#for: "lrn-attachments", "Evidence file sets (optional)" }
+                                input {
+                                    id: "lrn-attachments",
+                                    class: "lrn-input",
+                                    r#type: "text",
+                                    placeholder: "file-set id, another id",
+                                    value: "{attachments}",
+                                    disabled: saving || locked,
+                                    oninput: move |event| h.attachments.call(event.value()),
+                                }
+                            }
+                        }
+                    }
+                    if pick == AssignmentAction::Complete {
+                        div { class: "lrn-form",
+                            div { class: "lrn-filter",
+                                label { class: "lrn-label", r#for: "lrn-valid-from", "Certificate valid from (optional)" }
+                                input {
+                                    id: "lrn-valid-from",
+                                    class: "lrn-input",
+                                    r#type: "text",
+                                    placeholder: "YYYY-MM-DD",
+                                    value: "{valid_from}",
+                                    disabled: saving || locked,
+                                    oninput: move |event| h.valid_from.call(event.value()),
+                                }
+                            }
+                            div { class: "lrn-filter",
+                                label { class: "lrn-label", r#for: "lrn-expires-on", "Certificate expires on (optional)" }
+                                input {
+                                    id: "lrn-expires-on",
+                                    class: "lrn-input",
+                                    r#type: "text",
+                                    placeholder: "YYYY-MM-DD",
+                                    value: "{expires_on}",
+                                    disabled: saving || locked,
+                                    oninput: move |event| h.expires_on.call(event.value()),
                                 }
                             }
                         }
@@ -2309,6 +2480,42 @@ fn course_review_block(
             }
             if let Some(error) = error {
                 {fail_block(error, h.retry)}
+            }
+        }
+    }
+}
+
+fn documents_block(
+    title: &str,
+    page: Option<&DocumentPage>,
+    waiting: bool,
+    error: Option<&LearnError>,
+    retry: Callback<()>,
+) -> Element {
+    if page.is_none() && !waiting && error.is_none() {
+        return rsx! {};
+    }
+    let lines = page.map(document_lines);
+    rsx! {
+        div { class: "lrn-docs-block",
+            h3 { class: "lrn-h3", "{title}" }
+            if waiting {
+                p { class: "lrn-muted", "Loading documents…" }
+            }
+            if let Some(error) = error {
+                {fail_block(error, retry)}
+            }
+            if let Some(lines) = &lines {
+                if lines.is_empty() {
+                    p { class: "lrn-muted", "No documents yet." }
+                }
+                if !lines.is_empty() {
+                    ul { class: "lrn-docs",
+                        for (index, line) in lines.clone().into_iter().enumerate() {
+                            li { key: "{index}", "{line}" }
+                        }
+                    }
+                }
             }
         }
     }
@@ -3222,6 +3429,32 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
             }
         }
     });
+    let mut doc_target = use_signal(|| None::<(String, i64)>);
+    let sixth = port.clone();
+    let docs = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            match doc_target.read().clone() {
+                Some((doc_id, doc_version)) => {
+                    p.list_course_documents(&doc_id, doc_version).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let want = match &*record.read() {
+            Some(Ok(Some(course))) if can_read_course_documents(course) => {
+                Some((course.id.clone(), course.version))
+            }
+            _ => None,
+        };
+        if doc_target.read().clone() != want {
+            doc_target.set(want);
+            let mut d = docs;
+            d.restart();
+        }
+    });
     let got = record.read();
     let got_enroll = enroll.read();
     let (enroll_items, enroll_error) = match view((*got_enroll).as_ref()) {
@@ -3247,6 +3480,20 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         View::Ready(Some(course)) => Some(course.clone()),
         _ => None,
     };
+    let got_docs = docs.read();
+    let docs_page = match view((*got_docs).as_ref()) {
+        View::Ready(Some(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let docs_error = match view((*got_docs).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let docs_waiting = (*got_docs).is_none() && doc_target.read().is_some();
+    let retry_docs = Callback::new(move |_: ()| {
+        let mut d = docs;
+        d.restart();
+    });
     let got_enroll_write = enroll_write.read();
     let saved_assignment = match view((*got_enroll_write).as_ref()) {
         View::Ready(Some(item)) => Some(item.clone()),
@@ -3433,6 +3680,7 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(course)) => rsx! {
                             {course_detail(course)}
+                            {documents_block("Course material", docs_page.as_ref(), docs_waiting, docs_error.as_ref(), retry_docs)}
                             {course_review_block(course, shown_access.as_ref(), review_pick_now, &review_reason_now, review_saving, replay_held(&review_draft.read().clone(), review_fail.as_ref()), saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
                             {enroll_block(course, shown_access.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref()), saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
                         },
@@ -3466,6 +3714,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     let mut score_text_in = use_signal(String::new);
     let mut evidence_text = use_signal(String::new);
     let mut reason = use_signal(String::new);
+    let mut attach_text = use_signal(String::new);
+    let mut cert_from_text = use_signal(String::new);
+    let mut cert_until_text = use_signal(String::new);
     let mut draft = use_signal(|| None::<ChangeDraft>);
     let mut revoke_reason = use_signal(String::new);
     let mut revoke_draft = use_signal(|| None::<RevokeDraft>);
@@ -3587,6 +3838,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     let score_now = score_text_in.read().clone();
     let evidence_now = evidence_text.read().clone();
     let reason_now = reason.read().clone();
+    let attach_now = attach_text.read().clone();
+    let cert_from_now = cert_from_text.read().clone();
+    let cert_until_now = cert_until_text.read().clone();
     let refresh_both = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -3596,6 +3850,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         reason.set(String::new());
         score_text_in.set(String::new());
         evidence_text.set(String::new());
+        attach_text.set(String::new());
+        cert_from_text.set(String::new());
+        cert_until_text.set(String::new());
         revoke_draft.set(None);
         revoke_reason.set(String::new());
         benefit_draft.set(None);
@@ -3621,12 +3878,18 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         score: Callback::new(move |value: String| score_text_in.set(value)),
         evidence: Callback::new(move |value: String| evidence_text.set(value)),
         reason: Callback::new(move |value: String| reason.set(value)),
+        attachments: Callback::new(move |value: String| attach_text.set(value)),
+        valid_from: Callback::new(move |value: String| cert_from_text.set(value)),
+        expires_on: Callback::new(move |value: String| cert_until_text.set(value)),
         submit: {
             let shown_for_submit = shown_detail.clone();
             let att_for_submit = attendance_now.clone();
             let score_for_submit = score_now.clone();
             let evidence_for_submit = evidence_now.clone();
             let reason_for_submit = reason_now.clone();
+            let attach_for_submit = attach_now.clone();
+            let from_for_submit = cert_from_now.clone();
+            let until_for_submit = cert_until_now.clone();
             let error_for_submit = write_error.clone();
             let write_for_submit = write;
             let mut draft_for_submit = draft;
@@ -3647,6 +3910,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                     &score_for_submit,
                     &evidence_for_submit,
                     &reason_for_submit,
+                    &attach_for_submit,
+                    &from_for_submit,
+                    &until_for_submit,
                 ) else {
                     return;
                 };
@@ -3675,6 +3941,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         reason.set(String::new());
         score_text_in.set(String::new());
         evidence_text.set(String::new());
+        attach_text.set(String::new());
+        cert_from_text.set(String::new());
+        cert_until_text.set(String::new());
         revoke_draft.set(None);
         revoke_reason.set(String::new());
         benefit_draft.set(None);
@@ -3918,6 +4187,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                                 reason.set(String::new());
                                 score_text_in.set(String::new());
                                 evidence_text.set(String::new());
+                                attach_text.set(String::new());
+                                cert_from_text.set(String::new());
+                                cert_until_text.set(String::new());
                                 revoke_draft.set(None);
                                 revoke_reason.set(String::new());
                                 benefit_draft.set(None);
@@ -3948,7 +4220,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
+                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
                         View::Ready(None) => not_found("Assignment not found"),
                     }
                 }
@@ -3975,6 +4247,9 @@ pub fn AssignmentRecord(
     let mut score_text_in = use_signal(String::new);
     let mut evidence_text = use_signal(String::new);
     let mut reason = use_signal(String::new);
+    let mut attach_text = use_signal(String::new);
+    let mut cert_from_text = use_signal(String::new);
+    let mut cert_until_text = use_signal(String::new);
     let mut draft = use_signal(|| None::<ChangeDraft>);
     let mut revoke_reason = use_signal(String::new);
     let mut revoke_draft = use_signal(|| None::<RevokeDraft>);
@@ -4037,6 +4312,34 @@ pub fn AssignmentRecord(
             }
         }
     });
+    let mut doc_target = use_signal(|| None::<(String, i64)>);
+    let sixth = port.clone();
+    let docs = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            match doc_target.read().clone() {
+                Some((doc_id, doc_version)) => {
+                    p.list_certificate_documents(&doc_id, doc_version)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let want = match &*record.read() {
+            Some(Ok(Some(detail))) if can_read_certificate_documents(detail) => {
+                Some((detail.assignment.id.clone(), detail.version))
+            }
+            _ => None,
+        };
+        if doc_target.read().clone() != want {
+            doc_target.set(want);
+            let mut d = docs;
+            d.restart();
+        }
+    });
     let got = record.read();
     let got_write = write.read();
     let saved_detail = match view((*got_write).as_ref()) {
@@ -4071,6 +4374,9 @@ pub fn AssignmentRecord(
     let score_now = score_text_in.read().clone();
     let evidence_now = evidence_text.read().clone();
     let reason_now = reason.read().clone();
+    let attach_now = attach_text.read().clone();
+    let cert_from_now = cert_from_text.read().clone();
+    let cert_until_now = cert_until_text.read().clone();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -4082,6 +4388,9 @@ pub fn AssignmentRecord(
         reason.set(String::new());
         score_text_in.set(String::new());
         evidence_text.set(String::new());
+        attach_text.set(String::new());
+        cert_from_text.set(String::new());
+        cert_until_text.set(String::new());
         revoke_draft.set(None);
         revoke_reason.set(String::new());
         benefit_draft.set(None);
@@ -4107,12 +4416,18 @@ pub fn AssignmentRecord(
         score: Callback::new(move |value: String| score_text_in.set(value)),
         evidence: Callback::new(move |value: String| evidence_text.set(value)),
         reason: Callback::new(move |value: String| reason.set(value)),
+        attachments: Callback::new(move |value: String| attach_text.set(value)),
+        valid_from: Callback::new(move |value: String| cert_from_text.set(value)),
+        expires_on: Callback::new(move |value: String| cert_until_text.set(value)),
         submit: {
             let shown_for_submit = shown_detail.clone();
             let att_for_submit = attendance_now.clone();
             let score_for_submit = score_now.clone();
             let evidence_for_submit = evidence_now.clone();
             let reason_for_submit = reason_now.clone();
+            let attach_for_submit = attach_now.clone();
+            let from_for_submit = cert_from_now.clone();
+            let until_for_submit = cert_until_now.clone();
             let error_for_submit = write_error.clone();
             let write_for_submit = write;
             let mut draft_for_submit = draft;
@@ -4133,6 +4448,9 @@ pub fn AssignmentRecord(
                     &score_for_submit,
                     &evidence_for_submit,
                     &reason_for_submit,
+                    &attach_for_submit,
+                    &from_for_submit,
+                    &until_for_submit,
                 ) else {
                     return;
                 };
@@ -4159,6 +4477,9 @@ pub fn AssignmentRecord(
         reason.set(String::new());
         score_text_in.set(String::new());
         evidence_text.set(String::new());
+        attach_text.set(String::new());
+        cert_from_text.set(String::new());
+        cert_until_text.set(String::new());
         revoke_draft.set(None);
         revoke_reason.set(String::new());
         benefit_draft.set(None);
@@ -4333,6 +4654,20 @@ pub fn AssignmentRecord(
             })
         },
     };
+    let got_docs = docs.read();
+    let docs_page = match view((*got_docs).as_ref()) {
+        View::Ready(Some(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let docs_error = match view((*got_docs).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let docs_waiting = (*got_docs).is_none() && doc_target.read().is_some();
+    let retry_docs = Callback::new(move |_: ()| {
+        let mut d = docs;
+        d.restart();
+    });
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }
@@ -4341,7 +4676,7 @@ pub fn AssignmentRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
+                    View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {documents_block("Completion certificate", docs_page.as_ref(), docs_waiting, docs_error.as_ref(), retry_docs)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
                     View::Ready(None) => not_found("Assignment not found"),
                 }
             }
@@ -4363,6 +4698,9 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let mut score_text_in = use_signal(String::new);
     let mut evidence_text = use_signal(String::new);
     let mut reason = use_signal(String::new);
+    let mut attach_text = use_signal(String::new);
+    let mut cert_from_text = use_signal(String::new);
+    let mut cert_until_text = use_signal(String::new);
     let mut draft = use_signal(|| None::<ChangeDraft>);
     let second = port.clone();
     let record = use_resource(move || {
@@ -4426,18 +4764,27 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let score_now = score_text_in.read().clone();
     let evidence_now = evidence_text.read().clone();
     let reason_now = reason.read().clone();
+    let attach_now = attach_text.read().clone();
+    let cert_from_now = cert_from_text.read().clone();
+    let cert_until_now = cert_until_text.read().clone();
     let handlers = ActionHandlers {
         pick: Callback::new(move |act: AssignmentAction| action_pick.set(act)),
         attendance: Callback::new(move |value: String| attendance.set(value)),
         score: Callback::new(move |value: String| score_text_in.set(value)),
         evidence: Callback::new(move |value: String| evidence_text.set(value)),
         reason: Callback::new(move |value: String| reason.set(value)),
+        attachments: Callback::new(move |value: String| attach_text.set(value)),
+        valid_from: Callback::new(move |value: String| cert_from_text.set(value)),
+        expires_on: Callback::new(move |value: String| cert_until_text.set(value)),
         submit: {
             let shown_for_submit = shown_detail.clone();
             let att_for_submit = attendance_now.clone();
             let score_for_submit = score_now.clone();
             let evidence_for_submit = evidence_now.clone();
             let reason_for_submit = reason_now.clone();
+            let attach_for_submit = attach_now.clone();
+            let from_for_submit = cert_from_now.clone();
+            let until_for_submit = cert_until_now.clone();
             let error_for_submit = write_error.clone();
             let write_for_submit = write;
             let mut draft_for_submit = draft;
@@ -4458,6 +4805,9 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                     &score_for_submit,
                     &evidence_for_submit,
                     &reason_for_submit,
+                    &attach_for_submit,
+                    &from_for_submit,
+                    &until_for_submit,
                 ) else {
                     return;
                 };
@@ -4475,6 +4825,9 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             reason.set(String::new());
             score_text_in.set(String::new());
             evidence_text.set(String::new());
+            attach_text.set(String::new());
+            cert_from_text.set(String::new());
+            cert_until_text.set(String::new());
             let mut w = write;
             w.restart();
         }),
@@ -4559,6 +4912,9 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                                 reason.set(String::new());
                                 score_text_in.set(String::new());
                                 evidence_text.set(String::new());
+                                attach_text.set(String::new());
+                                cert_from_text.set(String::new());
+                                cert_until_text.set(String::new());
                                 let mut w = write;
                                 w.restart();
                             },
@@ -4577,7 +4933,7 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} },
+                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} },
                         View::Ready(None) => not_found("Enrollment not found"),
                     }
                 }
