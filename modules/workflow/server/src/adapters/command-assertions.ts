@@ -214,6 +214,77 @@ const ASSERTION_CONDITIONS: Readonly<Record<string, string>> = {
     '"version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND ' +
     'e.company_id=p.company_id AND e.status=\'active\' WHERE s.company_id=? AND s.kind=\'hr\' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM ' +
     'clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id))))',
+  'crm.crm_guard_attachment_account_version': 'EXISTS(SELECT 1 FROM crm_accounts account\n    WHERE account.id=? AND account.company_id=? AND account.version=? AND (?::text IS NULL OR account.creat' +
+    'ed_by=? OR EXISTS(SELECT 1 FROM crm_leads lead WHERE lead.account_id=account.id AND lead.company_id=account.company_id AND lead.branch_id=? AND (?::te' +
+    'xt IS NULL OR lead.department_id=?))))',
+  'crm.crm_guard_attachment_opportunity_version': 'EXISTS(SELECT 1 FROM crm_opportunities o JOIN crm_leads l ON l.id=o.lead_id\n      WHERE o.id=? AND l.company_id=? AND o.version=? AND l.owner_id=?\n ' +
+    '       AND (?::text IS NULL OR l.branch_id=?) AND (?::text IS NULL OR l.department_id=?)\n        AND EXISTS(SELECT 1 FROM (SELECT "id","user_id","rol' +
+    'e","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source' +
+    '_id" FROM assignments) a JOIN (SELECT "id","user_id","company_id","legal_name","preferred_name","email","phone","country_code","status","version","cre' +
+    'ated_by","created_at","updated_at","merged_into_id","work_email","work_phone" FROM hr_people) p ON p.user_id=a.user_id AND p.company_id=a.company_id J' +
+    'OIN (SELECT "id","person_id","company_id","branch_id","department_id","worker_type","employment_type","status","start_date","end_date","manager_person' +
+    '_id","job_title","currency","version","created_by","created_at","updated_at","pay_group_id","level_id","position_id","self_service_top_level" FROM hr_' +
+    'engagements) e ON e.person_id=p.id AND e.company_id=p.company_id WHERE a.company_id=l.company_id AND a.user_id=l.owner_id AND iam_assignment_active(a.' +
+    'id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp' +
+    '())*1000)::bigint) AND iam_role_allows(a.role,a.company_id,\'commerce.sales\') AND iam_role_allows(a.role,a.company_id,\'commerce.read\') AND (a.scope' +
+    '_kind=\'holding\' OR (a.scope_kind=\'branch\' AND a.scope_node_id=l.branch_id) OR (a.scope_kind=\'department\' AND a.scope_node_id=l.department_id)) A' +
+    'ND p.status=\'active\' AND p.merged_into_id IS NULL AND e.status=\'active\' AND e.start_date<=to_char(current_timestamp AT TIME ZONE \'UTC\',\'YYYY-MM' +
+    '-DD\') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE \'UTC\',\'YYYY-MM-DD\'))))',
+  'crm.crm_guard_attachment_file_authority': '(SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=crm_file_scope.company_id\n    AND iam_assignmen' +
+    't_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM' +
+    ' clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,\'commerce.sales\')\n    AND (g.scope_kind=\'holding\' OR g.scope_kind' +
+    '=\'branch\' AND g.scope_node_id=crm_file_scope.branch_id OR g.scope_kind=\'department\' AND g.scope_node_id=crm_file_scope.department_id)) FROM (SELEC' +
+    'T ?::text company_id,?::text branch_id,?::text department_id) crm_file_scope)',
+  'crm.crm_guard_attachment_file_account_source': '(SELECT jsonb_build_object(\'account\',to_jsonb(account)-\'version\'-\'updated_at\',\'native\',native.witness)::text\n FROM crm_accounts account JOIN ' +
+    '(SELECT account.id,account.company_id,NULL::text branch_id,NULL::text department_id,account.created_by,jsonb_build_array(account.id,account.company_id' +
+    ',account.kind,account.created_by) witness FROM crm_accounts account LEFT JOIN (SELECT id,company_id,kind,status FROM finance_parties) customer ON cust' +
+    'omer.id=account.finance_party_id AND customer.company_id=account.company_id AND customer.kind=\'customer\' WHERE account.finance_party_id IS NULL OR c' +
+    'ustomer.id IS NOT NULL) native ON native.id=account.id AND native.company_id=account.company_id\n WHERE account.id=? AND account.company_id=? AND (?::' +
+    'text IS NULL OR account.created_by=? OR EXISTS(SELECT 1 FROM crm_leads lead WHERE lead.account_id=account.id AND lead.company_id=account.company_id AN' +
+    'D lead.branch_id=? AND (?::text IS NULL OR lead.department_id=?))))::jsonb=?::jsonb',
+  'crm.crm_guard_attachment_file_opportunity_source': '(SELECT jsonb_build_object(\'opportunity\',to_jsonb(opportunity)-\'version\'-\'updated_at\',\'lead\',to_jsonb(lead)-\'version\'-\'updated_at\',\'nativ' +
+    'e\',native.witness)::text\n FROM crm_opportunities opportunity JOIN crm_leads lead ON lead.id=opportunity.lead_id JOIN (SELECT lead.id,lead.company_id' +
+    ',lead.branch_id,lead.department_id,jsonb_build_object(\'lead\',lead.witness,\'opportunity\',jsonb_build_array(opportunity.id,opportunity.lead_id,oppor' +
+    'tunity.customer_id,opportunity.currency,opportunity.quote_id,opportunity.sales_id,opportunity.reservation_id),\'quote\',to_jsonb(quote),\'sale\',to_js' +
+    'onb(sale),\'reservation\',to_jsonb(reservation)) witness\n FROM (SELECT lead.id,lead.company_id,lead.branch_id,lead.department_id,\n jsonb_build_objec' +
+    't(\'lead\',jsonb_build_array(lead.id,lead.company_id,lead.branch_id,lead.department_id,lead.account_id,lead.contact_id,lead.created_by),\'account\',js' +
+    'onb_build_array(account.id,account.company_id,account.kind,account.created_by),\'contact\',jsonb_build_array(contact.id,contact.company_id,contact.acc' +
+    'ount_id,contact.created_by),\'customer\',jsonb_build_array(customer.id,customer.company_id,customer.kind)) witness\n FROM crm_leads lead JOIN crm_acco' +
+    'unts account ON account.id=lead.account_id AND account.company_id=lead.company_id\n JOIN crm_contacts contact ON contact.id=lead.contact_id AND contac' +
+    't.account_id=account.id AND contact.company_id=lead.company_id\n LEFT JOIN (SELECT id,company_id,kind,status FROM finance_parties) customer ON custome' +
+    'r.id=account.finance_party_id AND customer.company_id=lead.company_id AND customer.kind=\'customer\'\n WHERE account.finance_party_id IS NULL OR custo' +
+    'mer.id IS NOT NULL) lead JOIN crm_leads native ON native.id=lead.id JOIN crm_accounts account ON account.id=native.account_id\n JOIN crm_opportunities' +
+    ' opportunity ON opportunity.lead_id=lead.id JOIN (SELECT id,company_id,kind,status FROM finance_parties) customer ON customer.id=opportunity.customer_' +
+    'id AND customer.company_id=lead.company_id AND customer.kind=\'customer\' AND account.finance_party_id=customer.id AND account.reviewed_by IS NOT NULL' +
+    '\n LEFT JOIN (SELECT id,company_id,branch_id,department_id,kind,party_id,currency,source_id FROM commerce_orders) quote ON quote.id=opportunity.quote_' +
+    'id AND quote.company_id=lead.company_id AND quote.branch_id=lead.branch_id AND quote.department_id IS NOT DISTINCT FROM lead.department_id AND quote.p' +
+    'arty_id=customer.id AND quote.currency=opportunity.currency AND quote.kind=\'quote\'\n LEFT JOIN (SELECT id,company_id,branch_id,department_id,kind,pa' +
+    'rty_id,currency,source_id FROM commerce_orders) sale ON sale.id=opportunity.sales_id AND sale.company_id=lead.company_id AND sale.branch_id=lead.branc' +
+    'h_id AND sale.department_id IS NOT DISTINCT FROM lead.department_id AND sale.party_id=customer.id AND sale.currency=opportunity.currency AND sale.kind' +
+    '=\'sales\' AND sale.source_id=quote.id\n LEFT JOIN (SELECT reservation.id,property.company_id,property.branch_id,property.id property_id,reservation.d' +
+    'ata_json::jsonb->>\'guestId\' guest_id FROM pms_records reservation JOIN pms_properties property ON property.id=reservation.property_id WHERE reservat' +
+    'ion.kind=\'reservation\') reservation ON reservation.id=opportunity.reservation_id AND reservation.company_id=lead.company_id AND reservation.branch_i' +
+    'd=lead.branch_id AND EXISTS(SELECT 1 FROM crm_guest_links guest_link WHERE guest_link.contact_id=native.contact_id AND guest_link.company_id=lead.comp' +
+    'any_id AND guest_link.guest_id=reservation.guest_id AND guest_link.property_id=reservation.property_id)\n WHERE (opportunity.quote_id IS NULL OR quote' +
+    '.id IS NOT NULL) AND (opportunity.sales_id IS NULL OR sale.id IS NOT NULL) AND (opportunity.reservation_id IS NULL OR reservation.id IS NOT NULL)) nat' +
+    'ive ON native.id=lead.id AND native.company_id=lead.company_id\n WHERE opportunity.id=? AND lead.company_id=? AND (?::text IS NULL OR lead.branch_id=?' +
+    ') AND (?::text IS NULL OR lead.department_id=?))::jsonb=?::jsonb',
+  'crm.crm_guard_iam_current_authority': '\n NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=?::text AND company_id=?::text AND user_id=?::text)\n AND (?::integer IS NULL OR EXI' +
+    'STS(SELECT 1 FROM assignments WHERE id=?::text AND version=?::bigint))\n AND iam_assignment_active(?::text,floor(extract(epoch FROM clock_timestamp())' +
+    '*1000)::bigint)\n AND NOT EXISTS(SELECT 1 FROM iam_members m LEFT JOIN iam_identities i ON i.id=m.identity_id LEFT JOIN iam_connections c ON c.id=m.co' +
+    'nnection_id WHERE m.company_id=?::text AND m.user_id=?::text AND (m.status!=\'active\' OR (?::integer IS NOT NULL AND m.version!=?::bigint) OR (m.logi' +
+    'n_policy=\'directory\' AND (i.enabled IS DISTINCT FROM true OR c.status IS DISTINCT FROM \'active\' OR i.observed_at<=floor(extract(epoch FROM clock_t' +
+    'imestamp())*1000)::bigint-300000))))\n AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n AND (?::intege' +
+    'r IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=?::text AND user_id=?::text),0)=?::bigint)\n AND EXISTS(SELECT 1 FROM iam_role' +
+    's WHERE id=?::text AND company_id IN (\'*\',?::text) AND status=\'active\' AND (?::integer IS NULL OR published_revision=?::bigint))\n',
+  'crm.crm_guard_hr_appointment': ' EXISTS(\n      SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (' +
+    'SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at' +
+    '", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status=\'activ' +
+    'e\' AND p.merged_into_id IS NULL\n      JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", ' +
+    '"status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id",' +
+    ' "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status=\'active\'' +
+    '\n      WHERE s.company_id=? AND s.kind=\'hr\' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000):' +
+    ':bigint\n      AND iam_same_person(p.user_id,?,s.company_id))',
 };
 function assertionIdentifier(condition: string): string {
   if (Object.prototype.hasOwnProperty.call(ASSERTION_CONDITIONS, condition)) return condition;
