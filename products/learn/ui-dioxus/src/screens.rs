@@ -8938,11 +8938,33 @@ pub fn LearnerRecord(
 
 #[allow(non_snake_case)]
 pub fn LearnerRecordPane(
-    _port: Arc<dyn LearnPort>,
-    _holding_slug: String,
-    _person_id: String,
+    port: Arc<dyn LearnPort>,
+    holding_slug: String,
+    person_id: String,
 ) -> Element {
-    rsx! {}
+    LearnerRecord(port, holding_slug, person_id)
+}
+
+#[allow(non_snake_case)]
+pub fn LearnerRecordPaneSection(
+    port: Arc<dyn LearnPort>,
+    holding_slug: String,
+    person_id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "lrn-root",
+                style { "{CSS}" }
+                {head("Learner", &holding_slug)}
+                section { class: "lrn-card", aria_label: "Learner record",
+                    {not_found("Learner not found")}
+                }
+            }
+        }
+    } else {
+        LearnerRecordPane(port, holding_slug, person_id)
+    }
 }
 
 #[cfg(test)]
@@ -10213,6 +10235,18 @@ mod tests {
             self.tick();
             Box::pin(async move { Ok(Some(detail("assigned", "", true, false))) })
         }
+
+        fn get_worker_startup<'a>(
+            &'a self,
+            _selection: &'a WorkerSelection,
+        ) -> crate::port::Fut<'a, WorkerView> {
+            self.tick();
+            Box::pin(async move {
+                Err(LearnError::Unavailable(
+                    "Learning worker setup is not available in this workspace.".into(),
+                ))
+            })
+        }
     }
 
     #[derive(Clone)]
@@ -10258,6 +10292,10 @@ mod tests {
 
     fn assignment_pane_section_root(props: SectionProps) -> Element {
         AssignmentRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
+    }
+
+    fn learner_pane_section_root(props: SectionProps) -> Element {
+        LearnerRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
     }
 
     fn render_texts<P: Clone + PartialEq + 'static>(
@@ -10355,11 +10393,42 @@ mod tests {
     }
 
     #[test]
-    fn learner_record_pane_is_empty_without_port_calls() {
+    fn assignment_record_section_overview_delegates_to_record() {
+        let (port, count) = count_port();
+        let texts = render_texts(assignment_section_root, section_props(port, None));
+        assert!(texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(calls(&count) > 0);
+    }
+
+    #[test]
+    fn learner_record_pane_delegates_to_record() {
         let (port, count) = count_port();
         let texts = render_texts(pane_root, section_props(port, None));
-        assert!(texts.is_empty());
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("Prepare a Learning learner")));
+        assert!(calls(&count) > 0);
+    }
+
+    #[test]
+    fn learner_record_pane_section_unknown_shows_not_found_without_port_calls() {
+        let (port, count) = count_port();
+        let texts = render_texts(
+            learner_pane_section_root,
+            section_props(port, Some("history".to_owned())),
+        );
+        assert!(texts.iter().any(|text| text.contains("Learner not found")));
         assert_eq!(calls(&count), 0);
+    }
+
+    #[test]
+    fn learner_record_pane_section_overview_delegates_to_pane() {
+        let (port, count) = count_port();
+        let texts = render_texts(learner_pane_section_root, section_props(port, None));
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("Prepare a Learning learner")));
+        assert!(calls(&count) > 0);
     }
 
     #[test]
