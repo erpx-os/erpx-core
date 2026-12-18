@@ -593,6 +593,95 @@ pub fn queue_page(items: &[Ticket], page: usize, size: usize) -> QueueSlice {
     }
 }
 
+pub fn queue_window<T: Clone>(items: &[T], page: usize, size: usize) -> (Vec<T>, usize, usize) {
+    let size = if size == 0 { QUEUE_PAGE_SIZE } else { size };
+    let total = items.len();
+    let pages = total.div_ceil(size);
+    let page = if pages == 0 { 0 } else { page.min(pages - 1) };
+    let start = page * size;
+    let end = (start + size).min(total);
+    (items[start..end].to_vec(), page, pages)
+}
+
+pub fn incident_statuses(items: &[Incident]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        if !item.status.is_empty() && !out.contains(&item.status) {
+            out.push(item.status.clone());
+        }
+    }
+    out
+}
+
+pub fn filter_incidents(items: &[Incident], status: &str, query: &str) -> Vec<Incident> {
+    let want = query.trim().to_lowercase();
+    items
+        .iter()
+        .filter(|incident| {
+            if !status.is_empty() && incident.status != status {
+                return false;
+            }
+            if want.is_empty() {
+                return true;
+            }
+            [
+                incident.id.as_str(),
+                incident.title.as_str(),
+                incident.severity.as_str(),
+                incident.status.as_str(),
+                incident.owner_id.as_str(),
+                incident.due_date.as_str(),
+                incident.impact.as_str(),
+            ]
+            .iter()
+            .any(|value| value.to_lowercase().contains(&want))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn session_statuses(items: &[SupportSession]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        if !item.effective_status.is_empty() && !out.contains(&item.effective_status) {
+            out.push(item.effective_status.clone());
+        }
+    }
+    out
+}
+
+pub fn filter_sessions(items: &[SupportSession], status: &str, query: &str) -> Vec<SupportSession> {
+    let want = query.trim().to_lowercase();
+    items
+        .iter()
+        .filter(|session| {
+            if !status.is_empty() && session.effective_status != status {
+                return false;
+            }
+            if want.is_empty() {
+                return true;
+            }
+            [
+                session.id.as_str(),
+                session.ticket_id.as_str(),
+                session.title.as_str(),
+                session.effective_status.as_str(),
+                session.status.as_str(),
+                session.requested_for.as_str(),
+                session.requested_for_name.as_str(),
+                session.customer_name.as_str(),
+                session.order_number.as_str(),
+                session.reason.as_str(),
+                session.created_by.as_str(),
+                session.reviewed_by.as_str(),
+            ]
+            .iter()
+            .any(|value| value.to_lowercase().contains(&want))
+        })
+        .cloned()
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TicketAction {
     pub action: String,
@@ -6383,24 +6472,27 @@ fn ticket_list_screen(port: Arc<dyn SupportPort>, holding_slug: String, kind: Ki
         let mut r = record;
         r.restart();
     });
+    let panel_ws = workspace.as_ref().map(|ws| {
+        let mut w = ws.clone();
+        match kind {
+            Kind::Desk => w.can_create_order = false,
+            Kind::Case => w.can_create = false,
+            Kind::All => {}
+        }
+        w
+    });
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
             {head(title, &holding_slug)}
-            if let Some(ws) = &workspace {
-                let mut panel_ws = ws.clone();
-                match kind {
-                    Kind::Desk => panel_ws.can_create_order = false,
-                    Kind::Case => panel_ws.can_create = false,
-                    Kind::All => {}
-                }
-                if panel_ws.can_create
-                    || (panel_ws.can_create_order && !panel_ws.sources.is_empty())
+            if let Some(ws) = panel_ws.as_ref() {
+                if ws.can_create
+                    || (ws.can_create_order && !ws.sources.is_empty())
                 {
                     TicketCreatePanel {
                         key: "create-{holding_slug}",
                         port: TicketPort(port.clone()),
-                        workspace: panel_ws,
+                        workspace: ws.clone(),
                         on_created: created.clone(),
                     }
                 }
@@ -6635,6 +6727,9 @@ pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element
         async move { p.incident_workspace().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut q_status = use_signal(String::new);
+    let mut q_query = use_signal(String::new);
+    let mut q_page = use_signal(|| 0usize);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -6647,16 +6742,41 @@ pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element
         }
     });
     let got = list.read();
-    let (rows, list_error, workspace) = match view((*got).as_ref()) {
-        View::Ready(page) => (
-            page.items.iter().map(incident_row).collect(),
-            None,
-            Some(page.clone()),
-        ),
-        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
-        View::Wait => (Vec::new(), None, None),
+    let (list_error, workspace) = match view((*got).as_ref()) {
+        View::Ready(page) => (None, Some(page.clone())),
+        View::Fail(error) => (Some(error.clone()), None),
+        View::Wait => (None, None),
     };
     let waiting = (*got).is_none();
+    let status_now = q_status.read().clone();
+    let query_now = q_query.read().clone();
+    let items: Vec<Incident> = workspace
+        .as_ref()
+        .map(|page| page.items.clone())
+        .unwrap_or_default();
+    let returned = items.len();
+    let statuses: Vec<(String, usize)> = incident_statuses(&items)
+        .into_iter()
+        .map(|status| {
+            let count = items.iter().filter(|item| item.status == status).count();
+            (status, count)
+        })
+        .collect();
+    let filtered: Vec<Incident> = filter_incidents(&items, &status_now, &query_now);
+    let (window_items, page_now, pages_now) =
+        queue_window(&filtered, *q_page.read(), QUEUE_PAGE_SIZE);
+    let rows: Vec<Row> = window_items.iter().map(incident_row).collect();
+    let filtering = !status_now.is_empty() || !query_now.trim().is_empty();
+    let mut count_line = format!("Incidents returned: {returned}");
+    if filtered.len() != returned {
+        count_line.push_str(&format!(" · {} matching", filtered.len()));
+    }
+    if pages_now > 0 {
+        count_line.push_str(&format!(" · page {} of {}", page_now + 1, pages_now));
+    }
+    if returned >= QUEUE_LIMIT {
+        count_line.push_str(&format!(" · first {QUEUE_LIMIT} returned"));
+    }
     let want = picked.read().clone();
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
@@ -6674,6 +6794,9 @@ pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element
         r.restart();
     });
     let created = Callback::new(move |done: TicketResult| {
+        q_status.set(String::new());
+        q_query.set(String::new());
+        q_page.set(0);
         picked.set(Some(done.id.clone()));
         let mut l = list;
         l.restart();
@@ -6696,16 +6819,71 @@ pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element
             }
             section { class: "sup-card", aria_label: "Incidents",
                 h2 { class: "sup-h2", "Incidents" }
+                if returned > 0 {
+                    div { class: "sup-queue-controls",
+                        label { class: "sup-form-label", for: "sup-incident-status",
+                            "Status"
+                            select {
+                                id: "sup-incident-status",
+                                class: "sup-input",
+                                value: "{status_now}",
+                                onchange: move |event| {
+                                    q_status.set(event.value());
+                                    q_page.set(0);
+                                    picked.set(None);
+                                },
+                                option { value: "", "All statuses" }
+                                for (value, count) in statuses.clone() {
+                                    option { key: "{value}", value: "{value}", "{value} ({count})" }
+                                }
+                            }
+                        }
+                        label { class: "sup-form-label", for: "sup-incident-search",
+                            "Search"
+                            input {
+                                id: "sup-incident-search",
+                                class: "sup-input",
+                                value: "{query_now}",
+                                placeholder: "Title, severity, owner, due date…",
+                                oninput: move |event| {
+                                    q_query.set(event.value());
+                                    q_page.set(0);
+                                    picked.set(None);
+                                },
+                            }
+                        }
+                    }
+                    p { class: "sup-muted", "{count_line}" }
+                    if filtering {
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                q_status.set(String::new());
+                                q_query.set(String::new());
+                                q_page.set(0);
+                                picked.set(None);
+                            },
+                            "Clear filters"
+                        }
+                    }
+                }
                 if waiting {
                     p { class: "sup-muted", "Loading…" }
                 }
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && list_error.is_none() && returned == 0 {
                     div { class: "sup-empty",
                         p { class: "sup-empty-title", "No incidents yet" }
                         p { class: "sup-muted", "New incidents will appear here as soon as they arrive." }
+                    }
+                }
+                if returned > 0 && filtered.is_empty() {
+                    div { class: "sup-empty",
+                        p { class: "sup-empty-title", "No incidents match this filter" }
+                        p { class: "sup-muted", "Try a different status or search." }
                     }
                 }
                 div { class: "sup-rows",
@@ -6720,6 +6898,30 @@ pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element
                                 span { class: "sup-row-sub", "{row.sub}" }
                             }
                             span { class: "sup-row-tag", "{row.tag}" }
+                        }
+                    }
+                }
+                if pages_now > 1 {
+                    div { class: "sup-queue-nav",
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            disabled: page_now == 0,
+                            onclick: move |_| {
+                                q_page.set(page_now.saturating_sub(1));
+                                picked.set(None);
+                            },
+                            "Previous"
+                        }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            disabled: page_now + 1 >= pages_now,
+                            onclick: move |_| {
+                                q_page.set(page_now + 1);
+                                picked.set(None);
+                            },
+                            "Next"
                         }
                     }
                 }
@@ -6805,6 +7007,9 @@ pub fn SessionList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
         async move { p.session_workspace().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut q_status = use_signal(String::new);
+    let mut q_query = use_signal(String::new);
+    let mut q_page = use_signal(|| 0usize);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -6817,16 +7022,41 @@ pub fn SessionList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
         }
     });
     let got = list.read();
-    let (rows, list_error, workspace) = match view((*got).as_ref()) {
-        View::Ready(page) => (
-            page.items.iter().map(session_row).collect(),
-            None,
-            Some(page.clone()),
-        ),
-        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
-        View::Wait => (Vec::new(), None, None),
+    let (list_error, workspace) = match view((*got).as_ref()) {
+        View::Ready(page) => (None, Some(page.clone())),
+        View::Fail(error) => (Some(error.clone()), None),
+        View::Wait => (None, None),
     };
     let waiting = (*got).is_none();
+    let status_now = q_status.read().clone();
+    let query_now = q_query.read().clone();
+    let items: Vec<SupportSession> = workspace
+        .as_ref()
+        .map(|page| page.items.clone())
+        .unwrap_or_default();
+    let returned = items.len();
+    let statuses: Vec<(String, usize)> = session_statuses(&items)
+        .into_iter()
+        .map(|status| {
+            let count = items
+                .iter()
+                .filter(|item| item.effective_status == status)
+                .count();
+            (status, count)
+        })
+        .collect();
+    let filtered: Vec<SupportSession> = filter_sessions(&items, &status_now, &query_now);
+    let (window_items, page_now, pages_now) =
+        queue_window(&filtered, *q_page.read(), QUEUE_PAGE_SIZE);
+    let rows: Vec<Row> = window_items.iter().map(session_row).collect();
+    let filtering = !status_now.is_empty() || !query_now.trim().is_empty();
+    let mut count_line = format!("Sessions returned: {returned}");
+    if filtered.len() != returned {
+        count_line.push_str(&format!(" · {} matching", filtered.len()));
+    }
+    if pages_now > 0 {
+        count_line.push_str(&format!(" · page {} of {}", page_now + 1, pages_now));
+    }
     let want = picked.read().clone();
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
@@ -6844,6 +7074,9 @@ pub fn SessionList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
         r.restart();
     });
     let created = Callback::new(move |done: TicketResult| {
+        q_status.set(String::new());
+        q_query.set(String::new());
+        q_page.set(0);
         picked.set(Some(done.id.clone()));
         let mut l = list;
         l.restart();
@@ -6866,16 +7099,71 @@ pub fn SessionList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
             }
             section { class: "sup-card", aria_label: "Support sessions",
                 h2 { class: "sup-h2", "Support sessions" }
+                if returned > 0 {
+                    div { class: "sup-queue-controls",
+                        label { class: "sup-form-label", for: "sup-session-status",
+                            "Status"
+                            select {
+                                id: "sup-session-status",
+                                class: "sup-input",
+                                value: "{status_now}",
+                                onchange: move |event| {
+                                    q_status.set(event.value());
+                                    q_page.set(0);
+                                    picked.set(None);
+                                },
+                                option { value: "", "All statuses" }
+                                for (value, count) in statuses.clone() {
+                                    option { key: "{value}", value: "{value}", "{value} ({count})" }
+                                }
+                            }
+                        }
+                        label { class: "sup-form-label", for: "sup-session-search",
+                            "Search"
+                            input {
+                                id: "sup-session-search",
+                                class: "sup-input",
+                                value: "{query_now}",
+                                placeholder: "Case, customer, order, requester…",
+                                oninput: move |event| {
+                                    q_query.set(event.value());
+                                    q_page.set(0);
+                                    picked.set(None);
+                                },
+                            }
+                        }
+                    }
+                    p { class: "sup-muted", "{count_line}" }
+                    if filtering {
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                q_status.set(String::new());
+                                q_query.set(String::new());
+                                q_page.set(0);
+                                picked.set(None);
+                            },
+                            "Clear filters"
+                        }
+                    }
+                }
                 if waiting {
                     p { class: "sup-muted", "Loading…" }
                 }
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && list_error.is_none() && returned == 0 {
                     div { class: "sup-empty",
                         p { class: "sup-empty-title", "No support sessions yet" }
                         p { class: "sup-muted", "Temporary access requests will appear here as soon as they arrive." }
+                    }
+                }
+                if returned > 0 && filtered.is_empty() {
+                    div { class: "sup-empty",
+                        p { class: "sup-empty-title", "No support sessions match this filter" }
+                        p { class: "sup-muted", "Try a different status or search." }
                     }
                 }
                 div { class: "sup-rows",
@@ -6890,6 +7178,30 @@ pub fn SessionList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
                                 span { class: "sup-row-sub", "{row.sub}" }
                             }
                             span { class: "sup-row-tag", "{row.tag}" }
+                        }
+                    }
+                }
+                if pages_now > 1 {
+                    div { class: "sup-queue-nav",
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            disabled: page_now == 0,
+                            onclick: move |_| {
+                                q_page.set(page_now.saturating_sub(1));
+                                picked.set(None);
+                            },
+                            "Previous"
+                        }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            disabled: page_now + 1 >= pages_now,
+                            onclick: move |_| {
+                                q_page.set(page_now + 1);
+                                picked.set(None);
+                            },
+                            "Next"
                         }
                     }
                 }
@@ -7779,5 +8091,128 @@ pub fn ServiceTeamList(port: Arc<dyn SupportPort>, holding_slug: String) -> Elem
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inc(id: &str, severity: &str, status: &str, owner_id: &str) -> Incident {
+        Incident {
+            id: id.to_owned(),
+            title: format!("Incident {id}"),
+            impact: "Branch offline".to_owned(),
+            severity: severity.to_owned(),
+            status: status.to_owned(),
+            owner_id: owner_id.to_owned(),
+            due_date: "2026-12-21".to_owned(),
+            version: 1,
+        }
+    }
+
+    fn sess(id: &str, effective_status: &str, customer_name: &str) -> SupportSession {
+        SupportSession {
+            id: id.to_owned(),
+            ticket_id: "t1".to_owned(),
+            ticket_version: 1,
+            title: "Printer help".to_owned(),
+            order_number: "SO-9".to_owned(),
+            customer_name: customer_name.to_owned(),
+            requested_for: "u9".to_owned(),
+            requested_for_name: "Fern".to_owned(),
+            reason: "Needs remote help".to_owned(),
+            status: "pending".to_owned(),
+            effective_status: effective_status.to_owned(),
+            created_by: "u1".to_owned(),
+            reviewed_by: String::new(),
+            expires_at: 1_767_229_200_000,
+            version: 1,
+            can_review: false,
+            can_manage: false,
+            can_approve: false,
+            can_issue_capability: false,
+        }
+    }
+
+    #[test]
+    fn incident_statuses_are_distinct_in_first_seen_order() {
+        let items = vec![
+            inc("i1", "high", "investigating", "u2"),
+            inc("i2", "low", "open", "u3"),
+            inc("i3", "high", "investigating", "u2"),
+            inc("i4", "low", "", "u3"),
+        ];
+        assert_eq!(incident_statuses(&items), vec!["investigating", "open"]);
+        assert!(incident_statuses(&[]).is_empty());
+    }
+
+    #[test]
+    fn filter_incidents_matches_status_then_search_fields() {
+        let items = vec![
+            inc("i1", "high", "investigating", "u2"),
+            inc("i2", "low", "open", "u3"),
+            inc("i3", "critical", "open", "u2"),
+        ];
+        let ids = |found: Vec<Incident>| {
+            found.iter().map(|item| item.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(filter_incidents(&items, "", "")), vec!["i1", "i2", "i3"]);
+        assert_eq!(ids(filter_incidents(&items, "open", "")), vec!["i2", "i3"]);
+        assert_eq!(ids(filter_incidents(&items, "", "HIGH")), vec!["i1"]);
+        assert_eq!(ids(filter_incidents(&items, "open", "u2")), vec!["i3"]);
+        assert_eq!(ids(filter_incidents(&items, "", "2026-12-21")), vec!["i1", "i2", "i3"]);
+        assert!(filter_incidents(&items, "closed", "").is_empty());
+        assert!(filter_incidents(&items, "", "nothing-matches").is_empty());
+    }
+
+    #[test]
+    fn session_statuses_use_effective_status_distinctly() {
+        let items = vec![
+            sess("s1", "requested", "Acme Co"),
+            sess("s2", "approved", "Beta Ltd"),
+            sess("s3", "requested", "Acme Co"),
+            sess("s4", "", "Beta Ltd"),
+        ];
+        assert_eq!(session_statuses(&items), vec!["requested", "approved"]);
+        assert!(session_statuses(&[]).is_empty());
+    }
+
+    #[test]
+    fn filter_sessions_matches_effective_status_then_search_fields() {
+        let items = vec![
+            sess("s1", "requested", "Acme Co"),
+            sess("s2", "approved", "Beta Ltd"),
+            sess("s3", "requested", "Gamma Inc"),
+        ];
+        let ids = |found: Vec<SupportSession>| {
+            found.iter().map(|item| item.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(filter_sessions(&items, "", "")), vec!["s1", "s2", "s3"]);
+        assert_eq!(ids(filter_sessions(&items, "requested", "")), vec!["s1", "s3"]);
+        assert_eq!(ids(filter_sessions(&items, "", "beta")), vec!["s2"]);
+        assert_eq!(ids(filter_sessions(&items, "requested", "acme")), vec!["s1"]);
+        assert_eq!(ids(filter_sessions(&items, "", "so-9")), vec!["s1", "s2", "s3"]);
+        assert_eq!(ids(filter_sessions(&items, "", "fern")), vec!["s1", "s2", "s3"]);
+        assert!(filter_sessions(&items, "expired", "").is_empty());
+    }
+
+    #[test]
+    fn queue_window_slices_clamps_and_defaults_size() {
+        let items: Vec<i32> = (1..=60).collect();
+        let (page_items, page, pages) = queue_window(&items, 0, 25);
+        assert_eq!(page_items.len(), 25);
+        assert_eq!(page_items[0], 1);
+        assert_eq!((page, pages), (0, 3));
+        let (last, page, pages) = queue_window(&items, 99, 25);
+        assert_eq!(last.len(), 10);
+        assert_eq!(last[0], 51);
+        assert_eq!((page, pages), (2, 3));
+        let (defaulted, _, _) = queue_window(&items, 1, 0);
+        assert_eq!(defaulted.len(), 25);
+        assert_eq!(defaulted[0], 26);
+        let (empty, page, pages) = queue_window::<i32>(&[], 4, 25);
+        assert!(empty.is_empty());
+        assert_eq!((page, pages), (0, 0));
     }
 }
