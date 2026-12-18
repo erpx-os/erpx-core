@@ -11726,7 +11726,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     }
                     if let Some(id) = &learner {
                         div { key: "lrn-learner-{id}",
-                            { erpx_learn_product_ui::LearnerRecord(port.clone(), slug.clone(), id.clone()) }
+                            { erpx_learn_product_ui::LearnerRecordPaneSection(port.clone(), slug.clone(), id.clone(), None) }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a learner number or ID to open the learner record." }
