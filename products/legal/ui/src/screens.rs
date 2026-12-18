@@ -15,12 +15,14 @@ use crate::port::{
     THAILAND_PACK_VERSION, THAILAND_REVIEW_PACK, THAILAND_TEMPLATES, assign_key,
     assignable_state, checked_comment, checked_create_item, checked_hold_id,
     checked_access, checked_ack_note, checked_document, checked_email, checked_knowledge_query,
-    checked_name, checked_owner, checked_reason, checked_release_evidence,
+    checked_name, checked_official_url, checked_owner, checked_reason, checked_release_evidence,
+    checked_source_title,
     checked_retention_id, checked_revision_title,
     checked_release_reason, checked_rule_id, checked_share_expiry, checked_source,
     checked_target, checked_text, comment_key, create_fields, create_key,
     destruction_actionable, doc_key, filter_state,
-    hold_ack_key, hold_key, hold_release_key, hold_request_key, link_key, member_key,
+    hold_ack_key, hold_key, hold_release_key, hold_request_key, law_source_key, link_key,
+    member_key,
     checked_template_values, next_states, release_review_key, release_revoke_key,
     release_submit_key, retention_assign_key, retention_assignable, retention_decide_key,
     retention_request_key, revision_key, revisionable_kind, share_key, template_apply_key,
@@ -7533,6 +7535,365 @@ fn law_impact_block(impact: &LawImpact) -> Element {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LawSourceRequest {
+    rule_id: String,
+    title: String,
+    source_url: String,
+    reason: String,
+    expected_version: i64,
+    expected_state: String,
+    key: String,
+}
+
+#[component]
+fn LawSourceForm(port: FormPort, rule: LegalRecord, on_saved: Callback<()>) -> Element {
+    law_source_form(port.0, rule, on_saved)
+}
+
+fn law_source_form(port: Arc<dyn LegalPort>, rule: LegalRecord, on_saved: Callback<()>) -> Element {
+    let mut open = use_signal(|| false);
+    let mut title = use_signal(String::new);
+    let mut source_url = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut validation = use_signal(|| None::<String>);
+    let mut intent = use_signal(|| None::<LawSourceRequest>);
+    let mut want_facts = use_signal(|| None::<(String, String)>);
+    let facts_port = port.clone();
+    let facts = use_resource(move || {
+        let p = facts_port.clone();
+        async move {
+            match want_facts.read().clone() {
+                Some((kind, id)) => p.facts_kind(&kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => {
+                    p.register_law_source_exact(
+                        &request.rule_id,
+                        &request.title,
+                        &request.source_url,
+                        &request.reason,
+                        request.expected_version,
+                        &request.expected_state,
+                        &request.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let record = rule.clone();
+    let got_facts = facts.read();
+    let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
+        View::Ready(Some(facts)) => (Some(facts.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let got_submit = submit.read();
+    let intent_now = intent.read().clone();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(request))
+            if request.rule_id == record.id
+                && done.id == record.id
+                && done.state == "pending"
+                && done.evidence_id == request.key
+                && request.expected_version.checked_add(1) == Some(done.version) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(request)) if request.rule_id == record.id => {
+            (None, Some(error.clone()))
+        }
+        _ => (None, None),
+    };
+    let submitting = intent_now
+        .as_ref()
+        .is_some_and(|request| request.rule_id == record.id)
+        && (*got_submit).is_none();
+    let uncertain = intent_now.is_some()
+        && submit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let open_now = open.read().clone();
+    let title_now = title.read().clone();
+    let source_url_now = source_url.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let facts_current = match &facts_now {
+        Some(facts) if facts.id == record.id && facts.state == record.state => {
+            Some(facts.clone())
+        }
+        _ => None,
+    };
+    let editable = facts_current.as_ref().is_some_and(|facts| facts.can_edit);
+    let retry_facts = Callback::new(move |_: ()| {
+        let mut f = facts;
+        f.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let check_id = record.id.clone();
+    let check_record = Callback::new(move |_: ()| {
+        want_facts.set(Some(("rule".to_owned(), check_id.clone())));
+        let mut f = facts;
+        f.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        title.set(String::new());
+        source_url.set(String::new());
+        reason.set(String::new());
+        want_facts.set(None);
+        open.set(false);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let open_id = record.id.clone();
+    let submit_id = record.id.clone();
+    let held_intent = intent_now.clone();
+    let held_facts = facts_current.clone();
+    let locked = submitting || uncertain;
+    rsx! {
+        div { class: "leg-transition", aria_label: "Register an official law source",
+            h3 { class: "leg-h3", "Register an official source" }
+            if receipt.is_none() && !open_now {
+                p { class: "leg-muted", "Registering a source records its official URL for {record.title}. Your role must include Legal manage permission, and the server checks it again when the source is saved." }
+                button {
+                    class: "leg-btn leg-btn-ghost",
+                    type: "button",
+                    onclick: move |_| {
+                        want_facts.set(Some(("rule".to_owned(), open_id.clone())));
+                        open.set(true);
+                        let mut f = facts;
+                        f.restart();
+                    },
+                    "Register an official source…"
+                }
+            }
+            if receipt.is_none() && open_now {
+                if let Some(error) = &facts_error {
+                    {fail_block(error, retry_facts)}
+                }
+                if facts_error.is_none() && facts_waiting {
+                    p { class: "leg-muted", "Loading…" }
+                }
+                if facts_error.is_none() && !facts_waiting && facts_now.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "This rule is no longer available in your current scope." }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Reload laws"
+                        }
+                    }
+                }
+                if facts_error.is_none() && facts_now.is_some() && facts_current.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "Check the current state of this rule before registering a source." }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| check_record.call(()),
+                                "Check this rule"
+                            }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Reload laws"
+                            }
+                        }
+                    }
+                }
+                if facts_current.is_some() && !editable {
+                    p { class: "leg-muted", role: "status", "You can view this rule, but your role cannot register a law source for it." }
+                }
+                if editable {
+                    if let Some(error) = &submit_error {
+                        div { class: "leg-load-error",
+                            p { class: "leg-error", role: "alert", "{error_line(error)}" }
+                            div { class: "leg-form-actions",
+                                if retryable(error) {
+                                    button {
+                                        class: "leg-btn leg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| retry_submit.call(()),
+                                        "Try again"
+                                    }
+                                }
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| reload.call(()),
+                                    "Reload laws"
+                                }
+                            }
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Source title"
+                        input {
+                            class: "leg-input",
+                            value: "{title_now}",
+                            disabled: locked,
+                            oninput: move |event| title.set(event.value()),
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Official HTTPS URL"
+                        input {
+                            class: "leg-input",
+                            type: "url",
+                            value: "{source_url_now}",
+                            disabled: locked,
+                            oninput: move |event| source_url.set(event.value()),
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Reason"
+                        textarea {
+                            class: "leg-input",
+                            rows: 3,
+                            value: "{reason_now}",
+                            disabled: locked,
+                            oninput: move |event| reason.set(event.value()),
+                        }
+                    }
+                    p { class: "leg-muted", "Use an official Thai government HTTPS source without credentials, a port or a fragment. The source stays pending independent review." }
+                    if let Some(message) = &validation_now {
+                        p { class: "leg-error", role: "alert", "{message}" }
+                    }
+                    div { class: "leg-form-actions",
+                        button {
+                            class: "leg-btn",
+                            type: "button",
+                            disabled: locked,
+                            onclick: move |_| {
+                                let clean_title = checked_source_title(&title.read().clone());
+                                let clean_url = checked_official_url(&source_url.read().clone());
+                                let clean_reason = checked_reason(&reason.read().clone());
+                                let held_same = uncertain && matches!(&held_intent, Some(held)
+                                    if clean_title.as_ref() == Some(&held.title)
+                                        && clean_url.as_ref() == Some(&held.source_url)
+                                        && clean_reason.as_ref() == Some(&held.reason));
+                                match (clean_title, clean_url, clean_reason) {
+                                    (None, _, _) => validation.set(Some(
+                                        "Name the official source in 3 to 300 characters.".to_owned(),
+                                    )),
+                                    (_, None, _) => validation.set(Some(
+                                        "Use an official Thai government HTTPS source without credentials, a port or a fragment.".to_owned(),
+                                    )),
+                                    (_, _, None) => validation.set(Some(
+                                        "Record a reason of at least 3 characters (at most 4000).".to_owned(),
+                                    )),
+                                    (Some(clean_title), Some(clean_url), Some(clean_reason)) => {
+                                        if uncertain && !held_same {
+                                            validation.set(Some(
+                                                "Try again with the same details, or reload the laws.".to_owned(),
+                                            ));
+                                        } else {
+                                            match &held_facts {
+                                                None => validation.set(Some(
+                                                    "Check this rule before trying again.".to_owned(),
+                                                )),
+                                                Some(facts) => {
+                                                    let held_fresh = matches!(&held_intent, Some(held)
+                                                        if held.expected_version == facts.version
+                                                            && held.expected_state == facts.state
+                                                            && facts.can_edit);
+                                                    if held_same && held_fresh {
+                                                        validation.set(None);
+                                                        let mut s = submit;
+                                                        s.restart();
+                                                    } else if held_same {
+                                                        validation.set(Some(
+                                                            "Check this rule before trying again.".to_owned(),
+                                                        ));
+                                                    } else {
+                                                        match new_intent_nonce().and_then(|nonce| {
+                                                            law_source_key(
+                                                                &submit_id,
+                                                                facts.version,
+                                                                &clean_title,
+                                                                &clean_url,
+                                                                &clean_reason,
+                                                                &nonce,
+                                                            )
+                                                        }) {
+                                                            Some(key) => {
+                                                                validation.set(None);
+                                                                intent.set(Some(LawSourceRequest {
+                                                                    rule_id: submit_id.clone(),
+                                                                    title: clean_title,
+                                                                    source_url: clean_url,
+                                                                    reason: clean_reason,
+                                                                    expected_version: facts.version,
+                                                                    expected_state: facts.state.clone(),
+                                                                    key,
+                                                                }));
+                                                                let mut s = submit;
+                                                                s.restart();
+                                                            }
+                                                            None => validation.set(Some(
+                                                                "Secure request key is unavailable. Reload the page, then try again.".to_owned(),
+                                                            )),
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            if submitting { "Registering…" } else { "Register source" }
+                        }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                open.set(false);
+                                intent.set(None);
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                            },
+                            "Cancel"
+                        }
+                    }
+                }
+            }
+            if let Some(done) = &receipt {
+                div { class: "leg-done", role: "status",
+                    p { class: "leg-empty-title", "Official source registered" }
+                    p { class: "leg-muted", "Source {done.evidence_id} was registered for {record.title} (version {done.version}) and is pending review. Reload to review the updated corpus." }
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload.call(()),
+                        "Reload laws"
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn LawsList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     let mut rule_input = use_signal(String::new);
@@ -7551,8 +7912,51 @@ pub fn LawsList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
         let mut r = corpus;
         r.restart();
     });
+    let rules_port = port.clone();
+    let rules = use_resource(move || {
+        let p = rules_port.clone();
+        async move { p.list_kind("rule", 1).await }
+    });
+    let selected_port = port.clone();
+    let selected = use_resource(move || {
+        let p = selected_port.clone();
+        async move {
+            let rule = rule_want.read().clone();
+            if rule.is_empty() {
+                Ok(None)
+            } else {
+                p.get_kind("rule", &rule).await
+            }
+        }
+    });
+    let reload_all = Callback::new(move |_: ()| {
+        let mut c = corpus;
+        c.restart();
+        let mut r = rules;
+        r.restart();
+        let mut s = selected;
+        s.restart();
+    });
     let rule_now = rule_input.read().clone();
     let validation_now = validation.read().clone();
+    let rule_want_now = rule_want.read().clone();
+    let got_rules = rules.read();
+    let rule_choices: Vec<LegalRecord> = match view((*got_rules).as_ref()) {
+        View::Ready(page) => page
+            .items
+            .iter()
+            .filter(|record| record.kind == "rule")
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    let got_selected = selected.read();
+    let selected_rule = match view((*got_selected).as_ref()) {
+        View::Ready(Some(detail)) if detail.record.id == rule_want_now => {
+            Some(detail.record.clone())
+        }
+        _ => None,
+    };
     rsx! {
         div { class: "leg-root",
             style { "{CSS}" }
@@ -7568,6 +7972,27 @@ pub fn LawsList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                         value: "{rule_now}",
                         placeholder: "All accessible law sources",
                         oninput: move |event| rule_input.set(event.value()),
+                    }
+                }
+                label { class: "leg-form-label",
+                    "Jurisdiction rule"
+                    select {
+                        class: "leg-input",
+                        value: "{rule_want_now}",
+                        onchange: move |event| {
+                            let chosen = event.value();
+                            rule_input.set(chosen.clone());
+                            rule_want.set(chosen);
+                            validation.set(None);
+                            let mut c = corpus;
+                            c.restart();
+                            let mut s = selected;
+                            s.restart();
+                        },
+                        option { value: "", "All accessible law sources" }
+                        for choice in rule_choices.clone() {
+                            option { value: "{choice.id}", "{choice.title}" }
+                        }
                     }
                 }
                 if let Some(message) = &validation_now {
@@ -7673,6 +8098,13 @@ pub fn LawsList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                             }
                         }
                     },
+                }
+                if let Some(rule) = &selected_rule {
+                    LawSourceForm {
+                        port: FormPort(port.clone()),
+                        rule: rule.clone(),
+                        on_saved: reload_all,
+                    }
                 }
             }
         }
@@ -8939,8 +9371,9 @@ pub fn KindCreate(port: Arc<dyn LegalPort>, holding_slug: String, kind: &'static
 mod tests {
     use super::*;
     use crate::port::{
-        DestructionRequest, Fut, RecordComment, RecordDocument, RecordEvent, RecordHold,
-        RecordLink, RecordMember, RecordShare, RetentionPolicy, RetentionState,
+        DestructionRequest, Fut, LawCorpus, LawSource, RecordComment, RecordDocument,
+        RecordEvent, RecordHold, RecordLink, RecordMember, RecordShare, RetentionPolicy,
+        RetentionState,
     };
     use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 
@@ -9471,5 +9904,117 @@ mod tests {
         };
         assert!(approved_policies(&empty).is_empty());
         assert!(decide_requests(&empty).is_empty());
+    }
+
+    fn sample_rule() -> LegalRecord {
+        let mut record = sample_record_with("rule1", "rule", "active");
+        record.title = "Labour protection rule".to_owned();
+        record
+    }
+
+    fn sample_corpus() -> LawCorpus {
+        LawCorpus {
+            notice: "Official law corpus".to_owned(),
+            sources: vec![LawSource {
+                id: "src1".to_owned(),
+                rule_id: "rule1".to_owned(),
+                title: "Labour Act official text".to_owned(),
+                source_url: "https://www.moi.go.th/law".to_owned(),
+                state: "pending".to_owned(),
+                version: 1,
+                record_title: "Labour protection rule".to_owned(),
+            }],
+            revisions: Vec::new(),
+            applicability: Vec::new(),
+            checks: Vec::new(),
+            impacts: Vec::new(),
+            text_review_count: 0,
+            chunk_count: 0,
+        }
+    }
+
+    struct LawsFake {
+        corpus: Result<LawCorpus, LegalError>,
+        rules: Vec<LegalRecord>,
+    }
+
+    impl LegalPort for LawsFake {
+        fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            let items = if kind == "rule" {
+                self.rules.clone()
+            } else {
+                Vec::new()
+            };
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: items.len() as i64,
+                    items,
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_laws<'a>(&'a self, _rule_id: &'a str) -> Fut<'a, LawCorpus> {
+            let corpus = self.corpus.clone();
+            Box::pin(async move { corpus })
+        }
+    }
+
+    fn laws_root(props: Props) -> Element {
+        LawsList(props.port.0, "acme".to_owned())
+    }
+
+    fn render_laws(fake: LawsFake) -> Vec<String> {
+        let props = Props {
+            port: Port(Arc::new(fake)),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(laws_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn laws_list_renders_rule_choices_and_source_rows() {
+        let texts = render_laws(LawsFake {
+            corpus: Ok(sample_corpus()),
+            rules: vec![
+                sample_rule(),
+                sample_record_with("r9", "request", "active"),
+            ],
+        });
+        assert_has(&texts, "Official law corpus");
+        assert_has(&texts, "Labour Act official text");
+        assert_has(&texts, "Labour protection rule");
+        assert_has(&texts, "Jurisdiction rule");
+        assert_lacks(&texts, "Title r9");
+        assert_lacks(&texts, "Register an official source");
+    }
+
+    #[test]
+    fn laws_list_empty_corpus_shows_empty_state_and_no_form() {
+        let mut corpus = sample_corpus();
+        corpus.sources.clear();
+        let texts = render_laws(LawsFake {
+            corpus: Ok(corpus),
+            rules: Vec::new(),
+        });
+        assert_has(&texts, "No official law sources yet");
+        assert_lacks(&texts, "Labour Act official text");
+        assert_lacks(&texts, "Register an official source");
     }
 }

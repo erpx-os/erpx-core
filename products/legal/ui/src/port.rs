@@ -304,6 +304,14 @@ pub struct LawCorpus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LawSourceReceipt {
+    pub id: String,
+    pub evidence_id: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThailandPreviewError {
     pub row: i64,
     pub message: String,
@@ -1300,6 +1308,86 @@ pub fn checked_rule_id(rule_id: &str) -> Option<String> {
     }
 }
 
+pub fn checked_source_title(title: &str) -> Option<String> {
+    let title = js_trim(title);
+    if (3..=300).contains(&title.chars().count()) && !title.chars().any(char::is_control) {
+        Some(title.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn checked_official_url(value: &str) -> Option<String> {
+    let value = js_trim(value);
+    if value.is_empty()
+        || value.contains('#')
+        || value.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return None;
+    }
+    let rest = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("HTTPS://"))?;
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let tail = &rest[authority_end..];
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = match authority.split_once(':') {
+        Some((host, port)) => {
+            if port.contains(':') || (!port.is_empty() && port.parse::<u16>().ok() != Some(443)) {
+                return None;
+            }
+            host
+        }
+        None => authority,
+    };
+    let host = host.to_ascii_lowercase();
+    if host.is_empty()
+        || host.ends_with('.')
+        || !host.ends_with(".go.th")
+        || host.bytes().any(|byte| {
+            !(byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || matches!(byte, b'.' | b'-' | b'_'))
+        })
+        || host.split('.').any(|label| label.is_empty())
+    {
+        return None;
+    }
+    let (path, query) = match tail.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (tail, None),
+    };
+    let path = if path.is_empty() { "/" } else { path };
+    Some(match query {
+        Some(query) => format!("https://{host}{path}?{query}"),
+        None => format!("https://{host}{path}"),
+    })
+}
+
+pub fn law_source_key(
+    id: &str,
+    expected_version: i64,
+    title: &str,
+    source_url: &str,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let title = js_trim(title);
+    let source_url = js_trim(source_url);
+    let reason = js_trim(reason);
+    Some(command_key(
+        "legal-law-source-register",
+        &[nonce, id, &version, title, source_url, reason],
+    ))
+}
+
 pub fn checked_source(source: &str) -> Option<String> {
     let source = js_trim(source);
     if !source.is_empty() && source.chars().count() <= 200 && !source.chars().any(char::is_control) {
@@ -1988,6 +2076,35 @@ pub trait LegalPort: Send + Sync {
         Box::pin(async move {
             Err(LegalError::Invalid("legal laws are unavailable".into()))
         })
+    }
+
+    fn register_law_source_kind<'a>(
+        &'a self,
+        rule_id: &'a str,
+        title: &'a str,
+        source_url: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, LawSourceReceipt> {
+        let _ = (rule_id, title, source_url, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "legal law source registration is unavailable".into(),
+            ))
+        })
+    }
+
+    fn register_law_source_exact<'a>(
+        &'a self,
+        rule_id: &'a str,
+        title: &'a str,
+        source_url: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawSourceReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.register_law_source_kind(rule_id, title, source_url, reason)
     }
 
     fn list_reports<'a>(&'a self) -> Fut<'a, LegalReports> {
@@ -3143,6 +3260,151 @@ impl<T: Transport> HttpLegalPort<T> {
         law_corpus_of(&root, &rule_id).ok_or_else(|| {
             LegalError::Unavailable("malformed laws in Legal response".into())
         })
+    }
+
+    fn law_source_inputs(
+        &self,
+        rule_id: &str,
+        title: &str,
+        source_url: &str,
+        reason: &str,
+    ) -> Result<(String, String, String, String), LegalError> {
+        let rule_id = checked_rule_id(rule_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current Legal law rule".into())
+        })?;
+        let title = checked_source_title(title).ok_or_else(|| {
+            LegalError::Invalid("name the official source in 3 to 300 characters".into())
+        })?;
+        let source_url = checked_official_url(source_url).ok_or_else(|| {
+            LegalError::Invalid(
+                "use an official Thai government HTTPS source without credentials, a port or a fragment"
+                    .into(),
+            )
+        })?;
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        Ok((rule_id, title, source_url, reason))
+    }
+
+    fn fetch_law_source_register(
+        &self,
+        rule_id: &str,
+        title: &str,
+        source_url: &str,
+        reason: &str,
+    ) -> Result<LawSourceReceipt, LegalError> {
+        let (rule_id, title, source_url, reason) =
+            self.law_source_inputs(rule_id, title, source_url, reason)?;
+        let facts = self.fetch_facts("rule", &rule_id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot register a law source for this rule".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                law_source_key(&rule_id, facts.version, &title, &source_url, &reason, &nonce)
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_law_source_register(
+            &rule_id,
+            &title,
+            &source_url,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_law_source_register_exact(
+        &self,
+        rule_id: &str,
+        title: &str,
+        source_url: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawSourceReceipt, LegalError> {
+        let (rule_id, title, source_url, reason) =
+            self.law_source_inputs(rule_id, title, source_url, reason)?;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        self.post_law_source_register(
+            &rule_id,
+            &title,
+            &source_url,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_law_source_register(
+        &self,
+        rule_id: &str,
+        title: &str,
+        source_url: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawSourceReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let payload = serde_json::json!({
+            "action": "law.source.register",
+            "id": rule_id,
+            "expectedVersion": expected_version,
+            "reason": reason,
+            "sourceUrl": source_url,
+            "title": title,
+        })
+        .to_string();
+        let reply = self.post_law_corpus(&payload, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let seen_state = data.get("state").and_then(Value::as_str);
+        let seen_evidence = data.get("evidenceId").and_then(Value::as_str);
+        if seen_id != Some(rule_id)
+            || seen_version != Some(next_version)
+            || seen_state != Some("pending")
+            || seen_evidence != Some(key)
+        {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal law source response".into(),
+            ));
+        }
+        Ok(LawSourceReceipt {
+            id: rule_id.to_owned(),
+            evidence_id: key.to_owned(),
+            version: next_version,
+            state: "pending".to_owned(),
+        })
+    }
+
+    fn post_law_corpus(&self, body: &str, key: &str) -> Result<TransportResponse, LegalError> {
+        self.post_to(&self.url("/law-corpus/commands"), body, key)
     }
 
     fn fetch_reports(&self) -> Result<LegalReports, LegalError> {
@@ -7232,6 +7494,39 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         Box::pin(async move { self.fetch_laws(rule_id) })
     }
 
+    fn register_law_source_kind<'a>(
+        &'a self,
+        rule_id: &'a str,
+        title: &'a str,
+        source_url: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, LawSourceReceipt> {
+        Box::pin(async move { self.fetch_law_source_register(rule_id, title, source_url, reason) })
+    }
+
+    fn register_law_source_exact<'a>(
+        &'a self,
+        rule_id: &'a str,
+        title: &'a str,
+        source_url: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawSourceReceipt> {
+        Box::pin(async move {
+            self.fetch_law_source_register_exact(
+                rule_id,
+                title,
+                source_url,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
     fn list_reports<'a>(&'a self) -> Fut<'a, LegalReports> {
         Box::pin(async move { self.fetch_reports() })
     }
@@ -10204,6 +10499,395 @@ mod tests {
         assert_eq!(
             err,
             LegalError::Invalid("retention assignments are unavailable".into())
+        );
+    }
+
+    fn held_law_source_key() -> String {
+        law_source_key(
+            "rule1",
+            3,
+            "Labour Act official text",
+            "https://www.moi.go.th/law",
+            "Official gazette source",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("held law source key")
+    }
+
+    fn law_source_post<'a>(
+        http: &'a HttpLegalPort<Rec>,
+        key: &'a str,
+    ) -> impl Future<Output = Result<LawSourceReceipt, LegalError>> + 'a {
+        http.register_law_source_exact(
+            "rule1",
+            "Labour Act official text",
+            "https://www.moi.go.th/law",
+            "Official gazette source",
+            3,
+            "active",
+            key,
+        )
+    }
+
+    fn rule_facts_body(can_edit: bool) -> String {
+        format!(
+            "{{\"data\":{{\"item\":{{\"id\":\"rule1\",\"kind\":\"rule\",\"title\":\"Labour protection rule\",\"description\":\"d\",\"classification\":\"internal\",\"jurisdiction\":\"Thailand\",\"priority\":\"normal\",\"due_date\":null,\"owner_id\":\"u1\",\"state\":\"active\",\"version\":3}},\"can_edit\":{can_edit},\"can_hold\":false}},\"context\":{{}}}}"
+        )
+    }
+
+    #[derive(Clone)]
+    struct LawEcho {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+        get_body: Arc<String>,
+    }
+
+    impl LawEcho {
+        fn new(get_body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                get_body: Arc::new(get_body.to_owned()),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for LawEcho {
+        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            Ok(TransportResponse {
+                status: 200,
+                body: (*self.get_body).clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            let key = headers
+                .iter()
+                .find(|(name, _)| name == "idempotency-key")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default();
+            Ok(TransportResponse {
+                status: 200,
+                body: format!(
+                    "{{\"data\":{{\"id\":\"rule1\",\"evidenceId\":\"{key}\",\"version\":4,\"state\":\"pending\"}}}}"
+                ),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("law sources do not patch".to_owned())
+        }
+    }
+
+    #[test]
+    fn law_official_url_title_and_key_bounds() {
+        assert_eq!(
+            checked_official_url("https://www.moi.go.th/law").as_deref(),
+            Some("https://www.moi.go.th/law")
+        );
+        assert_eq!(
+            checked_official_url(" HTTPS://WWW.MOI.GO.TH:443/law?x=1 ").as_deref(),
+            Some("https://www.moi.go.th/law?x=1")
+        );
+        assert_eq!(
+            checked_official_url("https://www.moi.go.th").as_deref(),
+            Some("https://www.moi.go.th/")
+        );
+        for bad in [
+            "http://www.moi.go.th/law",
+            "https://example.com/law",
+            "https://www.moi.go.th/law#page=2",
+            "https://user@www.moi.go.th/law",
+            "https://www.moi.go.th:8443/law",
+            "https://www.moi.go.th./law",
+            "https://www.moi.go.th/la w",
+            "https://.go.th/law",
+            "",
+        ] {
+            assert!(checked_official_url(bad).is_none(), "{bad}");
+        }
+        assert!(checked_source_title("ab").is_none());
+        assert_eq!(checked_source_title(" abc ").as_deref(), Some("abc"));
+        assert!(checked_source_title(&"x".repeat(301)).is_none());
+        let first = law_source_key(
+            "rule1",
+            3,
+            "Labour Act official text",
+            "https://www.moi.go.th/law",
+            "Official gazette source",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("first key");
+        let second = law_source_key(
+            "rule1",
+            3,
+            "Labour Act official text",
+            "https://www.moi.go.th/law",
+            "Official gazette source",
+            "fedcba9876543210fedcba9876543210",
+        )
+        .expect("second key");
+        assert_ne!(first, second);
+        assert!(valid_command_key(&first));
+        assert!(law_source_key("rule1", 3, "t", "u", "r", "short").is_none());
+    }
+
+    #[test]
+    fn http_law_source_exact_request_and_receipt() {
+        let key = held_law_source_key();
+        let body = format!(
+            "{{\"data\":{{\"id\":\"rule1\",\"evidenceId\":\"{key}\",\"version\":4,\"state\":\"pending\"}}}}"
+        );
+        let rec = Rec::new(200, &body);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone());
+        let done = run(law_source_post(&http, &key)).expect("register source");
+        assert_eq!(done.id, "rule1");
+        assert_eq!(done.evidence_id, key);
+        assert_eq!(done.version, 4);
+        assert_eq!(done.state, "pending");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0]
+            .1
+            .ends_with("/legal/law-corpus/commands"));
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == &key));
+        assert!(calls[0].3.contains("\"action\":\"law.source.register\""));
+        assert!(calls[0].3.contains("\"id\":\"rule1\""));
+        assert!(calls[0].3.contains("\"expectedVersion\":3"));
+        assert!(calls[0].3.contains("\"sourceUrl\":\"https://www.moi.go.th/law\""));
+        assert!(calls[0].3.contains("\"title\":\"Labour Act official text\""));
+    }
+
+    #[test]
+    fn http_law_source_exact_validation_and_replay() {
+        let key = held_law_source_key();
+        let body = format!(
+            "{{\"data\":{{\"id\":\"rule1\",\"evidenceId\":\"{key}\",\"version\":4,\"state\":\"pending\"}}}}"
+        );
+        let rec = Rec::new(200, &body);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone());
+        let err = run(http.register_law_source_exact(
+            "rule1",
+            "ab",
+            "https://www.moi.go.th/law",
+            "Official gazette source",
+            3,
+            "active",
+            &key,
+        ))
+        .expect_err("short title");
+        assert_eq!(
+            err,
+            LegalError::Invalid("name the official source in 3 to 300 characters".into())
+        );
+        let err = run(http.register_law_source_exact(
+            "rule1",
+            "Labour Act official text",
+            "https://example.com/law",
+            "Official gazette source",
+            3,
+            "active",
+            &key,
+        ))
+        .expect_err("unofficial url");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "use an official Thai government HTTPS source without credentials, a port or a fragment"
+                    .into()
+            )
+        );
+        let err = run(http.register_law_source_exact(
+            "rule1",
+            "Labour Act official text",
+            "https://www.moi.go.th/law",
+            "no",
+            3,
+            "active",
+            &key,
+        ))
+        .expect_err("short reason");
+        assert_eq!(
+            err,
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        );
+        let err = run(http.register_law_source_exact(
+            "rule1",
+            "Labour Act official text",
+            "https://www.moi.go.th/law",
+            "Official gazette source",
+            3,
+            "active",
+            "bad key!",
+        ))
+        .expect_err("bad key");
+        assert_eq!(err, LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        let err = run(http.register_law_source_exact(
+            "rule1",
+            "Labour Act official text",
+            "https://www.moi.go.th/law",
+            "Official gazette source",
+            0,
+            "active",
+            &key,
+        ))
+        .expect_err("bad version");
+        assert_eq!(
+            err,
+            LegalError::Invalid("check this record before trying again".into())
+        );
+        assert!(rec.calls().is_empty());
+        let first = run(law_source_post(&http, &key)).expect("first register");
+        let second = run(law_source_post(&http, &key)).expect("replay register");
+        assert_eq!(first, second);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].3, calls[1].3);
+        assert_eq!(calls[0].2, calls[1].2);
+    }
+
+    #[test]
+    fn http_law_source_exact_unexpected_denied_and_conflict() {
+        let key = held_law_source_key();
+        let wrong = Rec::new(
+            200,
+            "{\"data\":{\"id\":\"rule1\",\"evidenceId\":\"other\",\"version\":4,\"state\":\"pending\"}}",
+        );
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], wrong);
+        let err = run(law_source_post(&http, &key)).expect_err("wrong evidence");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("unexpected Legal law source response".into())
+        );
+        assert_eq!(key.len(), 72);
+        let denied = Rec::new(
+            403,
+            "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"Your selected role cannot run this Legal law command.\"}}",
+        );
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], denied);
+        let err = run(law_source_post(&http, &key)).expect_err("denied role");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "Your selected role cannot run this Legal law command.".into()
+            )
+        );
+        let conflict = Rec::new(
+            409,
+            "{\"error\":{\"code\":\"LEGAL_VERSION_CONFLICT\",\"message\":\"The record changed. Refresh first.\"}}",
+        );
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], conflict);
+        let err = run(law_source_post(&http, &key)).expect_err("stale version");
+        assert_eq!(
+            err,
+            LegalError::Conflict("The record changed. Refresh first.".into())
+        );
+    }
+
+    #[test]
+    fn http_law_source_kind_round_trip_and_edit_gate() {
+        let echo = LawEcho::new(&rule_facts_body(true));
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], echo.clone());
+        let done = run(http.register_law_source_kind(
+            "rule1",
+            "Labour Act official text",
+            "https://www.moi.go.th/law",
+            "Official gazette source",
+        ))
+        .expect("kind register");
+        assert_eq!(done.version, 4);
+        assert_eq!(done.state, "pending");
+        assert!(!done.evidence_id.is_empty());
+        let calls = echo.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with("/legal/records/rule1"));
+        assert_eq!(calls[1].0, "POST");
+        assert!(calls[1].3.contains("\"expectedVersion\":3"));
+        let echo = LawEcho::new(&rule_facts_body(false));
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], echo.clone());
+        let err = run(http.register_law_source_kind(
+            "rule1",
+            "Labour Act official text",
+            "https://www.moi.go.th/law",
+            "Official gazette source",
+        ))
+        .expect_err("cannot edit gate");
+        assert_eq!(
+            err,
+            LegalError::Invalid("your role cannot register a law source for this rule".into())
+        );
+        assert_eq!(echo.calls().len(), 1);
+    }
+
+    #[test]
+    fn mock_default_law_source_registration_fails_closed() {
+        struct Stub;
+        impl LegalPort for Stub {
+            fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+                Box::pin(async move { Err(LegalError::Unavailable("stub".into())) })
+            }
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = Stub;
+        let err = run(stub.register_law_source_kind(
+            "rule1",
+            "Labour Act official text",
+            "https://www.moi.go.th/law",
+            "Official gazette source",
+        ))
+        .expect_err("default register");
+        assert_eq!(
+            err,
+            LegalError::Invalid("legal law source registration is unavailable".into())
+        );
+        let err = run(stub.register_law_source_exact(
+            "rule1",
+            "Labour Act official text",
+            "https://www.moi.go.th/law",
+            "Official gazette source",
+            3,
+            "active",
+            "held",
+        ))
+        .expect_err("default exact register");
+        assert_eq!(
+            err,
+            LegalError::Invalid("legal law source registration is unavailable".into())
         );
     }
 }
