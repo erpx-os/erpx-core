@@ -337,12 +337,12 @@ const READ_EXPENSE_RECEIPT_IMAGE: NativeCommerceReadStatement = NativeCommerceRe
 /// binds `[command_id]`; the short `r.command_id=?` predicate stays byte-for-byte.
 pub const RD_EXPENSE_RECEIPT_SOURCE_IMAGE: &str = "commerce_rd_expense_receipt_source_image";
 const SQL_EXPENSE_RECEIPT_SOURCE_IMAGE: &str =
-    "SELECT to_jsonb(r)::text image FROM command_receipts r WHERE r.command_id=?";
+    "SELECT to_jsonb(r)::text image FROM command_receipts r WHERE r.command_id=? AND r.authority_json::jsonb->>'companyId'=?";
 const READ_EXPENSE_RECEIPT_SOURCE_IMAGE: NativeCommerceReadStatement =
     NativeCommerceReadStatement {
         kind: RD_EXPENSE_RECEIPT_SOURCE_IMAGE,
         sql: SQL_EXPENSE_RECEIPT_SOURCE_IMAGE,
-        bind_count: 1,
+        bind_count: 2,
     };
 
 /// Native successor of the r30 existing Manufacturing receipt-image read. The
@@ -1458,11 +1458,11 @@ const READ_POS_WAREHOUSES_ALL: NativeCommerceReadStatement = NativeCommerceReadS
 /// byte-exact with the retired literal.
 pub const RD_POS_WAREHOUSE_BY_ID_ACTIVE: &str = "commerce_rd_pos_warehouse_by_id_active";
 const SQL_POS_WAREHOUSE_BY_ID_ACTIVE: &str =
-    "SELECT * FROM commerce_warehouses WHERE id=? AND status='active'";
+    "SELECT * FROM commerce_warehouses WHERE id=? AND status='active' AND company_id=?";
 const READ_POS_WAREHOUSE_BY_ID_ACTIVE: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_POS_WAREHOUSE_BY_ID_ACTIVE,
     sql: SQL_POS_WAREHOUSE_BY_ID_ACTIVE,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 /// Native successor of the POS active-product count read. The caller binds
@@ -1729,11 +1729,12 @@ const READ_WORKSPACE_ORDER_EXISTS: NativeCommerceReadStatement = NativeCommerceR
 /// Native successor of the order-read source-id lookup. The caller binds
 /// `[source_id]`.
 pub const RD_ORDER_BY_SOURCE_ID: &str = "commerce_rd_order_by_source_id";
-const SQL_ORDER_BY_SOURCE_ID: &str = "SELECT id,number FROM commerce_orders WHERE source_id=?";
+const SQL_ORDER_BY_SOURCE_ID: &str =
+    "SELECT id,number FROM commerce_orders WHERE source_id=? AND company_id=?";
 const READ_ORDER_BY_SOURCE_ID: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_ORDER_BY_SOURCE_ID,
     sql: SQL_ORDER_BY_SOURCE_ID,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 /// Native successor of the r16 order-line point read. The caller binds
@@ -1864,11 +1865,11 @@ const READ_ORDER_LINE_FULFILLMENT_TOTALS: NativeCommerceReadStatement =
 /// Native successor of the r16 fulfillment point read. The caller binds
 /// `[fulfillment_id]`.
 pub const RD_FULFILLMENT: &str = "commerce_rd_fulfillment";
-const SQL_FULFILLMENT: &str = "SELECT * FROM commerce_fulfillments WHERE id=?";
+const SQL_FULFILLMENT: &str = "SELECT f.* FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE f.id=? AND o.company_id=?";
 const READ_FULFILLMENT: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_FULFILLMENT,
     sql: SQL_FULFILLMENT,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 /// Native successor of the r16 per-fulfillment totals read. The caller binds
@@ -5208,7 +5209,7 @@ mod tests {
             (
                 RD_EXPENSE_RECEIPT_SOURCE_IMAGE,
                 SQL_EXPENSE_RECEIPT_SOURCE_IMAGE,
-                1usize,
+                2usize,
             ),
             (
                 RD_MFG_EXISTING_RECEIPT_IMAGE,
@@ -5365,7 +5366,7 @@ mod tests {
             (
                 RD_POS_WAREHOUSE_BY_ID_ACTIVE,
                 SQL_POS_WAREHOUSE_BY_ID_ACTIVE,
-                1usize,
+                2usize,
             ),
             (RD_ORDERS_PAGE_ROWS, SQL_ORDERS_PAGE_ROWS, 14usize),
             (
@@ -5472,7 +5473,7 @@ mod tests {
                 SQL_WORKSPACE_ORDER_EXISTS,
                 1usize,
             ),
-            (RD_ORDER_BY_SOURCE_ID, SQL_ORDER_BY_SOURCE_ID, 1usize),
+            (RD_ORDER_BY_SOURCE_ID, SQL_ORDER_BY_SOURCE_ID, 2usize),
             (RD_ORDER_LINE_BY_ORDER, SQL_ORDER_LINE_BY_ORDER, 2usize),
             (
                 RD_FULFILLMENT_LINE_SOURCE,
@@ -5497,7 +5498,7 @@ mod tests {
                 SQL_ORDER_LINE_FULFILLMENT_TOTALS,
                 1usize,
             ),
-            (RD_FULFILLMENT, SQL_FULFILLMENT, 1usize),
+            (RD_FULFILLMENT, SQL_FULFILLMENT, 2usize),
             (RD_FULFILLMENT_TOTALS, SQL_FULFILLMENT_TOTALS, 1usize),
             (RD_FULFILLMENT_ORDER_ID, SQL_FULFILLMENT_ORDER_ID, 1usize),
             (RD_PRODUCTION_PRODUCTS, SQL_PRODUCTION_PRODUCTS, 1usize),
@@ -5804,16 +5805,16 @@ mod tests {
         );
     }
 
-    /// The order source-id lookup keeps its exact projection and single bind.
+    /// The order source-id lookup keeps its projection with a company bind.
     #[test]
     fn order_by_source_id_keeps_its_exact_literal() {
         let plan = read_statement(RD_ORDER_BY_SOURCE_ID).expect("source-id lookup");
         assert_eq!(
             plan.sql,
-            "SELECT id,number FROM commerce_orders WHERE source_id=?"
+            "SELECT id,number FROM commerce_orders WHERE source_id=? AND company_id=?"
         );
-        assert_eq!(plan.bind_count, 1);
-        assert_eq!(plan.sql.matches('?').count(), 1);
+        assert_eq!(plan.bind_count, 2);
+        assert_eq!(plan.sql.matches('?').count(), 2);
         assert!(!plan.sql.contains(';'));
     }
 
@@ -6350,17 +6351,16 @@ mod tests {
         assert!(!plan.sql.contains(';'));
     }
 
-    /// The POS warehouse point read keeps its single-bind exact literal; no
-    /// company or branch predicate is added by the planner.
+    /// The POS warehouse point read keeps its exact literal with a company bind.
     #[test]
     fn pos_warehouse_by_id_active_keeps_its_exact_literal() {
         let plan = read_statement(RD_POS_WAREHOUSE_BY_ID_ACTIVE).expect("pos warehouse point");
         assert_eq!(
             plan.sql,
-            "SELECT * FROM commerce_warehouses WHERE id=? AND status='active'"
+            "SELECT * FROM commerce_warehouses WHERE id=? AND status='active' AND company_id=?"
         );
-        assert_eq!(plan.bind_count, 1);
-        assert_eq!(plan.sql.matches('?').count(), 1);
+        assert_eq!(plan.bind_count, 2);
+        assert_eq!(plan.sql.matches('?').count(), 2);
         assert!(!plan.sql.contains(';'));
     }
 
@@ -7259,19 +7259,17 @@ mod tests {
         }
     }
 
-    /// The command-id receipt image guard keeps its retired literal and its
-    /// single `command_id` bind; it stays a distinct kind from the five-bind
-    /// full receipt-image read.
+    /// The command-id receipt image guard keeps its literal with a company bind.
     #[test]
     fn expense_receipt_source_image_keeps_its_exact_literal() {
         let statement = read_statement(RD_EXPENSE_RECEIPT_SOURCE_IMAGE)
             .expect("expense receipt source image read");
         assert_eq!(
             statement.sql,
-            "SELECT to_jsonb(r)::text image FROM command_receipts r WHERE r.command_id=?"
+            "SELECT to_jsonb(r)::text image FROM command_receipts r WHERE r.command_id=? AND r.authority_json::jsonb->>'companyId'=?"
         );
-        assert_eq!(statement.bind_count, 1);
-        assert_eq!(statement.sql.matches('?').count(), 1);
+        assert_eq!(statement.bind_count, 2);
+        assert_eq!(statement.sql.matches('?').count(), 2);
         assert!(statement.sql.starts_with("SELECT "));
         assert!(!statement.sql.contains(';'));
     }
@@ -7326,7 +7324,7 @@ mod tests {
                 SQL_ORDER_LINE_FULFILLMENT_TOTALS,
                 1usize,
             ),
-            (RD_FULFILLMENT, SQL_FULFILLMENT, 1usize),
+            (RD_FULFILLMENT, SQL_FULFILLMENT, 2usize),
             (RD_FULFILLMENT_TOTALS, SQL_FULFILLMENT_TOTALS, 1usize),
             (RD_FULFILLMENT_ORDER_ID, SQL_FULFILLMENT_ORDER_ID, 1usize),
             (RD_PRODUCTION_PRODUCTS, SQL_PRODUCTION_PRODUCTS, 1usize),

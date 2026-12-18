@@ -312,24 +312,84 @@ async fn require_return_kind(
             )
             .into());
         }
+        return Ok(());
+    }
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM commerce_fulfillments f WHERE f.id=$1)",
+    )
+    .bind(fulfillment_id)
+    .fetch_one(&mut *c)
+    .await?;
+    if exists {
+        return Err(forbidden(
+            "PERMISSION_REQUIRED",
+            "Your selected role does not grant this permission.",
+        )
+        .into());
+    }
+    Err(BusinessError::new(
+        FailureKind::NotFound,
+        "INVOICED_FULFILLMENT_NOT_FOUND",
+        "An invoiced receipt or delivery was not found.",
+    )
+    .into())
+}
+
+fn require_return_kind_permission(
+    actor: &CommerceReturnsActor,
+    return_kind: &str,
+) -> Result<(), PgTransactionError<BusinessError>> {
+    let allowed = if return_kind == "supplier_return" {
+        actor.purchase
+    } else {
+        actor.sales
+    };
+    if !allowed {
+        return Err(forbidden(
+            "PERMISSION_REQUIRED",
+            "Your selected role does not grant this permission.",
+        )
+        .into());
     }
     Ok(())
 }
 
-async fn requested_by(
+async fn require_requested_by(
     c: &mut PgConnection,
     actor: &CommerceReturnsActor,
     return_id: &str,
-) -> Result<Option<String>, PgTransactionError<BusinessError>> {
-    Ok(sqlx::query_scalar(
-        "SELECT r.requested_by FROM commerce_returns r WHERE r.id=$1 AND r.company_id=$2 \
+) -> Result<(String, String), PgTransactionError<BusinessError>> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT r.requested_by,r.kind FROM commerce_returns r WHERE r.id=$1 AND r.company_id=$2 \
          AND ($3::text IS NULL OR r.branch_id=$3)",
     )
     .bind(return_id)
     .bind(&actor.company_id)
     .bind(actor.branch_id.as_deref())
     .fetch_optional(&mut *c)
-    .await?)
+    .await?;
+    if let Some(row) = row {
+        return Ok((row.try_get("requested_by")?, row.try_get("kind")?));
+    }
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM commerce_returns r WHERE r.id=$1)")
+            .bind(return_id)
+            .fetch_one(&mut *c)
+            .await?;
+    if exists {
+        return Err(forbidden(
+            "PERMISSION_REQUIRED",
+            "Your selected role does not grant this permission.",
+        )
+        .into());
+    }
+    Err(BusinessError::new(
+        FailureKind::NotFound,
+        "RETURN_NOT_FOUND",
+        "Return request not found.",
+    )
+    .into())
 }
 
 /// Receipt existence probe with the service's own predicates. A hit
@@ -468,17 +528,17 @@ impl CommerceReturnsTx for PgCommerceReturnsTx {
                     let prepared_journals = if replayed {
                         CommerceReturnsApprovedJournals::default()
                     } else {
-                        let requested = requested_by(&mut *connection, &actor, &return_id).await?;
-                        if let Some(requested_by) = &requested
-                            && (!actor.approve || actor.same_person(requested_by))
-                        {
+                        let (requested, return_kind) =
+                            require_requested_by(&mut *connection, &actor, &return_id).await?;
+                        require_return_kind_permission(&actor, &return_kind)?;
+                        if !actor.approve || actor.same_person(&requested) {
                             return Err(forbidden(
                                 "INDEPENDENT_APPROVER_REQUIRED",
                                 "A different commerce manager must review the return.",
                             )
                             .into());
                         }
-                        if approve && requested.is_some() {
+                        if approve {
                             let prepared = journals
                                 .approve_journals(&mut *connection, &actor, &return_id, &key, now)
                                 .await
@@ -552,42 +612,37 @@ impl CommerceReturnsTx for PgCommerceReturnsTx {
                     let (carried, outstanding, base_outstanding) = if replayed {
                         (0, 0, 0)
                     } else {
-                        let requested =
-                            requested_by(&mut *connection, &actor, &return_id).await?;
-                        if let Some(requested_by) = &requested
-                            && (!actor.finance_approve || actor.same_person(requested_by))
-                        {
+                        let (requested, return_kind) =
+                            require_requested_by(&mut *connection, &actor, &return_id).await?;
+                        require_return_kind_permission(&actor, &return_kind)?;
+                        if !actor.finance_approve || actor.same_person(&requested) {
                             return Err(forbidden(
                                 "INDEPENDENT_FINANCE_REVIEW_REQUIRED",
                                 "A different finance approver must complete the credit or debit note.",
                             )
                             .into());
                         }
-                        if requested.is_some() {
-                            let facts = invoice
-                                .carrying(&mut *connection, &actor, &return_id)
-                                .await
-                                .map_err(PgTransactionError::Business)?;
-                            let base: Option<i64> = sqlx::query_scalar(
-                                "SELECT base_credit_minor FROM commerce_returns \
-                                 WHERE id=$1 AND company_id=$2",
+                        let facts = invoice
+                            .carrying(&mut *connection, &actor, &return_id)
+                            .await
+                            .map_err(PgTransactionError::Business)?;
+                        let base: Option<i64> = sqlx::query_scalar(
+                            "SELECT base_credit_minor FROM commerce_returns \
+                             WHERE id=$1 AND company_id=$2",
+                        )
+                        .bind(&return_id)
+                        .bind(&actor.company_id)
+                        .fetch_optional(&mut *connection)
+                        .await?;
+                        if facts.0 < 0 || base.is_some_and(|value| value != facts.0) {
+                            return Err(BusinessError::new(
+                                FailureKind::Conflict,
+                                "RETURN_CARRYING_RECONCILIATION_REQUIRED",
+                                "Reconcile the posted original credit-note control value before completion.",
                             )
-                            .bind(&return_id)
-                            .bind(&actor.company_id)
-                            .fetch_optional(&mut *connection)
-                            .await?;
-                            if facts.0 < 0 || base.is_some_and(|value| value != facts.0) {
-                                return Err(BusinessError::new(
-                                    FailureKind::Conflict,
-                                    "RETURN_CARRYING_RECONCILIATION_REQUIRED",
-                                    "Reconcile the posted original credit-note control value before completion.",
-                                )
-                                .into());
-                            }
-                            facts
-                        } else {
-                            (0, 0, 0)
+                            .into());
                         }
+                        facts
                     };
                     complete_return(
                         &mut *connection,

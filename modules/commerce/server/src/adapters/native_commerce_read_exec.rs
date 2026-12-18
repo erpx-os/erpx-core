@@ -1,8 +1,10 @@
 
 use crate::adapters::native_commerce_read_sql::{
-    RD_POSTING_SETUP_PRODUCT_ENTRY_BUILT, RD_POSTING_SETUP_PRODUCT_ENTRY_ENG,
-    RD_SERVICE_PARTS_POSTING_ENTRY_BUILT, RD_SERVICE_PARTS_POSTING_ENTRY_ENG, plan_commerce_built,
-    plan_commerce_dynamic, plan_commerce_eng, read_statement, source_fragment,
+    RD_EXPENSE_RECEIPT_SOURCE_IMAGE, RD_FULFILLMENT, RD_ORDER_BY_SOURCE_ID,
+    RD_POS_WAREHOUSE_BY_ID_ACTIVE, RD_POSTING_SETUP_PRODUCT_ENTRY_BUILT,
+    RD_POSTING_SETUP_PRODUCT_ENTRY_ENG, RD_SERVICE_PARTS_POSTING_ENTRY_BUILT,
+    RD_SERVICE_PARTS_POSTING_ENTRY_ENG, plan_commerce_built, plan_commerce_dynamic,
+    plan_commerce_eng, read_statement, source_fragment,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -12,6 +14,8 @@ use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Map, Value};
 use sqlx::{AssertSqlSafe, Column, PgConnection, PgPool, Row, TypeInfo};
+use std::future::Future;
+use std::pin::Pin;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Native mount requested for the executing owner read route.
@@ -33,6 +37,74 @@ fn unavailable() -> BusinessError {
         "COMMERCE_READ_UNAVAILABLE",
         "The native Commerce read service is unavailable.",
     )
+}
+
+fn session_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "COMMERCE_READ_SESSION_REQUIRED",
+        "Use a current Commerce work session.",
+    )
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommerceReadActor {
+    pub user_id: String,
+    pub company_id: String,
+    pub commerce_read: bool,
+}
+
+fn valid_actor_id(value: &str) -> bool {
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
+}
+
+impl CommerceReadActor {
+    pub fn new(user_id: &str, company_id: &str, commerce_read: bool) -> Self {
+        Self {
+            user_id: user_id.to_owned(),
+            company_id: company_id.to_owned(),
+            commerce_read,
+        }
+    }
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if !valid_actor_id(&self.user_id) || !valid_actor_id(&self.company_id) {
+            return Err(session_required());
+        }
+        if !self.commerce_read {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub type CommerceReadActorFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<CommerceReadActor, BusinessError>> + Send + 'a>>;
+
+pub trait CommerceReadSessionPort: Send + Sync {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> CommerceReadActorFuture<'a>;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DenyCommerceReadSession;
+
+impl CommerceReadSessionPort for DenyCommerceReadSession {
+    fn resolve<'a>(
+        &'a self,
+        _host: &'a str,
+        _holding_slug: &'a str,
+        _headers: &'a HeaderMap,
+    ) -> CommerceReadActorFuture<'a> {
+        Box::pin(async { Err(session_required()) })
+    }
 }
 
 fn valid_slug(value: &str) -> bool {
@@ -82,6 +154,33 @@ pub fn resolve_read(kind: &str, values: &[Value]) -> Option<(String, Vec<Value>)
     Some((plan.sql.to_owned(), values.to_vec()))
 }
 
+pub fn scoped_by_id(kind: &str) -> bool {
+    matches!(
+        kind,
+        RD_FULFILLMENT
+            | RD_EXPENSE_RECEIPT_SOURCE_IMAGE
+            | RD_POS_WAREHOUSE_BY_ID_ACTIVE
+            | RD_ORDER_BY_SOURCE_ID
+    )
+}
+
+pub fn resolve_read_scoped(
+    kind: &str,
+    values: &[Value],
+    company_id: &str,
+) -> Option<(String, Vec<Value>)> {
+    if scoped_by_id(kind) {
+        let statement = read_statement(kind)?;
+        if values.len() + 1 != statement.bind_count {
+            return None;
+        }
+        let mut binds = values.to_vec();
+        binds.push(Value::String(company_id.to_owned()));
+        return Some((statement.sql.to_owned(), binds));
+    }
+    resolve_read(kind, values)
+}
+
 pub fn command_plan_executes(kind: &str, values: &[Value]) -> bool {
     if source_fragment(kind).is_some() {
         return false;
@@ -101,6 +200,21 @@ pub async fn run_on_pool(
     values: &[Value],
 ) -> Result<Vec<Value>, BusinessError> {
     let (sql, binds) = resolve_read(kind, values).ok_or_else(invalid)?;
+    let owned = sql_with_dollar_binds(&sql);
+    let rows = bind_values(sqlx::query(AssertSqlSafe(owned.as_str())), &binds)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| unavailable())?;
+    rows.iter().map(row_json).collect()
+}
+
+pub async fn run_on_pool_scoped(
+    pool: &PgPool,
+    kind: &str,
+    values: &[Value],
+    company_id: &str,
+) -> Result<Vec<Value>, BusinessError> {
+    let (sql, binds) = resolve_read_scoped(kind, values, company_id).ok_or_else(invalid)?;
     let owned = sql_with_dollar_binds(&sql);
     let rows = bind_values(sqlx::query(AssertSqlSafe(owned.as_str())), &binds)
         .fetch_all(pool)
@@ -269,16 +383,21 @@ fn bind_values<'q>(mut query: BoundQuery<'q>, values: &'q [Value]) -> BoundQuery
 /// Executing read on a caller-owned connection (composition unit).
 pub struct PgCommerceRead<'c> {
     connection: &'c mut PgConnection,
+    company_id: String,
 }
 
 impl<'c> PgCommerceRead<'c> {
-    pub fn new(connection: &'c mut PgConnection) -> Self {
-        Self { connection }
+    pub fn new(connection: &'c mut PgConnection, company_id: &str) -> Self {
+        Self {
+            connection,
+            company_id: company_id.to_owned(),
+        }
     }
 
     /// Execute one allow-listed read and return every row as a JSON object.
     pub async fn run(&mut self, kind: &str, values: &[Value]) -> Result<Vec<Value>, BusinessError> {
-        let (sql, binds) = resolve_read(kind, values).ok_or_else(invalid)?;
+        let (sql, binds) =
+            resolve_read_scoped(kind, values, &self.company_id).ok_or_else(invalid)?;
         let owned = sql_with_dollar_binds(&sql);
         let rows = bind_values(sqlx::query(AssertSqlSafe(owned.as_str())), &binds)
             .fetch_all(&mut *self.connection)
@@ -309,8 +428,13 @@ impl PgCommerceReadPool {
         }
     }
 
-    async fn run(&self, kind: &str, values: &[Value]) -> Result<Vec<Value>, BusinessError> {
-        run_on_pool(&self.pool, kind, values).await
+    async fn run(
+        &self,
+        kind: &str,
+        values: &[Value],
+        company_id: &str,
+    ) -> Result<Vec<Value>, BusinessError> {
+        run_on_pool_scoped(&self.pool, kind, values, company_id).await
     }
 }
 
@@ -325,6 +449,7 @@ pub struct CommerceReadTarget {
 
 struct CommerceReadState {
     readers: BTreeMap<(String, String), Arc<PgCommerceReadPool>>,
+    session: Arc<dyn CommerceReadSessionPort>,
 }
 
 fn error_response(error: BusinessError) -> Response {
@@ -390,8 +515,13 @@ async fn read_execute(
             .ok_or_else(missing)?;
         let reader = state
             .readers
-            .get(&(host.to_owned(), slug))
+            .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
+        let actor = state
+            .session
+            .resolve(host, &slug, &parts.headers)
+            .await?;
+        actor.validate()?;
         let bytes = to_bytes(body, BODY_LIMIT).await.map_err(|_| invalid())?;
         let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         // No caller SQL: a `sql` member is rejected outright; only the
@@ -410,7 +540,7 @@ async fn read_execute(
         if values.len() > MAX_VALUES {
             return Err(invalid());
         }
-        let rows = reader.run(kind, values).await?;
+        let rows = reader.run(kind, values, &actor.company_id).await?;
         Ok(serde_json::json!({"data": {"results": rows}}))
     }
     .await;
@@ -422,6 +552,13 @@ async fn read_execute(
 
 fn router_state(
     targets: Vec<(CommerceReadTarget, DatabasePool)>,
+) -> Result<Arc<CommerceReadState>, BusinessError> {
+    router_state_with_session(targets, Arc::new(DenyCommerceReadSession))
+}
+
+fn router_state_with_session(
+    targets: Vec<(CommerceReadTarget, DatabasePool)>,
+    session: Arc<dyn CommerceReadSessionPort>,
 ) -> Result<Arc<CommerceReadState>, BusinessError> {
     let mut readers = BTreeMap::new();
     for (target, pool) in targets {
@@ -440,7 +577,7 @@ fn router_state(
     if readers.is_empty() {
         return Err(invalid());
     }
-    Ok(Arc::new(CommerceReadState { readers }))
+    Ok(Arc::new(CommerceReadState { readers, session }))
 }
 
 /// Composition-facing constructor: one shared pool for all targets.
@@ -464,6 +601,32 @@ pub fn router_for_holdings(
     Ok(Router::new()
         .route(READ_EXECUTE_PATH, post(read_execute))
         .with_state(state))
+}
+
+/// Composition-facing constructor with a validated session port.
+pub fn router_for_holdings_with_session(
+    targets: Vec<(CommerceReadTarget, DatabasePool)>,
+    session: Arc<dyn CommerceReadSessionPort>,
+) -> Result<Router, BusinessError> {
+    let state = router_state_with_session(targets, session)?;
+    Ok(Router::new()
+        .route(READ_EXECUTE_PATH, post(read_execute))
+        .with_state(state))
+}
+
+/// Composition-facing constructor: one shared pool with a session port.
+pub fn router_with_session(
+    pool: DatabasePool,
+    targets: Vec<CommerceReadTarget>,
+    session: Arc<dyn CommerceReadSessionPort>,
+) -> Result<Router, BusinessError> {
+    router_for_holdings_with_session(
+        targets
+            .into_iter()
+            .map(|target| (target, pool.clone()))
+            .collect(),
+        session,
+    )
 }
 
 #[cfg(test)]
@@ -645,6 +808,74 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "COMMERCE_READ_UNAVAILABLE");
+    }
+
+    #[test]
+    fn scoped_by_id_kinds_derive_company_bind_from_actor() {
+        for kind in [
+            RD_FULFILLMENT,
+            RD_EXPENSE_RECEIPT_SOURCE_IMAGE,
+            RD_POS_WAREHOUSE_BY_ID_ACTIVE,
+            RD_ORDER_BY_SOURCE_ID,
+        ] {
+            let wire = vec![Value::String("subject-1".into())];
+            let (sql, binds) =
+                resolve_read_scoped(kind, &wire, "company-actor").expect("scoped plan");
+            assert!(sql.contains("company"), "{kind}: {sql}");
+            assert_eq!(binds.len(), 2, "{kind}");
+            assert_eq!(binds[1], Value::String("company-actor".into()), "{kind}");
+            assert!(
+                resolve_read_scoped(kind, &[], "company-actor").is_none(),
+                "{kind} short binds"
+            );
+            assert!(
+                resolve_read_scoped(
+                    kind,
+                    &[
+                        Value::String("subject-1".into()),
+                        Value::String("company-caller".into()),
+                    ],
+                    "company-actor",
+                )
+                .is_none(),
+                "{kind} caller company bind must fail closed"
+            );
+            assert!(resolve_read(kind, &wire).is_none(), "{kind} unscoped wire binds");
+            let (full_sql, full_binds) = resolve_read(
+                kind,
+                &[
+                    Value::String("subject-1".into()),
+                    Value::String("company-actor".into()),
+                ],
+            )
+            .expect("full plan");
+            assert_eq!(sql, full_sql, "{kind}");
+            assert_eq!(binds, full_binds, "{kind}");
+        }
+        let statement = read_statement("commerce_rd_settings_by_company").expect("read kind");
+        let values = vec![Value::String("company".into()); statement.bind_count];
+        assert_eq!(
+            resolve_read_scoped("commerce_rd_settings_by_company", &values, "company-actor"),
+            resolve_read("commerce_rd_settings_by_company", &values)
+        );
+    }
+
+    #[test]
+    fn read_actor_requires_validated_commerce_context() {
+        assert!(CommerceReadActor::new("user-1", "company-1", true).validate().is_ok());
+        let denied = CommerceReadActor::new("user-1", "company-1", false)
+            .validate()
+            .unwrap_err();
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        for actor in [
+            CommerceReadActor::new("", "company-1", true),
+            CommerceReadActor::new("user-1", "", true),
+            CommerceReadActor::new("bad\nid", "company-1", true),
+        ] {
+            let error = actor.validate().unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unauthenticated);
+            assert_eq!(error.code, "COMMERCE_READ_SESSION_REQUIRED");
+        }
     }
 
     #[test]

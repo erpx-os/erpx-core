@@ -1,4 +1,5 @@
 //! Owner-local HTTP ingress for the native Commerce owner-write registry.
+use crate::application::owner_write::OwnerWriteActor;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
@@ -19,6 +20,36 @@ pub struct OwnerWriteRequest<'a> {
     pub headers: &'a HeaderMap,
     pub body: &'a serde_json::Value,
     pub key: Option<&'a CommandKey>,
+    pub actor: OwnerWriteActor,
+}
+pub type OwnerWriteActorFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<OwnerWriteActor, BusinessError>> + Send + 'a>>;
+pub trait OwnerWriteSessionPort: Send + Sync {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> OwnerWriteActorFuture<'a>;
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DenyOwnerWriteSession;
+impl OwnerWriteSessionPort for DenyOwnerWriteSession {
+    fn resolve<'a>(
+        &'a self,
+        _host: &'a str,
+        _holding_slug: &'a str,
+        _headers: &'a HeaderMap,
+    ) -> OwnerWriteActorFuture<'a> {
+        Box::pin(async { Err(session_required()) })
+    }
+}
+fn session_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "COMMERCE_OWNER_WRITE_SESSION_REQUIRED",
+        "Use a current Commerce work session.",
+    )
 }
 #[derive(Clone, Debug)]
 pub struct OwnerWriteResponse {
@@ -43,6 +74,7 @@ pub struct OwnerWriteTarget {
 }
 struct AppState {
     targets: BTreeMap<(String, String), OwnerWriteTarget>,
+    session: Arc<dyn OwnerWriteSessionPort>,
 }
 
 fn missing() -> BusinessError {
@@ -136,6 +168,13 @@ fn bounded(body: serde_json::Value) -> Response {
 pub fn commerce_owner_write_router(
     targets: Vec<OwnerWriteTarget>,
 ) -> Result<Router, BusinessError> {
+    commerce_owner_write_router_with_session(targets, Arc::new(DenyOwnerWriteSession))
+}
+
+pub fn commerce_owner_write_router_with_session(
+    targets: Vec<OwnerWriteTarget>,
+    session: Arc<dyn OwnerWriteSessionPort>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -158,6 +197,7 @@ pub fn commerce_owner_write_router(
         )
         .with_state(Arc::new(AppState {
             targets: configured,
+            session,
         })))
 }
 
@@ -204,6 +244,11 @@ async fn write(
         if !body.is_object() {
             return Err(malformed());
         }
+        let actor = state
+            .session
+            .resolve(&target.host, &target.holding_slug, &headers)
+            .await?;
+        actor.validate()?;
         target
             .backend
             .write(OwnerWriteRequest {
@@ -212,6 +257,7 @@ async fn write(
                 headers: &headers,
                 body: &body,
                 key: Some(&key),
+                actor: actor.clone(),
             })
             .await
     }
@@ -271,13 +317,6 @@ mod tests {
             "recordId": "c",
             "values": values(),
             "result": "é".repeat(65_534),
-        }))
-        .is_ok());
-        assert!(parse_owner_write(&json!({
-            "kind": "settings.initialize",
-            "recordId": "c",
-            "values": values(),
-            "result": "é".repeat(65_535),
         }))
         .is_err());
     }

@@ -695,6 +695,9 @@ pub async fn decide_return(
             .into());
         }
     };
+    if approve && credit_journal_id.is_none() {
+        return Err(unavailable());
+    }
     let order_id: String = row.try_get("order_id").unwrap_or_default();
     let result = {
         let mut v = result;
