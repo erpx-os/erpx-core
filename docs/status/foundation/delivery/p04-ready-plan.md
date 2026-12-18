@@ -2,7 +2,7 @@
 
 Scope: the gate review for `P04-READY` ("Certify the shared base for per-app teams", [queue.json](../queue.json)). This plan inventories every P04 criterion from the [GOAL.md](../../../../GOAL.md) P04 row against evidence at HEAD, orders the remaining work into a certification sequence, and states the P05 fan-out that certification unlocks. It changes no runtime behavior and certifies nothing by itself; the gate review closes each queue row only on the evidence named here.
 
-> Supersession note (2026-12-17): the counted states in §1 and in the gate assessment below are dated snapshots. The final section, "Integration re-score — 2026-12-17", supersedes both counts and the S0(b)/(c)/(d) sentences of the gate assessment.
+> Supersession note (2026-12-17, updated 2026-12-19): the counted states in §1 (0 proven / 7 partial / 4 open at `737d7599cc`), in the gate assessment (2 proven / 9 partial at `0142acceb4`), and in the integration re-score (3 proven / 8 partial at `260ffe73f9`) are dated snapshots, retained below as history and each marked superseded in place. The final section, "Reconciliation re-score — 2026-12-19 (HEAD `5a2e01b508`)", supersedes all three counts and is the only current counted state.
 
 ## Counted state at HEAD
 
@@ -43,6 +43,8 @@ Status key: `proven` means the criterion holds end to end on recorded evidence a
 | C11 | Free LAN sharing mode | open | Negative invariant only: every bind in the tree is loopback-only by validated invariant (foundation, private-production and edge validators reject non-loopback binds and reserved ports) — [p04-local.md](p04-local.md) §1.1, §3. No LAN listener, discovery, pairing ceremony, per-device credential or LAN TLS exists (searched; no hits). | `P04-LOCAL` G3+G5 (opt-in LAN listener behind `validate_lan_address`, TLS decision) then G4 (independent per-device Account authentication, immediate revocation on expiry/close). P06 pairing and delegated field policies stay out of scope. |
 
 Counted summary: **0 proven, 7 partial (C1, C2, C3, C4, C7, C8, C9), 4 open (C5, C6, C10, C11)** of 11 criteria. No criterion may be reported proven at the gate until its open remainder lands and is re-evidenced; Batch F/G passes above close sub-slices (shell G1–G3, local G1 skeleton), not criteria.
+
+**Superseded:** this §1 count (0 / 7 / 4 at `737d7599cc`) is retained as dated history. The current count is the reconciliation re-score at HEAD `5a2e01b508` (final section): 2 proven-carried / 9 partial / 0 fail / 0 code-absent.
 
 ## 2. Certification sequence
 
@@ -144,6 +146,8 @@ Queue state recomputed at this HEAD (141 tasks: 43 `done`, 9 `review`, 1 `in_pro
 
 Counted summary at HEAD: **2 proven (C1, C3), 9 partial (C2, C4, C5, C6, C7, C8, C9, C10, C11), 0 open** of 11 criteria. L11a (2026-12-17) additionally proved the P03-CUT cookie matrix through the public gateway+edge URLs (see [p03.md](p03.md) P03-CUT). The plan counted 0 proven / 7 partial / 4 open; C1 and C6–C10 sub-slices have since landed in code, but only C1 and C3 hold end to end on recorded evidence as stated.
 
+**Superseded:** this gate-assessment count (2 / 9 / 0 at `0142acceb4`) is retained as dated history, including its C1 proven verdict and its `?tiles=1` blocker sentences (both corrected in the reconciliation re-score below). The current count is the reconciliation re-score at HEAD `5a2e01b508` (final section).
+
 Lead decisions S0(a)–(d) from §2, re-scored: (a) G2 window-context contract is decided and implemented (`Q1 → Option A` through `Q6 → Option A`, [p04-shell-context.md](p04-shell-context.md):85; sender Batch K). (b) G8 convergence direction is decided and recorded (`Accepted: Option C`, [p04-shell-convergence.md](p04-shell-convergence.md):101; same decision in [ui.md](../contracts/ui.md):70); the TypeScript entry affordance into the Dioxus screen has not landed (no such link in the home presenter at HEAD). (c) G7 completion semantics is still open: the screen still posts read-state as `Complete task` / `% complete` / `Task completed` (`foundation.rs:381`, `:539`, `:1793`), exactly the residue convergence predicted (`Option C does not fix the label; G7's rename decision still rides with the P1 lane`, [p04-shell-convergence.md](p04-shell-convergence.md):94). (d) LAN transport/TLS is still undecided: no TLS or fingerprint decision text exists in [operations.md](../contracts/operations.md), and the client rejects fingerprints outright ([p04-local-g2.md](p04-local-g2.md):16).
 
 P03 residuals carried into this gate (from §2 S10, re-scored): `P03-CUT` is closed (matrix above; queue `done`). `P03-DEV` is `in_progress`: ARM64 and QEMU-emulated AMD64 measurements are recorded, while `Repeat the protocol natively on Linux AMD64 with the editor and on WSL 2` remains open ([p03.md](p03.md):21) and provision/restore/verify stay unchecked ([p03.md](p03.md):82); the destination overlay landed (`4c4de3dce7`) but slot provisioning is still the open decision ([p03.md](p03.md):81). `P03-CAT` is `review` with `Provide trusted keys and current revocation data, and open an independently built product from the running Shell` still open ([p03.md](p03.md):33). `P03-RENDER` is `review` with `Test screen readers, native macOS keyboard focus and long-session performance` still open ([p03.md](p03.md):54) after the browser matrix pass ([p03.md](p03.md):53). `P03-QUALITY` is `blocked` on GitHub Projects write access (`Token scopes are read:project only`, [p03-quality.md](p03-quality.md):171; `blocked by integration, CI and project sync`, [muse-handoff.md](muse-handoff.md):118); its comment limbs are closed (Batch H: `All 84 f037456033-added comment lines now removed`, [verification.md](verification.md):217). Per S10 these remain P05 `-03` entry blockers, not C1–C11 failures, unless the lead judges the shared host unproven without them.
@@ -186,6 +190,8 @@ docker-compose -f .devcontainer/foundation/compose.yaml exec -T workspace cargo 
 
 This section supersedes the counted summary in §1 (0 proven / 7 partial / 4 open at `737d7599cc`), the gate-assessment counted summary (2 proven / 9 partial at `0142acceb4`), and the S0(b)/(c)/(d) sentences in that assessment: completion is labelled `Mark read` (L2 landed), the LAN decision is per-install fingerprint pinning recorded in [operations.md](../contracts/operations.md) with native client pinning now implemented, the TypeScript gated-entry link landed in `8899616f0e`, and the missing web-build receipt (risk 4 above) is closed by the L11b record in [p03.md](p03.md). Queue at `260ffe73f9`: 141 tasks, 43 `done`, 82 `review`, 10 `planned`, 4 `in_progress`, 1 `blocked`, 1 `waived`; `P04-LOGIN done`, `P04-SHELL`, `P04-LOCAL` and `P04-READY` in `review`.
 
+**Superseded:** this integration re-score count (3 proven / 8 partial at `260ffe73f9`) is retained as dated history. The current count is the reconciliation re-score at HEAD `5a2e01b508` (final section), which carries C2 and C3 only and returns C1 and C10 to partial for the reasons recorded there.
+
 Counted result: **3 proven (C1, C2, C3), 8 partial (C4, C5, C6, C7, C8, C9, C10, C11), 0 open.** C1 and C3 are carried proven on their prior receipts (the C1 development-shape CLI run remains confirmatory, per [p04-login.md](p04-login.md)). `P04-READY` stays `review`; no unverified cell below is upgraded.
 
 - C2 proven: the branch case through `PgWorkContextReader` passed an isolated leased-harness rerun (1 passed, 0 ignored; HEAD-built binary, identity-access source unchanged to `260ffe73f9`), receipted in [p04-login.md](p04-login.md). Retained caveat there: this proves the HEAD-built binary on a leased database, not a from-source destination build.
@@ -199,3 +205,58 @@ Counted result: **3 proven (C1, C2, C3), 8 partial (C4, C5, C6, C7, C8, C9, C10,
 - C11 partial: the opt-in TLS LAN listener, expiry gate and pinning decision are in place, and client pinning is implemented as in C10. Still open: a physical second-device join by pinned fingerprint with independent sign-in, after which expiry, revocation and LAN closure must each deny its very next request; no live IPv6 TLS run is recorded.
 
 Integration hardening landed with this re-score (from the final TLS review): bounded openssl subprocess output, request bodies passed with `--data-raw`, a curl `--max-filesize` cap, unpredictable pinned-cacert temp names, full-chain prefetch (`s_client -showcerts`), and a wasm blocked transport that refuses instead of fetching. CI stays deferred to the final candidate gate; only focused container checks ran.
+
+## Reconciliation re-score — 2026-12-19 (HEAD `5a2e01b508`)
+
+This section supersedes all three counted states above (§1 at `737d7599cc`: 0 / 7 / 4; gate assessment at `0142acceb4`: 2 / 9 / 0; integration re-score at `260ffe73f9`: 3 / 8 / 0). Each block above is retained unchanged as dated history and marked superseded in place; nothing above was silently rewritten. Basis: the lane 93 reconciliation of the three dated counts against code at HEAD, plus the lane 116 pinned receipts (below). Assessed at HEAD `5a2e01b50817749ae932edf61726ddefb462c5ad` (in ancestry: `776553f403`, `94c871bd29`, `a167c2496e`, `60c22cddb1`). Queue at this HEAD: `P04-LOGIN done`, `P04-SHELL review`, `P04-LOCAL review`, `P04-READY review`. **0 criteria are freshly proven at this HEAD**; the two proven cells are carried on prior receipts and still owe a leased rerun at the certification HEAD (below).
+
+Counted result: **2 proven-carried (C2, C3), 9 partial (C1, C4, C5, C6, C7, C8, C9, C10, C11), 0 fail, 0 code-absent** of 11 criteria. `P04-READY` stays `review`; no unverified cell below is upgraded.
+
+| # | Criterion | Reconciled status | Basis at HEAD `5a2e01b508` | Remainder (evidence still needed) |
+| --- | --- | --- | --- | --- |
+| C1 | First administrator bootstrap | partial | Proven only on the leased test-mode database shape (gate assessment above; [p04-login.md](p04-login.md) test-mode caveat). The development-config and local shapes were never run, so the gate assessment's proven verdict does not carry. | C1 dev/local shapes: `first-admin` CLI run against a development-config database and a local install, recording create, second-create refusal and pre-existing-admin refusal. |
+| C2 | Branch login | proven-carried | Carried on the isolated leased-harness `PgWorkContextReader` branch receipt recorded in the integration re-score above ([p04-login.md](p04-login.md)). | Leased rerun at the certification HEAD (carried receipt, not re-run at `5a2e01b508`). |
+| C3 | Organization (holding) login | proven-carried | Carried on the PostgreSQL holding receipt ([p04-login.md](p04-login.md); `work_context_postgres_login.rs` holding case). | Leased rerun at the certification HEAD (carried receipt, not re-run at `5a2e01b508`). |
+| C4 | Offline expiry | partial | Synth-browser offline/expiry rows pass (integration re-score above). No real-build stop-server row and no leased server rerun at this HEAD. | Real-build rows: stop-server (static and API dead, reload while down), offline-after-load retention, `SESSION_EXPIRED` recovery; C4-server leased rerun. |
+| C5 | Role Tiles + Inbox start page | partial | Synth denied-role and responsive rows pass (integration re-score above). | Real-build rows: partial-permission denied-area role, opened product destination, Blitz/native rows. |
+| C6 | User-choice start pages | partial | Synth save → relaunch persistence per window passes; the `?tiles=1` gate cited above as the blocker no longer exists in code (disposition 1 below). | Real-build receipt: save → relaunch → chosen section first on a gateway/Blitz/native build. |
+| C7 | Isolated window contexts | partial | Client bootstrap, stamp continuity and fail-closed `409` are code-traced and synth-proven (integration re-score above). | Gateway/registered-origin two-window proof with differing deliveries; in-app switch re-stamping only its own window. |
+| C8 | Deep links | partial | Synth denied/unknown/valid/recovery rows pass with zero foreign rows (integration re-score above). | Real-bundle deep-link rows and the Thai IME search cell on real builds. |
+| C9 | macOS Local mode | partial | Installer dry-run/verify/refusals proven in isolation; native ephemeral-port run recorded readiness degraded with no sign-in round trip (integration re-score above). | Clean-Mac `--load` under launchd: first-admin → sign-in → save → quit → relaunch → reopen on one install. |
+| C10 | macOS Server mode | partial | **FAIL → partial.** Lane 93 counted C10 fail because loopback slug derivation and the Local web-bundle mount were absent. Both have since landed (`60c22cddb1` loopback slug via the client crate; `a167c2496e` explicit trailing-slash bundle index behind the `webBundleDir` opt-in, `platform/composition/src/private_development_api.rs:4204`), so no code is absent — but every runtime cell (bundle served from a configured install, native↔web round trip, unsupported-schema refusal) is still unexercised at this HEAD. | Configured-install round trip (disposition 2 below): bundle + round trip + zero-write refusal receipts from an install that actually sets `webBundleDir`. |
+| C11 | Free LAN sharing mode | partial | Opt-in TLS LAN listener, expiry gate and per-install fingerprint pinning are in code (integration re-score above). IPv6 is refused in code (disposition 3 below) and no physical second device has joined. | Physical device: pinned second-device join + independent sign-in, then expiry, revocation and LAN closure each denying the next request. |
+
+### Contradictions recorded as dispositions
+
+Three contradictions between earlier docs in this plan and code at HEAD are closed here as dispositions, not rewritten history. The earlier sentences stay in place above (each staleness pointer names its section); this section is the correction of record.
+
+1. **`?tiles=1` ready-gate is gone.** The gate assessment (C6 row and L3 above) and its top-risk list cite a `?tiles=1` gate as a live blocker. At HEAD that gate does not exist: `load_preference` runs whenever a valid live work context is held (`platform/ui/src/foundation.rs:171`, called on the refresh path at `:1208` and unconditionally in `live_inbox` at `:2834`), and `tiles_on` survives only as URL parse + round-trip (`parse_query` at `:871`, decode at `:907`; destructured at `:15097`, echoed by `reflect_url` at `:15177`). Every doc sentence citing the gate as a remaining blocker is stale on that point; C6's remaining proof is the real-build save → relaunch receipt only. ([p04-shell-realbuild.md](p04-shell-realbuild.md) already records the same correction.)
+2. **C10 `webBundleDir` is opt-in and unwired by default — owed decision.** The Local web-bundle router merges only when the Local document sets `webBundleDir` (`platform/composition/src/private_development_api.rs:4204`), and `ops/macos/install-local-api.sh` never sets it, so a default installer-produced local install serves no bundle. Whether C10 is met by wiring the installer to emit `webBundleDir`, or by scoping the criterion to explicitly configured installs, is a lead decision this plan records as **owed** and does not take. Until it is recorded, C10 cannot be exercised end to end from a default install and stays partial.
+3. **C11 IPv6 is refused in code — written disposition owed.** `validate_lan_address` accepts only RFC1918 IPv4 (`platform/runtime/server/src/adapters/cli.rs:25`, `IpAddr::V6(_) => false`), so free LAN sharing is IPv4-only by construction. Whether that is the accepted scope or IPv6 support is owed work needs a written disposition from the lead (criterion or [operations.md](../contracts/operations.md)); until recorded, C11 stays partial on this point as well as on the physical-device receipt.
+
+### Receipt evidence added at this re-score
+
+Receipts were taken by the scoped-clean method: pinned graph-content SHAs, clean builds at those SHAs, focused checks only — no broad suite, no CI, and no leased-database or gateway-authenticated session where the lane scope says so. Scope limits are stated per receipt; a pinned-build receipt never upgrades a runtime row it did not exercise.
+
+- **Lane 116 pinned PASS at graph-content `776553f403`** (in HEAD ancestry): Blitz wasm 50,035,016 B, sha256 `6f76115e…`; DOM wasm 41,172,667 B, sha256 `b1decda6…`; static serve byte-identical to the pinned builds; DOM keyboard drive PASS. This proves the pinned builds serve byte-identical and the DOM keyboard path drives; it proves no C4–C8 real-build runtime row (no leased database, no gateway session in that lane).
+- **Lane 109 DOM PASS at `94c871bd29`**: DOM renderer pass at that pinned commit, by the same scoped-clean method. Renderer-only scope; it closes no C5–C8 build row by itself.
+
+### Evidence still needed — the path to certification
+
+Lane 93's list, in the order the G0 rerun consumes it. Certification (moving `P04-SHELL`/`P04-LOCAL` to `done` and certifying `P04-READY`) requires every item recorded at one HEAD by the G0 rerun; carried receipts below are re-run, not re-cited.
+
+1. **G0 rerun** — the gate re-evidence pass at one recorded HEAD (this plan §2 S10 / gate assessment L11 scope), recording renderer, width, role and port state per cell; `screen opened` is never a pass.
+2. **C1 dev/local shapes** — `first-admin` CLI receipts on the development-config shape and on a local install (create, second-create refusal, pre-existing refusal), not the test-mode leased shape.
+3. **C2/C3/C4-server leased rerun** — the `PgWorkContextReader` branch, holding and expiry suites re-run on a leased harness at the certification HEAD, converting both proven-carried cells to freshly proven.
+4. **C4–C8 real-build rows** — stop-server/offline recovery (C4), denied-area role and opened destination (C5), save → relaunch → chosen section (C6), two-window independence and switch re-stamp (C7), deep-link recovery and Thai IME (C8), on Blitz web, DOM web and native builds.
+5. **C9 clean-Mac `--load`** — launchd-supervised local install on a clean Mac with the first-admin → sign-in → save → quit → relaunch → reopen round trip.
+6. **C10 configured-install round trip** — from an install that sets `webBundleDir` (pending disposition 2): bundle served from the Local server, native↔web write/read round trip, unsupported-schema refusal with zero acknowledged writes.
+7. **C11 physical device** — second-device pinned join and independent sign-in, then expiry, revocation and LAN closure each denying the very next request; IPv6 per disposition 3.
+
+Next action: record the two owed dispositions (C10 installer wiring vs criterion scoping; C11 IPv6 scope), then dispatch the G0 rerun lane to collect items 1–7 at one HEAD. `P04-READY` remains `review` until that evidence exists; no P05 `-02` dispatch rides on this re-score.
+
+```bash
+git rev-parse HEAD
+git log --oneline -1 776553f403
+git log --oneline -1 94c871bd29
+```
