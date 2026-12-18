@@ -14,13 +14,14 @@ pub use port::{
     VerificationRequestInput, VerifyPasswordInput, quick_from_ok, reason_chars,
 };
 pub use screens::{
-    ActivateRecord, ChangePasswordRecord, CurrentSessionRecord, DeviceAccountsRecord,
+    ActivateRecord, AssignmentDetailRecord, ChangePasswordRecord, CurrentSessionRecord,
+    DeviceAccountsRecord,
     FirstAdministratorRecord,
     ForgotPasswordRecord, JoinRecord, MyAccess, ProfileRecord, QuickAccessShelf, QuickItem,
     ResetPasswordRecord, RoleContext, Row, SecurityRecord, SessionsRecord, SignInRecord,
     SignUpRecord, TimePreferenceRecord, VerifyEmailRecord, VerifyEmailTokenRecord,
     VerifyPasswordRecord, View,
-    all_signed_out_line, assignment_row,
+    all_signed_out_line, assignment_absent_line, assignment_id_issue, assignment_row,
     assignment_rows, can_revoke, can_revoke_all, can_revoke_others, can_select_device,
     can_sign_out, change_password_issue, clears_attempt, code_issue, current_session_row,
     decision_line, device_row, device_rows,

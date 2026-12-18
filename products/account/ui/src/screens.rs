@@ -352,6 +352,24 @@ pub fn assignment_rows(assignments: &[Assignment]) -> Vec<Row> {
     assignments.iter().map(assignment_row).collect()
 }
 
+pub fn assignment_id_issue(id: &str) -> Option<String> {
+    let ok = !id.is_empty()
+        && id.chars().count() <= 200
+        && !id.chars().any(char::is_control)
+        && id.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+        });
+    if ok {
+        None
+    } else {
+        Some("Select a current assignment.".to_owned())
+    }
+}
+
+pub fn assignment_absent_line() -> String {
+    "That assignment was not found.".to_owned()
+}
+
 pub fn visible_decisions(assignment: &Assignment) -> Vec<&Decision> {
     assignment
         .decisions
@@ -2320,6 +2338,79 @@ pub fn MyAccess(port: Arc<dyn AccountPort>) -> Element {
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AssignmentDetailRecord(port: Arc<dyn AccountPort>, assignment_id: String) -> Element {
+    let first = port.clone();
+    let want = assignment_id.clone();
+    let detail = use_resource(move || {
+        let p = first.clone();
+        let id = want.clone();
+        async move {
+            if let Some(message) = assignment_id_issue(&id) {
+                return Err(AccountError::Invalid(message));
+            }
+            p.get_assignment(&id).await
+        }
+    });
+    let got = detail.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = detail;
+        r.restart();
+    });
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Assignment details")}
+            section { class: "acc-card", aria_label: "Assignment details",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(assignment)) => {
+                        let row = assignment_row(assignment);
+                        let decisions = visible_decisions(assignment);
+                        rsx! {
+                            div { class: "acc-rows",
+                                div { class: "acc-row", key: "{row.id}",
+                                    span { class: "acc-row-title", "{row.title}" }
+                                    span { class: "acc-row-sub", "{row.sub}" }
+                                    span { class: "acc-row-amount", "{row.amount}" }
+                                }
+                            }
+                            if decisions.is_empty() {
+                                p { class: "acc-muted", "No permission decisions listed for this assignment." }
+                            } else {
+                                ul { class: "acc-decisions",
+                                    for decision in decisions {
+                                        li { "{decision_line(decision)}" }
+                                    }
+                                }
+                            }
+                            div { class: "acc-tools",
+                                a { class: "acc-btn acc-btn-ghost", href: "/my-access", "All my access" }
+                            }
+                        }
+                    }
+                    View::Ready(None) => {
+                        let line = format!(
+                            "{} Open My access and choose a current assignment.",
+                            assignment_absent_line()
+                        );
+                        rsx! {
+                            div { class: "acc-empty",
+                                p { class: "acc-empty-title", "Assignment not found" }
+                                p { class: "acc-muted", "{line}" }
+                                div { class: "acc-tools",
+                                    a { class: "acc-btn acc-btn-ghost", href: "/my-access", "Open My access" }
                                 }
                             }
                         }
@@ -5723,6 +5814,80 @@ mod tests {
         Arc::new(DeviceStub { devices })
     }
 
+    struct AssignmentStub {
+        assignment: Option<Assignment>,
+        error: Option<AccountError>,
+    }
+
+    impl AccountPort for AssignmentStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Assignment>> {
+            let assignment = self.assignment.clone();
+            let error = self.error.clone();
+            Box::pin(async move {
+                match error {
+                    Some(error) => Err(error),
+                    None => Ok(assignment),
+                }
+            })
+        }
+    }
+
+    fn assignment_port(assignment: Option<Assignment>) -> Arc<dyn AccountPort> {
+        Arc::new(AssignmentStub {
+            assignment,
+            error: None,
+        })
+    }
+
+    fn assignment_denied_port() -> Arc<dyn AccountPort> {
+        Arc::new(AssignmentStub {
+            assignment: None,
+            error: Some(AccountError::Unauthorized),
+        })
+    }
+
+    fn sample_assignment() -> Assignment {
+        Assignment {
+            id: "assignment-1".to_owned(),
+            company: "Acme Ltd".to_owned(),
+            role: "Finance approver".to_owned(),
+            scope: "Company".to_owned(),
+            expires_at: 1800000000000,
+            active: true,
+            identity: "local".to_owned(),
+            decisions: vec![
+                Decision {
+                    permission: "finance.read".to_owned(),
+                    result: "allowed".to_owned(),
+                    reasons: vec!["Role Finance approver grants this permission.".to_owned()],
+                    conditions: Vec::new(),
+                },
+                Decision {
+                    permission: "finance.pay".to_owned(),
+                    result: "unavailable".to_owned(),
+                    reasons: Vec::new(),
+                    conditions: Vec::new(),
+                },
+            ],
+        }
+    }
+
     fn sample_devices() -> DeviceAccounts {
         DeviceAccounts {
             initialized: true,
@@ -5805,6 +5970,16 @@ mod tests {
 
     fn devices(p: P) -> Element {
         DeviceAccountsRecord(p.port)
+    }
+
+    #[derive(Clone)]
+    struct AssignmentP {
+        port: Arc<dyn AccountPort>,
+        assignment_id: String,
+    }
+
+    fn assignment_detail(p: AssignmentP) -> Element {
+        AssignmentDetailRecord(p.port, p.assignment_id)
     }
 
     fn stub_port() -> Arc<dyn AccountPort> {
@@ -6420,5 +6595,100 @@ mod tests {
             "Enter your current Account password to continue.",
         );
         assert_lacks(&rendered, "Password confirmed.");
+    }
+
+    #[test]
+    fn assignment_id_helpers_mirror_server_rules() {
+        let long = "a".repeat(201);
+        for id in ["", "a/b", "a b", "a\nb", long.as_str(), "café-1"] {
+            assert_eq!(
+                assignment_id_issue(id),
+                Some("Select a current assignment.".to_owned()),
+                "{id:?}"
+            );
+        }
+        assert_eq!(assignment_id_issue("assignment-1"), None);
+        assert_eq!(assignment_id_issue("a:b.c_d-e9"), None);
+        assert_eq!(assignment_id_issue(&"a".repeat(200)), None);
+        assert_eq!(assignment_absent_line(), "That assignment was not found.");
+    }
+
+    #[test]
+    fn assignment_detail_shows_assignment_and_visible_decisions_only() {
+        let rendered = render(
+            assignment_detail,
+            AssignmentP {
+                port: assignment_port(Some(sample_assignment())),
+                assignment_id: "assignment-1".to_owned(),
+            },
+        );
+        assert_has(&rendered, "Assignment details");
+        assert_has(&rendered, "Finance approver");
+        assert_has(&rendered, "Acme Ltd");
+        assert_has(&rendered, "finance.read: allowed.");
+        assert_lacks(&rendered, "finance.pay");
+        assert_lacks(&rendered, "Assignment not found");
+    }
+
+    #[test]
+    fn assignment_detail_without_decisions_shows_empty_decisions_line() {
+        let mut assignment = sample_assignment();
+        assignment.decisions = Vec::new();
+        let rendered = render(
+            assignment_detail,
+            AssignmentP {
+                port: assignment_port(Some(assignment)),
+                assignment_id: "assignment-1".to_owned(),
+            },
+        );
+        assert_has(&rendered, "Finance approver");
+        assert_has(
+            &rendered,
+            "No permission decisions listed for this assignment.",
+        );
+    }
+
+    #[test]
+    fn assignment_detail_absent_shows_not_found_without_row() {
+        let rendered = render(
+            assignment_detail,
+            AssignmentP {
+                port: assignment_port(None),
+                assignment_id: "assignment-9".to_owned(),
+            },
+        );
+        assert_has(&rendered, "Assignment not found");
+        assert_has(&rendered, "That assignment was not found.");
+        assert_lacks(&rendered, "Finance approver");
+    }
+
+    #[test]
+    fn assignment_detail_unusable_id_shows_select_without_data() {
+        let rendered = render(
+            assignment_detail,
+            AssignmentP {
+                port: assignment_port(Some(sample_assignment())),
+                assignment_id: "a/b".to_owned(),
+            },
+        );
+        assert_has(&rendered, "Select a current assignment.");
+        assert_lacks(&rendered, "Finance approver");
+        assert_lacks(&rendered, "Assignment not found");
+    }
+
+    #[test]
+    fn assignment_detail_denied_shows_sign_in_required_without_data() {
+        let rendered = render(
+            assignment_detail,
+            AssignmentP {
+                port: assignment_denied_port(),
+                assignment_id: "assignment-1".to_owned(),
+            },
+        );
+        assert_has(
+            &rendered,
+            "Sign-in required — your session has expired. Sign in again, then try again.",
+        );
+        assert_lacks(&rendered, "Finance approver");
     }
 }
