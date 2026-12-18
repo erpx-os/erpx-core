@@ -1433,6 +1433,760 @@ pub struct HireConsumed {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdvanceItem {
+    pub id: String,
+    pub engagement_id: String,
+    pub person_id: String,
+    pub status: String,
+    pub version: i64,
+    pub amount_minor: i64,
+    pub installment_count: i64,
+    pub first_deduction_period: String,
+    pub currency: String,
+    pub reason: String,
+    pub requested_by: String,
+    pub legal_name: String,
+    pub job_title: String,
+    pub pay_group_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdvanceOption {
+    pub engagement_id: String,
+    pub legal_name: String,
+    pub currency: String,
+    pub pay_group_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AdvanceWorkspace {
+    pub items: Vec<AdvanceItem>,
+    pub options: Vec<AdvanceOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdvanceRequest {
+    pub engagement_id: String,
+    pub amount: String,
+    pub installment_count: i64,
+    pub first_deduction_period: String,
+    pub currency: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdvanceRequested {
+    pub id: String,
+    pub engagement_id: String,
+    pub person_id: String,
+    pub status: String,
+    pub version: i64,
+    pub amount_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdvanceDecision {
+    pub id: String,
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdvanceDecided {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+pub const ADVANCE_DECIDE_ACTIONS: [&str; 3] = ["approve", "reject", "cancel"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryItem {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub employee_user_id: String,
+    pub person_id: String,
+    pub engagement_id: String,
+    pub requested_by: String,
+    pub reviewed_by: Option<String>,
+    pub amount_minor: i64,
+    pub installment_count: i64,
+    pub first_deduction_period: String,
+    pub reason: String,
+    pub source_ref: String,
+    pub original_run_id: String,
+    pub original_item_id: String,
+    pub journal_id: Option<String>,
+    pub legal_basis_ref: Option<String>,
+    pub legal_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryEvent {
+    pub id: String,
+    pub recovery_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecoveryWorkspace {
+    pub items: Vec<RecoveryItem>,
+    pub events: Vec<RecoveryEvent>,
+    pub policy_version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryRequest {
+    pub run_id: String,
+    pub expected_version: i64,
+    pub original_item_id: String,
+    pub source_ref: String,
+    pub amount_minor: i64,
+    pub installment_count: i64,
+    pub first_deduction_period: String,
+    pub reason: String,
+    pub evidence_ref: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryRequested {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub run_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryConsent {
+    pub id: String,
+    pub action: String,
+    pub expected_version: i64,
+    pub signed_name: String,
+    pub agreement_acknowledged: bool,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryConsented {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub agreement_checksum: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryReview {
+    pub id: String,
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub legal_basis_ref: Option<String>,
+    pub reviewed_permissibility: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryReviewed {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryRecognize {
+    pub id: String,
+    pub expected_version: i64,
+    pub entry_date: String,
+    pub period_id: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryRecognized {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub journal_id: String,
+    pub advance_id: String,
+}
+
+pub const RECOVERY_CONSENT_ACTIONS: [&str; 2] = ["consent", "decline"];
+pub const RECOVERY_REVIEW_ACTIONS: [&str; 3] = ["approve", "reject", "cancel"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvaluationEmployee {
+    pub id: String,
+    pub person_id: String,
+    pub name: String,
+    pub user_id: Option<String>,
+    pub position_id: Option<String>,
+    pub level_id: Option<String>,
+    pub job_title: String,
+    pub department: Option<String>,
+    pub currency: String,
+    pub start_date: String,
+    pub end_date: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvaluationAssessment {
+    pub id: String,
+    pub engagement_id: String,
+    pub cycle_id: String,
+    pub role_id: String,
+    pub role_version: i64,
+    pub period_start: String,
+    pub period_end: String,
+    pub status: String,
+    pub version: i64,
+    pub created_by: String,
+    pub reviewed_by: Option<String>,
+    pub confirmed_by: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvaluationRow {
+    pub key: String,
+    pub employee: EvaluationEmployee,
+    pub assessment: Option<EvaluationAssessment>,
+    pub role_ref_id: Option<String>,
+    pub role_ref_version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvaluationWorkspace {
+    pub rows: Vec<EvaluationRow>,
+    pub cycle_id: Option<String>,
+    pub actor_id: String,
+    pub can_write: bool,
+    pub can_configure: bool,
+    pub can_confirm: bool,
+    pub can_compensation: bool,
+    pub can_approve_compensation: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvaluationEvidence {
+    pub id: String,
+    pub source_type: String,
+    pub source_id: Option<String>,
+    pub description: String,
+    pub observed_on: String,
+    pub created_by: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvaluationHistory {
+    pub version: i64,
+    pub status: String,
+    pub actor_id: String,
+    pub reason: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvaluationDetail {
+    pub assessment: EvaluationAssessment,
+    pub evidence: Vec<EvaluationEvidence>,
+    pub history: Vec<EvaluationHistory>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvaluationCreate {
+    pub engagement_id: String,
+    pub cycle_id: String,
+    pub role_id: String,
+    pub role_version: i64,
+    pub period_start: String,
+    pub period_end: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvaluationCreated {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvaluationTransition {
+    pub id: String,
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvaluationEvidenceAdd {
+    pub id: String,
+    pub expected_version: i64,
+    pub source_type: String,
+    pub source_id: Option<String>,
+    pub description: String,
+    pub observed_on: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvaluationEvidenceAdded {
+    pub id: String,
+    pub assessment_version: i64,
+}
+
+pub const EVALUATION_TRANSITIONS: [&str; 4] = ["submit", "calibrate", "confirm", "reopen"];
+pub const EVALUATION_EVIDENCE_SOURCES: [&str; 5] = ["kpi", "task", "project", "learning", "file"];
+
+pub const HR_TOPICS: [&str; 6] = [
+    "levels",
+    "leave",
+    "calendars",
+    "pay-groups",
+    "templates",
+    "lifecycle",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HrTopicRow {
+    pub id: String,
+    pub label: String,
+    pub sub: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HrTopicData {
+    pub topic: String,
+    pub rows: Vec<HrTopicRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleCase {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub version: i64,
+    pub person_id: String,
+    pub engagement_id: String,
+    pub effective_at: i64,
+    pub departure_reason: Option<String>,
+    pub cutoff_effective: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleTask {
+    pub id: String,
+    pub position_id: Option<String>,
+    pub case_id: Option<String>,
+    pub clearance_type: Option<String>,
+    pub title: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecyclePosition {
+    pub id: String,
+    pub title: String,
+    pub version: i64,
+    pub package_id: Option<String>,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub level_id: Option<String>,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleNode {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleRoster {
+    pub person_id: String,
+    pub name: String,
+    pub engagement_id: Option<String>,
+    pub position_id: Option<String>,
+    pub manager_person_id: Option<String>,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleOwner {
+    pub id: String,
+    pub name: String,
+    pub payroll: bool,
+    pub finance: bool,
+    pub equipment: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LifecycleData {
+    pub cases: Vec<LifecycleCase>,
+    pub tasks: Vec<LifecycleTask>,
+    pub positions: Vec<LifecyclePosition>,
+    pub nodes: Vec<LifecycleNode>,
+    pub roster: Vec<LifecycleRoster>,
+    pub clearance_owners: Vec<LifecycleOwner>,
+    pub can_prepare: bool,
+    pub can_manage: bool,
+    pub can_review: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleTaskComplete {
+    pub id: String,
+    pub expected_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleTaskDone {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchSupersede {
+    pub id: String,
+    pub expected_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchMoveItem {
+    pub engagement_id: String,
+    pub position_id: String,
+    pub manager_person_id: Option<String>,
+    pub accept_recommended_leave: bool,
+    pub supersede: Option<BatchSupersede>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchMoveInput {
+    pub effective_at: i64,
+    pub timezone: String,
+    pub reason: String,
+    pub items: Vec<BatchMoveItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchItemPreview {
+    pub engagement_id: String,
+    pub ready: bool,
+    pub blockers: Vec<String>,
+    pub affected_people: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BatchMovePreview {
+    pub ready: bool,
+    pub token: Option<String>,
+    pub items: Vec<BatchItemPreview>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchMoveSubmitted {
+    pub ids: Vec<String>,
+    pub count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayrollSummary {
+    pub people: i64,
+    pub active: i64,
+    pub contractors: i64,
+    pub payroll_runs: i64,
+    pub pending_leave: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedRow {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PostingOptions {
+    pub charts: Vec<NamedRow>,
+    pub periods: Vec<NamedRow>,
+    pub accounts: Vec<NamedRow>,
+    pub mappings: Vec<NamedRow>,
+    pub groups: Vec<NamedRow>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThaiConfiguration {
+    pub profiles: Vec<NamedRow>,
+    pub employees: Vec<NamedRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingGroup {
+    pub id: String,
+    pub name: String,
+    pub currency: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingChart {
+    pub id: String,
+    pub name: String,
+    pub base_currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingAccount {
+    pub id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: String,
+    pub control_kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingPeriod {
+    pub id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub state: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingRate {
+    pub id: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub confirmed_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PostingView {
+    pub company_id: String,
+    pub available: bool,
+    pub context_key: Option<String>,
+    pub selection: Option<PostingGroup>,
+    pub groups: Vec<PostingGroup>,
+    pub can_create_chart: bool,
+    pub can_create_account: bool,
+    pub can_create_period: bool,
+    pub can_confirm_rate: bool,
+    pub charts: Vec<PostingChart>,
+    pub accounts: Vec<PostingAccount>,
+    pub periods: Vec<PostingPeriod>,
+    pub rates: Vec<PostingRate>,
+    pub unavailable_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingChartCreate {
+    pub pay_group_id: String,
+    pub context_key: String,
+    pub name: String,
+    pub base_currency: String,
+    pub accounting_basis: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingChartCreated {
+    pub id: String,
+    pub name: String,
+    pub base_currency: String,
+    pub accounting_basis: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingAccountCreate {
+    pub pay_group_id: String,
+    pub context_key: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub parent_id: Option<String>,
+    pub currency: Option<String>,
+    pub is_control: bool,
+    pub control_kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingAccountCreated {
+    pub id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: String,
+    pub is_control: bool,
+    pub control_kind: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingPeriodCreate {
+    pub pay_group_id: String,
+    pub context_key: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingPeriodCreated {
+    pub id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub state: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingRateCreate {
+    pub pay_group_id: String,
+    pub context_key: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingRateCreated {
+    pub id: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub confirmed_at: i64,
+}
+
+pub const POSTING_KINDS: [&str; 4] = ["chart", "account", "period", "rate"];
+pub const POSTING_ACCOUNT_CATEGORIES: [&str; 3] = ["asset", "liability", "expense"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExplorerDetail {
+    pub kind: String,
+    pub id: String,
+    pub tab: String,
+    pub tabs: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountryPack {
+    pub id: String,
+    pub country_code: String,
+    pub version: String,
+    pub status: String,
+    pub effective_from: Option<String>,
+    pub effective_to: Option<String>,
+    pub adapter_id: Option<String>,
+    pub source_digest: Option<String>,
+    pub record_version: i64,
+    pub export_formats: Vec<String>,
+    pub validated_by: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CountryPackCreate {
+    pub country_code: String,
+    pub version: String,
+    pub rules: Value,
+    pub export_formats: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountryPackCreated {
+    pub id: String,
+    pub country_code: String,
+    pub version: String,
+    pub status: String,
+    pub record_version: i64,
+    pub adapter_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountryPackTransition {
+    pub id: String,
+    pub expected_version: i64,
+    pub status: String,
+    pub proof: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountryPackTransitioned {
+    pub id: String,
+    pub status: String,
+    pub record_version: i64,
+}
+
+pub fn country_pack_allowed_transition(from: &str, to: &str) -> bool {
+    (from == "testing" && to == "validated")
+        || (from == "validated" && to == "active")
+        || (from == "active" && to == "superseded")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimeEntryCreate {
+    pub engagement_id: String,
+    pub work_date: String,
+    pub regular_hours: f64,
+    pub overtime_hours: f64,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimeEntryUpdate {
+    pub id: String,
+    pub work_date: String,
+    pub regular_hours: f64,
+    pub overtime_hours: f64,
+    pub note: String,
+    pub expected_version: i64,
+    pub attachment_set_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimeEntryReview {
+    pub id: String,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimeEntryApprove {
+    pub id: String,
+    pub expected_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimeEntryCommanded {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+pub const EXPLORER_KINDS: [&str; 8] = [
+    "company",
+    "branch",
+    "department",
+    "team",
+    "position",
+    "person",
+    "level",
+    "unassigned",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PeopleError {
     Unauthorized,
     NotFound,
@@ -1867,6 +2621,348 @@ pub trait PeoplePort: Send + Sync {
         Box::pin(async {
             Err(PeopleError::Unavailable(
                 "hire handoff consume is unavailable".into(),
+            ))
+        })
+    }
+    fn list_advances<'a>(&'a self) -> Fut<'a, AdvanceWorkspace> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll advances are unavailable".into(),
+            ))
+        })
+    }
+    fn request_advance<'a>(
+        &'a self,
+        _req: &'a AdvanceRequest,
+        _key: &'a str,
+    ) -> Fut<'a, AdvanceRequested> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll advance request is unavailable".into(),
+            ))
+        })
+    }
+    fn decide_advance<'a>(
+        &'a self,
+        _req: &'a AdvanceDecision,
+        _key: &'a str,
+    ) -> Fut<'a, AdvanceDecided> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll advance decision is unavailable".into(),
+            ))
+        })
+    }
+    fn list_recoveries<'a>(&'a self) -> Fut<'a, RecoveryWorkspace> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll recoveries are unavailable".into(),
+            ))
+        })
+    }
+    fn request_recovery<'a>(
+        &'a self,
+        _req: &'a RecoveryRequest,
+        _key: &'a str,
+    ) -> Fut<'a, RecoveryRequested> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll recovery request is unavailable".into(),
+            ))
+        })
+    }
+    fn consent_recovery<'a>(
+        &'a self,
+        _req: &'a RecoveryConsent,
+        _key: &'a str,
+    ) -> Fut<'a, RecoveryConsented> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll recovery consent is unavailable".into(),
+            ))
+        })
+    }
+    fn review_recovery<'a>(
+        &'a self,
+        _req: &'a RecoveryReview,
+        _key: &'a str,
+    ) -> Fut<'a, RecoveryReviewed> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll recovery review is unavailable".into(),
+            ))
+        })
+    }
+    fn recognize_recovery<'a>(
+        &'a self,
+        _req: &'a RecoveryRecognize,
+        _key: &'a str,
+    ) -> Fut<'a, RecoveryRecognized> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll recovery recognition is unavailable".into(),
+            ))
+        })
+    }
+    fn get_evaluation<'a>(&'a self) -> Fut<'a, EvaluationWorkspace> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "evaluation workspace is unavailable".into(),
+            ))
+        })
+    }
+    fn get_evaluation_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, EvaluationDetail> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "evaluation detail is unavailable".into(),
+            ))
+        })
+    }
+    fn create_evaluation<'a>(
+        &'a self,
+        _req: &'a EvaluationCreate,
+        _key: &'a str,
+    ) -> Fut<'a, EvaluationCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "evaluation create is unavailable".into(),
+            ))
+        })
+    }
+    fn transition_evaluation<'a>(
+        &'a self,
+        _req: &'a EvaluationTransition,
+        _key: &'a str,
+    ) -> Fut<'a, EvaluationCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "evaluation transition is unavailable".into(),
+            ))
+        })
+    }
+    fn add_evaluation_evidence<'a>(
+        &'a self,
+        _req: &'a EvaluationEvidenceAdd,
+        _key: &'a str,
+    ) -> Fut<'a, EvaluationEvidenceAdded> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "evaluation evidence is unavailable".into(),
+            ))
+        })
+    }
+    fn list_hr_topics<'a>(&'a self) -> Fut<'a, Vec<String>> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "HR settings topics are unavailable".into(),
+            ))
+        })
+    }
+    fn get_hr_topic<'a>(&'a self, _topic: &'a str) -> Fut<'a, HrTopicData> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "HR settings topic is unavailable".into(),
+            ))
+        })
+    }
+    fn get_lifecycle<'a>(&'a self) -> Fut<'a, LifecycleData> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "lifecycle data is unavailable".into(),
+            ))
+        })
+    }
+    fn complete_lifecycle_task<'a>(
+        &'a self,
+        _req: &'a LifecycleTaskComplete,
+        _key: &'a str,
+    ) -> Fut<'a, LifecycleTaskDone> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "lifecycle task completion is unavailable".into(),
+            ))
+        })
+    }
+    fn preview_move_batch<'a>(
+        &'a self,
+        _req: &'a BatchMoveInput,
+        _key: &'a str,
+    ) -> Fut<'a, BatchMovePreview> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "placement batch preview is unavailable".into(),
+            ))
+        })
+    }
+    fn submit_move_batch<'a>(
+        &'a self,
+        _req: &'a BatchMoveInput,
+        _token: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, BatchMoveSubmitted> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "placement batch submit is unavailable".into(),
+            ))
+        })
+    }
+    fn get_payroll_summary<'a>(&'a self) -> Fut<'a, PayrollSummary> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll summary is unavailable".into(),
+            ))
+        })
+    }
+    fn get_posting_options<'a>(&'a self) -> Fut<'a, PostingOptions> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "posting options are unavailable".into(),
+            ))
+        })
+    }
+    fn get_thai_configuration<'a>(&'a self) -> Fut<'a, ThaiConfiguration> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "Thai payroll configuration is unavailable".into(),
+            ))
+        })
+    }
+    fn get_posting_prerequisites<'a>(
+        &'a self,
+        _pay_group_id: Option<&'a str>,
+    ) -> Fut<'a, PostingView> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "posting prerequisites are unavailable".into(),
+            ))
+        })
+    }
+    fn create_posting_chart<'a>(
+        &'a self,
+        _req: &'a PostingChartCreate,
+        _key: &'a str,
+    ) -> Fut<'a, PostingChartCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "posting chart create is unavailable".into(),
+            ))
+        })
+    }
+    fn create_posting_account<'a>(
+        &'a self,
+        _req: &'a PostingAccountCreate,
+        _key: &'a str,
+    ) -> Fut<'a, PostingAccountCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "posting account create is unavailable".into(),
+            ))
+        })
+    }
+    fn create_posting_period<'a>(
+        &'a self,
+        _req: &'a PostingPeriodCreate,
+        _key: &'a str,
+    ) -> Fut<'a, PostingPeriodCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "posting period create is unavailable".into(),
+            ))
+        })
+    }
+    fn create_posting_rate<'a>(
+        &'a self,
+        _req: &'a PostingRateCreate,
+        _key: &'a str,
+    ) -> Fut<'a, PostingRateCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "posting rate create is unavailable".into(),
+            ))
+        })
+    }
+    fn get_explorer_detail<'a>(
+        &'a self,
+        _kind: &'a str,
+        _id: &'a str,
+        _tab: &'a str,
+    ) -> Fut<'a, ExplorerDetail> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "directory explorer detail is unavailable".into(),
+            ))
+        })
+    }
+    fn list_country_packs<'a>(&'a self) -> Fut<'a, Vec<CountryPack>> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "country packs are unavailable".into(),
+            ))
+        })
+    }
+    fn create_country_pack<'a>(
+        &'a self,
+        _req: &'a CountryPackCreate,
+        _key: &'a str,
+    ) -> Fut<'a, CountryPackCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "country pack create is unavailable".into(),
+            ))
+        })
+    }
+    fn transition_country_pack<'a>(
+        &'a self,
+        _req: &'a CountryPackTransition,
+        _key: &'a str,
+    ) -> Fut<'a, CountryPackTransitioned> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "country pack transition is unavailable".into(),
+            ))
+        })
+    }
+    fn create_time_entry<'a>(
+        &'a self,
+        _req: &'a TimeEntryCreate,
+        _key: &'a str,
+    ) -> Fut<'a, TimeEntryCommanded> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "time entry create is unavailable".into(),
+            ))
+        })
+    }
+    fn update_time_entry<'a>(
+        &'a self,
+        _req: &'a TimeEntryUpdate,
+        _key: &'a str,
+    ) -> Fut<'a, TimeEntryCommanded> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "time entry update is unavailable".into(),
+            ))
+        })
+    }
+    fn reject_time_entry<'a>(
+        &'a self,
+        _req: &'a TimeEntryReview,
+        _key: &'a str,
+    ) -> Fut<'a, TimeEntryCommanded> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "time entry reject is unavailable".into(),
+            ))
+        })
+    }
+    fn approve_time_entry<'a>(
+        &'a self,
+        _req: &'a TimeEntryApprove,
+        _key: &'a str,
+    ) -> Fut<'a, TimeEntryCommanded> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "time entry approve is unavailable".into(),
             ))
         })
     }
@@ -5719,6 +6815,1934 @@ fn benefit_commanded_of(data: &Value, want_id: Option<&str>) -> Option<BenefitCo
     })
 }
 
+fn trimmed_in(value: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&value.trim().chars().count())
+}
+
+fn either_str<'a>(row: &'a Value, first: &str, second: &str) -> Option<&'a str> {
+    row.get(first)
+        .and_then(Value::as_str)
+        .or_else(|| row.get(second).and_then(Value::as_str))
+}
+
+fn either_opt_id(row: &Value, first: &str, second: &str) -> Option<Option<String>> {
+    match either_str(row, first, second) {
+        None => {
+            if row.get(first).is_some() || row.get(second).is_some() {
+                let present = row.get(first).or_else(|| row.get(second));
+                match present {
+                    Some(Value::Null) => Some(None),
+                    _ => None,
+                }
+            } else {
+                Some(None)
+            }
+        }
+        Some(value) if value.is_empty() => None,
+        Some(value) => Some(Some(value.to_owned())),
+    }
+}
+
+fn advance_item_of(row: &Value) -> Option<AdvanceItem> {
+    let status = req_str(row, "status")?;
+    let currency = req_str(row, "currency")?;
+    let first = date_of(row, "first_deduction_period")?;
+    let amount_minor = minor_of(row, "amount_minor")?;
+    let installments = int_of(row, "installment_count")?;
+    if !matches!(
+        status.as_str(),
+        "pending" | "approved" | "rejected" | "cancelled" | "closed"
+    ) || !currency_ok(&currency)
+        || amount_minor < 1
+        || !(1..=24).contains(&installments)
+    {
+        return None;
+    }
+    Some(AdvanceItem {
+        id: id_of(row)?,
+        engagement_id: word_of(row, "engagement_id")?,
+        person_id: word_of(row, "person_id")?,
+        status,
+        version: version_of(row, "version")?,
+        amount_minor,
+        installment_count: installments,
+        first_deduction_period: first,
+        currency,
+        reason: req_str(row, "reason").filter(|value| trimmed_in(value, 3, 2000))?,
+        requested_by: word_of(row, "requested_by")?,
+        legal_name: req_str(row, "legal_name").unwrap_or_default(),
+        job_title: req_str(row, "job_title").unwrap_or_default(),
+        pay_group_id: opt_id_of(row, "pay_group_id")?,
+    })
+}
+
+fn advance_option_of(row: &Value) -> Option<AdvanceOption> {
+    let currency = req_str(row, "currency")?;
+    if !currency_ok(&currency) {
+        return None;
+    }
+    Some(AdvanceOption {
+        engagement_id: word_of(row, "engagement_id")?,
+        legal_name: req_str(row, "legal_name").filter(|value| !value.trim().is_empty())?,
+        currency,
+        pay_group_id: word_of(row, "pay_group_id")?,
+    })
+}
+
+fn advance_workspace_of(data: &Value) -> Option<AdvanceWorkspace> {
+    Some(AdvanceWorkspace {
+        items: benefit_rows(data, "items", 1000, advance_item_of)?,
+        options: benefit_rows(data, "options", 500, advance_option_of)?,
+    })
+}
+
+fn advance_amount_minor(value: &str) -> Option<i64> {
+    let trimmed = value.trim();
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let (whole, fraction) = match trimmed.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (trimmed, ""),
+    };
+    if !digits(whole) || !(fraction.is_empty() || (1..=2).contains(&fraction.len()) && digits(fraction)) {
+        return None;
+    }
+    let mut padded = fraction.to_owned();
+    while padded.len() < 2 {
+        padded.push('0');
+    }
+    let whole_minor: i128 = whole.parse().ok()?;
+    let frac_minor: i128 = if padded.is_empty() { 0 } else { padded.parse().ok()? };
+    let minor = whole_minor.checked_mul(100)?.checked_add(frac_minor)?;
+    i64::try_from(minor).ok()
+}
+
+fn check_advance_request(req: &AdvanceRequest) -> Result<(), PeopleError> {
+    if !query_id_ok(req.engagement_id.trim()) {
+        return Err(PeopleError::Invalid(
+            "Choose the current employee for this advance.".into(),
+        ));
+    }
+    match advance_amount_minor(&req.amount) {
+        Some(minor) if minor > 0 => {}
+        _ => {
+            return Err(PeopleError::Invalid(
+                "Enter an advance amount greater than zero.".into(),
+            ))
+        }
+    }
+    if !(1..=24).contains(&req.installment_count) {
+        return Err(PeopleError::Invalid(
+            "Choose between 1 and 24 installments.".into(),
+        ));
+    }
+    if !valid_date(&req.first_deduction_period) {
+        return Err(PeopleError::Invalid(
+            "Choose the first deduction period date.".into(),
+        ));
+    }
+    let currency = req.currency.trim();
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err(PeopleError::Invalid(
+            "Choose the three-letter payroll currency.".into(),
+        ));
+    }
+    if !trimmed_in(&req.reason, 3, 2000) {
+        return Err(PeopleError::Invalid(
+            "Enter a reason between 3 and 2000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn advance_request_value(req: &AdvanceRequest) -> Value {
+    serde_json::json!({
+        "engagementId": req.engagement_id.trim(),
+        "amount": req.amount.trim(),
+        "installmentCount": req.installment_count,
+        "firstDeductionPeriod": req.first_deduction_period.trim(),
+        "currency": req.currency.trim().to_uppercase(),
+        "reason": req.reason.trim(),
+    })
+}
+
+fn advance_requested_of(data: &Value, want_engagement: &str) -> Option<AdvanceRequested> {
+    let status = req_str(data, "status")?;
+    let requested = AdvanceRequested {
+        id: id_of(data)?,
+        engagement_id: word_of(data, "engagementId")?,
+        person_id: word_of(data, "personId")?,
+        status,
+        version: version_of(data, "version")?,
+        amount_minor: minor_of(data, "amountMinor")?,
+    };
+    if requested.status != "pending" || requested.engagement_id != want_engagement {
+        return None;
+    }
+    Some(requested)
+}
+
+fn check_advance_decision(req: &AdvanceDecision) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("advance id is required".into()));
+    }
+    if !ADVANCE_DECIDE_ACTIONS.contains(&req.action.trim()) {
+        return Err(PeopleError::Invalid(
+            "Choose approve, reject or cancel for this advance.".into(),
+        ));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current advance before deciding.".into(),
+        ));
+    }
+    if !trimmed_in(&req.reason, 3, 2000) {
+        return Err(PeopleError::Invalid(
+            "Enter a reason between 3 and 2000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn advance_decision_value(req: &AdvanceDecision) -> Value {
+    serde_json::json!({
+        "expectedVersion": req.expected_version,
+        "action": req.action.trim(),
+        "reason": req.reason.trim(),
+    })
+}
+
+fn advance_decided_of(data: &Value, want_id: &str, action: &str) -> Option<AdvanceDecided> {
+    let status = req_str(data, "status")?;
+    let decided = AdvanceDecided {
+        id: id_of(data)?,
+        status,
+        version: version_of(data, "version")?,
+    };
+    let want_status = match action {
+        "approve" => "approved",
+        "reject" => "rejected",
+        "cancel" => "cancelled",
+        _ => return None,
+    };
+    if decided.id != want_id || decided.status != want_status {
+        return None;
+    }
+    Some(decided)
+}
+
+fn recovery_item_of(row: &Value) -> Option<RecoveryItem> {
+    let status = req_str(row, "status")?;
+    let first = date_of(row, "first_deduction_period")?;
+    let amount_minor = minor_of(row, "amount_minor")?;
+    let installments = int_of(row, "installment_count")?;
+    if !matches!(
+        status.as_str(),
+        "consent_pending"
+            | "review_pending"
+            | "approved"
+            | "rejected"
+            | "cancelled"
+            | "declined"
+            | "recognized"
+    ) || amount_minor < 1
+        || !(1..=24).contains(&installments)
+        || !first.ends_with("-01")
+    {
+        return None;
+    }
+    Some(RecoveryItem {
+        id: id_of(row)?,
+        status,
+        version: version_of(row, "version")?,
+        employee_user_id: word_of(row, "employee_user_id")?,
+        person_id: word_of(row, "person_id")?,
+        engagement_id: word_of(row, "engagement_id")?,
+        requested_by: word_of(row, "requested_by")?,
+        reviewed_by: opt_id_of(row, "reviewed_by")?,
+        amount_minor,
+        installment_count: installments,
+        first_deduction_period: first,
+        reason: req_str(row, "reason").filter(|value| trimmed_in(value, 10, 2000))?,
+        source_ref: req_str(row, "source_ref").filter(|value| trimmed_in(value, 8, 200))?,
+        original_run_id: word_of(row, "original_run_id")?,
+        original_item_id: word_of(row, "original_item_id")?,
+        journal_id: opt_id_of(row, "journal_id")?,
+        legal_basis_ref: opt_text_of(row, "legal_basis_ref")?,
+        legal_name: req_str(row, "legal_name").unwrap_or_default(),
+    })
+}
+
+fn recovery_event_of(row: &Value) -> Option<RecoveryEvent> {
+    Some(RecoveryEvent {
+        id: id_of(row)?,
+        recovery_id: word_of(row, "recovery_id")?,
+    })
+}
+
+fn recovery_workspace_of(data: &Value) -> Option<RecoveryWorkspace> {
+    let policy = data.get("policy")?;
+    Some(RecoveryWorkspace {
+        items: benefit_rows(data, "items", 1000, recovery_item_of)?,
+        events: benefit_rows(data, "events", 5000, recovery_event_of)?,
+        policy_version: word_of(policy, "version")?,
+    })
+}
+
+fn check_recovery_request(req: &RecoveryRequest) -> Result<(), PeopleError> {
+    if !query_id_ok(req.run_id.trim()) {
+        return Err(PeopleError::Invalid(
+            "Choose the posted payroll run for this recovery.".into(),
+        ));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current payroll run before requesting a recovery.".into(),
+        ));
+    }
+    if !query_id_ok(req.original_item_id.trim()) {
+        return Err(PeopleError::Invalid(
+            "Choose the original posted payroll item to recover.".into(),
+        ));
+    }
+    if !trimmed_in(&req.source_ref, 8, 200) {
+        return Err(PeopleError::Invalid(
+            "Enter a source reference between 8 and 200 characters.".into(),
+        ));
+    }
+    if req.amount_minor < 1 {
+        return Err(PeopleError::Invalid(
+            "Enter a recovery amount greater than zero.".into(),
+        ));
+    }
+    if !(1..=24).contains(&req.installment_count) {
+        return Err(PeopleError::Invalid(
+            "Choose between 1 and 24 installments.".into(),
+        ));
+    }
+    if !valid_date(&req.first_deduction_period) || !req.first_deduction_period.ends_with("-01") {
+        return Err(PeopleError::Invalid(
+            "Choose the first day of a monthly deduction period.".into(),
+        ));
+    }
+    if !trimmed_in(&req.reason, 10, 2000) {
+        return Err(PeopleError::Invalid(
+            "Enter a recovery reason between 10 and 2000 characters.".into(),
+        ));
+    }
+    if !trimmed_in(&req.evidence_ref, 8, 2000) {
+        return Err(PeopleError::Invalid(
+            "Enter recovery evidence of at least 8 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn recovery_request_value(req: &RecoveryRequest) -> Value {
+    serde_json::json!({
+        "expectedVersion": req.expected_version,
+        "originalItemId": req.original_item_id.trim(),
+        "sourceRef": req.source_ref.trim(),
+        "amountMinor": req.amount_minor,
+        "installmentCount": req.installment_count,
+        "firstDeductionPeriod": req.first_deduction_period.trim(),
+        "reason": req.reason.trim(),
+        "evidenceRef": req.evidence_ref.trim(),
+    })
+}
+
+fn recovery_requested_of(data: &Value, want_run: &str) -> Option<RecoveryRequested> {
+    let requested = RecoveryRequested {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+        run_id: word_of(data, "runId")?,
+    };
+    if requested.status != "consent_pending" || requested.run_id != want_run {
+        return None;
+    }
+    Some(requested)
+}
+
+fn check_recovery_consent(req: &RecoveryConsent) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("recovery id is required".into()));
+    }
+    if !RECOVERY_CONSENT_ACTIONS.contains(&req.action.trim()) {
+        return Err(PeopleError::Invalid(
+            "Choose consent or decline for this recovery agreement.".into(),
+        ));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current recovery before deciding.".into(),
+        ));
+    }
+    if !trimmed_in(&req.signed_name, 2, 200) {
+        return Err(PeopleError::Invalid(
+            "Enter your own current legal name between 2 and 200 characters.".into(),
+        ));
+    }
+    if req.action.trim() == "consent" && !req.agreement_acknowledged {
+        return Err(PeopleError::Invalid(
+            "Acknowledge the recovery agreement amount, source and schedule.".into(),
+        ));
+    }
+    if !trimmed_in(&req.reason, 10, 2000) {
+        return Err(PeopleError::Invalid(
+            "Enter a reason between 10 and 2000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn recovery_consent_value(req: &RecoveryConsent) -> Value {
+    serde_json::json!({
+        "expectedVersion": req.expected_version,
+        "action": req.action.trim(),
+        "signedName": req.signed_name.trim(),
+        "agreementAcknowledged": req.agreement_acknowledged,
+        "reason": req.reason.trim(),
+    })
+}
+
+fn recovery_consented_of(data: &Value, want_id: &str, action: &str) -> Option<RecoveryConsented> {
+    let consented = RecoveryConsented {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+        agreement_checksum: opt_text_of(data, "agreementChecksum")?,
+    };
+    let want_status = match action {
+        "consent" => "review_pending",
+        "decline" => "declined",
+        _ => return None,
+    };
+    if consented.id != want_id || consented.status != want_status {
+        return None;
+    }
+    if action == "consent"
+        && consented
+            .agreement_checksum
+            .as_deref()
+            .is_none_or(|value| value.is_empty())
+    {
+        return None;
+    }
+    Some(consented)
+}
+
+fn check_recovery_review(req: &RecoveryReview) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("recovery id is required".into()));
+    }
+    if !RECOVERY_REVIEW_ACTIONS.contains(&req.action.trim()) {
+        return Err(PeopleError::Invalid(
+            "Choose approve, reject or cancel for this recovery.".into(),
+        ));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current recovery before reviewing.".into(),
+        ));
+    }
+    if !trimmed_in(&req.reason, 10, 2000) {
+        return Err(PeopleError::Invalid(
+            "Enter a review reason between 10 and 2000 characters.".into(),
+        ));
+    }
+    if let Some(reference) = &req.legal_basis_ref {
+        if !trimmed_in(reference, 8, 2000) {
+            return Err(PeopleError::Invalid(
+                "Record the lawful basis reference of at least 8 characters.".into(),
+            ));
+        }
+    }
+    if req.action.trim() == "approve"
+        && (req.reviewed_permissibility != Some(true) || req.legal_basis_ref.is_none())
+    {
+        return Err(PeopleError::Invalid(
+            "Confirm reviewed permissibility and record the lawful basis before approving.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn recovery_review_value(req: &RecoveryReview) -> Value {
+    serde_json::json!({
+        "expectedVersion": req.expected_version,
+        "action": req.action.trim(),
+        "reason": req.reason.trim(),
+        "legalBasisRef": req.legal_basis_ref.as_deref().map(str::trim),
+        "reviewedPermissibility": req.reviewed_permissibility,
+    })
+}
+
+fn recovery_reviewed_of(data: &Value, want_id: &str, action: &str) -> Option<RecoveryReviewed> {
+    let reviewed = RecoveryReviewed {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+    };
+    let want_status = match action {
+        "approve" => "approved",
+        "reject" => "rejected",
+        "cancel" => "cancelled",
+        _ => return None,
+    };
+    if reviewed.id != want_id || reviewed.status != want_status {
+        return None;
+    }
+    Some(reviewed)
+}
+
+fn check_recovery_recognize(req: &RecoveryRecognize) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("recovery id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current recovery before recognition.".into(),
+        ));
+    }
+    if !valid_date(&req.entry_date) {
+        return Err(PeopleError::Invalid("Choose the recognition entry date.".into()));
+    }
+    if !query_id_ok(req.period_id.trim()) {
+        return Err(PeopleError::Invalid("Choose the open accounting period.".into()));
+    }
+    if !trimmed_in(&req.reason, 10, 2000) {
+        return Err(PeopleError::Invalid(
+            "Enter a recognition reason between 10 and 2000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn recovery_recognize_value(req: &RecoveryRecognize) -> Value {
+    serde_json::json!({
+        "expectedVersion": req.expected_version,
+        "entryDate": req.entry_date.trim(),
+        "periodId": req.period_id.trim(),
+        "reason": req.reason.trim(),
+    })
+}
+
+fn recovery_recognized_of(data: &Value, want_id: &str) -> Option<RecoveryRecognized> {
+    let recognized = RecoveryRecognized {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+        journal_id: word_of(data, "journalId")?,
+        advance_id: word_of(data, "advanceId")?,
+    };
+    if recognized.id != want_id || recognized.status != "recognized" {
+        return None;
+    }
+    Some(recognized)
+}
+
+fn evaluation_employee_of(row: &Value) -> Option<EvaluationEmployee> {
+    let currency = req_str(row, "currency")?;
+    let start = req_str(row, "startDate")?;
+    if !currency_ok(&currency) || !valid_date(&start) {
+        return None;
+    }
+    let end = opt_text_of(row, "endDate")?;
+    if let Some(value) = &end {
+        if !valid_date(value) {
+            return None;
+        }
+    }
+    Some(EvaluationEmployee {
+        id: word_of(row, "id")?,
+        person_id: word_of(row, "personId")?,
+        name: req_str(row, "name").filter(|value| !value.trim().is_empty())?,
+        user_id: opt_id_of(row, "userId")?,
+        position_id: opt_id_of(row, "positionId")?,
+        level_id: opt_id_of(row, "levelId")?,
+        job_title: req_str(row, "jobTitle").unwrap_or_default(),
+        department: opt_text_of(row, "department")?,
+        currency,
+        start_date: start,
+        end_date: end,
+        version: version_of(row, "version")?,
+    })
+}
+
+fn evaluation_assessment_of(row: &Value) -> Option<EvaluationAssessment> {
+    let status = req_str(row, "status")?;
+    let start = date_of(row, "period_start")?;
+    let end = date_of(row, "period_end")?;
+    if !matches!(
+        status.as_str(),
+        "draft" | "submitted" | "calibrating" | "confirmed"
+    ) || end < start
+    {
+        return None;
+    }
+    Some(EvaluationAssessment {
+        id: id_of(row)?,
+        engagement_id: word_of(row, "engagement_id")?,
+        cycle_id: word_of(row, "cycle_id")?,
+        role_id: word_of(row, "role_id")?,
+        role_version: version_of(row, "role_version")?,
+        period_start: start,
+        period_end: end,
+        status,
+        version: version_of(row, "version")?,
+        created_by: word_of(row, "created_by")?,
+        reviewed_by: opt_id_of(row, "reviewed_by")?,
+        confirmed_by: opt_id_of(row, "confirmed_by")?,
+    })
+}
+
+fn evaluation_workspace_assessment_of(row: &Value) -> Option<EvaluationAssessment> {
+    let status = req_str(row, "status")?;
+    let start = req_str(row, "periodStart")?;
+    let end = req_str(row, "periodEnd")?;
+    if !matches!(
+        status.as_str(),
+        "draft" | "submitted" | "calibrating" | "confirmed"
+    ) || !valid_date(&start)
+        || !valid_date(&end)
+        || end < start
+    {
+        return None;
+    }
+    Some(EvaluationAssessment {
+        id: id_of(row)?,
+        engagement_id: String::new(),
+        cycle_id: word_of(row, "cycleId")?,
+        role_id: String::new(),
+        role_version: 0,
+        period_start: start,
+        period_end: end,
+        status,
+        version: version_of(row, "version")?,
+        created_by: word_of(row, "createdBy")?,
+        reviewed_by: opt_id_of(row, "reviewedBy")?,
+        confirmed_by: opt_id_of(row, "confirmedBy")?,
+    })
+}
+
+fn evaluation_row_of(row: &Value) -> Option<EvaluationRow> {
+    let role_ref = row.get("roleRef");
+    let (role_ref_id, role_ref_version) = match role_ref {
+        None | Some(Value::Null) => (None, None),
+        Some(value) => (Some(word_of(value, "id")?), Some(version_of(value, "version")?)),
+    };
+    let assessment = match row.get("assessment")? {
+        Value::Null => None,
+        value => Some(evaluation_workspace_assessment_of(value)?),
+    };
+    Some(EvaluationRow {
+        key: word_of(row, "key")?,
+        employee: evaluation_employee_of(row.get("employee")?)?,
+        assessment,
+        role_ref_id,
+        role_ref_version,
+    })
+}
+
+fn evaluation_workspace_of(data: &Value) -> Option<EvaluationWorkspace> {
+    Some(EvaluationWorkspace {
+        rows: benefit_rows(data, "rows", 1000, evaluation_row_of)?,
+        cycle_id: opt_id_of(data, "cycleId")?,
+        actor_id: word_of(data, "actorId")?,
+        can_write: bool_of(data, "canWrite")?,
+        can_configure: bool_of(data, "canConfigure")?,
+        can_confirm: bool_of(data, "canConfirm")?,
+        can_compensation: bool_of(data, "canCompensation")?,
+        can_approve_compensation: bool_of(data, "canApproveCompensation")?,
+    })
+}
+
+fn evaluation_evidence_of(row: &Value) -> Option<EvaluationEvidence> {
+    let source_type = req_str(row, "source_type")?;
+    let observed = date_of(row, "observed_on")?;
+    if !EVALUATION_EVIDENCE_SOURCES.contains(&source_type.as_str()) {
+        return None;
+    }
+    Some(EvaluationEvidence {
+        id: id_of(row)?,
+        source_type,
+        source_id: opt_id_of(row, "source_id")?,
+        description: req_str(row, "description")?,
+        observed_on: observed,
+        created_by: word_of(row, "created_by")?,
+        created_at: stamp_of(row, "created_at")?,
+    })
+}
+
+fn evaluation_history_of(row: &Value) -> Option<EvaluationHistory> {
+    Some(EvaluationHistory {
+        version: version_of(row, "version")?,
+        status: req_str(row, "status")?,
+        actor_id: word_of(row, "actor_id")?,
+        reason: req_str(row, "reason").unwrap_or_default(),
+        created_at: stamp_of(row, "created_at")?,
+    })
+}
+
+fn evaluation_detail_of(data: &Value, want_id: &str) -> Option<EvaluationDetail> {
+    let assessment = evaluation_assessment_of(data.get("assessment")?)?;
+    if assessment.id != want_id {
+        return None;
+    }
+    Some(EvaluationDetail {
+        assessment,
+        evidence: benefit_rows(data, "evidence", 500, evaluation_evidence_of)?,
+        history: benefit_rows(data, "history", 500, evaluation_history_of)?,
+    })
+}
+
+fn check_evaluation_create(req: &EvaluationCreate) -> Result<(), PeopleError> {
+    if !query_id_ok(req.engagement_id.trim())
+        || !query_id_ok(req.cycle_id.trim())
+        || !query_id_ok(req.role_id.trim())
+    {
+        return Err(PeopleError::Invalid(
+            "Choose the current employee, cycle and role.".into(),
+        ));
+    }
+    if req.role_version < 1 {
+        return Err(PeopleError::Invalid("Choose the current role version.".into()));
+    }
+    if !valid_date(&req.period_start) || !valid_date(&req.period_end) {
+        return Err(PeopleError::Invalid("Choose the assessment period dates.".into()));
+    }
+    if req.period_end.as_str() < req.period_start.as_str() {
+        return Err(PeopleError::Invalid(
+            "The assessment period end must be on or after its start.".into(),
+        ));
+    }
+    if !trimmed_in(&req.reason, 3, 4000) {
+        return Err(PeopleError::Invalid(
+            "Enter a reason between 3 and 4000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn evaluation_create_value(req: &EvaluationCreate) -> Value {
+    serde_json::json!({
+        "engagementId": req.engagement_id.trim(),
+        "cycleId": req.cycle_id.trim(),
+        "role": {"id": req.role_id.trim(), "version": req.role_version},
+        "periodStart": req.period_start.trim(),
+        "periodEnd": req.period_end.trim(),
+        "reason": req.reason.trim(),
+    })
+}
+
+fn evaluation_created_of(data: &Value, want_id: Option<&str>) -> Option<EvaluationCreated> {
+    let created = EvaluationCreated {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+    };
+    if !matches!(created.status.as_str(), "draft" | "submitted" | "calibrating" | "confirmed")
+        || want_id.is_some_and(|want| created.id != want)
+    {
+        return None;
+    }
+    Some(created)
+}
+
+fn check_evaluation_transition(req: &EvaluationTransition) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("assessment id is required".into()));
+    }
+    if !EVALUATION_TRANSITIONS.contains(&req.action.trim()) {
+        return Err(PeopleError::Invalid(
+            "Choose submit, calibrate, confirm or reopen for this assessment.".into(),
+        ));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current assessment before changing its step.".into(),
+        ));
+    }
+    if !trimmed_in(&req.reason, 3, 4000) {
+        return Err(PeopleError::Invalid(
+            "Enter a reason between 3 and 4000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn evaluation_transition_value(req: &EvaluationTransition) -> Value {
+    serde_json::json!({
+        "action": req.action.trim(),
+        "expectedVersion": req.expected_version,
+        "reason": req.reason.trim(),
+    })
+}
+
+fn check_evaluation_evidence(req: &EvaluationEvidenceAdd) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("assessment id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current assessment before adding evidence.".into(),
+        ));
+    }
+    let source = req.source_type.trim();
+    if !EVALUATION_EVIDENCE_SOURCES.contains(&source) {
+        return Err(PeopleError::Invalid(
+            "Choose the evidence source type.".into(),
+        ));
+    }
+    if matches!(source, "task" | "project" | "learning" | "file")
+        && req.source_id.as_deref().is_none_or(|value| !query_id_ok(value.trim()))
+    {
+        return Err(PeopleError::Invalid(
+            "Choose the source record for this evidence.".into(),
+        ));
+    }
+    if !trimmed_in(&req.description, 3, 4000) {
+        return Err(PeopleError::Invalid(
+            "Describe the evidence in 3 to 4000 characters.".into(),
+        ));
+    }
+    if !valid_date(&req.observed_on) {
+        return Err(PeopleError::Invalid("Choose the observed date.".into()));
+    }
+    Ok(())
+}
+
+fn evaluation_evidence_value(req: &EvaluationEvidenceAdd) -> Value {
+    serde_json::json!({
+        "expectedVersion": req.expected_version,
+        "sourceType": req.source_type.trim(),
+        "sourceId": req.source_id.as_deref().map(str::trim),
+        "description": req.description.trim(),
+        "observedOn": req.observed_on.trim(),
+    })
+}
+
+fn evaluation_evidence_added_of(
+    data: &Value,
+    want_assessment_version: i64,
+) -> Option<EvaluationEvidenceAdded> {
+    let added = EvaluationEvidenceAdded {
+        id: id_of(data)?,
+        assessment_version: version_of(data, "assessmentVersion")?,
+    };
+    if added.assessment_version != want_assessment_version {
+        return None;
+    }
+    Some(added)
+}
+
+fn hr_topics_of(data: &Value) -> Option<Vec<String>> {
+    let rows = data.get("topics")?.as_array()?;
+    if rows.len() > HR_TOPICS.len() {
+        return None;
+    }
+    let mut topics: Vec<String> = Vec::new();
+    for row in rows {
+        let topic = row.as_str()?;
+        if !HR_TOPICS.contains(&topic) || topics.iter().any(|seen| seen == topic) {
+            return None;
+        }
+        topics.push(topic.to_owned());
+    }
+    Some(topics)
+}
+
+fn hr_topic_key(topic: &str) -> Option<&'static str> {
+    Some(match topic {
+        "levels" => "levels",
+        "leave" | "calendars" => "holidays",
+        "pay-groups" => "groups",
+        "templates" => "templates",
+        "lifecycle" => "owners",
+        _ => return None,
+    })
+}
+
+fn hr_topic_row_of(row: &Value) -> Option<HrTopicRow> {
+    let label = ["name", "title", "display_name", "label", "code"]
+        .iter()
+        .find_map(|key| req_str(row, key).filter(|value| !value.trim().is_empty()))
+        .or_else(|| req_str(row, "engagement_id"))?;
+    let sub = ["holiday_date", "status", "kind", "currency"]
+        .iter()
+        .find_map(|key| req_str(row, key).filter(|value| !value.trim().is_empty()))
+        .unwrap_or_default();
+    Some(HrTopicRow {
+        id: id_of(row)?,
+        label,
+        sub,
+    })
+}
+
+fn hr_topic_data_of(data: &Value, want_topic: &str) -> Option<HrTopicData> {
+    if req_str(data, "topic").as_deref() != Some(want_topic) {
+        return None;
+    }
+    if want_topic == "lifecycle" && !data.get("settings")?.is_object() {
+        return None;
+    }
+    Some(HrTopicData {
+        topic: want_topic.to_owned(),
+        rows: benefit_rows(data, hr_topic_key(want_topic)?, 1000, hr_topic_row_of)?,
+    })
+}
+
+fn lifecycle_case_of(row: &Value) -> Option<LifecycleCase> {
+    let kind = req_str(row, "kind")?;
+    if !matches!(kind.as_str(), "onboarding" | "transfer" | "offboarding" | "suspend") {
+        return None;
+    }
+    Some(LifecycleCase {
+        id: id_of(row)?,
+        kind,
+        status: word_of(row, "status")?,
+        version: version_of(row, "version")?,
+        person_id: word_of(row, "person_id")?,
+        engagement_id: word_of(row, "engagement_id")?,
+        effective_at: int_of(row, "effective_at").filter(|value| *value > 0)?,
+        departure_reason: opt_text_of(row, "departure_reason")?,
+        cutoff_effective: bool_of(row, "cutoffEffective")?,
+    })
+}
+
+fn lifecycle_task_of(row: &Value) -> Option<LifecycleTask> {
+    Some(LifecycleTask {
+        id: id_of(row)?,
+        position_id: opt_id_of(row, "position_id")?,
+        case_id: opt_id_of(row, "case_id")?,
+        clearance_type: opt_text_of(row, "clearance_type")?,
+        title: req_str(row, "title").filter(|value| !value.trim().is_empty())?,
+        status: word_of(row, "status")?,
+        version: version_of(row, "version")?,
+    })
+}
+
+fn lifecycle_position_of(row: &Value) -> Option<LifecyclePosition> {
+    let active = match row.get("active")? {
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_i64()? != 0,
+        _ => return None,
+    };
+    Some(LifecyclePosition {
+        id: id_of(row)?,
+        title: req_str(row, "title").filter(|value| !value.trim().is_empty())?,
+        version: int_of(row, "version").filter(|value| *value >= 0)?,
+        package_id: opt_id_of(row, "package_id")?,
+        branch_id: opt_id_of(row, "branch_id")?,
+        department_id: opt_id_of(row, "department_id")?,
+        level_id: opt_id_of(row, "level_id")?,
+        active,
+    })
+}
+
+fn lifecycle_node_of(row: &Value) -> Option<LifecycleNode> {
+    Some(LifecycleNode {
+        id: id_of(row)?,
+        name: req_str(row, "name").filter(|value| !value.trim().is_empty())?,
+        kind: word_of(row, "kind")?,
+    })
+}
+
+fn lifecycle_roster_of(row: &Value) -> Option<LifecycleRoster> {
+    Some(LifecycleRoster {
+        person_id: id_of(row)?,
+        name: req_str(row, "name").filter(|value| !value.trim().is_empty())?,
+        engagement_id: either_opt_id(row, "engagementId", "engagement_id")?,
+        position_id: either_opt_id(row, "positionId", "position_id")?,
+        manager_person_id: either_opt_id(row, "managerPersonId", "manager_person_id")?,
+        status: word_of(row, "status")?,
+    })
+}
+
+fn lifecycle_owner_of(row: &Value) -> Option<LifecycleOwner> {
+    Some(LifecycleOwner {
+        id: id_of(row)?,
+        name: req_str(row, "name").filter(|value| !value.trim().is_empty())?,
+        payroll: bool_of(row, "payroll")?,
+        finance: bool_of(row, "finance")?,
+        equipment: bool_of(row, "equipment")?,
+    })
+}
+
+fn lifecycle_data_of(data: &Value) -> Option<LifecycleData> {
+    Some(LifecycleData {
+        cases: benefit_rows(data, "cases", 1000, lifecycle_case_of)?,
+        tasks: benefit_rows(data, "tasks", 1000, lifecycle_task_of)?,
+        positions: benefit_rows(data, "positions", 1000, lifecycle_position_of)?,
+        nodes: benefit_rows(data, "nodes", 500, lifecycle_node_of)?,
+        roster: benefit_rows(data, "roster", 2000, lifecycle_roster_of)?,
+        clearance_owners: benefit_rows(data, "clearanceOwners", 200, lifecycle_owner_of)?,
+        can_prepare: bool_of(data, "canPrepare")?,
+        can_manage: bool_of(data, "canManage")?,
+        can_review: bool_of(data, "canReview")?,
+    })
+}
+
+fn check_lifecycle_task_complete(req: &LifecycleTaskComplete) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("task id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current clearance task before completing it.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn lifecycle_task_done_of(data: &Value, want_id: &str) -> Option<LifecycleTaskDone> {
+    let mut warnings = Vec::new();
+    if let Some(rows) = data.get("warnings") {
+        for row in rows.as_array()? {
+            warnings.push(row.as_str()?.to_owned());
+        }
+    }
+    let done = LifecycleTaskDone {
+        id: id_of(data)?,
+        status: word_of(data, "status")?,
+        version: version_of(data, "version")?,
+        warnings,
+    };
+    if done.id != want_id {
+        return None;
+    }
+    Some(done)
+}
+
+fn batch_timezone_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 80
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+' | '/'))
+}
+
+fn check_batch_move(req: &BatchMoveInput) -> Result<(), PeopleError> {
+    if req.effective_at < 1 {
+        return Err(PeopleError::Invalid(
+            "Choose a future effective time for these moves.".into(),
+        ));
+    }
+    if !batch_timezone_ok(req.timezone.trim()) {
+        return Err(PeopleError::Invalid("Choose a valid timezone.".into()));
+    }
+    if !trimmed_in(&req.reason, 3, 1000) {
+        return Err(PeopleError::Invalid(
+            "Enter a move reason between 3 and 1000 characters.".into(),
+        ));
+    }
+    if req.items.is_empty() || req.items.len() > 20 {
+        return Err(PeopleError::Invalid(
+            "Choose between 1 and 20 employees for this batch.".into(),
+        ));
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for item in &req.items {
+        if !query_id_ok(item.engagement_id.trim()) || !query_id_ok(item.position_id.trim()) {
+            return Err(PeopleError::Invalid(
+                "Choose the current employee and target position.".into(),
+            ));
+        }
+        if seen.contains(&item.engagement_id.trim()) {
+            return Err(PeopleError::Invalid("Choose each employee once.".into()));
+        }
+        seen.push(item.engagement_id.trim());
+        if let Some(manager) = &item.manager_person_id {
+            if !query_id_ok(manager.trim()) {
+                return Err(PeopleError::Invalid(
+                    "Choose a valid manager or leave the manager unchanged.".into(),
+                ));
+            }
+        }
+        if let Some(supersede) = &item.supersede {
+            if !query_id_ok(supersede.id.trim()) || supersede.expected_version < 1 {
+                return Err(PeopleError::Invalid(
+                    "Reload the older case before confirming its supersede.".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn batch_move_value(req: &BatchMoveInput, token: Option<&str>) -> Value {
+    let mut items = Vec::new();
+    for item in &req.items {
+        let mut row = serde_json::json!({
+            "engagementId": item.engagement_id.trim(),
+            "positionId": item.position_id.trim(),
+            "managerPersonId": item.manager_person_id.as_deref().map(str::trim),
+            "acceptRecommendedLeave": item.accept_recommended_leave,
+        });
+        if let Some(supersede) = &item.supersede {
+            row["supersedeLegacyCase"] = serde_json::json!({
+                "id": supersede.id.trim(),
+                "expectedVersion": supersede.expected_version,
+            });
+        }
+        items.push(row);
+    }
+    let mut body = serde_json::json!({
+        "effectiveAt": req.effective_at,
+        "timezone": req.timezone.trim(),
+        "reason": req.reason.trim(),
+        "items": items,
+    });
+    if let Some(token) = token {
+        body["previewToken"] = Value::String(token.to_owned());
+    }
+    body
+}
+
+fn batch_item_preview_of(row: &Value) -> Option<BatchItemPreview> {
+    let mut blockers = Vec::new();
+    for blocker in row.get("blockers")?.as_array()? {
+        blockers.push(blocker.as_str()?.to_owned());
+    }
+    Some(BatchItemPreview {
+        engagement_id: word_of(row, "engagementId")?,
+        ready: bool_of(row, "ready")?,
+        blockers,
+        affected_people: match row.get("affectedPeople") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_u64()?.try_into().ok()?),
+        },
+    })
+}
+
+fn batch_move_preview_of(data: &Value) -> Option<BatchMovePreview> {
+    let ready = bool_of(data, "ready")?;
+    let token = opt_text_of(data, "token")?;
+    if ready && token.as_deref().is_none_or(|value| value.chars().count() != 64) {
+        return None;
+    }
+    Some(BatchMovePreview {
+        ready,
+        token,
+        items: benefit_rows(data, "items", 20, batch_item_preview_of)?,
+    })
+}
+
+fn batch_move_submitted_of(data: &Value, want_count: usize) -> Option<BatchMoveSubmitted> {
+    let mut ids = Vec::new();
+    for row in data.get("ids")?.as_array()? {
+        let id = row.as_str()?;
+        if id.is_empty() {
+            return None;
+        }
+        ids.push(id.to_owned());
+    }
+    let count = int_of(data, "count")?;
+    if count < 0 || count as usize != ids.len() || ids.len() != want_count {
+        return None;
+    }
+    Some(BatchMoveSubmitted { ids, count })
+}
+
+fn payroll_summary_of(data: &Value) -> Option<PayrollSummary> {
+    let summary = PayrollSummary {
+        people: int_of(data, "people")?,
+        active: int_of(data, "active")?,
+        contractors: int_of(data, "contractors")?,
+        payroll_runs: int_of(data, "payrollRuns")?,
+        pending_leave: int_of(data, "pendingLeave")?,
+    };
+    if [summary.people, summary.active, summary.contractors, summary.payroll_runs, summary.pending_leave]
+        .iter()
+        .any(|value| *value < 0)
+    {
+        return None;
+    }
+    Some(summary)
+}
+
+fn named_row_of(row: &Value) -> Option<NamedRow> {
+    let label = ["name", "legal_name", "display_name", "title", "code", "engagement_id", "employee_name"]
+        .iter()
+        .find_map(|key| req_str(row, key).filter(|value| !value.trim().is_empty()))
+        .unwrap_or_else(|| req_str(row, "id").unwrap_or_default());
+    if label.trim().is_empty() {
+        return None;
+    }
+    Some(NamedRow {
+        id: id_of(row)?,
+        label,
+    })
+}
+
+fn posting_options_of(data: &Value) -> Option<PostingOptions> {
+    Some(PostingOptions {
+        charts: benefit_rows(data, "charts", 500, named_row_of)?,
+        periods: benefit_rows(data, "periods", 500, named_row_of)?,
+        accounts: benefit_rows(data, "accounts", 1000, named_row_of)?,
+        mappings: benefit_rows(data, "mappings", 500, named_row_of)?,
+        groups: benefit_rows(data, "groups", 500, named_row_of)?,
+    })
+}
+
+fn thai_configuration_of(data: &Value) -> Option<ThaiConfiguration> {
+    Some(ThaiConfiguration {
+        profiles: benefit_rows(data, "profiles", 1000, named_row_of)?,
+        employees: benefit_rows(data, "employees", 1000, named_row_of)?,
+    })
+}
+
+fn posting_group_of(row: &Value) -> Option<PostingGroup> {
+    let currency = req_str(row, "currency")?;
+    if !currency_ok(&currency) {
+        return None;
+    }
+    Some(PostingGroup {
+        id: id_of(row)?,
+        name: req_str(row, "name").filter(|value| !value.trim().is_empty())?,
+        currency,
+        status: word_of(row, "status")?,
+    })
+}
+
+fn posting_chart_of(row: &Value) -> Option<PostingChart> {
+    let currency = req_str(row, "baseCurrency")?;
+    if !currency_ok(&currency) {
+        return None;
+    }
+    Some(PostingChart {
+        id: id_of(row)?,
+        name: req_str(row, "name").filter(|value| !value.trim().is_empty())?,
+        base_currency: currency,
+    })
+}
+
+fn posting_account_of(row: &Value) -> Option<PostingAccount> {
+    let category = req_str(row, "category")?;
+    let currency = req_str(row, "currency")?;
+    if !POSTING_ACCOUNT_CATEGORIES.contains(&category.as_str()) || !currency_ok(&currency) {
+        return None;
+    }
+    Some(PostingAccount {
+        id: id_of(row)?,
+        chart_id: word_of(row, "chartId")?,
+        code: req_str(row, "code").filter(|value| !value.trim().is_empty())?,
+        name: req_str(row, "name").filter(|value| !value.trim().is_empty())?,
+        category,
+        currency,
+        control_kind: word_of(row, "controlKind")?,
+    })
+}
+
+fn posting_period_of(row: &Value) -> Option<PostingPeriod> {
+    let start = date_of(row, "startDate")?;
+    let end = date_of(row, "endDate")?;
+    if end < start {
+        return None;
+    }
+    Some(PostingPeriod {
+        id: id_of(row)?,
+        name: req_str(row, "name").filter(|value| !value.trim().is_empty())?,
+        start_date: start,
+        end_date: end,
+        state: word_of(row, "state")?,
+        version: version_of(row, "version")?,
+    })
+}
+
+fn posting_rate_of(row: &Value) -> Option<PostingRate> {
+    let currency = req_str(row, "currency")?;
+    if !valid_rate_text(&req_str(row, "currencyPerUsd")?) {
+        return None;
+    }
+    Some(PostingRate {
+        id: id_of(row)?,
+        currency,
+        effective_date: date_of(row, "effectiveDate")?,
+        currency_per_usd: req_str(row, "currencyPerUsd")?,
+        confirmed_at: stamp_of(row, "confirmedAt")?,
+    })
+}
+
+fn posting_view_of(data: &Value) -> Option<PostingView> {
+    let selection = match data.get("selection")? {
+        Value::Null => None,
+        value => Some(posting_group_of(value)?),
+    };
+    let context_key = opt_text_of(data, "contextKey")?;
+    if let Some(key) = &context_key {
+        if !work_context_ok(key) {
+            return None;
+        }
+    }
+    Some(PostingView {
+        company_id: word_of(data, "companyId")?,
+        available: bool_of(data, "available")?,
+        context_key,
+        selection,
+        groups: benefit_rows(data, "groups", 500, posting_group_of)?,
+        can_create_chart: bool_of(data, "canCreateChart")?,
+        can_create_account: bool_of(data, "canCreateAccount")?,
+        can_create_period: bool_of(data, "canCreatePeriod")?,
+        can_confirm_rate: bool_of(data, "canConfirmRate")?,
+        charts: benefit_rows(data, "charts", 500, posting_chart_of)?,
+        accounts: benefit_rows(data, "accounts", 1000, posting_account_of)?,
+        periods: benefit_rows(data, "periods", 500, posting_period_of)?,
+        rates: benefit_rows(data, "rates", 500, posting_rate_of)?,
+        unavailable_reason: opt_text_of(data, "unavailableReason")?,
+    })
+}
+
+fn posting_envelope_ok(pay_group_id: &str, context_key: &str) -> Result<(), PeopleError> {
+    if !query_id_ok(pay_group_id.trim()) {
+        return Err(PeopleError::Invalid(
+            "Choose the current pay group for posting setup.".into(),
+        ));
+    }
+    if !work_context_ok(context_key.trim()) {
+        return Err(PeopleError::Invalid(
+            "Reload posting setup before creating records.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn posting_envelope(pay_group_id: &str, context_key: &str, input: Value) -> Value {
+    serde_json::json!({
+        "payGroupId": pay_group_id.trim(),
+        "expectedVersion": 0,
+        "contextKey": context_key.trim(),
+        "input": input,
+    })
+}
+
+fn check_posting_chart(req: &PostingChartCreate) -> Result<(), PeopleError> {
+    posting_envelope_ok(&req.pay_group_id, &req.context_key)?;
+    if !trimmed_in(&req.name, 1, 160) {
+        return Err(PeopleError::Invalid(
+            "Enter a chart name between 1 and 160 characters.".into(),
+        ));
+    }
+    let currency = req.base_currency.trim();
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err(PeopleError::Invalid(
+            "Choose the three-letter chart base currency.".into(),
+        ));
+    }
+    if req.accounting_basis.trim().chars().count() > 40 {
+        return Err(PeopleError::Invalid(
+            "Keep the accounting basis within 40 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn posting_chart_value(req: &PostingChartCreate) -> Value {
+    posting_envelope(
+        &req.pay_group_id,
+        &req.context_key,
+        serde_json::json!({
+            "name": req.name.trim(),
+            "baseCurrency": req.base_currency.trim().to_uppercase(),
+            "accountingBasis": req.accounting_basis.trim(),
+        }),
+    )
+}
+
+fn posting_chart_created_of(data: &Value) -> Option<PostingChartCreated> {
+    let currency = req_str(data, "baseCurrency")?;
+    if !currency_ok(&currency) {
+        return None;
+    }
+    Some(PostingChartCreated {
+        id: id_of(data)?,
+        name: req_str(data, "name").filter(|value| !value.trim().is_empty())?,
+        base_currency: currency,
+        accounting_basis: req_str(data, "accountingBasis").unwrap_or_default(),
+        version: version_of(data, "version")?,
+    })
+}
+
+fn check_posting_account(req: &PostingAccountCreate) -> Result<(), PeopleError> {
+    posting_envelope_ok(&req.pay_group_id, &req.context_key)?;
+    if !query_id_ok(req.chart_id.trim()) {
+        return Err(PeopleError::Invalid("Choose the chart for this account.".into()));
+    }
+    if !trimmed_in(&req.code, 1, 40) || !trimmed_in(&req.name, 1, 160) {
+        return Err(PeopleError::Invalid(
+            "Enter an account code and name within the shown limits.".into(),
+        ));
+    }
+    if !POSTING_ACCOUNT_CATEGORIES.contains(&req.category.trim()) {
+        return Err(PeopleError::Invalid(
+            "Choose asset, liability or expense for this account.".into(),
+        ));
+    }
+    if let Some(parent) = &req.parent_id {
+        if parent.trim().chars().count() > 128 {
+            return Err(PeopleError::Invalid(
+                "Choose a shorter parent account reference.".into(),
+            ));
+        }
+    }
+    if let Some(currency) = &req.currency {
+        let currency = currency.trim();
+        if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            return Err(PeopleError::Invalid(
+                "Choose the three-letter account currency.".into(),
+            ));
+        }
+    }
+    let kind = req.control_kind.trim();
+    if !matches!(kind, "none" | "bank") {
+        return Err(PeopleError::Invalid("Choose the account control kind.".into()));
+    }
+    if kind == "bank" && req.category.trim() != "asset" {
+        return Err(PeopleError::Invalid(
+            "A bank account must be an asset account.".into(),
+        ));
+    }
+    if kind == "none" && req.is_control {
+        return Err(PeopleError::Invalid(
+            "Use an ordinary non-control account or choose a control kind.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn posting_account_value(req: &PostingAccountCreate) -> Value {
+    let mut input = serde_json::json!({
+        "chartId": req.chart_id.trim(),
+        "code": req.code.trim(),
+        "name": req.name.trim(),
+        "category": req.category.trim(),
+        "isControl": req.is_control,
+        "controlKind": req.control_kind.trim(),
+    });
+    if let Some(parent) = &req.parent_id {
+        input["parentId"] = Value::String(parent.trim().to_owned());
+    }
+    if let Some(currency) = &req.currency {
+        input["currency"] = Value::String(currency.trim().to_uppercase());
+    }
+    posting_envelope(&req.pay_group_id, &req.context_key, input)
+}
+
+fn posting_account_created_of(data: &Value) -> Option<PostingAccountCreated> {
+    let currency = req_str(data, "currency")?;
+    let category = req_str(data, "category")?;
+    if !currency_ok(&currency) || !POSTING_ACCOUNT_CATEGORIES.contains(&category.as_str()) {
+        return None;
+    }
+    Some(PostingAccountCreated {
+        id: id_of(data)?,
+        chart_id: word_of(data, "chartId")?,
+        code: req_str(data, "code")?,
+        name: req_str(data, "name").filter(|value| !value.trim().is_empty())?,
+        category,
+        currency,
+        is_control: bool_of(data, "isControl")?,
+        control_kind: word_of(data, "controlKind")?,
+        version: version_of(data, "version")?,
+    })
+}
+
+fn check_posting_period(req: &PostingPeriodCreate) -> Result<(), PeopleError> {
+    posting_envelope_ok(&req.pay_group_id, &req.context_key)?;
+    if !trimmed_in(&req.name, 1, 100) {
+        return Err(PeopleError::Invalid(
+            "Enter a period name between 1 and 100 characters.".into(),
+        ));
+    }
+    if !valid_date(&req.start_date) || !valid_date(&req.end_date) {
+        return Err(PeopleError::Invalid("Choose the period start and end dates.".into()));
+    }
+    if req.end_date.as_str() < req.start_date.as_str() {
+        return Err(PeopleError::Invalid(
+            "The period end must be on or after its start.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn posting_period_value(req: &PostingPeriodCreate) -> Value {
+    posting_envelope(
+        &req.pay_group_id,
+        &req.context_key,
+        serde_json::json!({
+            "name": req.name.trim(),
+            "startDate": req.start_date.trim(),
+            "endDate": req.end_date.trim(),
+        }),
+    )
+}
+
+fn posting_period_created_of(data: &Value) -> Option<PostingPeriodCreated> {
+    let start = date_of(data, "startDate")?;
+    let end = date_of(data, "endDate")?;
+    if end < start {
+        return None;
+    }
+    Some(PostingPeriodCreated {
+        id: id_of(data)?,
+        name: req_str(data, "name").filter(|value| !value.trim().is_empty())?,
+        start_date: start,
+        end_date: end,
+        state: word_of(data, "state")?,
+        version: version_of(data, "version")?,
+    })
+}
+
+fn valid_rate_text(value: &str) -> bool {
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (value, None),
+    };
+    (1..=20).contains(&whole.len())
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && match fraction {
+            None => true,
+            Some(fraction) => {
+                (1..=18).contains(&fraction.len())
+                    && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            }
+        }
+}
+
+fn check_posting_rate(req: &PostingRateCreate) -> Result<(), PeopleError> {
+    posting_envelope_ok(&req.pay_group_id, &req.context_key)?;
+    let currency = req.currency.trim();
+    if currency.len() != 3
+        || !currency.bytes().all(|byte| byte.is_ascii_uppercase())
+        || currency == "USD"
+    {
+        return Err(PeopleError::Invalid(
+            "Choose a non-USD three-letter rate currency.".into(),
+        ));
+    }
+    if !valid_date(&req.effective_date) {
+        return Err(PeopleError::Invalid("Choose the rate effective date.".into()));
+    }
+    if !valid_rate_text(req.currency_per_usd.trim()) {
+        return Err(PeopleError::Invalid(
+            "Enter the currency-per-USD rate as a plain decimal.".into(),
+        ));
+    }
+    if req.note.trim().chars().count() > 500 {
+        return Err(PeopleError::Invalid("Keep the rate note within 500 characters.".into()));
+    }
+    Ok(())
+}
+
+fn posting_rate_value(req: &PostingRateCreate) -> Value {
+    posting_envelope(
+        &req.pay_group_id,
+        &req.context_key,
+        serde_json::json!({
+            "currency": req.currency.trim(),
+            "effectiveDate": req.effective_date.trim(),
+            "currencyPerUsd": req.currency_per_usd.trim(),
+            "note": req.note.trim(),
+        }),
+    )
+}
+
+fn posting_rate_created_of(data: &Value) -> Option<PostingRateCreated> {
+    if !valid_rate_text(&req_str(data, "currencyPerUsd")?) {
+        return None;
+    }
+    Some(PostingRateCreated {
+        id: id_of(data)?,
+        currency: req_str(data, "currency").filter(|value| currency_ok(value))?,
+        effective_date: date_of(data, "effectiveDate")?,
+        currency_per_usd: req_str(data, "currencyPerUsd")?,
+        confirmed_at: stamp_of(data, "confirmedAt")?,
+    })
+}
+
+fn explorer_detail_of(data: &Value, want_kind: &str, want_id: &str, want_tab: &str) -> Option<ExplorerDetail> {
+    let selection = data.get("selection")?;
+    if req_str(selection, "kind").as_deref() != Some(want_kind)
+        || req_str(selection, "id").as_deref() != Some(want_id)
+        || req_str(data, "tab").as_deref() != Some(want_tab)
+    {
+        return None;
+    }
+    let mut tabs = Vec::new();
+    for tab in data.get("tabs")?.as_array()? {
+        let tab = tab.as_str()?;
+        if tab.is_empty() || tabs.iter().any(|seen: &String| seen == tab) {
+            return None;
+        }
+        tabs.push(tab.to_owned());
+    }
+    if !tabs.iter().any(|tab| tab == want_tab) {
+        return None;
+    }
+    Some(ExplorerDetail {
+        kind: want_kind.to_owned(),
+        id: want_id.to_owned(),
+        tab: want_tab.to_owned(),
+        tabs,
+    })
+}
+
+fn country_pack_formats(row: &Value) -> Option<Vec<String>> {
+    let items = row.get("export_formats_json")?.as_array()?;
+    if items.len() > 20 {
+        return None;
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let text = item.as_str()?;
+        if text.chars().count() > 80 {
+            return None;
+        }
+        out.push(text.to_owned());
+    }
+    Some(out)
+}
+
+fn country_pack_of(row: &Value) -> Option<CountryPack> {
+    let country_code = req_str(row, "country_code")?;
+    if country_code.len() != 2
+        || !country_code.bytes().all(|byte| byte.is_ascii_alphabetic())
+        || country_code != country_code.to_ascii_uppercase()
+    {
+        return None;
+    }
+    let version = req_str(row, "version")?;
+    if !trimmed_in(&version, 1, 40) || version.trim() != version {
+        return None;
+    }
+    let status = req_str(row, "status")?;
+    if !matches!(status.as_str(), "testing" | "validated" | "active" | "superseded") {
+        return None;
+    }
+    let effective_from = match opt_text_of(row, "effective_from")? {
+        None => None,
+        Some(value) if valid_date(&value) => Some(value),
+        Some(_) => return None,
+    };
+    let effective_to = match (&effective_from, opt_text_of(row, "effective_to")?) {
+        (_, None) => None,
+        (Some(from), Some(value)) if valid_date(&value) && value.as_str() >= from.as_str() => {
+            Some(value)
+        }
+        (None, Some(value)) if valid_date(&value) => Some(value),
+        _ => return None,
+    };
+    let source_digest = match opt_text_of(row, "source_digest")? {
+        None => None,
+        Some(value)
+            if value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) =>
+        {
+            Some(value)
+        }
+        Some(_) => return None,
+    };
+    let updated_at = req_str(row, "updated_at")?;
+    if updated_at.trim().is_empty() {
+        return None;
+    }
+    Some(CountryPack {
+        id: id_of(row)?,
+        country_code,
+        version,
+        status,
+        effective_from,
+        effective_to,
+        adapter_id: opt_id_of(row, "adapter_id")?,
+        source_digest,
+        record_version: version_of(row, "record_version")?,
+        export_formats: country_pack_formats(row)?,
+        validated_by: opt_id_of(row, "validated_by")?,
+        updated_at,
+    })
+}
+
+fn check_country_pack_create(req: &CountryPackCreate) -> Result<(), PeopleError> {
+    let country = req.country_code.trim();
+    if country.chars().count() != 2 || !country.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err(PeopleError::Invalid(
+            "Use a two-letter country code.".into(),
+        ));
+    }
+    if !trimmed_in(&req.version, 1, 40) {
+        return Err(PeopleError::Invalid(
+            "Enter a pack version between 1 and 40 characters.".into(),
+        ));
+    }
+    if !req.rules.is_object() {
+        return Err(PeopleError::Invalid(
+            "Pack rules must be a JSON object.".into(),
+        ));
+    }
+    if req.export_formats.len() > 20
+        || req
+            .export_formats
+            .iter()
+            .any(|item| item.chars().count() > 80)
+    {
+        return Err(PeopleError::Invalid(
+            "Use at most 20 export formats of at most 80 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn country_pack_create_value(req: &CountryPackCreate) -> Value {
+    serde_json::json!({
+        "countryCode": req.country_code.trim().to_ascii_uppercase(),
+        "version": req.version.trim(),
+        "rules": req.rules,
+        "exportFormats": req.export_formats,
+    })
+}
+
+fn country_pack_created_of(data: &Value, req: &CountryPackCreate) -> Option<CountryPackCreated> {
+    let created = CountryPackCreated {
+        id: id_of(data)?,
+        country_code: req_str(data, "countryCode")?,
+        version: req_str(data, "version")?,
+        status: req_str(data, "status")?,
+        record_version: version_of(data, "recordVersion")?,
+        adapter_id: opt_id_of(data, "adapterId")?,
+    };
+    if created.country_code != req.country_code.trim().to_ascii_uppercase()
+        || created.version != req.version.trim()
+        || created.status != "testing"
+        || created.record_version != 1
+    {
+        return None;
+    }
+    Some(created)
+}
+
+fn check_country_pack_transition(req: &CountryPackTransition) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("country pack id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current country pack before deciding.".into(),
+        ));
+    }
+    if !matches!(req.status.trim(), "validated" | "active" | "superseded") {
+        return Err(PeopleError::Invalid(
+            "Choose validated, active or superseded for this pack.".into(),
+        ));
+    }
+    if !trimmed_in(&req.proof, 1, 2000) {
+        return Err(PeopleError::Invalid(
+            "Enter proof between 1 and 2000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn country_pack_transition_value(req: &CountryPackTransition) -> Value {
+    serde_json::json!({
+        "expectedVersion": req.expected_version,
+        "status": req.status.trim(),
+        "proof": req.proof.trim(),
+    })
+}
+
+fn country_pack_transitioned_of(
+    data: &Value,
+    req: &CountryPackTransition,
+) -> Option<CountryPackTransitioned> {
+    let done = CountryPackTransitioned {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        record_version: version_of(data, "recordVersion")?,
+    };
+    if done.id != req.id.trim()
+        || done.status != req.status.trim()
+        || done.record_version != req.expected_version + 1
+    {
+        return None;
+    }
+    Some(done)
+}
+
+fn time_id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'-'
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b':'
+        })
+}
+
+fn check_time_hours(regular: f64, overtime: f64) -> Result<(), PeopleError> {
+    for hours in [regular, overtime] {
+        if !hours.is_finite() || !(0.0..=24.0).contains(&hours) {
+            return Err(PeopleError::Invalid(
+                "Use the exact time-entry fields with valid values.".into(),
+            ));
+        }
+    }
+    let total = regular + overtime;
+    if total <= 0.0 || total > 24.0 {
+        return Err(PeopleError::Invalid(
+            "Enter a positive total of at most 24 hours per day.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_time_work(
+    work_date: &str,
+    note: &str,
+    regular: f64,
+    overtime: f64,
+) -> Result<(), PeopleError> {
+    if !valid_date(work_date.trim()) {
+        return Err(PeopleError::Invalid(
+            "Use the exact time-entry fields with valid values.".into(),
+        ));
+    }
+    if note.chars().count() > 500 {
+        return Err(PeopleError::Invalid(
+            "Use the exact time-entry fields with valid values.".into(),
+        ));
+    }
+    check_time_hours(regular, overtime)
+}
+
+fn check_time_entry_create(req: &TimeEntryCreate) -> Result<(), PeopleError> {
+    if !time_id_ok(req.engagement_id.trim()) {
+        return Err(PeopleError::Invalid(
+            "Use the exact time-entry fields with valid values.".into(),
+        ));
+    }
+    check_time_work(
+        &req.work_date,
+        &req.note,
+        req.regular_hours,
+        req.overtime_hours,
+    )
+}
+
+fn time_entry_create_value(req: &TimeEntryCreate) -> Value {
+    serde_json::json!({
+        "engagementId": req.engagement_id.trim(),
+        "workDate": req.work_date.trim(),
+        "regularHours": req.regular_hours,
+        "overtimeHours": req.overtime_hours,
+        "note": req.note.trim(),
+    })
+}
+
+fn check_time_entry_update(req: &TimeEntryUpdate) -> Result<(), PeopleError> {
+    if !time_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid(
+            "Use the exact time-entry fields with valid values.".into(),
+        ));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current time entry before saving.".into(),
+        ));
+    }
+    if req.attachment_set_ids.len() > 20
+        || req
+            .attachment_set_ids
+            .iter()
+            .any(|item| item.trim().is_empty())
+    {
+        return Err(PeopleError::Invalid(
+            "Use the exact time-entry fields with valid values.".into(),
+        ));
+    }
+    check_time_work(
+        &req.work_date,
+        &req.note,
+        req.regular_hours,
+        req.overtime_hours,
+    )
+}
+
+fn time_entry_update_value(req: &TimeEntryUpdate) -> Value {
+    serde_json::json!({
+        "workDate": req.work_date.trim(),
+        "regularHours": req.regular_hours,
+        "overtimeHours": req.overtime_hours,
+        "note": req.note.trim(),
+        "expectedVersion": req.expected_version,
+        "attachmentSetIds": req
+            .attachment_set_ids
+            .iter()
+            .map(|item| item.trim())
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn check_time_entry_review(req: &TimeEntryReview) -> Result<(), PeopleError> {
+    if !time_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("time entry id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current time entry before deciding.".into(),
+        ));
+    }
+    if !trimmed_in(&req.reason, 3, 500) {
+        return Err(PeopleError::Invalid(
+            "String must contain at least 3 character(s)".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn time_entry_review_value(req: &TimeEntryReview) -> Value {
+    serde_json::json!({
+        "expectedVersion": req.expected_version,
+        "reason": req.reason.trim(),
+    })
+}
+
+fn check_time_entry_approve(req: &TimeEntryApprove) -> Result<(), PeopleError> {
+    if !time_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("time entry id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current time entry before deciding.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn time_entry_commanded_of(
+    data: &Value,
+    want: Option<(&str, i64)>,
+    want_status: &str,
+) -> Option<TimeEntryCommanded> {
+    let commanded = TimeEntryCommanded {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+    };
+    if commanded.status != want_status {
+        return None;
+    }
+    if let Some((want_id, want_version)) = want {
+        if commanded.id != want_id || commanded.version != want_version {
+            return None;
+        }
+    }
+    Some(commanded)
+}
+
 impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
     fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
         Box::pin(async move {
@@ -7061,6 +10085,615 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                 .ok_or_else(|| PeopleError::Unavailable("malformed hire consumption result".into()))
         })
     }
+
+    fn list_advances<'a>(&'a self) -> Fut<'a, AdvanceWorkspace> {
+        Box::pin(async move {
+            let reply = self.get("/people/payroll/advances")?;
+            let data = data_of(&reply.body)?;
+            advance_workspace_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed payroll advances".into()))
+        })
+    }
+
+    fn request_advance<'a>(
+        &'a self,
+        req: &'a AdvanceRequest,
+        key: &'a str,
+    ) -> Fut<'a, AdvanceRequested> {
+        Box::pin(async move {
+            check_advance_request(req)?;
+            let body = advance_request_value(req).to_string();
+            let reply = self.post("/people/payroll/advances", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            advance_requested_of(&data, req.engagement_id.trim()).ok_or_else(|| {
+                PeopleError::Unavailable("malformed payroll advance result".into())
+            })
+        })
+    }
+
+    fn decide_advance<'a>(
+        &'a self,
+        req: &'a AdvanceDecision,
+        key: &'a str,
+    ) -> Fut<'a, AdvanceDecided> {
+        Box::pin(async move {
+            check_advance_decision(req)?;
+            let body = advance_decision_value(req).to_string();
+            let suffix = format!(
+                "/people/payroll/advances/{}/decide",
+                escape(req.id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            advance_decided_of(&data, req.id.trim(), req.action.trim()).ok_or_else(|| {
+                PeopleError::Unavailable("malformed payroll advance decision".into())
+            })
+        })
+    }
+
+    fn list_recoveries<'a>(&'a self) -> Fut<'a, RecoveryWorkspace> {
+        Box::pin(async move {
+            let reply = self.get("/people/payroll/recoveries")?;
+            let data = data_of(&reply.body)?;
+            recovery_workspace_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed payroll recoveries".into()))
+        })
+    }
+
+    fn request_recovery<'a>(
+        &'a self,
+        req: &'a RecoveryRequest,
+        key: &'a str,
+    ) -> Fut<'a, RecoveryRequested> {
+        Box::pin(async move {
+            check_recovery_request(req)?;
+            let body = recovery_request_value(req).to_string();
+            let suffix = format!(
+                "/people/payroll/runs/{}/recoveries",
+                escape(req.run_id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            recovery_requested_of(&data, req.run_id.trim()).ok_or_else(|| {
+                PeopleError::Unavailable("malformed payroll recovery result".into())
+            })
+        })
+    }
+
+    fn consent_recovery<'a>(
+        &'a self,
+        req: &'a RecoveryConsent,
+        key: &'a str,
+    ) -> Fut<'a, RecoveryConsented> {
+        Box::pin(async move {
+            check_recovery_consent(req)?;
+            let body = recovery_consent_value(req).to_string();
+            let suffix = format!(
+                "/people/payroll/recoveries/{}/consent",
+                escape(req.id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            recovery_consented_of(&data, req.id.trim(), req.action.trim()).ok_or_else(|| {
+                PeopleError::Unavailable("malformed payroll recovery consent".into())
+            })
+        })
+    }
+
+    fn review_recovery<'a>(
+        &'a self,
+        req: &'a RecoveryReview,
+        key: &'a str,
+    ) -> Fut<'a, RecoveryReviewed> {
+        Box::pin(async move {
+            check_recovery_review(req)?;
+            let body = recovery_review_value(req).to_string();
+            let suffix = format!(
+                "/people/payroll/recoveries/{}/review",
+                escape(req.id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            recovery_reviewed_of(&data, req.id.trim(), req.action.trim()).ok_or_else(|| {
+                PeopleError::Unavailable("malformed payroll recovery review".into())
+            })
+        })
+    }
+
+    fn recognize_recovery<'a>(
+        &'a self,
+        req: &'a RecoveryRecognize,
+        key: &'a str,
+    ) -> Fut<'a, RecoveryRecognized> {
+        Box::pin(async move {
+            check_recovery_recognize(req)?;
+            let body = recovery_recognize_value(req).to_string();
+            let suffix = format!(
+                "/people/payroll/recoveries/{}/recognize",
+                escape(req.id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            recovery_recognized_of(&data, req.id.trim()).ok_or_else(|| {
+                PeopleError::Unavailable("malformed payroll recovery recognition".into())
+            })
+        })
+    }
+
+    fn get_evaluation<'a>(&'a self) -> Fut<'a, EvaluationWorkspace> {
+        Box::pin(async move {
+            let reply = self.get("/people/evaluation")?;
+            let data = data_of(&reply.body)?;
+            evaluation_workspace_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed evaluation workspace".into()))
+        })
+    }
+
+    fn get_evaluation_detail<'a>(&'a self, id: &'a str) -> Fut<'a, EvaluationDetail> {
+        Box::pin(async move {
+            if !query_id_ok(id.trim()) {
+                return Err(PeopleError::Invalid("assessment id is required".into()));
+            }
+            let suffix = format!("/people/evaluation/assessments/{}", escape(id.trim()));
+            let Some(reply) = self.get_opt(&suffix, &["NOT_FOUND"])? else {
+                return Err(PeopleError::NotFound);
+            };
+            let data = data_of(&reply.body)?;
+            evaluation_detail_of(&data, id.trim())
+                .ok_or_else(|| PeopleError::Unavailable("malformed evaluation detail".into()))
+        })
+    }
+
+    fn create_evaluation<'a>(
+        &'a self,
+        req: &'a EvaluationCreate,
+        key: &'a str,
+    ) -> Fut<'a, EvaluationCreated> {
+        Box::pin(async move {
+            check_evaluation_create(req)?;
+            let body = evaluation_create_value(req).to_string();
+            let reply = self.post("/people/evaluation/assessments", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            evaluation_created_of(&data, None).ok_or_else(|| {
+                PeopleError::Unavailable("malformed evaluation create result".into())
+            })
+        })
+    }
+
+    fn transition_evaluation<'a>(
+        &'a self,
+        req: &'a EvaluationTransition,
+        key: &'a str,
+    ) -> Fut<'a, EvaluationCreated> {
+        Box::pin(async move {
+            check_evaluation_transition(req)?;
+            let body = evaluation_transition_value(req).to_string();
+            let suffix = format!(
+                "/people/evaluation/assessments/{}/transition",
+                escape(req.id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            evaluation_created_of(&data, Some(req.id.trim())).ok_or_else(|| {
+                PeopleError::Unavailable("malformed evaluation transition result".into())
+            })
+        })
+    }
+
+    fn add_evaluation_evidence<'a>(
+        &'a self,
+        req: &'a EvaluationEvidenceAdd,
+        key: &'a str,
+    ) -> Fut<'a, EvaluationEvidenceAdded> {
+        Box::pin(async move {
+            check_evaluation_evidence(req)?;
+            let body = evaluation_evidence_value(req).to_string();
+            let suffix = format!(
+                "/people/evaluation/assessments/{}/evidence",
+                escape(req.id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            evaluation_evidence_added_of(&data, req.expected_version + 1).ok_or_else(|| {
+                PeopleError::Unavailable("malformed evaluation evidence result".into())
+            })
+        })
+    }
+
+    fn list_hr_topics<'a>(&'a self) -> Fut<'a, Vec<String>> {
+        Box::pin(async move {
+            let reply = self.get("/people/hr-settings")?;
+            let data = data_of(&reply.body)?;
+            hr_topics_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed HR settings topics".into()))
+        })
+    }
+
+    fn get_hr_topic<'a>(&'a self, topic: &'a str) -> Fut<'a, HrTopicData> {
+        Box::pin(async move {
+            let topic = topic.trim();
+            if !HR_TOPICS.contains(&topic) {
+                return Err(PeopleError::Invalid(
+                    "Choose a current HR settings topic.".into(),
+                ));
+            }
+            let suffix = format!("/people/hr-settings?topic={}", escape(topic));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            hr_topic_data_of(&data, topic)
+                .ok_or_else(|| PeopleError::Unavailable("malformed HR settings topic".into()))
+        })
+    }
+
+    fn get_lifecycle<'a>(&'a self) -> Fut<'a, LifecycleData> {
+        Box::pin(async move {
+            let reply = self.get("/people/lifecycle")?;
+            let data = data_of(&reply.body)?;
+            lifecycle_data_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed lifecycle data".into()))
+        })
+    }
+
+    fn complete_lifecycle_task<'a>(
+        &'a self,
+        req: &'a LifecycleTaskComplete,
+        key: &'a str,
+    ) -> Fut<'a, LifecycleTaskDone> {
+        Box::pin(async move {
+            check_lifecycle_task_complete(req)?;
+            let body = serde_json::json!({"expectedVersion": req.expected_version}).to_string();
+            let suffix = format!("/people/lifecycle/tasks/{}/complete", escape(req.id.trim()));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            lifecycle_task_done_of(&data, req.id.trim()).ok_or_else(|| {
+                PeopleError::Unavailable("malformed lifecycle task result".into())
+            })
+        })
+    }
+
+    fn preview_move_batch<'a>(
+        &'a self,
+        req: &'a BatchMoveInput,
+        key: &'a str,
+    ) -> Fut<'a, BatchMovePreview> {
+        Box::pin(async move {
+            check_batch_move(req)?;
+            let body = batch_move_value(req, None).to_string();
+            let reply =
+                self.post("/people/lifecycle/placements/batch/preview", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            batch_move_preview_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed placement batch preview".into()))
+        })
+    }
+
+    fn submit_move_batch<'a>(
+        &'a self,
+        req: &'a BatchMoveInput,
+        token: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, BatchMoveSubmitted> {
+        Box::pin(async move {
+            check_batch_move(req)?;
+            let token = token.trim();
+            if token.chars().count() != 64 {
+                return Err(PeopleError::Invalid(
+                    "Preview this batch before submitting it.".into(),
+                ));
+            }
+            let body = batch_move_value(req, Some(token)).to_string();
+            let reply =
+                self.post("/people/lifecycle/placements/batch/submit", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            batch_move_submitted_of(&data, req.items.len()).ok_or_else(|| {
+                PeopleError::Unavailable("malformed placement batch result".into())
+            })
+        })
+    }
+
+    fn get_payroll_summary<'a>(&'a self) -> Fut<'a, PayrollSummary> {
+        Box::pin(async move {
+            let reply = self.get("/people/summary")?;
+            let data = data_of(&reply.body)?;
+            payroll_summary_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed payroll summary".into()))
+        })
+    }
+
+    fn get_posting_options<'a>(&'a self) -> Fut<'a, PostingOptions> {
+        Box::pin(async move {
+            let reply = self.get("/people/payroll/posting-options")?;
+            let data = data_of(&reply.body)?;
+            posting_options_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed posting options".into()))
+        })
+    }
+
+    fn get_thai_configuration<'a>(&'a self) -> Fut<'a, ThaiConfiguration> {
+        Box::pin(async move {
+            let reply = self.get("/people/payroll/thai-configuration")?;
+            let data = data_of(&reply.body)?;
+            thai_configuration_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed Thai payroll configuration".into())
+            })
+        })
+    }
+
+    fn get_posting_prerequisites<'a>(
+        &'a self,
+        pay_group_id: Option<&'a str>,
+    ) -> Fut<'a, PostingView> {
+        Box::pin(async move {
+            let suffix = match pay_group_id {
+                Some(value) if !value.trim().is_empty() => {
+                    if !query_id_ok(value.trim()) {
+                        return Err(PeopleError::Invalid(
+                            "pay group id is invalid".into(),
+                        ));
+                    }
+                    format!(
+                        "/people/payroll/posting-prerequisites?payGroupId={}",
+                        escape(value.trim())
+                    )
+                }
+                _ => "/people/payroll/posting-prerequisites".to_owned(),
+            };
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            posting_view_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed posting prerequisites".into()))
+        })
+    }
+
+    fn create_posting_chart<'a>(
+        &'a self,
+        req: &'a PostingChartCreate,
+        key: &'a str,
+    ) -> Fut<'a, PostingChartCreated> {
+        Box::pin(async move {
+            check_posting_chart(req)?;
+            let body = posting_chart_value(req).to_string();
+            let reply = self.post(
+                "/people/payroll/posting-prerequisites/charts",
+                &body,
+                Some(key),
+            )?;
+            let data = data_of(&reply.body)?;
+            posting_chart_created_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed posting chart result".into())
+            })
+        })
+    }
+
+    fn create_posting_account<'a>(
+        &'a self,
+        req: &'a PostingAccountCreate,
+        key: &'a str,
+    ) -> Fut<'a, PostingAccountCreated> {
+        Box::pin(async move {
+            check_posting_account(req)?;
+            let body = posting_account_value(req).to_string();
+            let reply = self.post(
+                "/people/payroll/posting-prerequisites/accounts",
+                &body,
+                Some(key),
+            )?;
+            let data = data_of(&reply.body)?;
+            posting_account_created_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed posting account result".into())
+            })
+        })
+    }
+
+    fn create_posting_period<'a>(
+        &'a self,
+        req: &'a PostingPeriodCreate,
+        key: &'a str,
+    ) -> Fut<'a, PostingPeriodCreated> {
+        Box::pin(async move {
+            check_posting_period(req)?;
+            let body = posting_period_value(req).to_string();
+            let reply = self.post(
+                "/people/payroll/posting-prerequisites/periods",
+                &body,
+                Some(key),
+            )?;
+            let data = data_of(&reply.body)?;
+            posting_period_created_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed posting period result".into())
+            })
+        })
+    }
+
+    fn create_posting_rate<'a>(
+        &'a self,
+        req: &'a PostingRateCreate,
+        key: &'a str,
+    ) -> Fut<'a, PostingRateCreated> {
+        Box::pin(async move {
+            check_posting_rate(req)?;
+            let body = posting_rate_value(req).to_string();
+            let reply = self.post(
+                "/people/payroll/posting-prerequisites/rates",
+                &body,
+                Some(key),
+            )?;
+            let data = data_of(&reply.body)?;
+            posting_rate_created_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed posting rate result".into())
+            })
+        })
+    }
+
+    fn get_explorer_detail<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        tab: &'a str,
+    ) -> Fut<'a, ExplorerDetail> {
+        Box::pin(async move {
+            let kind = kind.trim();
+            let id = id.trim();
+            let tab = tab.trim();
+            if !EXPLORER_KINDS.contains(&kind) {
+                return Err(PeopleError::Invalid(
+                    "Choose a current directory item.".into(),
+                ));
+            }
+            if !query_id_ok(id) {
+                return Err(PeopleError::Invalid("directory item id is required".into()));
+            }
+            if tab.is_empty() || tab.chars().count() > 40 {
+                return Err(PeopleError::Invalid("Choose a directory section.".into()));
+            }
+            let suffix = format!(
+                "/people/explorer-detail?kind={}&id={}&tab={}",
+                escape(kind),
+                escape(id),
+                escape(tab)
+            );
+            let Some(reply) = self.get_opt(&suffix, &["EXPLORER_ITEM_NOT_FOUND"])? else {
+                return Err(PeopleError::NotFound);
+            };
+            let data = data_of(&reply.body)?;
+            explorer_detail_of(&data, kind, id, tab).ok_or_else(|| {
+                PeopleError::Unavailable("malformed directory explorer detail".into())
+            })
+        })
+    }
+
+    fn list_country_packs<'a>(&'a self) -> Fut<'a, Vec<CountryPack>> {
+        Box::pin(async move {
+            let reply = self.get("/people/country-packs")?;
+            let data = data_of(&reply.body)?;
+            rows_of(&data, "country packs")?
+                .iter()
+                .map(|row| {
+                    country_pack_of(row).ok_or_else(|| {
+                        PeopleError::Unavailable("malformed country pack".into())
+                    })
+                })
+                .collect::<Result<Vec<CountryPack>, PeopleError>>()
+        })
+    }
+
+    fn create_country_pack<'a>(
+        &'a self,
+        req: &'a CountryPackCreate,
+        key: &'a str,
+    ) -> Fut<'a, CountryPackCreated> {
+        Box::pin(async move {
+            check_country_pack_create(req)?;
+            let body = country_pack_create_value(req).to_string();
+            let reply = self.post("/people/country-packs", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            country_pack_created_of(&data, req).ok_or_else(|| {
+                PeopleError::Unavailable("malformed country pack result".into())
+            })
+        })
+    }
+
+    fn transition_country_pack<'a>(
+        &'a self,
+        req: &'a CountryPackTransition,
+        key: &'a str,
+    ) -> Fut<'a, CountryPackTransitioned> {
+        Box::pin(async move {
+            check_country_pack_transition(req)?;
+            let body = country_pack_transition_value(req).to_string();
+            let suffix = format!(
+                "/people/country-packs/{}/transition",
+                escape(req.id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            country_pack_transitioned_of(&data, req).ok_or_else(|| {
+                PeopleError::Unavailable("malformed country pack transition result".into())
+            })
+        })
+    }
+
+    fn create_time_entry<'a>(
+        &'a self,
+        req: &'a TimeEntryCreate,
+        key: &'a str,
+    ) -> Fut<'a, TimeEntryCommanded> {
+        Box::pin(async move {
+            check_time_entry_create(req)?;
+            let body = time_entry_create_value(req).to_string();
+            let reply = self.post("/people/time-entries", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let commanded = time_entry_commanded_of(&data, None, "submitted").ok_or_else(|| {
+                PeopleError::Unavailable("malformed time entry result".into())
+            })?;
+            if commanded.version != 1 {
+                return Err(PeopleError::Unavailable(
+                    "malformed time entry result".into(),
+                ));
+            }
+            Ok(commanded)
+        })
+    }
+
+    fn update_time_entry<'a>(
+        &'a self,
+        req: &'a TimeEntryUpdate,
+        key: &'a str,
+    ) -> Fut<'a, TimeEntryCommanded> {
+        Box::pin(async move {
+            check_time_entry_update(req)?;
+            let body = time_entry_update_value(req).to_string();
+            let suffix = format!("/people/time-entries/{}", escape(req.id.trim()));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            time_entry_commanded_of(
+                &data,
+                Some((req.id.trim(), req.expected_version + 1)),
+                "submitted",
+            )
+            .ok_or_else(|| PeopleError::Unavailable("malformed time entry result".into()))
+        })
+    }
+
+    fn reject_time_entry<'a>(
+        &'a self,
+        req: &'a TimeEntryReview,
+        key: &'a str,
+    ) -> Fut<'a, TimeEntryCommanded> {
+        Box::pin(async move {
+            check_time_entry_review(req)?;
+            let body = time_entry_review_value(req).to_string();
+            let suffix = format!("/people/time-entries/{}/reject", escape(req.id.trim()));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            time_entry_commanded_of(
+                &data,
+                Some((req.id.trim(), req.expected_version + 1)),
+                "rejected",
+            )
+            .ok_or_else(|| PeopleError::Unavailable("malformed time entry result".into()))
+        })
+    }
+
+    fn approve_time_entry<'a>(
+        &'a self,
+        req: &'a TimeEntryApprove,
+        key: &'a str,
+    ) -> Fut<'a, TimeEntryCommanded> {
+        Box::pin(async move {
+            check_time_entry_approve(req)?;
+            let body = serde_json::json!({"expectedVersion": req.expected_version}).to_string();
+            let suffix = format!("/people/time-entries/{}/approve", escape(req.id.trim()));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            time_entry_commanded_of(
+                &data,
+                Some((req.id.trim(), req.expected_version + 1)),
+                "approved",
+            )
+            .ok_or_else(|| PeopleError::Unavailable("malformed time entry result".into()))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -7638,6 +11271,381 @@ mod tests {
         let port = http(rec.clone());
         let err = run(port.consume_hire_handoff(&bad, "people-hire-consume:abc123"))
             .expect_err("short evidence must fail locally");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    fn pack_create() -> CountryPackCreate {
+        CountryPackCreate {
+            country_code: "th".to_owned(),
+            version: " TH-2026-10-02-r1 ".to_owned(),
+            rules: serde_json::json!({"a": 1}),
+            export_formats: vec!["csv".to_owned()],
+        }
+    }
+
+    fn pack_transition() -> CountryPackTransition {
+        CountryPackTransition {
+            id: "pack-1".to_owned(),
+            expected_version: 1,
+            status: "validated".to_owned(),
+            proof: " source digest checked ".to_owned(),
+        }
+    }
+
+    fn pack_row() -> String {
+        r#"{"id":"pack-1","country_code":"TH","version":"TH-2026-10-02-r1","status":"testing","effective_from":"2026-01-01","effective_to":"2026-12-31","adapter_id":"thai-payroll-v1","source_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","record_version":1,"export_formats_json":["csv"],"validated_by":null,"updated_at":"2026-10-02T00:00:00Z"}"#.to_owned()
+    }
+
+    #[test]
+    fn http_list_country_packs_shape_and_parse() {
+        let body = format!(r#"{{"data":[{}]}}"#, pack_row());
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let done = run(port.list_country_packs()).expect("packs");
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].country_code, "TH");
+        assert_eq!(done[0].status, "testing");
+        assert_eq!(done[0].record_version, 1);
+        assert_eq!(done[0].export_formats, vec!["csv".to_owned()]);
+        let calls = rec.calls();
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with("/people/country-packs"));
+
+        let bad = r#"{"data":[{"id":"pack-1","country_code":"th","version":"v1","status":"testing","effective_from":null,"effective_to":null,"adapter_id":null,"source_digest":null,"record_version":1,"export_formats_json":[],"validated_by":null,"updated_at":"2026-10-02T00:00:00Z"}]}"#;
+        let rec = Rec::new(200, bad);
+        let port = http(rec.clone());
+        let err = run(port.list_country_packs()).expect_err("lowercase country must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_create_country_pack_shape_replay_and_parse() {
+        let rec = Rec::new(
+            201,
+            r#"{"data":{"id":"pack-1","countryCode":"TH","version":"TH-2026-10-02-r1","status":"testing","recordVersion":1,"adapterId":"thai-payroll-v1"}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.create_country_pack(&pack_create(), "people-country-pack:abc123"))
+            .expect("created");
+        assert_eq!(done.id, "pack-1");
+        assert_eq!(done.status, "testing");
+        assert_eq!(done.adapter_id.as_deref(), Some("thai-payroll-v1"));
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/country-packs"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-country-pack:abc123")
+        );
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["countryCode"], "TH");
+        assert_eq!(body["version"], "TH-2026-10-02-r1");
+        assert_eq!(body["rules"], serde_json::json!({"a": 1}));
+        assert_eq!(body["exportFormats"], serde_json::json!(["csv"]));
+
+        let rec = Rec::new(
+            201,
+            r#"{"data":{"id":"pack-1","countryCode":"TH","version":"TH-2026-10-02-r1","status":"active","recordVersion":1,"adapterId":null}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.create_country_pack(&pack_create(), "people-country-pack:abc123"))
+            .expect_err("non-testing receipt must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let mut bad = pack_create();
+        bad.rules = serde_json::json!([1]);
+        let rec = Rec::new(201, r#"{"data":{}}"#);
+        let port = http(rec.clone());
+        let err = run(port.create_country_pack(&bad, "people-country-pack:abc123"))
+            .expect_err("array rules must fail locally");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_transition_country_pack_shape_replay_and_parse() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"pack-1","status":"validated","recordVersion":2}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.transition_country_pack(
+            &pack_transition(),
+            "people-country-pack-transition:abc123",
+        ))
+        .expect("transitioned");
+        assert_eq!(done.record_version, 2);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/country-packs/pack-1/transition"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-country-pack-transition:abc123")
+        );
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["expectedVersion"], 1);
+        assert_eq!(body["status"], "validated");
+        assert_eq!(body["proof"], "source digest checked");
+
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"pack-1","status":"validated","recordVersion":3}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.transition_country_pack(
+            &pack_transition(),
+            "people-country-pack-transition:abc123",
+        ))
+        .expect_err("version skip must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let mut bad = pack_transition();
+        bad.expected_version = 0;
+        let rec = Rec::new(200, r#"{"data":{}}"#);
+        let port = http(rec.clone());
+        let err = run(port.transition_country_pack(&bad, "people-country-pack-transition:abc123"))
+            .expect_err("zero version must fail locally");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_country_pack_errors_map_honestly() {
+        let forbidden = r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#;
+        let rec = Rec::new(403, forbidden);
+        let port = http(rec.clone());
+        let err = run(port.create_country_pack(&pack_create(), "people-country-pack:abc123"))
+            .expect_err("denied create");
+        assert!(matches!(err, PeopleError::Unauthorized));
+
+        let conflict = r#"{"error":{"code":"COUNTRY_PACK_CHANGED","message":"The rule pack changed. Reload before deciding."}}"#;
+        let rec = Rec::new(409, conflict);
+        let port = http(rec.clone());
+        let err = run(port.transition_country_pack(
+            &pack_transition(),
+            "people-country-pack-transition:abc123",
+        ))
+        .expect_err("conflict transition");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    fn time_create() -> TimeEntryCreate {
+        TimeEntryCreate {
+            engagement_id: "eng-1".to_owned(),
+            work_date: "2026-09-03".to_owned(),
+            regular_hours: 8.0,
+            overtime_hours: 1.5,
+            note: "Site work".to_owned(),
+        }
+    }
+
+    fn time_update() -> TimeEntryUpdate {
+        TimeEntryUpdate {
+            id: "time-1".to_owned(),
+            work_date: "2026-09-03".to_owned(),
+            regular_hours: 7.5,
+            overtime_hours: 0.0,
+            note: "Corrected hours".to_owned(),
+            expected_version: 1,
+            attachment_set_ids: vec!["set-1".to_owned()],
+        }
+    }
+
+    fn time_review() -> TimeEntryReview {
+        TimeEntryReview {
+            id: "time-1".to_owned(),
+            expected_version: 2,
+            reason: "  Hours do not match the roster  ".to_owned(),
+        }
+    }
+
+    fn time_approve() -> TimeEntryApprove {
+        TimeEntryApprove {
+            id: "time-1".to_owned(),
+            expected_version: 2,
+        }
+    }
+
+    #[test]
+    fn http_create_time_entry_shape_and_parse() {
+        let rec = Rec::new(
+            201,
+            r#"{"data":{"id":"time-1","status":"submitted","version":1}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.create_time_entry(&time_create(), "people-time-entry:abc123"))
+            .expect("created");
+        assert_eq!(done.id, "time-1");
+        assert_eq!(done.status, "submitted");
+        assert_eq!(done.version, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/people/time-entries"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-time-entry:abc123")
+        );
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["engagementId"], "eng-1");
+        assert_eq!(body["workDate"], "2026-09-03");
+        assert_eq!(body["regularHours"].as_f64(), Some(8.0));
+        assert_eq!(body["overtimeHours"].as_f64(), Some(1.5));
+        assert_eq!(body["note"], "Site work");
+
+        let rec = Rec::new(
+            201,
+            r#"{"data":{"id":"time-1","status":"approved","version":1}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.create_time_entry(&time_create(), "people-time-entry:abc123"))
+            .expect_err("non-submitted receipt must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let rec = Rec::new(
+            201,
+            r#"{"data":{"id":"time-1","status":"submitted","version":2}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.create_time_entry(&time_create(), "people-time-entry:abc123"))
+            .expect_err("version above one must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_update_time_entry_shape_and_receipt() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"time-1","status":"submitted","version":2}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.update_time_entry(&time_update(), "people-time-entry-update:abc123"))
+            .expect("updated");
+        assert_eq!(done.id, "time-1");
+        assert_eq!(done.status, "submitted");
+        assert_eq!(done.version, 2);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/time-entries/time-1"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-time-entry-update:abc123")
+        );
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["expectedVersion"], 1);
+        assert_eq!(body["attachmentSetIds"], serde_json::json!(["set-1"]));
+        assert_eq!(body["workDate"], "2026-09-03");
+
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"time-9","status":"submitted","version":2}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.update_time_entry(&time_update(), "people-time-entry-update:abc123"))
+            .expect_err("wrong id receipt must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_reject_and_approve_time_entry_shapes() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"time-1","status":"rejected","version":3}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.reject_time_entry(&time_review(), "people-time-entry-reject:abc123"))
+            .expect("rejected");
+        assert_eq!(done.status, "rejected");
+        assert_eq!(done.version, 3);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/time-entries/time-1/reject"));
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["expectedVersion"], 2);
+        assert_eq!(body["reason"], "Hours do not match the roster");
+
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"time-1","status":"approved","version":3}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.approve_time_entry(&time_approve(), "people-time-entry-approve:abc123"))
+            .expect("approved");
+        assert_eq!(done.status, "approved");
+        assert_eq!(done.version, 3);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/time-entries/time-1/approve"));
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["expectedVersion"], 2);
+        assert!(body.get("reason").is_none());
+    }
+
+    #[test]
+    fn http_time_entry_errors_map_honestly() {
+        let forbidden = r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#;
+        let rec = Rec::new(403, forbidden);
+        let port = http(rec.clone());
+        let err = run(port.approve_time_entry(&time_approve(), "people-time-entry-approve:abc123"))
+            .expect_err("denied approve");
+        assert!(matches!(err, PeopleError::Unauthorized));
+
+        let conflict = r#"{"error":{"code":"TIME_ENTRY_CHANGED","message":"The time entry changed. Reload before deciding."}}"#;
+        let rec = Rec::new(409, conflict);
+        let port = http(rec.clone());
+        let err = run(port.reject_time_entry(&time_review(), "people-time-entry-reject:abc123"))
+            .expect_err("conflict reject");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_time_entry_validation_stays_local() {
+        let mut bad_date = time_create();
+        bad_date.work_date = "2026-02-30".to_owned();
+        let rec = Rec::new(201, "{}");
+        let port = http(rec.clone());
+        let err = run(port.create_time_entry(&bad_date, "people-time-entry:abc123"))
+            .expect_err("bad date");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut no_hours = time_create();
+        no_hours.regular_hours = 0.0;
+        no_hours.overtime_hours = 0.0;
+        let rec = Rec::new(201, "{}");
+        let port = http(rec.clone());
+        let err = run(port.create_time_entry(&no_hours, "people-time-entry:abc123"))
+            .expect_err("empty hours");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut long_day = time_create();
+        long_day.regular_hours = 20.0;
+        long_day.overtime_hours = 5.0;
+        let rec = Rec::new(201, "{}");
+        let port = http(rec.clone());
+        let err = run(port.create_time_entry(&long_day, "people-time-entry:abc123"))
+            .expect_err("day over 24 hours");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut bad_reason = time_review();
+        bad_reason.reason = " ab ".to_owned();
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.reject_time_entry(&bad_reason, "people-time-entry-reject:abc123"))
+            .expect_err("short reason");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut bad_version = time_approve();
+        bad_version.expected_version = 0;
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err =
+            run(port.approve_time_entry(&bad_version, "people-time-entry-approve:abc123"))
+                .expect_err("zero version");
         assert!(matches!(err, PeopleError::Invalid(_)));
         assert!(rec.calls().is_empty());
     }
