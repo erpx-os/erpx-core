@@ -521,8 +521,14 @@ fn parse_presentation(body: &str, want_id: &str) -> Result<Presentation, FormErr
     let approved_headline = approved_text(&presentation, "headline");
     let approved_summary = approved_text(&presentation, "summary");
     let has_approved = approved_headline.is_some() || approved_summary.is_some();
-    let headline = approved_headline.or_else(|| preview.get("headline").and_then(opt_text));
-    let summary = approved_summary.or_else(|| preview.get("summary").and_then(opt_text));
+    let (headline, summary) = if has_approved {
+        (approved_headline, approved_summary)
+    } else {
+        (
+            preview.get("headline").and_then(opt_text),
+            preview.get("summary").and_then(opt_text),
+        )
+    };
     Ok(Presentation {
         id: id.to_owned(),
         name: name.to_owned(),
@@ -619,7 +625,77 @@ impl<T: Transport + Send + Sync> FormPort for HttpFormPort<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::tracking_from_query;
+    use serde_json::json;
+
+    use super::{parse_presentation, tracking_from_query};
+
+    fn presentation_body(content: serde_json::Value) -> String {
+        json!({
+            "data": {
+                "id": "form-1",
+                "name": "Contact",
+                "version": 2,
+                "preview": {"headline": "Preview hi", "summary": "Preview sum"},
+                "presentation": {
+                    "ready": true,
+                    "blockers": [],
+                    "content": content,
+                    "media": null,
+                },
+                "consentRequired": true,
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn approved_headline_only_never_mixes_the_preview_summary() {
+        let loaded = parse_presentation(
+            &presentation_body(json!({"id":"content-1","version":3,"headline":"Approved hi"})),
+            "form-1",
+        )
+        .unwrap();
+        assert_eq!(loaded.headline.as_deref(), Some("Approved hi"));
+        assert_eq!(loaded.summary, None);
+        assert!(loaded.approved_text);
+    }
+
+    #[test]
+    fn approved_summary_only_never_mixes_the_preview_headline() {
+        let loaded = parse_presentation(
+            &presentation_body(json!({"id":"content-1","version":3,"summary":"Approved sum"})),
+            "form-1",
+        )
+        .unwrap();
+        assert_eq!(loaded.headline, None);
+        assert_eq!(loaded.summary.as_deref(), Some("Approved sum"));
+        assert!(loaded.approved_text);
+    }
+
+    #[test]
+    fn approved_pair_wins_and_absent_approved_pair_falls_back_to_preview() {
+        let loaded = parse_presentation(
+            &presentation_body(
+                json!({"id":"content-1","version":3,"headline":"Approved hi","summary":"Approved sum"}),
+            ),
+            "form-1",
+        )
+        .unwrap();
+        assert_eq!(loaded.headline.as_deref(), Some("Approved hi"));
+        assert_eq!(loaded.summary.as_deref(), Some("Approved sum"));
+
+        for content in [
+            serde_json::Value::Null,
+            json!({"id":"content-1","version":3,"headline":null,"summary":null}),
+            json!({"id":"bad id","version":3,"headline":"Approved hi","summary":"Approved sum"}),
+            json!({"id":"content-1","version":0,"headline":"Approved hi","summary":"Approved sum"}),
+        ] {
+            let loaded = parse_presentation(&presentation_body(content), "form-1").unwrap();
+            assert_eq!(loaded.headline.as_deref(), Some("Preview hi"));
+            assert_eq!(loaded.summary.as_deref(), Some("Preview sum"));
+            assert!(!loaded.approved_text);
+        }
+    }
 
     #[test]
     fn tracking_reads_the_legacy_campaign_link() {

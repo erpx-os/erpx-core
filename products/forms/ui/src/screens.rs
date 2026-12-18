@@ -75,6 +75,54 @@ pub fn attempt_plan(view: &View, same: bool) -> AttemptPlan {
     }
 }
 
+pub fn same_form(left: &Config, right: &Config) -> bool {
+    left.base_url == right.base_url
+        && left.holding_slug == right.holding_slug
+        && left.form_id == right.form_id
+}
+
+pub fn held_attempt(view: &View, attempt: Option<&Attempt>) -> Option<Attempt> {
+    match view {
+        View::Sending | View::Uncertain(_) => attempt.cloned(),
+        _ => None,
+    }
+}
+
+pub fn stash_held(list: &mut Vec<Attempt>, attempt: Attempt) {
+    list.retain(|other| !same_form(&other.config, &attempt.config));
+    list.push(attempt);
+}
+
+pub fn unstash_held(list: &mut Vec<Attempt>, config: &Config) -> Option<Attempt> {
+    let found = list.iter().position(|other| same_form(&other.config, config))?;
+    Some(list.remove(found))
+}
+
+pub fn effective_view(
+    attempt: Option<&Attempt>,
+    result: Option<&Result<Option<Receipt>, FormError>>,
+    edits: u64,
+    held: Option<&FormError>,
+) -> View {
+    match held {
+        Some(error) if attempt.is_some() => View::Uncertain(error.clone()),
+        _ => view_for(attempt, result, edits),
+    }
+}
+
+pub fn fail_reload(error: &FormError) -> bool {
+    matches!(error, FormError::Conflict(_))
+}
+
+pub fn fail_hint(error: &FormError) -> Option<&'static str> {
+    match error {
+        FormError::RateLimited(_) => Some(
+            "Too many submissions. Wait a moment, then try again. Your details are still here.",
+        ),
+        _ => None,
+    }
+}
+
 pub fn intro_text(presentation: &Presentation) -> String {
     presentation
         .headline
@@ -282,10 +330,15 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     let mut edits = use_signal(|| 0u64);
     let mut pending = use_signal(|| false);
     let mut guard_sent = use_signal(|| None::<bool>);
+    let mut held = use_signal(Vec::<Attempt>::new);
+    let mut held_error = use_signal(|| None::<FormError>);
     let submit_port = port.clone();
     let submit = use_resource(move || {
         let p = submit_port.clone();
         async move {
+            if held_error.read().is_some() {
+                return Ok(None);
+            }
             match attempt.read().clone() {
                 Some(want) => p
                     .submit(&want.config, want.form_version, &want.submission, &want.key)
@@ -303,10 +356,11 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     use_effect(move || {
         let active = leave_guard(
             *edits.read(),
-            &view_for(
+            &effective_view(
                 attempt.read().as_ref(),
                 (*submit.read()).as_ref(),
                 *edits.read(),
+                held_error.read().as_ref(),
             ),
         );
         if *guard_sent.read() != Some(active) {
@@ -320,6 +374,17 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     use_drop(|| guard_js(guard_remove_script()));
     let config_changed = *live_config.read() != config;
     if config_changed {
+        let now_view = effective_view(
+            attempt.read().as_ref(),
+            (*submit.read()).as_ref(),
+            *edits.read(),
+            held_error.read().as_ref(),
+        );
+        if let Some(hold) = held_attempt(&now_view, attempt.read().as_ref()) {
+            let mut list = held.read().clone();
+            stash_held(&mut list, hold);
+            held.set(list);
+        }
         live_config.set(config.clone());
         attempt.set(None);
         local_error.set(None);
@@ -329,15 +394,62 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
         consent.set(false);
         edits.set(0);
         pending.set(false);
+        held_error.set(None);
+        let back = {
+            let mut list = held.read().clone();
+            let found = unstash_held(&mut list, &config);
+            held.set(list);
+            found
+        };
+        if let Some(back) = back {
+            contact_name.set(back.submission.contact_name.clone());
+            contact_detail.set(back.submission.contact_detail.clone());
+            brief.set(back.submission.brief.clone());
+            consent.set(back.submission.consent);
+            edits.set(back.edits);
+            attempt.set(Some(back));
+            held_error.set(Some(FormError::Unavailable(
+                "You returned to this form before its result was confirmed.".into(),
+            )));
+        }
         let mut r = loaded;
         r.restart();
         let mut s = submit;
         s.restart();
     }
     let reload = Callback::new(move |_: ()| {
+        let now_view = effective_view(
+            attempt.read().as_ref(),
+            (*submit.read()).as_ref(),
+            *edits.read(),
+            held_error.read().as_ref(),
+        );
+        if let Some(hold) = held_attempt(&now_view, attempt.read().as_ref()) {
+            let mut list = held.read().clone();
+            stash_held(&mut list, hold);
+            held.set(list);
+        }
         attempt.set(None);
+        held_error.set(None);
         local_error.set(None);
         pending.set(false);
+        let back = {
+            let mut list = held.read().clone();
+            let found = unstash_held(&mut list, &live_config.read());
+            held.set(list);
+            found
+        };
+        if let Some(back) = back {
+            contact_name.set(back.submission.contact_name.clone());
+            contact_detail.set(back.submission.contact_detail.clone());
+            brief.set(back.submission.brief.clone());
+            consent.set(back.submission.consent);
+            edits.set(back.edits);
+            attempt.set(Some(back));
+            held_error.set(Some(FormError::Unavailable(
+                "You returned to this form before its result was confirmed.".into(),
+            )));
+        }
         let mut r = loaded;
         r.restart();
     });
@@ -378,13 +490,19 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             let got_submit = submit.read();
             let attempt_now = attempt.read().clone();
             let edits_now = *edits.read();
-            let view_now = view_for(attempt_now.as_ref(), (*got_submit).as_ref(), edits_now);
+            let view_now = effective_view(
+                attempt_now.as_ref(),
+                (*got_submit).as_ref(),
+                edits_now,
+                held_error.read().as_ref(),
+            );
             let retry_attempt = Callback::new(move |_: ()| {
                 if *pending.read() {
                     return;
                 }
                 if attempt.read().is_some() {
                     pending.set(true);
+                    held_error.set(None);
                     let mut s = submit;
                     s.restart();
                 }
@@ -397,7 +515,12 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 }
                 let live_view = {
                     let got = submit.read();
-                    view_for(attempt.read().as_ref(), (*got).as_ref(), *edits.read())
+                    effective_view(
+                        attempt.read().as_ref(),
+                        (*got).as_ref(),
+                        *edits.read(),
+                        held_error.read().as_ref(),
+                    )
                 };
                 if matches!(live_view, View::Sending) {
                     return;
@@ -435,6 +558,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 match attempt_plan(&live_view, same) {
                     AttemptPlan::Replay => {
                         local_error.set(None);
+                        held_error.set(None);
                         let mut s = submit;
                         s.restart();
                         return;
@@ -455,6 +579,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 match mint_key() {
                     Some(key) => {
                         local_error.set(None);
+                        held_error.set(None);
                         attempt.set(Some(Attempt {
                             config: form_config.clone(),
                             form_version: version_now,
@@ -719,11 +844,16 @@ fn form_element(
                         View::Failed(error) => rsx! {
                             div { class: "frm-load-error", role: "alert",
                                 p { class: "frm-error", "{error.message()}" }
-                                button {
-                                    class: "frm-btn frm-btn-ghost",
-                                    type: "button",
-                                    onclick: move |_| on_reload.call(()),
-                                    "Reload form"
+                                if let Some(hint) = fail_hint(error) {
+                                    p { class: "frm-note", "{hint}" }
+                                }
+                                if fail_reload(error) {
+                                    button {
+                                        class: "frm-btn frm-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| on_reload.call(()),
+                                        "Reload form"
+                                    }
                                 }
                             }
                         },
@@ -744,16 +874,53 @@ fn form_element(
 #[cfg(test)]
 mod tests {
     use super::{
-        View, guard_install_script, guard_remove_script, guard_script, leave_guard,
-        route_config_from_query,
+        AttemptPlan, View, attempt_plan, effective_view, fail_hint, fail_reload,
+        guard_install_script, guard_remove_script, guard_script, held_attempt, intro_text,
+        leave_guard, route_config_from_query, same_form, show_approved, stash_held, unstash_held,
+        view_for,
     };
-    use crate::port::{Config, FormError, Receipt};
+    use crate::port::{Config, FormError, Presentation, Receipt, Submission};
 
     fn receipt() -> Receipt {
         Receipt {
             id: "lead-1".into(),
             status: "pending".into(),
         }
+    }
+
+    fn presentation(
+        headline: Option<&str>,
+        summary: Option<&str>,
+        approved: bool,
+    ) -> Presentation {
+        Presentation {
+            id: "form-1".into(),
+            name: "Contact".into(),
+            version: 2,
+            headline: headline.map(ToOwned::to_owned),
+            summary: summary.map(ToOwned::to_owned),
+            media: None,
+            approved_text: approved,
+        }
+    }
+
+    #[test]
+    fn intro_uses_the_single_approved_line_without_preview_mixing() {
+        assert_eq!(
+            intro_text(&presentation(Some("Approved hi"), None, true)),
+            "Approved hi"
+        );
+        assert_eq!(
+            intro_text(&presentation(None, Some("Approved sum"), true)),
+            "Approved sum"
+        );
+        assert_eq!(
+            intro_text(&presentation(Some("Preview hi"), Some("Preview sum"), false)),
+            "Preview hi"
+        );
+        assert_eq!(intro_text(&presentation(None, None, false)), "Contact our team.");
+        assert!(show_approved(&presentation(None, Some("Approved sum"), true)));
+        assert!(!show_approved(&presentation(Some("Preview hi"), None, false)));
     }
 
     #[test]
@@ -810,5 +977,163 @@ mod tests {
             route_config_from_query("", Some("forms"), "Acme", "form-1", None, Some("campaignId=c1")),
             None
         );
+    }
+
+    fn attempt(config: Config, key: &str) -> super::Attempt {
+        super::Attempt {
+            config,
+            form_version: 2,
+            submission: Submission {
+                contact_name: "Test guest".into(),
+                contact_detail: "guest@example.invalid".into(),
+                brief: "Room inquiry".into(),
+                consent: true,
+                source: "hotel site".into(),
+                campaign_id: None,
+            },
+            key: key.into(),
+            edits: 3,
+        }
+    }
+
+    fn form_config() -> Config {
+        Config::new("https://acme.example.test", "acme", "form-1")
+            .with_origin("https://acme.example.test")
+    }
+
+    #[test]
+    fn held_attempt_keeps_only_unknown_outcomes() {
+        let held = attempt(form_config(), "pubform-0123456789abcdef0123456789abcdef");
+        assert_eq!(held_attempt(&View::Sending, Some(&held)), Some(held.clone()));
+        assert_eq!(
+            held_attempt(
+                &View::Uncertain(FormError::Unavailable("Down.".into())),
+                Some(&held)
+            ),
+            Some(held.clone())
+        );
+        assert_eq!(held_attempt(&View::Ready, Some(&held)), None);
+        assert_eq!(
+            held_attempt(
+                &View::Failed(FormError::Denied("Use the form website.".into())),
+                Some(&held)
+            ),
+            None
+        );
+        assert_eq!(
+            held_attempt(&View::Recorded(receipt(), true), Some(&held)),
+            None
+        );
+        assert_eq!(held_attempt(&View::Sending, None), None);
+    }
+
+    #[test]
+    fn stash_replaces_same_form_and_unstash_matches_by_identity() {
+        let first = attempt(form_config(), "pubform-0123456789abcdef0123456789abcdef");
+        let second = attempt(
+            form_config().with_source("spring sale"),
+            "pubform-fedcba9876543210fedcba9876543210",
+        );
+        let other = attempt(
+            Config::new("https://acme.example.test", "acme", "form-2")
+                .with_origin("https://acme.example.test"),
+            "pubform-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        );
+        assert!(same_form(&first.config, &second.config));
+        assert!(!same_form(&first.config, &other.config));
+        let mut list = Vec::new();
+        stash_held(&mut list, first);
+        stash_held(&mut list, other.clone());
+        stash_held(&mut list, second.clone());
+        assert_eq!(list.len(), 2);
+        assert_eq!(unstash_held(&mut list, &form_config()), Some(second));
+        assert_eq!(unstash_held(&mut list, &form_config()), None);
+        assert_eq!(unstash_held(&mut list, &other.config), Some(other));
+        assert!(list.is_empty());
+    }
+
+    #[test]
+    fn effective_view_held_error_wins_only_with_an_attempt() {
+        let held = attempt(form_config(), "pubform-0123456789abcdef0123456789abcdef");
+        let held_error = FormError::Unavailable(
+            "You returned to this form before its result was confirmed.".into(),
+        );
+        assert_eq!(
+            effective_view(Some(&held), None, held.edits, Some(&held_error)),
+            View::Uncertain(held_error.clone())
+        );
+        assert_eq!(effective_view(None, None, 0, Some(&held_error)), View::Ready);
+        assert_eq!(
+            effective_view(Some(&held), None, held.edits, None),
+            View::Sending
+        );
+        let denied = FormError::Denied("Use the form website.".into());
+        assert_eq!(
+            effective_view(Some(&held), Some(&Err(denied.clone())), held.edits, None),
+            View::Failed(denied)
+        );
+        assert_eq!(
+            effective_view(
+                Some(&held),
+                Some(&Ok(Some(receipt()))),
+                held.edits,
+                None
+            ),
+            View::Recorded(receipt(), true)
+        );
+        assert_eq!(
+            view_for(Some(&held), Some(&Ok(Some(receipt()))), held.edits + 1),
+            View::Recorded(receipt(), false)
+        );
+    }
+
+    #[test]
+    fn returned_attempt_replays_only_the_exact_submission() {
+        let sent = attempt(form_config(), "pubform-0123456789abcdef0123456789abcdef");
+        let uncertain = View::Uncertain(FormError::Unavailable("Down.".into()));
+        let mut list = Vec::new();
+        stash_held(&mut list, held_attempt(&uncertain, Some(&sent)).unwrap());
+        let elsewhere = Config::new("https://acme.example.test", "acme", "form-2")
+            .with_origin("https://acme.example.test");
+        assert_eq!(unstash_held(&mut list, &elsewhere), None);
+        let returned_config = form_config().with_source("spring sale");
+        let back = unstash_held(&mut list, &returned_config).unwrap();
+        assert_eq!(back, sent);
+        assert_eq!(back.key, "pubform-0123456789abcdef0123456789abcdef");
+        let held_error = FormError::Unavailable(
+            "You returned to this form before its result was confirmed.".into(),
+        );
+        let view = effective_view(Some(&back), None, back.edits, Some(&held_error));
+        assert_eq!(view, View::Uncertain(held_error));
+        assert_eq!(attempt_plan(&view, true), AttemptPlan::Replay);
+        assert_eq!(attempt_plan(&view, false), AttemptPlan::Blocked);
+        assert!(leave_guard(back.edits, &view));
+    }
+
+    #[test]
+    fn fail_guidance_only_reloads_on_conflict_and_hints_on_rate_limit() {
+        assert!(fail_reload(&FormError::Conflict(
+            "The approved form changed. Reload before submitting.".into()
+        )));
+        assert!(!fail_reload(&FormError::Denied(
+            "Use the form website.".into()
+        )));
+        assert!(!fail_reload(&FormError::Invalid(
+            "Use one bounded public form submission.".into()
+        )));
+        assert!(!fail_reload(&FormError::RateLimited(
+            "Too many submissions. Try again later.".into()
+        )));
+        assert!(!fail_reload(&FormError::NotFound("Form not found.".into())));
+        assert_eq!(
+            fail_hint(&FormError::RateLimited(
+                "Too many submissions. Try again later.".into()
+            )),
+            Some(
+                "Too many submissions. Wait a moment, then try again. Your details are still here."
+            )
+        );
+        assert_eq!(fail_hint(&FormError::Conflict("Changed.".into())), None);
+        assert_eq!(fail_hint(&FormError::Denied("No.".into())), None);
     }
 }
