@@ -237,7 +237,7 @@ pub fn identity_write_router(targets: Vec<IdentityWriteTarget>) -> Result<Router
         })))
 }
 
-/// Company-keyed private route for internal workers without a browser context.
+/// Company-keyed private route for internal callers; send Host, Origin and x-erpx-context-company headers.
 pub fn identity_write_company_router(
     companies: Vec<(String, Arc<dyn IdentityWriteBackend>)>,
 ) -> Result<Router, BusinessError> {
@@ -345,8 +345,8 @@ async fn company_write(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let backend = state.company_targets.get(&company).ok_or_else(missing)?;
         company_context(&headers, &company)?;
+        let backend = state.company_targets.get(&company).ok_or_else(missing)?;
         let key = mutation_key(&headers)?;
         let command = bounded_body(request).await?;
         if !command.company_id.is_empty() && command.company_id != company {
@@ -504,6 +504,12 @@ mod tests {
                 "{label}: {text}"
             );
         }
+        let unknown_good = format!("POST /api/v1/companies/c-unknown/identity/owner-write HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: company-key-6\r\nx-erpx-context-company: c-unknown\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        let text = raw(addr, unknown_good).await;
+        assert!(text.contains("404 Not Found"), "{text}");
+        let unknown_bad = format!("POST /api/v1/companies/c-unknown/identity/owner-write HTTP/1.1\r\nHost: acme.example.test\r\nIdempotency-Key: company-key-7\r\nx-erpx-context-company: c-unknown\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        let text = raw(addr, unknown_bad).await;
+        assert!(text.contains("403 Forbidden"), "{text}");
         assert_eq!(
             seen.lock().unwrap().as_slice(),
             &["company-key-1:iam_throttle_increment".to_owned()]

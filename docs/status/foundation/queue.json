@@ -285,7 +285,8 @@
       "resources": [
         "modules/billing/server",
         "modules/commercial/server"
-      ]
+      ],
+      "integrated": true
     },
     {
       "id": "P07-ENT",
@@ -301,7 +302,8 @@
       "id": "P08-MATRIX",
       "title": "Build a readiness matrix by app, version, operating system, and install mode",
       "status": "review",
-      "evidence": "delivery/p08-matrix.md"
+      "evidence": "delivery/p08-matrix.md",
+      "integrated": true
     },
     {
       "id": "P08-UPGRADE",

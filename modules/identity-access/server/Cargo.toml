@@ -16,7 +16,7 @@ path = "src/lib.rs"
 [features]
 directory-oidc = ["dep:ryu-js", "dep:ml-dsa", "dep:rsa", "sha2/oid", "dep:p521", "dep:reqwest", "dep:rustls", "dep:webpki-roots"]
 position-gpo-connector = ["dep:reqwest", "dep:rustls", "dep:webpki-roots"]
-directory-ldaps = ["dep:ldap3_proto", "dep:bytes", "dep:tokio-util", "dep:tracing", "dep:tokio-rustls", "dep:rustls", "dep:webpki-roots"]
+directory-ldaps = ["dep:ldap3_proto", "dep:bytes", "dep:tokio-util", "dep:tokio-rustls", "dep:rustls", "dep:webpki-roots"]
 contracts = ["dep:ts-rs", "dep:utoipa"]
 mail-resend = ["dep:reqwest", "dep:rustls", "dep:webpki-roots"]
 mail-smtp = ["dep:lettre"]
@@ -30,7 +30,7 @@ p521 = { workspace = true, optional = true }
 ldap3_proto = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
-tracing = { workspace = true, optional = true }
+tracing.workspace = true
 tokio-rustls = { workspace = true, optional = true }
 futures-util.workspace = true
 reqwest = { workspace = true, optional = true }

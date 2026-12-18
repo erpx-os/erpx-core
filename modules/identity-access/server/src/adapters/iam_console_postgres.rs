@@ -50,10 +50,10 @@ fn biz(error: PgTransactionError<Biz>) -> Biz {
     match error {
         PgTransactionError::Business(error) => error,
         PgTransactionError::Persistence(error) => {
-            eprintln!(
-                "iam console persistence failed code={} sql_state={}",
-                error.code,
-                error.sql_state().unwrap_or("none")
+            tracing::warn!(
+                code = error.code,
+                sql_state = error.sql_state(),
+                "iam console persistence failed"
             );
             BusinessError::new(
                 FailureKind::Unavailable,

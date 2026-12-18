@@ -321,7 +321,7 @@ fn bind_value<'q>(
     mut query: Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
     value: &'q Value,
     cast: Option<&str>,
-) -> Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
+) -> Result<Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>, Error> {
     match value {
         Value::String(text) => query = query.bind(text.as_str()),
         Value::Number(number) => {
@@ -359,12 +359,12 @@ fn bind_value<'q>(
             ) {
                 match items.iter().map(Value::as_i64).collect::<Option<Vec<_>>>() {
                     Some(values) => query = query.bind(values),
-                    None => query = query.bind(value.clone()),
+                    None => return Err(invalid().into()),
                 }
             } else if matches!(kind, Some("boolean[]" | "bool[]")) {
                 match items.iter().map(Value::as_bool).collect::<Option<Vec<_>>>() {
                     Some(values) => query = query.bind(values),
-                    None => query = query.bind(value.clone()),
+                    None => return Err(invalid().into()),
                 }
             } else if kind.is_some() {
                 if items.iter().all(|i| i.is_string()) {
@@ -375,7 +375,7 @@ fn bind_value<'q>(
                             .collect::<Vec<_>>(),
                     );
                 } else {
-                    query = query.bind(value.clone());
+                    return Err(invalid().into());
                 }
             } else if items.iter().all(|i| i.is_string()) {
                 query = query.bind(
@@ -397,7 +397,7 @@ fn bind_value<'q>(
         }
         object => query = query.bind(object.clone()),
     }
-    query
+    Ok(query)
 }
 
 async fn ready(connection: &mut PgConnection) -> Result<(), Error> {
@@ -673,18 +673,19 @@ fn bind_ordinal_before(statement: &str, byte: usize) -> usize {
     statement[..byte].matches('?').count()
 }
 
-fn split_top_level(text: &str) -> Vec<String> {
+fn split_top_level_with_offsets(text: &str) -> Vec<(String, usize)> {
     let mut items = Vec::new();
     let mut current = String::new();
     let mut depth = 0i32;
     let mut quoted = false;
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
+    let mut start = 0usize;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
         if quoted {
             current.push(ch);
             if ch == '\'' {
-                if chars.peek() == Some(&'\'') {
-                    current.push(chars.next().unwrap());
+                if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                    current.push(chars.next().unwrap().1);
                 } else {
                     quoted = false;
                 }
@@ -705,16 +706,90 @@ fn split_top_level(text: &str) -> Vec<String> {
                 current.push(ch);
             }
             ',' if depth == 0 => {
-                items.push(current.trim().to_owned());
+                let raw = &text[start..at];
+                let offset = start + (raw.len() - raw.trim_start().len());
+                items.push((current.trim().to_owned(), offset));
                 current = String::new();
+                start = at + ch.len_utf8();
             }
             _ => current.push(ch),
         }
     }
     if !current.trim().is_empty() || !items.is_empty() {
-        items.push(current.trim().to_owned());
+        let raw = &text[start..];
+        let offset = start + (raw.len() - raw.trim_start().len());
+        items.push((current.trim().to_owned(), offset));
     }
     items
+}
+
+fn split_top_level(text: &str) -> Vec<String> {
+    split_top_level_with_offsets(text)
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect()
+}
+
+fn matching_paren(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut quoted = false;
+    let mut chars = text[open..].char_indices().peekable();
+    while let Some((rel, ch)) = chars.next() {
+        if quoted {
+            if ch == '\'' {
+                if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                    chars.next();
+                } else {
+                    quoted = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' => quoted = true,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + rel);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn upsert_guard_ok(statement: &str) -> bool {
+    let upper = statement.to_ascii_uppercase();
+    let Some(conflict_at) = upper.find("ON CONFLICT") else {
+        return true;
+    };
+    let Some(update_rel) = upper[conflict_at..].find("DO UPDATE") else {
+        return true;
+    };
+    let update_at = conflict_at + update_rel;
+    let Some(table) = target_table(statement) else {
+        return true;
+    };
+    if !COMPANY_TABLES.contains(&table.as_str()) {
+        return true;
+    }
+    let segment = &statement[conflict_at + "ON CONFLICT".len()..update_at];
+    if let Some(open) = segment.find('(') {
+        if let Some(close_rel) = segment[open..].find(')') {
+            let targets = split_top_level(&segment[open + 1..open + close_rel]);
+            if targets
+                .iter()
+                .any(|c| c.trim_matches('"').eq_ignore_ascii_case("company_id"))
+            {
+                return true;
+            }
+        }
+    }
+    let compact: String = upper.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let qualified = format!("WHERE{}.COMPANY_ID=EXCLUDED.COMPANY_ID", table.to_ascii_uppercase());
+    compact.contains(&qualified) || compact.contains("WHERECOMPANY_ID=EXCLUDED.COMPANY_ID")
 }
 
 fn verify_company_bind(values: &[Value], index: usize, scope: &str) -> Result<(), Error> {
@@ -725,6 +800,9 @@ fn verify_company_bind(values: &[Value], index: usize, scope: &str) -> Result<()
 }
 
 fn generated_scope_ok(statement: &str, values: &[Value], scope: &str) -> Result<(), Error> {
+    if !upsert_guard_ok(statement) {
+        return Err(scope_error());
+    }
     let upper = statement.to_ascii_uppercase();
     if let Some(insert_at) = upper.find("INSERT INTO") {
         let after = &statement[insert_at + "INSERT INTO".len()..];
@@ -748,9 +826,13 @@ fn generated_scope_ok(statement: &str, values: &[Value], scope: &str) -> Result<
                             let vtail = &tail[vat + "VALUES".len()..];
                             if let Some(vopen) = vtail.find('(') {
                                 if let Some(vclose_rel) = vtail[vopen..].find(')') {
-                                    let items =
-                                        split_top_level(&vtail[vopen + 1..vopen + vclose_rel]);
-                                    let item = items.get(position).map(String::as_str).unwrap_or("");
+                                    let items = split_top_level_with_offsets(
+                                        &vtail[vopen + 1..vopen + vclose_rel],
+                                    );
+                                    let item = items
+                                        .get(position)
+                                        .map(|(text, _)| text.as_str())
+                                        .unwrap_or("");
                                     let item = item.trim();
                                     if item == "?" {
                                         let byte = values_at
@@ -758,7 +840,7 @@ fn generated_scope_ok(statement: &str, values: &[Value], scope: &str) -> Result<
                                             + "VALUES".len()
                                             + vopen
                                             + 1
-                                            + items[..position].iter().map(|i| i.len() + 1).sum::<usize>();
+                                            + items[position].1;
                                         return verify_company_bind(
                                             values,
                                             bind_ordinal_before(statement, byte),
@@ -823,33 +905,55 @@ fn generated_scope_ok(statement: &str, values: &[Value], scope: &str) -> Result<
             }
         } else if tail.starts_with("IN") {
             let segment = &statement[tail_offset..];
-            let bytes = segment.as_bytes();
-            let mut found = None;
-            for (i, b) in bytes.iter().enumerate() {
-                if *b == b'?' {
-                    found = Some(bind_ordinal_before(statement, tail_offset + i));
-                    break;
-                }
-                if *b == b'$' {
-                    if let Ok(n) = segment[i + 1..]
-                        .chars()
-                        .take_while(|c| c.is_ascii_digit())
-                        .collect::<String>()
-                        .parse::<usize>()
-                    {
-                        if n >= 1 {
-                            found = Some(n - 1);
-                        }
-                    }
-                    break;
-                }
-                if *b == b')' {
-                    break;
-                }
+            let Some(open_rel) = segment.find('(') else {
+                return Err(scope_error());
+            };
+            if !segment[..open_rel].trim().eq_ignore_ascii_case("IN") {
+                return Err(scope_error());
             }
-            match found {
-                Some(index) => verified.push(index),
-                None => return Err(scope_error()),
+            let Some(close_rel) = matching_paren(statement, tail_offset + open_rel) else {
+                return Err(scope_error());
+            };
+            let inner_start = tail_offset + open_rel + 1;
+            let list = &statement[inner_start..close_rel];
+            if !list.trim().to_ascii_uppercase().starts_with("SELECT") {
+                let items = split_top_level_with_offsets(list);
+                if items.is_empty() {
+                    return Err(scope_error());
+                }
+                for (item, offset) in items {
+                    let item = item.trim();
+                    if item.starts_with('?') {
+                        verified.push(bind_ordinal_before(statement, inner_start + offset));
+                    } else if let Some(digits) = item.strip_prefix('$') {
+                        let digits: String =
+                            digits.chars().take_while(|c| c.is_ascii_digit()).collect();
+                        match digits.parse::<usize>() {
+                            Ok(n) if n >= 1 => verified.push(n - 1),
+                            _ => return Err(scope_error()),
+                        }
+                    } else if item.starts_with('\'') {
+                        let mut literal = String::new();
+                        let mut closed = false;
+                        let mut lit_chars = item[1..].chars().peekable();
+                        while let Some(ch) = lit_chars.next() {
+                            if ch == '\'' {
+                                if lit_chars.peek() == Some(&'\'') {
+                                    literal.push(lit_chars.next().unwrap());
+                                    continue;
+                                }
+                                closed = true;
+                                break;
+                            }
+                            literal.push(ch);
+                        }
+                        if !closed || literal == "*" || literal != scope {
+                            return Err(scope_error());
+                        }
+                    } else {
+                        return Err(scope_error());
+                    }
+                }
             }
         }
         search_from = at + "COMPANY_ID".len();
@@ -1101,7 +1205,7 @@ pub async fn execute(
     let source = wrapped.as_deref().unwrap_or(rendered.as_str()).to_owned();
     let mut query = sqlx::query(sqlx::AssertSqlSafe(source));
     for (index, value) in bound.iter().enumerate() {
-        query = bind_value(query, value, casts.get(index).and_then(Option::as_deref));
+        query = bind_value(query, value, casts.get(index).and_then(Option::as_deref))?;
     }
     let (rows, returning_rows) = match wrapped {
         Some(_) => {
@@ -1445,6 +1549,126 @@ mod tests {
         assert_eq!(outcome.returning, vec![serde_json::json!({"id": "x"})]);
         assert!(stored_outcome(IAM_REVIEW_INSERT, &result).is_err());
         assert!(stored_outcome(IAM_GRANT_INSERT, &serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn cross_company_upsert_needs_company_guard() {
+        let unguarded = "INSERT INTO organization_gpo_rules(id,company_id,version) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version";
+        let foreign = [
+            Value::from("rule-of-other-company"),
+            Value::from("c1"),
+            Value::from(2),
+        ];
+        assert!(generated_scope_ok(unguarded, &foreign, "c1").is_err());
+        let guarded = format!("{unguarded} WHERE organization_gpo_rules.company_id=excluded.company_id");
+        assert!(generated_scope_ok(&guarded, &foreign, "c1").is_ok());
+        let targeted = "INSERT INTO iam_members(company_id,user_id) VALUES(?,?) ON CONFLICT(company_id,user_id) DO UPDATE SET user_id=excluded.user_id";
+        assert!(generated_scope_ok(
+            targeted,
+            &[Value::from("c1"), Value::from("u1")],
+            "c1"
+        )
+        .is_ok());
+        let registry = sql("w_8b6f1cdbeb4b").unwrap();
+        assert!(registry.contains("WHERE organization_gpo_rules.company_id=excluded.company_id"));
+        let values = [
+            Value::from("rule-of-other-company"),
+            Value::from("c1"),
+            Value::from("target-kind"),
+            Value::from("target-1"),
+            Value::from(1),
+            Value::from(1),
+            Value::from("conn-1"),
+            Value::from("gpo-1"),
+            Value::from("filter-1"),
+            Value::from("ou-1"),
+            Value::from("actor-1"),
+            Value::from("reason-1"),
+            Value::from(7),
+        ];
+        assert!(generated_scope_ok(registry, &values, "c1").is_ok());
+    }
+
+    #[test]
+    fn generated_scope_rejects_wildcard_and_foreign_in_binds() {
+        let wild = "UPDATE iam_roles SET name=? WHERE company_id IN ('*',?)";
+        assert!(generated_scope_ok(
+            wild,
+            &[Value::from("n"), Value::from("c1")],
+            "c1"
+        )
+        .is_err());
+        let dollar_wild = "UPDATE iam_roles SET name=$1 WHERE company_id IN ('*',$2)";
+        assert!(generated_scope_ok(
+            dollar_wild,
+            &[Value::from("n"), Value::from("c1")],
+            "c1"
+        )
+        .is_err());
+        let pair = "UPDATE iam_roles SET name=? WHERE company_id IN (?,?)";
+        assert!(generated_scope_ok(
+            pair,
+            &[Value::from("n"), Value::from("c1"), Value::from("c2")],
+            "c1"
+        )
+        .is_err());
+        assert!(generated_scope_ok(
+            pair,
+            &[Value::from("n"), Value::from("c1"), Value::from("c1")],
+            "c1"
+        )
+        .is_ok());
+        let dollar_pair = "UPDATE iam_roles SET name=$1 WHERE company_id IN ($2,$3)";
+        assert!(generated_scope_ok(
+            dollar_pair,
+            &[Value::from("n"), Value::from("c1"), Value::from("c2")],
+            "c1"
+        )
+        .is_err());
+        assert!(generated_scope_ok(
+            dollar_pair,
+            &[Value::from("n"), Value::from("c1"), Value::from("c1")],
+            "c1"
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn generated_scope_reads_spaced_insert_values() {
+        assert_eq!(
+            split_top_level_with_offsets("? , ? , ?"),
+            vec![
+                ("?".to_owned(), 0),
+                ("?".to_owned(), 4),
+                ("?".to_owned(), 8)
+            ]
+        );
+        let spaced = "INSERT INTO iam_members(user_id,principal_id,company_id) VALUES(? , ? , ?)";
+        assert!(generated_scope_ok(
+            spaced,
+            &[Value::from("u1"), Value::from("p1"), Value::from("c1")],
+            "c1"
+        )
+        .is_ok());
+        assert!(generated_scope_ok(
+            spaced,
+            &[Value::from("u1"), Value::from("p1"), Value::from("c2")],
+            "c1"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn bind_value_rejects_cast_array_mismatches() {
+        let strings = serde_json::json!(["a", "b"]);
+        assert!(bind_value(sqlx::query("SELECT $1"), &strings, Some("bigint[]")).is_err());
+        let numbers = serde_json::json!([1, 2]);
+        assert!(bind_value(sqlx::query("SELECT $1"), &numbers, Some("bool[]")).is_err());
+        assert!(bind_value(sqlx::query("SELECT $1"), &numbers, Some("text[]")).is_err());
+        assert!(bind_value(sqlx::query("SELECT $1"), &numbers, Some("bigint[]")).is_ok());
+        assert!(bind_value(sqlx::query("SELECT $1"), &strings, Some("text[]")).is_ok());
+        let flags = serde_json::json!([true, false]);
+        assert!(bind_value(sqlx::query("SELECT $1"), &flags, Some("boolean[]")).is_ok());
     }
 
     #[test]
