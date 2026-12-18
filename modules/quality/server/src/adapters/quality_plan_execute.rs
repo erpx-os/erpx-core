@@ -7,7 +7,8 @@ use crate::adapters::quality_http::{
     QualityHttpBackend, QualityHttpCommandRequest, QualityHttpFuture, QualityHttpPlanRequest,
     QualityHttpReadReply, QualityHttpReadRequest,
 };
-use crate::application::quality::QualityCancellationReceipt;
+use crate::application::quality::{QualityActor, QualityCancellationReceipt};
+use erpx_platform_runtime_server::public::http_support::{HeaderMap, header};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -15,6 +16,7 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::postgres::{PgArguments, PgConnection, PgRow};
 use sqlx::{Arguments, Column, Connection, Row, TypeInfo};
+use std::{future::Future, pin::Pin, sync::Arc};
 
 pub const MAX_ROWS: usize = 500;
 pub const MAX_TEXT: usize = 16 * 1024;
@@ -334,6 +336,9 @@ pub async fn execute_read_plan_on(connection: &mut PgConnection, kind: &str, val
     if resolved.fragment || resolved.lock {
         return Ok(None);
     }
+    if resolved.write {
+        return Err(invalid());
+    }
     let executed = execute_plan_statement(connection, &resolved.sql, &resolved.binds, resolved.guard).await?;
     if let Some(rows) = executed.get("rows").and_then(Value::as_array) {
         return Ok(Some(rows.clone()));
@@ -348,20 +353,98 @@ pub async fn execute_lock_plan_on(connection: &mut PgConnection, kind: &str, val
     execute_plan_statement(connection, &resolved.sql, &resolved.binds, resolved.guard).await?;
     Ok(Some(()))
 }
+pub type QualityPlanActorFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<PlanExecutionContext, BusinessError>> + Send + 'a>>;
+
+#[derive(Clone, Debug)]
+pub struct PlanExecutionContext {
+    pub actor: QualityActor,
+    pub origin: String,
+}
+
+pub trait QualityPlanActorPort: Send + Sync {
+    fn context<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        host: &'a str,
+        holding_slug: &'a str,
+    ) -> QualityPlanActorFuture<'a>;
+}
+
+pub struct FailClosedQualityPlanActorPort;
+
+impl QualityPlanActorPort for FailClosedQualityPlanActorPort {
+    fn context<'a>(
+        &'a self,
+        _headers: &'a HeaderMap,
+        _host: &'a str,
+        _holding_slug: &'a str,
+    ) -> QualityPlanActorFuture<'a> {
+        Box::pin(async { Err(unavailable()) })
+    }
+}
+
+fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "QUALITY_PLAN_FORBIDDEN",
+        "Use an authorized Quality assignment.",
+    )
+}
+
+pub fn validate_context(
+    context: &PlanExecutionContext,
+    headers: Option<&HeaderMap>,
+) -> Result<(), BusinessError> {
+    if context.origin.is_empty()
+        || context.actor.department_id.is_some()
+        || !context.actor.has("quality.read")
+    {
+        return Err(forbidden());
+    }
+    if let Some(headers) = headers {
+        let mut values = headers.get_all(header::ORIGIN).iter();
+        let first = values.next();
+        if values.next().is_some() {
+            return Err(invalid());
+        }
+        if let Some(value) = first {
+            let origin = value.to_str().map_err(|_| invalid())?;
+            if origin != context.origin {
+                return Err(forbidden());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct PgQualityPlanExecutor {
     pool: DatabasePool,
+    actor: Arc<dyn QualityPlanActorPort>,
 }
 impl PgQualityPlanExecutor {
     pub fn new(pool: DatabasePool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            actor: Arc::new(FailClosedQualityPlanActorPort),
+        }
+    }
+    pub fn with_actor_port(pool: DatabasePool, actor: Arc<dyn QualityPlanActorPort>) -> Self {
+        Self { pool, actor }
     }
     pub fn resolves(kind: &str) -> bool {
         resolves(kind)
     }
-    pub async fn read_plan(&self, kind: &str, values: &[Value]) -> Result<Option<Vec<Value>>, BusinessError> {
+    pub async fn read_plan(
+        &self,
+        context: &PlanExecutionContext,
+        kind: &str,
+        values: &[Value],
+    ) -> Result<Option<Vec<Value>>, BusinessError> {
+        validate_context(context, None)?;
         let resolved = resolve_plan(kind, values)?;
-        if resolved.fragment || resolved.lock {
-            return Ok(None);
+        if resolved.fragment || resolved.lock || resolved.write {
+            return Err(invalid());
         }
         let unit = PgUnitOfWork::new(self.pool.clone());
         unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -377,7 +460,13 @@ impl PgQualityPlanExecutor {
         .map(Some)
         .map_err(persistence)
     }
-    pub async fn lock_plan(&self, kind: &str, values: &[Value]) -> Result<Option<()>, BusinessError> {
+    pub async fn lock_plan(
+        &self,
+        context: &PlanExecutionContext,
+        kind: &str,
+        values: &[Value],
+    ) -> Result<Option<()>, BusinessError> {
+        validate_context(context, None)?;
         let resolved = resolve_plan(kind, values)?;
         if !resolved.lock {
             return Err(invalid());
@@ -405,10 +494,24 @@ impl QualityHttpBackend for PgQualityPlanExecutor {
         Box::pin(async { Err(unavailable()) })
     }
     fn execute_read_plan<'a>(&'a self, request: QualityHttpPlanRequest<'a>) -> QualityHttpFuture<'a, Option<Vec<Value>>> {
-        Box::pin(async move { self.read_plan(request.kind, request.values).await })
+        Box::pin(async move {
+            let context = self
+                .actor
+                .context(request.headers, request.host, request.holding_slug)
+                .await?;
+            validate_context(&context, Some(request.headers))?;
+            self.read_plan(&context, request.kind, request.values).await
+        })
     }
     fn execute_lock_plan<'a>(&'a self, request: QualityHttpPlanRequest<'a>) -> QualityHttpFuture<'a, Option<()>> {
-        Box::pin(async move { self.lock_plan(request.kind, request.values).await })
+        Box::pin(async move {
+            let context = self
+                .actor
+                .context(request.headers, request.host, request.holding_slug)
+                .await?;
+            validate_context(&context, Some(request.headers))?;
+            self.lock_plan(&context, request.kind, request.values).await
+        })
     }
 }
 #[cfg(test)]
@@ -416,7 +519,21 @@ mod tests {
     use super::*;
     use crate::adapters::native_quality_lock_sql::lock_plans;
     use crate::adapters::native_quality_read_sql::*;
+    use erpx_platform_shared_server::public::{CompanyId, RecordId, UserId};
     use serde_json::json;
+
+    fn test_context(permissions: &[&str], department: bool) -> PlanExecutionContext {
+        PlanExecutionContext {
+            actor: QualityActor {
+                user_id: UserId::new("user-1").unwrap(),
+                company_id: CompanyId::new("company").unwrap(),
+                branch_id: Some(RecordId::new("branch").unwrap()),
+                department_id: department.then(|| RecordId::new("dept").unwrap()),
+                permissions: permissions.iter().map(|value| value.to_string()).collect(),
+            },
+            origin: "https://acme.example.test".into(),
+        }
+    }
     fn dummies(count: usize) -> Vec<Value> {
         (0..count).map(|index| json!(index)).collect()
     }
@@ -572,5 +689,43 @@ mod tests {
         assert!(!returns_rows(&guard.sql));
         let write = resolve_plan(RD_ATTACHMENT_SPEC_VERSION_STEP, &dummies(3)).unwrap();
         assert!(!returns_rows(&write.sql) && !is_lock_sql(&write.sql));
+    }
+    #[test]
+    fn context_requires_read_permission_no_department_and_matching_origin() {
+        let valid = test_context(&["quality.read"], false);
+        assert!(validate_context(&valid, None).is_ok());
+        assert_eq!(
+            validate_context(&test_context(&[], false), None).unwrap_err().code,
+            "QUALITY_PLAN_FORBIDDEN"
+        );
+        assert_eq!(
+            validate_context(&test_context(&["quality.read"], true), None)
+                .unwrap_err()
+                .code,
+            "QUALITY_PLAN_FORBIDDEN"
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ORIGIN,
+            "https://acme.example.test".parse().unwrap(),
+        );
+        assert!(validate_context(&valid, Some(&headers)).is_ok());
+        headers.append(header::ORIGIN, "https://evil.example".parse().unwrap());
+        assert_eq!(
+            validate_context(&valid, Some(&headers)).unwrap_err().code,
+            "QUALITY_PLAN_EXECUTE_INVALID"
+        );
+        let mut mismatch = HeaderMap::new();
+        mismatch.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+        assert_eq!(
+            validate_context(&valid, Some(&mismatch)).unwrap_err().code,
+            "QUALITY_PLAN_FORBIDDEN"
+        );
+        let mut empty_origin = test_context(&["quality.read"], false);
+        empty_origin.origin.clear();
+        assert_eq!(
+            validate_context(&empty_origin, None).unwrap_err().code,
+            "QUALITY_PLAN_FORBIDDEN"
+        );
     }
 }

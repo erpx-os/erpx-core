@@ -80,13 +80,13 @@ mod tests {
         let stub = Stub::default();
         let query = QualityReadQuery {
             kind: RD_HOLD_EXISTS.to_owned(),
-            values: vec![json!("hold-1")],
+            values: vec![json!("hold-1"), json!("company")],
         };
         let rows = block_on(read_rows(&stub, &query));
         assert_eq!(rows.expect("rows"), vec![json!({"hold_id": "hold-1"})]);
         assert_eq!(
             stub.calls.lock().expect("calls").clone(),
-            vec![(RD_HOLD_EXISTS.to_owned(), vec![json!("hold-1")])]
+            vec![(RD_HOLD_EXISTS.to_owned(), vec![json!("hold-1"), json!("company")])]
         );
     }
 
@@ -95,7 +95,7 @@ mod tests {
         let stub = Stub::default();
         let query = QualityReadQuery {
             kind: RD_SPEC_EXISTS.to_owned(),
-            values: vec![json!("spec-1"), json!("extra")],
+            values: vec![json!("spec-1"), json!("company"), json!("extra")],
         };
         let rows = block_on(read_rows(&stub, &query));
         assert_eq!(rows.unwrap_err().code, "QUALITY_NATIVE_READ_INVALID");

@@ -2,11 +2,27 @@
 mod facts;
 #[path = "../../../../tests/support/rust-postgres.rs"]
 mod fixture;
+use erpx_platform_shared_server::public::{CompanyId, RecordId, UserId};
 use erpx_quality_server::public::quality_plan_execute::{
-    PgQualityPlanExecutor, execute_lock_plan_on,
+    PgQualityPlanExecutor, PlanExecutionContext, execute_lock_plan_on, execute_plan,
 };
+use erpx_quality_server::public::quality_read::QualityActor;
 use serde_json::{Value, json};
 use sqlx::Row;
+
+fn context() -> PlanExecutionContext {
+    PlanExecutionContext {
+        actor: QualityActor {
+            user_id: UserId::new("user-1").unwrap(),
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: Some(RecordId::new("branch").unwrap()),
+            department_id: None,
+            permissions: vec!["quality.read".into()],
+        },
+        origin: "https://acme.example.test".into(),
+    }
+}
+
 #[tokio::test]
 async fn plan_executor_reads_guards_writes_and_locks_on_postgres() {
     fixture::with_database(2, |pool| async move {
@@ -14,8 +30,9 @@ async fn plan_executor_reads_guards_writes_and_locks_on_postgres() {
         facts::hold(&pool, "hold-1").await;
         facts::specification(&pool, "spec").await;
         let executor = PgQualityPlanExecutor::new(pool.clone());
+        let context = context();
         let rows = executor
-            .read_plan("quality_rd_legacy_attachment_scope", &[json!("hold-1")])
+            .read_plan(&context, "quality_rd_legacy_attachment_scope", &[json!("hold-1")])
             .await
             .unwrap()
             .unwrap();
@@ -23,13 +40,14 @@ async fn plan_executor_reads_guards_writes_and_locks_on_postgres() {
         assert_eq!(rows[0]["company_id"], "company");
         assert_eq!(rows[0]["branch_id"], "branch");
         let missing = executor
-            .read_plan("quality_rd_legacy_attachment_scope", &[json!("hold-missing")])
+            .read_plan(&context, "quality_rd_legacy_attachment_scope", &[json!("hold-missing")])
             .await
             .unwrap()
             .unwrap();
         assert!(missing.is_empty());
         let allowed = executor
             .read_plan(
+                &context,
                 "quality_rd_attach_spec_cas",
                 &[json!("spec"), json!("company"), json!(2)],
             )
@@ -39,6 +57,7 @@ async fn plan_executor_reads_guards_writes_and_locks_on_postgres() {
         assert_eq!(allowed[0]["allowed"], true);
         let denied = executor
             .read_plan(
+                &context,
                 "quality_rd_attach_spec_cas",
                 &[json!("spec"), json!("company-other"), json!(2)],
             )
@@ -46,15 +65,27 @@ async fn plan_executor_reads_guards_writes_and_locks_on_postgres() {
             .unwrap()
             .unwrap();
         assert_eq!(denied[0]["allowed"], false);
-        let stepped = executor
-            .read_plan(
-                "quality_rd_attachment_spec_version_step",
-                &[json!(1_800_000_000_000_i64), json!("spec"), json!(2)],
-            )
+        let step_values = [json!(1_800_000_000_000_i64), json!("spec"), json!(2)];
+        let refused = executor
+            .read_plan(&context, "quality_rd_attachment_spec_version_step", &step_values)
             .await
-            .unwrap()
+            .unwrap_err();
+        assert_eq!(refused.code, "QUALITY_PLAN_EXECUTE_INVALID");
+        let spec_version: i64 = sqlx::query_scalar("SELECT version FROM inventory_quality_specs WHERE id='spec'")
+            .fetch_one(pool.raw())
+            .await
             .unwrap();
-        assert_eq!(stepped[0]["affected"], 1);
+        assert_eq!(spec_version, 2);
+        let mut stepped_conn = pool.raw().acquire().await.unwrap();
+        let stepped = execute_plan(
+            &mut stepped_conn,
+            "quality_rd_attachment_spec_version_step",
+            &step_values,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stepped["affected"], 1);
+        drop(stepped_conn);
         let version: i64 = sqlx::query_scalar("SELECT version FROM inventory_quality_specs WHERE id='spec'")
             .fetch_one(pool.raw())
             .await
@@ -62,13 +93,14 @@ async fn plan_executor_reads_guards_writes_and_locks_on_postgres() {
         assert_eq!(version, 3);
         let stale = executor
             .read_plan(
-                "quality_rd_attachment_spec_version_step",
-                &[json!(1_800_000_000_001_i64), json!("spec"), json!(2)],
+                &context,
+                "quality_rd_attach_spec_cas",
+                &[json!("spec"), json!("company"), json!(2)],
             )
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(stale[0]["affected"], 0);
+        assert_eq!(stale[0]["allowed"], false);
         sqlx::query(
             "INSERT INTO inventory_quality_alerts(id,hold_id,phase,source_version,due_date,detected_at) VALUES('alert-1','hold-1','due_soon',1,'2026-11-10',0)",
         )
@@ -77,6 +109,7 @@ async fn plan_executor_reads_guards_writes_and_locks_on_postgres() {
         .unwrap();
         let alerts = executor
             .read_plan(
+                &context,
                 "quality_rd_alerts",
                 &[json!("user-1"), json!("company"), Value::Null, Value::Null],
             )
@@ -88,6 +121,7 @@ async fn plan_executor_reads_guards_writes_and_locks_on_postgres() {
         assert_eq!(alerts[0]["company_id"], "company");
         let foreign_alerts = executor
             .read_plan(
+                &context,
                 "quality_rd_alerts",
                 &[json!("user-1"), json!("company-other"), Value::Null, Value::Null],
             )
@@ -95,32 +129,39 @@ async fn plan_executor_reads_guards_writes_and_locks_on_postgres() {
             .unwrap()
             .unwrap();
         assert!(foreign_alerts.is_empty());
-        let inserted = executor
-            .read_plan(
-                "quality_rd_customer_return_hold_insert",
-                &[
-                    json!("hold-2"),
-                    json!("company"),
-                    json!("branch"),
-                    json!("warehouse"),
-                    json!("product"),
-                    json!("Damaged packaging requires independent review"),
-                    json!("2026-11-10"),
-                    json!("maker"),
-                    json!(0),
-                    json!(0),
-                    Value::Null,
-                    json!(5000),
-                    json!("commerce_order"),
-                    json!("order-1"),
-                    json!("spec"),
-                    json!(3),
-                ],
-            )
+        let insert_values = vec![
+            json!("hold-2"),
+            json!("company"),
+            json!("branch"),
+            json!("warehouse"),
+            json!("product"),
+            json!("Damaged packaging requires independent review"),
+            json!("2026-11-10"),
+            json!("maker"),
+            json!(0),
+            json!(0),
+            Value::Null,
+            json!(5000),
+            json!("commerce_order"),
+            json!("order-1"),
+            json!("spec"),
+            json!(3),
+        ];
+        let refused_insert = executor
+            .read_plan(&context, "quality_rd_customer_return_hold_insert", &insert_values)
             .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(inserted[0]["affected"], 1);
+            .unwrap_err();
+        assert_eq!(refused_insert.code, "QUALITY_PLAN_EXECUTE_INVALID");
+        let mut insert_conn = pool.raw().acquire().await.unwrap();
+        let inserted = execute_plan(
+            &mut insert_conn,
+            "quality_rd_customer_return_hold_insert",
+            &insert_values,
+        )
+        .await
+        .unwrap();
+        assert_eq!(inserted["affected"], 1);
+        drop(insert_conn);
         let inserted_company: String = sqlx::query_scalar(
             "SELECT company_id FROM inventory_quality_holds WHERE id='hold-2'",
         )
@@ -129,15 +170,15 @@ async fn plan_executor_reads_guards_writes_and_locks_on_postgres() {
         .unwrap();
         assert_eq!(inserted_company, "company");
         let fragment = executor
-            .read_plan("quality_rd_record_source_relevant_staff", &[])
+            .read_plan(&context, "quality_rd_record_source_relevant_staff", &[])
             .await
-            .unwrap();
-        assert!(fragment.is_none());
-        let locked = executor.lock_plan("quality_lock_supply_obligations", &[]).await.unwrap();
+            .unwrap_err();
+        assert_eq!(fragment.code, "QUALITY_PLAN_EXECUTE_INVALID");
+        let locked = executor.lock_plan(&context, "quality_lock_supply_obligations", &[]).await.unwrap();
         assert_eq!(locked, Some(()));
-        let oversized = "\u{00e9}".repeat(16 * 1024 + 1);
+        let oversized = "é".repeat(16 * 1024 + 1);
         let rejected = executor
-            .read_plan("quality_rd_legacy_attachment_scope", &[json!(oversized)])
+            .read_plan(&context, "quality_rd_legacy_attachment_scope", &[json!(oversized)])
             .await
             .unwrap_err();
         assert_eq!(rejected.code, "QUALITY_PLAN_EXECUTE_INVALID");

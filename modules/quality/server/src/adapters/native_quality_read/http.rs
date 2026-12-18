@@ -266,7 +266,7 @@ mod tests {
     }
 
     fn body() -> Vec<u8> {
-        serde_json::to_vec(&json!({"kind": RD_HOLD_EXISTS, "values": ["hold-1"]})).unwrap()
+        serde_json::to_vec(&json!({"kind": RD_HOLD_EXISTS, "values": ["hold-1", "company"]})).unwrap()
     }
 
     #[test]

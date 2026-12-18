@@ -311,6 +311,29 @@ fn plan_source_invalid() -> BusinessError {
     )
 }
 
+fn plan_origin(headers: &HeaderMap, target: &QualityHttpTarget) -> Result<(), BusinessError> {
+    if unique_header(headers, header::ORIGIN)?.is_some_and(|value| value != target.origin) {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "ORIGIN_FORBIDDEN",
+            "Use the application origin.",
+        ));
+    }
+    Ok(())
+}
+
+fn plan_json(headers: &HeaderMap) -> bool {
+    unique_header(headers, header::CONTENT_TYPE)
+        .ok()
+        .flatten()
+        .is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+        })
+}
+
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
@@ -487,6 +510,10 @@ async fn read_plan(
     };
     let result = async {
         let target = target(&state, &parts.headers, &slug)?;
+        plan_origin(&parts.headers, target)?;
+        if !plan_json(&parts.headers) {
+            return Err(read_plan_invalid());
+        }
         if parts.uri.query().is_some_and(|value| !value.is_empty()) {
             return Err(read_plan_invalid());
         }
@@ -506,7 +533,7 @@ async fn read_plan(
         if values.len() > 64 {
             return Err(read_plan_invalid());
         }
-        let plan = crate::adapters::native_quality_read_sql::plan_statement(&kind)
+        let plan = crate::adapters::native_quality_read_sql::read_plan_statement(&kind)
             .ok_or_else(read_plan_invalid)?;
         if values.len() != plan.bind_count {
             return Err(read_plan_invalid());
@@ -522,13 +549,11 @@ async fn read_plan(
                 values: &values,
             })
             .await?;
-        if let Some(rows) = executed {
-            if rows.len() > 500 || !rows.iter().all(Value::is_object) {
-                return Err(plan_source_invalid());
-            }
-            return Ok(json!({"rows": rows}));
+        let rows = executed.ok_or_else(plan_source_invalid)?;
+        if rows.len() > 500 || !rows.iter().all(Value::is_object) {
+            return Err(plan_source_invalid());
         }
-        Ok(json!({"statements": [{"sql": plan.sql, "values": values}]}))
+        Ok(json!({"rows": rows}))
     }
     .await;
     match result {
@@ -553,6 +578,10 @@ async fn lock_plan(
     };
     let result = async {
         let target = target(&state, &parts.headers, &slug)?;
+        plan_origin(&parts.headers, target)?;
+        if !plan_json(&parts.headers) {
+            return Err(lock_plan_invalid());
+        }
         if parts.uri.query().is_some_and(|value| !value.is_empty()) {
             return Err(lock_plan_invalid());
         }
@@ -572,7 +601,7 @@ async fn lock_plan(
         if !values.is_empty() {
             return Err(lock_plan_invalid());
         }
-        let sql = crate::adapters::native_quality_lock_sql::lock_plan(&kind)
+        crate::adapters::native_quality_lock_sql::lock_plan(&kind)
             .ok_or_else(lock_plan_invalid)?;
         let executed = target
             .backend
@@ -587,7 +616,7 @@ async fn lock_plan(
         if executed.is_some() {
             return Ok(json!({"kind": kind, "executed": true}));
         }
-        Ok(json!({"statements": [{"sql": sql, "values": []}]}))
+        Err(plan_source_invalid())
     }
     .await;
     match result {
@@ -927,12 +956,32 @@ async fn read_and_lock_plan_routes_execute_with_full_payload() {
     .await;
     assert_eq!(unknown.0, 422);
     assert_eq!(seen.lock().unwrap().len(), 2);
+    let bad_origin = plan_http(
+        addr,
+        format!(
+            "POST /api/v1/holdings/acme/quality/read-plan HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://evil.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{read_body}",
+            read_body.len()
+        ),
+    )
+    .await;
+    assert_eq!(bad_origin.0, 403);
+    let write_body = r#"{"kind":"quality_rd_customer_return_hold_insert","values":[]}"#;
+    let write_kind = plan_http(
+        addr,
+        format!(
+            "POST /api/v1/holdings/acme/quality/read-plan HTTP/1.1\r\nHost: acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{write_body}",
+            write_body.len()
+        ),
+    )
+    .await;
+    assert_eq!(write_kind.0, 422);
+    assert_eq!(seen.lock().unwrap().len(), 2);
     let _ = server.abort();
 }
 
 #[cfg(test)]
 #[tokio::test]
-async fn read_plan_route_falls_back_to_statement_when_backend_defers() {
+async fn read_plan_route_fails_closed_when_backend_defers() {
     let (router, seen) = plan_target(false);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -949,10 +998,8 @@ async fn read_plan_route_falls_back_to_statement_when_backend_defers() {
         ),
     )
     .await;
-    assert_eq!(response.0, 200);
-    let sql = response.1["data"]["statements"][0]["sql"].as_str().unwrap();
-    assert!(sql.contains("inventory_quality_holds"));
-    assert_eq!(response.1["data"]["statements"][0]["values"][0], "hold-9");
+    assert_eq!(response.0, 503);
+    assert!(response.1.get("data").is_none());
     assert_eq!(seen.lock().unwrap().len(), 1);
     let _ = server.abort();
 }

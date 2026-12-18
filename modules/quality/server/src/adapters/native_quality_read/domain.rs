@@ -101,9 +101,22 @@ pub fn parse_query(value: &Value) -> Result<QualityReadQuery, BusinessError> {
     if values.iter().any(|value| !scalar(value)) {
         return Err(invalid());
     }
+    if !company_value(values) {
+        return Err(invalid());
+    }
     Ok(QualityReadQuery {
         kind: kind.to_owned(),
         values: values.clone(),
+    })
+}
+
+fn company_value(values: &[Value]) -> bool {
+    values.get(1).and_then(Value::as_str).is_some_and(|value| {
+        !value.is_empty()
+            && value.chars().count() <= 200
+            && value.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+            })
     })
 }
 
@@ -132,9 +145,10 @@ mod tests {
 
     #[test]
     fn committed_kinds_are_admitted_with_their_exact_bind_count() {
-        let query = parse_query(&json!({"kind": RD_HOLD_EXISTS, "values": ["hold-1"]})).unwrap();
+        let query =
+            parse_query(&json!({"kind": RD_HOLD_EXISTS, "values": ["hold-1", "company"]})).unwrap();
         assert_eq!(query.kind, RD_HOLD_EXISTS);
-        assert_eq!(query.values, vec![json!("hold-1")]);
+        assert_eq!(query.values, vec![json!("hold-1"), json!("company")]);
     }
 
     #[test]
@@ -164,12 +178,15 @@ mod tests {
         for value in [
             json!({"kind": RD_HOLD_EXISTS}),
             json!({"kind": RD_HOLD_EXISTS, "values": []}),
-            json!({"kind": RD_HOLD_EXISTS, "values": ["a", "b"]}),
+            json!({"kind": RD_HOLD_EXISTS, "values": ["a"]}),
+            json!({"kind": RD_HOLD_EXISTS, "values": ["a", "b", "c"]}),
+            json!({"kind": RD_HOLD_EXISTS, "values": ["a", ""]}),
+            json!({"kind": RD_HOLD_EXISTS, "values": ["a", 1]}),
             json!({"kind": RD_HOLD_EXISTS, "values": "a"}),
-            json!({"kind": 1, "values": ["a"]}),
-            json!({"kind": RD_HOLD_EXISTS, "values": ["a"], "extra": true}),
-            json!({"kind": RD_HOLD_EXISTS, "values": [{"a": 1}]}),
-            json!({"kind": RD_HOLD_EXISTS, "values": [["a"]]}),
+            json!({"kind": 1, "values": ["a", "company"]}),
+            json!({"kind": RD_HOLD_EXISTS, "values": ["a", "company"], "extra": true}),
+            json!({"kind": RD_HOLD_EXISTS, "values": [{"a": 1}, "company"]}),
+            json!({"kind": RD_HOLD_EXISTS, "values": [["a"], "company"]}),
         ] {
             assert_eq!(
                 parse_query(&value).unwrap_err().code,
