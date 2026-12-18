@@ -135,6 +135,16 @@ P03 itself leaves this bullet unchecked (`[ ]`): macOS release bundle builds (25
 
 Verdict: UNVERIFIED — correctly still open. Queue status `review` (not `done`) is consistent with this open bullet.
 
+## 2026-12-19 — Lane 173: host-topology authenticated DOM drive (HEAD 0b12f45158)
+
+Topology (lead decision (a), host-authoritative): bundles built in Foundation workspace A (dx DOM `--base-path /dom/`, Blitz `--base-path /blitz/`, assembled per FALLBACK.md; current dx emits hashed `assets/`, not `wasm/`), static-served on 127.0.0.1:3320 behind `erpx-edge` on 127.0.0.1:3310 (native upstream = pre-existing PDA 127.0.0.1:3197, fallback = gateway 3100). Edge serves `/dom/` 200 on `Host: acme.jesadakorn.com`; health 200 on both exact hosts. The browser leg required a scratch TLS proxy on :3321 in front of edge (edge rejects non-443 Host port suffixes; PDA SSO redirects are bare-https; PDA sign-in requires bare-https Origin — all three proven by curl/probe evidence in lane 173 scratch logs). No tracked files changed by the lane.
+
+Authenticated chain passes end to end: account sign-in POST 200 (secure session cookies), `/sso/start` 303 → `/sso/authorize` 303 → `/sso/callback` 303 issuing `__Host-erpx-product` on acme, company select `POST companies/active` 200 (`beacon-co`; the dev user has no finance assignment for `acme-co` among 37 options), assignment select `POST assignments/active` 200 (`..._beacon-co_auditor`).
+
+Context leg FAILS in the Dioxus client: Shell renders the finance panel and inbox, but `GET …/work-roles/context` returns 409 `COMPANY_REQUIRED` and finance tiles stay 409 `WORK_CONTEXT_CHANGED` (inbox 0 open / 0 read). Cause proven: WASM requests carry no `x-erpx-*` headers; the context endpoint requires `x-erpx-requested-company`, and the identical fetch with that header returns 200. The stored company selector is currently only sent by catalog verify. Fix belongs in the client bootstrap (tracked change, lane 176); until then no held WorkContext, no data, no drawer/complete leg.
+
+Keyboard (DOM, headless Chrome via repo Playwright): Tab focuses and cycles all 12 finance tabs and the home tiles; ArrowDown/Up/Right/Home/End did not move focus on finance tabs or home tiles (roving-focus fix lane 177); Enter opened no drawer (no data under the 409); Escape was a no-op with focus unchanged. Screenshots and full per-key assertions: `.scratch/dev/ember-native/lane173/screenshots/`, logs `drive-run6..10.log`. Long-session variant not run (context blocker). Pre-existing PDA/gateway/PostgreSQL were reused and left running.
+
 ## Renderer build re-run
 
 (Pending `dx` re-run in container; verdicts appended when landed.)
