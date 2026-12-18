@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 
 use crate::port::{
     AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, DeviceAccount,
+    DirectorySignInInput,
     DeviceAccounts, DeviceSelection, EmergencyAccessRow, EmergencyActivated, EmergencyInput,
     EmergencyRevoked, EmergencyStatus, Family, Invitation, JoinInput, ListedSession, MfaEnrollment,
     MfaVerified, PasswordChangeInput, PasswordResetInput, PasswordResetRequest, Profile,
@@ -12,7 +13,7 @@ use crate::port::{
     RevokeScope, Revoked, RoleSelected, RoleSelection, RoleVersion, Security, SessionReceipt,
     SessionInfo, SessionRevoke, SignInInput, SignUpInput, SignedUser, SwitcherRole,
     SwitcherWorkspace, TimePreference, TimePreferenceSave, VerificationRequestInput,
-    VerifyEmailTokenInput, VerifyPasswordInput, quick_from_ok, reason_chars,
+    VerifyEmailTokenInput, VerifyPasswordInput, quick_from_ok, reason_chars, valid_return_path,
 };
 
 const CSS: &str = include_str!("account.css");
@@ -866,6 +867,98 @@ pub fn sign_in_error_line(error: &AccountError) -> String {
 
 pub fn signed_in_line(user: &SignedUser) -> String {
     format!("Signed in as {}.", user.name)
+}
+
+pub fn directory_mode_available(mode: &str) -> bool {
+    mode == "ldaps"
+}
+
+pub fn directory_unavailable_line() -> String {
+    "Corporate single sign-on is unavailable here. Sign in with your email instead.".to_owned()
+}
+
+fn directory_connection_ok(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    let shaped = bytes.iter().enumerate().all(|(index, byte)| {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            *byte == b'-'
+        } else {
+            byte.is_ascii_hexdigit()
+        }
+    });
+    if !shaped {
+        return false;
+    }
+    value.eq_ignore_ascii_case("00000000-0000-0000-0000-000000000000")
+        || value == "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        || (matches!(bytes[14], b'1'..=b'8')
+            && matches!(bytes[19], b'8' | b'9' | b'a' | b'A' | b'b' | b'B'))
+}
+
+pub fn directory_issue(connection_id: &str, username: &str, password: &str) -> Option<String> {
+    if !directory_connection_ok(connection_id) {
+        return Some("Choose an approved directory connection.".to_owned());
+    }
+    if username.is_empty() || username.encode_utf16().count() > 200 {
+        return Some("Enter your directory credentials.".to_owned());
+    }
+    if password.is_empty() || password.encode_utf16().count() > 1024 {
+        return Some("Enter your directory credentials.".to_owned());
+    }
+    None
+}
+
+pub fn directory_error_line(error: &AccountError) -> String {
+    match error {
+        AccountError::Unauthorized => {
+            "Directory sign-in failed. Check your credentials and approved access.".to_owned()
+        }
+        other => error_line(other),
+    }
+}
+
+pub fn directory_signed_line() -> String {
+    "Signed in with your directory account.".to_owned()
+}
+
+pub fn continue_href(next: Option<&str>) -> String {
+    match next {
+        Some(value) if valid_return_path(value) => value.to_owned(),
+        _ => "/".to_owned(),
+    }
+}
+
+pub fn continue_label(href: &str) -> &'static str {
+    if href == "/" {
+        "Open workspace"
+    } else {
+        "Continue"
+    }
+}
+
+pub fn sso_authorize_href(transaction: &str, state: &str, challenge: &str) -> Option<String> {
+    let transaction_ok = transaction.chars().count() == 36
+        && transaction
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f' | b'-'));
+    let state_ok = state.chars().count() == 43
+        && state
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    let challenge_ok = challenge.chars().count() == 43
+        && challenge
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    if transaction_ok && state_ok && challenge_ok {
+        Some(format!(
+            "/sso/authorize?transaction={transaction}&state={state}&challenge={challenge}"
+        ))
+    } else {
+        None
+    }
 }
 
 pub fn verify_link_error_line(error: &AccountError) -> String {
@@ -5757,6 +5850,8 @@ pub fn SignInRecord(
         let mut w = write;
         w.restart();
     });
+    let continue_target = continue_href(callback_url.as_deref());
+    let continue_text = continue_label(&continue_target);
     rsx! {
         div { class: "acc-root",
             style { "{CSS}" }
@@ -5765,7 +5860,7 @@ pub fn SignInRecord(
                 if let Some(signed) = &user_now {
                     p { class: "acc-muted", role: "status", "{signed_in_line(signed)}" }
                     div { class: "acc-tools",
-                        a { class: "acc-btn acc-btn-ghost", href: "/", "Open workspace" }
+                        a { class: "acc-btn acc-btn-ghost", href: "{continue_target}", "{continue_text}" }
                     }
                 } else {
                     p { class: "acc-muted",
@@ -5859,6 +5954,213 @@ pub fn SignInRecord(
                     div { class: "acc-tools",
                         a { class: "acc-btn acc-btn-ghost", href: "/forgot-password", "Forgot password" }
                         a { class: "acc-btn acc-btn-ghost", href: "/signup", "Create account" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DirectoryAttempt {
+    input: DirectorySignInInput,
+}
+
+#[allow(non_snake_case)]
+pub fn DirectorySignInRecord(
+    port: Arc<dyn AccountPort>,
+    connection_id: String,
+    name: String,
+    mode: String,
+    revision: Option<i64>,
+    next: Option<String>,
+) -> Element {
+    let attempt = use_signal(|| None::<DirectoryAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let done = use_signal(|| false);
+    let username = use_signal(String::new);
+    let password = use_signal(String::new);
+    let write_port = port.clone();
+    let write = use_resource(move || {
+        let p = write_port.clone();
+        async move {
+            let current = attempt.read().clone();
+            match current {
+                Some(current) => Some((
+                    current.input.key.clone(),
+                    p.sign_in_directory(&current.input).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*write.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.input.key {
+            return;
+        }
+        match result {
+            Ok(_) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut d = done;
+                d.set(true);
+                let mut f = failed;
+                f.set(None);
+            }
+            Err(error) => {
+                if clears_attempt(&error) || matches!(error, AccountError::Unauthorized) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let done_now = done.read();
+    let username_now = username.read().clone();
+    let password_now = password.read().clone();
+    let available = directory_mode_available(&mode);
+    let submit_connection = connection_id.clone();
+    let submit = Callback::new(move |_: ()| {
+        if done.read().clone() || attempt.read().is_some() {
+            return;
+        }
+        let current_username = username.read().clone();
+        let current_password = password.read().clone();
+        if let Some(message) =
+            directory_issue(&submit_connection, &current_username, &current_password)
+        {
+            let mut f = failed;
+            f.set(Some(AccountError::Invalid(message)));
+            return;
+        }
+        if revision.is_some_and(|value| !(0..=9_007_199_254_740_991).contains(&value)) {
+            let mut f = failed;
+            f.set(Some(AccountError::Invalid(
+                "Review your current saved accounts.".to_owned(),
+            )));
+            return;
+        }
+        let Some(key) = mint_key("account-directory-sign-in", &[&submit_connection]) else {
+            let mut f = failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = attempt;
+        a.set(Some(DirectoryAttempt {
+            input: DirectorySignInInput {
+                connection_id: submit_connection.clone(),
+                username: current_username,
+                password: current_password,
+                revision,
+                key,
+            },
+        }));
+        let mut f = failed;
+        f.set(None);
+    });
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = write;
+        w.restart();
+    });
+    let continue_target = continue_href(next.as_deref());
+    let continue_text = continue_label(&continue_target);
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head(&name)}
+            section { class: "acc-card", aria_label: "Directory sign-in",
+                if *done_now {
+                    p { class: "acc-muted", role: "status", "{directory_signed_line()}" }
+                    div { class: "acc-tools",
+                        a { class: "acc-btn acc-btn-ghost", href: "{continue_target}", "{continue_text}" }
+                    }
+                } else if !available {
+                    p { class: "acc-muted", role: "alert", "{directory_unavailable_line()}" }
+                    div { class: "acc-tools",
+                        a { class: "acc-btn acc-btn-ghost", href: "/login", "Sign in with email" }
+                    }
+                } else {
+                    p { class: "acc-muted",
+                        "Use your approved corporate identity."
+                    }
+                    label { class: "acc-label", r#for: "acc-directory-username", "Directory username" }
+                    input {
+                        id: "acc-directory-username",
+                        class: "acc-input",
+                        r#type: "text",
+                        autocomplete: "username",
+                        required: true,
+                        disabled: busy || held,
+                        value: "{username_now}",
+                        aria_label: "Directory username",
+                        oninput: move |e| {
+                            let mut u = username;
+                            u.set(e.value());
+                            let mut f = failed;
+                            f.set(None);
+                        },
+                        onkeydown: move |e| {
+                            if e.key() == Key::Named(NamedKey::Enter) {
+                                e.prevent_default();
+                                submit.call(());
+                            }
+                        },
+                    }
+                    label { class: "acc-label", r#for: "acc-directory-password", "Directory password" }
+                    input {
+                        id: "acc-directory-password",
+                        class: "acc-input",
+                        r#type: "password",
+                        autocomplete: "current-password",
+                        required: true,
+                        disabled: busy || held,
+                        value: "{password_now}",
+                        aria_label: "Directory password",
+                        oninput: move |e| {
+                            let mut p = password;
+                            p.set(e.value());
+                            let mut f = failed;
+                            f.set(None);
+                        },
+                        onkeydown: move |e| {
+                            if e.key() == Key::Named(NamedKey::Enter) {
+                                e.prevent_default();
+                                submit.call(());
+                            }
+                        },
+                    }
+                    div { class: "acc-tools",
+                        button {
+                            class: "acc-btn",
+                            disabled: busy || held,
+                            onclick: move |_| submit.call(()),
+                            "Sign in with directory"
+                        }
+                        if held {
+                            button {
+                                class: "acc-btn acc-btn-ghost",
+                                onclick: move |_| retry_write.call(()),
+                                "Retry directory sign-in"
+                            }
+                        }
+                    }
+                    if busy {
+                        p { class: "acc-muted", role: "status", "Working…" }
+                    }
+                    if let Some(error) = &failed_now {
+                        p { class: "acc-error", role: "alert", "{directory_error_line(error)}" }
                     }
                 }
             }
@@ -5966,6 +6268,8 @@ pub fn VerifyEmailTokenRecord(
         w.restart();
     });
     let dead_link = matches!(failed_now, Some(AccountError::Unauthorized));
+    let continue_target = continue_href(callback_url.as_deref());
+    let continue_text = continue_label(&continue_target);
     rsx! {
         div { class: "acc-root",
             style { "{CSS}" }
@@ -5984,7 +6288,7 @@ pub fn VerifyEmailTokenRecord(
                 } else if let Some(signed) = &user_now {
                     p { class: "acc-muted", role: "status", "{signed_in_line(signed)}" }
                     div { class: "acc-tools",
-                        a { class: "acc-btn acc-btn-ghost", href: "/", "Open workspace" }
+                        a { class: "acc-btn acc-btn-ghost", href: "{continue_target}", "{continue_text}" }
                     }
                 } else {
                     p { class: "acc-muted",
@@ -6317,6 +6621,20 @@ mod tests {
 
     fn stub_port() -> Arc<dyn AccountPort> {
         Arc::new(Stub)
+    }
+
+    #[derive(Clone)]
+    struct DirectoryP {
+        port: Arc<dyn AccountPort>,
+        connection_id: String,
+        name: String,
+        mode: String,
+        revision: Option<i64>,
+        next: Option<String>,
+    }
+
+    fn directory_sign_in(p: DirectoryP) -> Element {
+        DirectorySignInRecord(p.port, p.connection_id, p.name, p.mode, p.revision, p.next)
     }
 
     #[derive(Default)]
@@ -7089,5 +7407,138 @@ mod tests {
             "Sign-in required — your session has expired. Sign in again, then try again.",
         );
         assert_lacks(&rendered, "Finance approver");
+    }
+
+    #[test]
+    fn directory_helpers_follow_server_rules() {
+        let good = "123e4567-e89b-42d3-a456-426614174000";
+        assert_eq!(directory_issue(good, "ada", "secret"), None);
+        assert_eq!(
+            directory_issue("00000000-0000-0000-0000-000000000000", "ada", "secret"),
+            None
+        );
+        assert_eq!(
+            directory_issue("123e4567-e89b-92d3-a456-426614174000", "ada", "secret"),
+            Some("Choose an approved directory connection.".to_owned())
+        );
+        assert_eq!(
+            directory_issue(good, "", "secret"),
+            Some("Enter your directory credentials.".to_owned())
+        );
+        assert_eq!(directory_issue(good, &"\u{1f600}".repeat(100), "secret"), None);
+        assert_eq!(
+            directory_issue(good, &"\u{1f600}".repeat(101), "secret"),
+            Some("Enter your directory credentials.".to_owned())
+        );
+        assert_eq!(
+            directory_issue(good, "ada", ""),
+            Some("Enter your directory credentials.".to_owned())
+        );
+        assert_eq!(directory_issue(good, "ada", &"\u{1f600}".repeat(512)), None);
+        assert_eq!(
+            directory_issue(good, "ada", &"\u{1f600}".repeat(513)),
+            Some("Enter your directory credentials.".to_owned())
+        );
+        assert!(directory_mode_available("ldaps"));
+        assert!(!directory_mode_available("oidc"));
+        assert!(!directory_mode_available(""));
+        assert_eq!(
+            directory_error_line(&AccountError::Unauthorized),
+            "Directory sign-in failed. Check your credentials and approved access."
+        );
+        assert_eq!(
+            directory_error_line(&AccountError::NotFound),
+            "That record was not found."
+        );
+        assert_eq!(
+            directory_signed_line(),
+            "Signed in with your directory account."
+        );
+    }
+
+    #[test]
+    fn directory_ldaps_shows_credentials_form() {
+        let rendered = render(
+            directory_sign_in,
+            DirectoryP {
+                port: stub_port(),
+                connection_id: "123e4567-e89b-42d3-a456-426614174000".to_owned(),
+                name: "Acme Directory".to_owned(),
+                mode: "ldaps".to_owned(),
+                revision: None,
+                next: None,
+            },
+        );
+        assert_has(&rendered, "Acme Directory");
+        assert_has(&rendered, "Use your approved corporate identity.");
+        assert_has(&rendered, "Sign in with directory");
+        assert_lacks(&rendered, "unavailable here");
+    }
+
+    #[test]
+    fn directory_oidc_shows_unavailable_without_form() {
+        let rendered = render(
+            directory_sign_in,
+            DirectoryP {
+                port: stub_port(),
+                connection_id: "123e4567-e89b-42d3-a456-426614174000".to_owned(),
+                name: "Acme Directory".to_owned(),
+                mode: "oidc".to_owned(),
+                revision: None,
+                next: None,
+            },
+        );
+        assert_has(&rendered, "Acme Directory");
+        assert_has(
+            &rendered,
+            "Corporate single sign-on is unavailable here. Sign in with your email instead.",
+        );
+        assert_lacks(&rendered, "Sign in with directory");
+    }
+
+    #[test]
+    fn continue_href_keeps_validated_returns_and_falls_back_home() {
+        assert_eq!(continue_href(None), "/");
+        assert_eq!(continue_label("/"), "Open workspace");
+        assert_eq!(continue_href(Some("/my-access")), "/my-access");
+        assert_eq!(continue_label("/my-access"), "Continue");
+        let authorize =
+            "/sso/authorize?transaction=t&state=s&challenge=c";
+        assert_eq!(continue_href(Some(authorize)), authorize);
+        assert_eq!(continue_href(Some("//evil.example.test")), "/");
+        assert_eq!(continue_href(Some("https://evil.example.test")), "/");
+        assert_eq!(continue_href(Some("/%2f%2fevil.example.test")), "/");
+        assert_eq!(continue_href(Some("/x y")), "/");
+        assert_eq!(continue_href(Some("")), "/");
+    }
+
+    #[test]
+    fn sso_authorize_href_mirrors_login_transaction_shapes() {
+        let transaction = "123e4567-e89b-42d3-a456-426614174000";
+        let state = "s".repeat(43);
+        let challenge = "c".repeat(43);
+        assert_eq!(
+            sso_authorize_href(transaction, &state, &challenge),
+            Some(format!(
+                "/sso/authorize?transaction={transaction}&state={state}&challenge={challenge}"
+            ))
+        );
+        assert_eq!(
+            sso_authorize_href(
+                "123E4567-E89B-42D3-A456-426614174000",
+                &state,
+                &challenge
+            ),
+            None
+        );
+        assert_eq!(
+            sso_authorize_href(transaction, &"s".repeat(42), &challenge),
+            None
+        );
+        assert_eq!(
+            sso_authorize_href(transaction, &state, &format!("{}+", "c".repeat(42))),
+            None
+        );
+        assert_eq!(sso_authorize_href("short", &state, &challenge), None);
     }
 }

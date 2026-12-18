@@ -390,6 +390,20 @@ pub struct SignInInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectorySignInInput {
+    pub connection_id: String,
+    pub username: String,
+    pub password: String,
+    pub revision: Option<i64>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryReceipt {
+    pub success: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifyEmailTokenInput {
     pub token: String,
     pub callback_url: Option<String>,
@@ -644,6 +658,17 @@ pub trait AccountPort: Send + Sync {
         Box::pin(async move {
             Err(AccountError::Unavailable(
                 "Account email sign-in is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn sign_in_directory<'a>(
+        &'a self,
+        _input: &'a DirectorySignInInput,
+    ) -> Fut<'a, DirectoryReceipt> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account directory sign-in is unavailable in this port.".to_owned(),
             ))
         })
     }
@@ -1235,6 +1260,32 @@ impl<T: Transport> HttpAccountPort<T> {
         let root = root_of(&reply.body)?;
         signed_user_of(&root)
             .ok_or_else(|| AccountError::Unavailable("malformed sign-in in Account response".into()))
+    }
+
+    fn fetch_sign_in_directory(
+        &self,
+        input: &DirectorySignInInput,
+    ) -> Result<DirectoryReceipt, AccountError> {
+        checked_directory_sign_in(input)?;
+        let mut body = serde_json::json!({
+            "connectionId": input.connection_id,
+            "username": input.username,
+            "password": input.password,
+        });
+        if let Some(revision) = input.revision {
+            body["revision"] = Value::Number(revision.into());
+        }
+        let reply = self.post(
+            "/api/auth/directory/sign-in",
+            &self.cmd_extra(&input.key),
+            &body.to_string(),
+        )?;
+        let root = root_of(&reply.body)?;
+        directory_receipt_of(&root).ok_or_else(|| {
+            AccountError::Unavailable(
+                "malformed directory sign-in in Account response".into(),
+            )
+        })
     }
 
     fn fetch_sign_in_device(&self, input: &SignInInput) -> Result<DeviceAccounts, AccountError> {
@@ -2193,6 +2244,63 @@ fn checked_return_path(value: &str) -> Result<(), AccountError> {
     }
 }
 
+pub fn valid_return_path(value: &str) -> bool {
+    checked_return_path(value).is_ok()
+}
+
+fn valid_connection_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    let shaped = bytes.iter().enumerate().all(|(index, byte)| {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            *byte == b'-'
+        } else {
+            byte.is_ascii_hexdigit()
+        }
+    });
+    if !shaped {
+        return false;
+    }
+    value.eq_ignore_ascii_case("00000000-0000-0000-0000-000000000000")
+        || value == "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        || (matches!(bytes[14], b'1'..=b'8')
+            && matches!(bytes[19], b'8' | b'9' | b'a' | b'A' | b'b' | b'B'))
+}
+
+fn checked_directory_sign_in(input: &DirectorySignInInput) -> Result<(), AccountError> {
+    if !valid_connection_uuid(&input.connection_id) {
+        return Err(AccountError::Invalid(
+            "Choose an approved directory connection.".into(),
+        ));
+    }
+    if input.username.is_empty() || input.username.encode_utf16().count() > 200 {
+        return Err(AccountError::Invalid(
+            "Enter your directory credentials.".into(),
+        ));
+    }
+    if input.password.is_empty() || input.password.encode_utf16().count() > 1024 {
+        return Err(AccountError::Invalid(
+            "Enter your directory credentials.".into(),
+        ));
+    }
+    if input
+        .revision
+        .is_some_and(|value| !valid_device_revision(value))
+    {
+        return Err(AccountError::Invalid(
+            "Review your current saved accounts.".into(),
+        ));
+    }
+    checked_key(&input.key)
+}
+
+fn directory_receipt_of(root: &Value) -> Option<DirectoryReceipt> {
+    (exact_keys(root, &["success"]) && root.get("success") == Some(&Value::Bool(true)))
+        .then_some(DirectoryReceipt { success: true })
+}
+
 fn signed_user_of(root: &Value) -> Option<SignedUser> {
     if !exact_keys(root, &["user"]) {
         return None;
@@ -2996,6 +3104,13 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
 
     fn sign_in_email<'a>(&'a self, input: &'a SignInInput) -> Fut<'a, SignedUser> {
         Box::pin(async move { self.fetch_sign_in_email(input) })
+    }
+
+    fn sign_in_directory<'a>(
+        &'a self,
+        input: &'a DirectorySignInInput,
+    ) -> Fut<'a, DirectoryReceipt> {
+        Box::pin(async move { self.fetch_sign_in_directory(input) })
     }
 
     fn sign_in_device_account<'a>(
@@ -4876,5 +4991,214 @@ mod tests {
         assert_eq!(second, first);
         assert_eq!(calls[0].body, calls[1].body);
         assert_eq!(calls[0].url, calls[1].url);
+    }
+
+    fn directory_input() -> DirectorySignInInput {
+        DirectorySignInInput {
+            connection_id: "123e4567-e89b-42d3-a456-426614174000".to_owned(),
+            username: "ada".to_owned(),
+            password: "correct horse battery staple".to_owned(),
+            revision: None,
+            key: key(),
+        }
+    }
+
+    #[test]
+    fn directory_sign_in_posts_exact_route_body_and_headers() {
+        let rec = Rec::new(200, "{\"success\":true}");
+        let p = port(rec.clone());
+        let result = run(p.sign_in_directory(&directory_input()));
+        assert_eq!(result, Ok(DirectoryReceipt { success: true }));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/auth/directory/sign-in"
+        );
+        let body: Value = serde_json::from_str(&calls[0].body).expect("json body");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "connectionId": "123e4567-e89b-42d3-a456-426614174000",
+                "username": "ada",
+                "password": "correct horse battery staple",
+            })
+        );
+        assert_eq!(
+            header(&calls[0].headers, "idempotency-key"),
+            Some(key().as_str())
+        );
+        assert_eq!(
+            header(&calls[0].headers, "origin"),
+            Some("https://account.example.test")
+        );
+        assert_eq!(header(&calls[0].headers, "accept"), Some("application/json"));
+        assert_eq!(header(&calls[0].headers, "x-erpx-context-company"), None);
+    }
+
+    #[test]
+    fn directory_sign_in_with_revision_posts_revision() {
+        let rec = Rec::new(200, "{\"success\":true}");
+        let p = port(rec.clone());
+        let mut input = directory_input();
+        input.revision = Some(7);
+        assert!(run(p.sign_in_directory(&input)).is_ok());
+        let calls = rec.calls();
+        let body: Value = serde_json::from_str(&calls[0].body).expect("json body");
+        assert_eq!(body.get("revision"), Some(&Value::Number(7.into())));
+    }
+
+    #[test]
+    fn directory_sign_in_same_key_reused_verbatim_on_retry() {
+        let rec = Rec::new(200, "{\"success\":true}");
+        let p = port(rec.clone());
+        let input = directory_input();
+        assert!(run(p.sign_in_directory(&input)).is_ok());
+        assert!(run(p.sign_in_directory(&input)).is_ok());
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        let first = header(&calls[0].headers, "idempotency-key").map(str::to_owned);
+        let second = header(&calls[1].headers, "idempotency-key").map(str::to_owned);
+        assert_eq!(first, Some(input.key.clone()));
+        assert_eq!(second, first);
+        assert_eq!(calls[0].body, calls[1].body);
+        assert_eq!(calls[0].url, calls[1].url);
+    }
+
+    #[test]
+    fn directory_sign_in_rejects_invalid_inputs_without_transport() {
+        let rec = Rec::new(200, "{\"success\":true}");
+        let p = port(rec.clone());
+        let mut bad_connection = directory_input();
+        bad_connection.connection_id = "not-a-uuid".to_owned();
+        assert_eq!(
+            run(p.sign_in_directory(&bad_connection)),
+            Err(AccountError::Invalid(
+                "Choose an approved directory connection.".to_owned()
+            ))
+        );
+        let mut bad_version = directory_input();
+        bad_version.connection_id = "123e4567-e89b-92d3-a456-426614174000".to_owned();
+        assert!(matches!(
+            run(p.sign_in_directory(&bad_version)),
+            Err(AccountError::Invalid(_))
+        ));
+        let mut bad_variant = directory_input();
+        bad_variant.connection_id = "123e4567-e89b-42d3-c456-426614174000".to_owned();
+        assert!(matches!(
+            run(p.sign_in_directory(&bad_variant)),
+            Err(AccountError::Invalid(_))
+        ));
+        let mut empty_user = directory_input();
+        empty_user.username = String::new();
+        assert_eq!(
+            run(p.sign_in_directory(&empty_user)),
+            Err(AccountError::Invalid(
+                "Enter your directory credentials.".to_owned()
+            ))
+        );
+        let mut long_user = directory_input();
+        long_user.username = "\u{1f600}".repeat(101);
+        assert!(matches!(
+            run(p.sign_in_directory(&long_user)),
+            Err(AccountError::Invalid(_))
+        ));
+        let mut empty_password = directory_input();
+        empty_password.password = String::new();
+        assert!(matches!(
+            run(p.sign_in_directory(&empty_password)),
+            Err(AccountError::Invalid(_))
+        ));
+        let mut long_password = directory_input();
+        long_password.password = "\u{1f600}".repeat(513);
+        assert!(matches!(
+            run(p.sign_in_directory(&long_password)),
+            Err(AccountError::Invalid(_))
+        ));
+        let mut bad_revision = directory_input();
+        bad_revision.revision = Some(-1);
+        assert_eq!(
+            run(p.sign_in_directory(&bad_revision)),
+            Err(AccountError::Invalid(
+                "Review your current saved accounts.".to_owned()
+            ))
+        );
+        let mut huge_revision = directory_input();
+        huge_revision.revision = Some(9_007_199_254_740_992);
+        assert!(matches!(
+            run(p.sign_in_directory(&huge_revision)),
+            Err(AccountError::Invalid(_))
+        ));
+        let mut bad_key = directory_input();
+        bad_key.key = "x".to_owned();
+        assert!(matches!(
+            run(p.sign_in_directory(&bad_key)),
+            Err(AccountError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn directory_sign_in_accepts_boundary_credentials_and_nil_max_uuid() {
+        for connection_id in [
+            "00000000-0000-0000-0000-000000000000",
+            "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        ] {
+            let rec = Rec::new(200, "{\"success\":true}");
+            let p = port(rec.clone());
+            let mut input = directory_input();
+            input.connection_id = connection_id.to_owned();
+            input.username = "\u{1f600}".repeat(100);
+            input.password = "\u{1f600}".repeat(512);
+            input.revision = Some(9_007_199_254_740_991);
+            assert_eq!(
+                run(p.sign_in_directory(&input)),
+                Ok(DirectoryReceipt { success: true })
+            );
+            assert_eq!(rec.calls().len(), 1);
+        }
+    }
+
+    #[test]
+    fn directory_sign_in_preserves_denied_malformed_and_transport() {
+        let denied = Rec::new(
+            401,
+            "{\"error\":{\"code\":\"INVALID_CREDENTIALS\",\"message\":\"Invalid username or password.\"}}",
+        );
+        let p = port(denied);
+        assert_eq!(
+            run(p.sign_in_directory(&directory_input())),
+            Err(AccountError::Unauthorized)
+        );
+        let forbidden = Rec::new(
+            403,
+            "{\"error\":{\"code\":\"DIRECTORY_MODE_UNAVAILABLE\",\"message\":\"This Directory sign-in method is unavailable.\"}}",
+        );
+        let p = port(forbidden);
+        assert_eq!(
+            run(p.sign_in_directory(&directory_input())),
+            Err(AccountError::Unauthorized)
+        );
+        for body in [
+            "{\"success\":false}",
+            "{\"status\":true}",
+            "{\"success\":true,\"extra\":1}",
+            "{}",
+        ] {
+            let malformed = Rec::new(200, body);
+            let p = port(malformed);
+            assert_eq!(
+                run(p.sign_in_directory(&directory_input())),
+                Err(AccountError::Unavailable(
+                    "malformed directory sign-in in Account response".to_owned()
+                ))
+            );
+        }
+        let down = port(Rec::down("connection refused"));
+        assert_eq!(
+            run(down.sign_in_directory(&directory_input())),
+            Err(AccountError::Unavailable("connection refused".to_owned()))
+        );
     }
 }
