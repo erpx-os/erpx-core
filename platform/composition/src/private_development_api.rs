@@ -11109,14 +11109,21 @@ async fn assemble_checked(
                     ),
                     pools[i + 1].clone(),
                 );
-                crm_native_companies.insert(
-                    (
-                        holding.host.clone(),
-                        holding.registration.slug.clone(),
-                        company.as_str().to_owned(),
-                    ),
-                    pools[i + 1].clone(),
-                );
+                for company in config
+                    .crm_companies
+                    .get(&holding.registration.holding_id)
+                    .into_iter()
+                    .flatten()
+                {
+                    crm_native_companies.insert(
+                        (
+                            holding.host.clone(),
+                            holding.registration.slug.clone(),
+                            company.as_str().to_owned(),
+                        ),
+                        pools[i + 1].clone(),
+                    );
+                }
                 runtime_native_targets.push(
                     erpx_platform_runtime_server::public::native_command_http::NativeCommandHttpTarget {
                         host: holding.host.clone(),
