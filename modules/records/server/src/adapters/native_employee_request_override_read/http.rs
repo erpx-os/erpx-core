@@ -9,7 +9,7 @@
 
 use super::application::{EmployeeRequestOverrideHandler, EmployeeRequestOverrideRead};
 use super::domain::{
-    OverrideActorFacts, PATH, invalid, missing, valid_actor, valid_id, valid_slug,
+    OverrideActorFacts, PATH, invalid, missing, not_found, valid_actor, valid_id, valid_slug,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -215,11 +215,11 @@ async fn read_override(
             .await
             .map_err(|_| invalid())?;
         let (body_company, actor) = read_body(&bytes)?;
-        // A caller cannot read a Company other than the one in the scope header.
         if body_company != company {
             return Err(invalid());
         }
-        let result = handler.read(&request_id, &company, actor.as_ref()).await?;
+        let actor = actor.as_ref().ok_or_else(not_found)?;
+        let result = handler.read(&request_id, &company, actor).await?;
         Ok::<_, BusinessError>(serde_json::json!({
             "data": {"request": result.request, "canOverride": result.can_override}
         }))
@@ -252,12 +252,12 @@ mod tests {
             &'a self,
             request_id: &'a str,
             company_id: &'a str,
-            actor: Option<&'a OverrideActorFacts>,
+            actor: &'a OverrideActorFacts,
         ) -> OverrideReadFuture<'a> {
             let seen = self.seen.clone();
             let request_id = request_id.to_owned();
             let company_id = company_id.to_owned();
-            let has_actor = actor.is_some();
+            let has_actor = !actor.user_id.is_empty();
             let can_override = self.can_override;
             Box::pin(async move {
                 seen.lock()
@@ -372,7 +372,7 @@ mod tests {
             request(
                 "acme.example.test",
                 "company",
-                "{\"companyId\":\"company\"}",
+                "{\"companyId\":\"company\",\"actor\":{\"userId\":\"reviewer\",\"assignmentId\":\"a1\"}}",
             ),
         )
         .await;
@@ -383,7 +383,7 @@ mod tests {
         assert_eq!(body["data"]["canOverride"], true);
         assert_eq!(
             *seen.lock().unwrap(),
-            vec![("request:1".to_owned(), "company".to_owned(), false)]
+            vec![("request:1".to_owned(), "company".to_owned(), true)]
         );
     }
 
@@ -408,6 +408,29 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(body["data"]["canOverride"], false);
         assert_eq!(seen.lock().unwrap()[0].2, true);
+    }
+
+    #[tokio::test]
+    async fn missing_actor_fails_closed() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (port, server) = serve_probe(Arc::new(Probe {
+            seen: seen.clone(),
+            can_override: true,
+        }))
+        .await;
+        let (status, body) = http(
+            port,
+            request(
+                "acme.example.test",
+                "company",
+                "{\"companyId\":\"company\"}",
+            ),
+        )
+        .await;
+        server.abort();
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "REQUEST_NOT_FOUND");
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

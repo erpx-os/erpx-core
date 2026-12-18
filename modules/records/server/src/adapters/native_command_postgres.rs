@@ -3,7 +3,7 @@
 //! the caller-owned serializable connection and never opens a transaction.
 use crate::application::native_command::{NativeCommandFuture, NativeCommandRepository};
 use crate::domain::native_command;
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, AssertSqlSafe, Connection, PgConnection};
@@ -111,11 +111,42 @@ impl NativeCommandRepository for PgNativeCommandRepository<'_> {
         &'a mut self,
         sql: &'static str,
         values: Vec<Value>,
-        _key: &'a str,
+        key: &'a str,
     ) -> NativeCommandFuture<'a, u64> {
         Box::pin(async move {
             if !self.connection.is_in_transaction() {
                 return Err(native_command::unavailable());
+            }
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(key)
+                .execute(&mut *self.connection)
+                .await
+                .map_err(|_| native_command::unavailable())?;
+            let receipt: Option<Option<String>> = sqlx::query_scalar(
+                "SELECT result_json FROM command_receipts WHERE command_id=$1",
+            )
+            .bind(key)
+            .fetch_optional(&mut *self.connection)
+            .await
+            .map_err(|_| native_command::unavailable())?;
+            if let Some(result_json) = receipt {
+                let expected = crate::adapters::native_command_sql::kind_for_sql(sql)
+                    .unwrap_or_default();
+                let replayed = result_json
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    .filter(|value| value.get("kind").and_then(Value::as_str) == Some(expected))
+                    .and_then(|value| value.get("rows").and_then(Value::as_u64));
+                match replayed {
+                    Some(rows) => return Ok(rows),
+                    None => {
+                        return Err(BusinessError::new(
+                            FailureKind::Conflict,
+                            "IDEMPOTENCY_CONFLICT",
+                            "This command key belongs to a different request.",
+                        ))
+                    }
+                }
             }
             let arguments = bind_values(&values)?;
             let result = sqlx::query_with(AssertSqlSafe(sql), arguments)

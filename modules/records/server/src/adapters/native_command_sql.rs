@@ -14,8 +14,8 @@ const STATEMENTS: &[NativeStatement] = &[
     // request-ai.ts
     NativeStatement {
         kind: "records_stmt_1",
-        sql: r#"UPDATE request_ai_proposals SET state='queued',error=NULL,attempts=0,lease_token=NULL,claim_until=NULL,actor_json=$1,updated_at=$2 WHERE id=$3 AND state IN ('failed','stale')"#,
-        bind_count: 3,
+        sql: r#"UPDATE request_ai_proposals SET state='queued',error=NULL,attempts=0,lease_token=NULL,claim_until=NULL,actor_json=$1,updated_at=$2 WHERE id=$3 AND state IN ('failed','stale') AND company_id=$4"#,
+        bind_count: 4,
         scope: "holding",
     },
     NativeStatement {
@@ -26,8 +26,8 @@ const STATEMENTS: &[NativeStatement] = &[
     },
     NativeStatement {
         kind: "records_stmt_3",
-        sql: r#"UPDATE request_ai_usage SET state='reserved',lease_until=$1 WHERE id=$2"#,
-        bind_count: 2,
+        sql: r#"UPDATE request_ai_usage SET state='reserved',lease_until=$1 WHERE id=$2 AND company_id=$3"#,
+        bind_count: 3,
         scope: "holding",
     },
     NativeStatement {
@@ -38,32 +38,32 @@ const STATEMENTS: &[NativeStatement] = &[
     },
     NativeStatement {
         kind: "records_stmt_5",
-        sql: r#"UPDATE request_ai_proposals SET state='running',lease_token=$1,claim_until=$2,attempts=attempts+1,updated_at=$3 WHERE id=$4 AND attempts<3 AND (state='queued' OR (state='running' AND claim_until<$5)) RETURNING *"#,
-        bind_count: 5,
+        sql: r#"UPDATE request_ai_proposals SET state='running',lease_token=$1,claim_until=$2,attempts=attempts+1,updated_at=$3 WHERE id=$4 AND attempts<3 AND (state='queued' OR (state='running' AND claim_until<$5)) AND company_id=$6 RETURNING *"#,
+        bind_count: 6,
         scope: "holding",
     },
     NativeStatement {
         kind: "records_stmt_6",
-        sql: r#"UPDATE request_ai_proposals SET state='ready',result_json=$1,error=NULL,lease_token=NULL,claim_until=NULL,updated_at=$2 WHERE id=$3 AND lease_token=$4"#,
-        bind_count: 4,
-        scope: "holding",
-    },
-    NativeStatement {
-        kind: "records_stmt_7",
-        sql: r#"UPDATE request_ai_usage SET state='succeeded',lease_until=0,input_tokens=$1,output_tokens=$2 WHERE id=$3"#,
-        bind_count: 3,
-        scope: "holding",
-    },
-    NativeStatement {
-        kind: "records_stmt_8",
-        sql: r#"UPDATE request_ai_proposals SET state=$1,error=$2,lease_token=NULL,claim_until=NULL,updated_at=$3 WHERE id=$4 AND state='running' AND lease_token=$5 RETURNING id"#,
+        sql: r#"UPDATE request_ai_proposals SET state='ready',result_json=$1,error=NULL,lease_token=NULL,claim_until=NULL,updated_at=$2 WHERE id=$3 AND lease_token=$4 AND company_id=$5"#,
         bind_count: 5,
         scope: "holding",
     },
     NativeStatement {
+        kind: "records_stmt_7",
+        sql: r#"UPDATE request_ai_usage SET state='succeeded',lease_until=0,input_tokens=$1,output_tokens=$2 WHERE id=$3 AND company_id=$4"#,
+        bind_count: 4,
+        scope: "holding",
+    },
+    NativeStatement {
+        kind: "records_stmt_8",
+        sql: r#"UPDATE request_ai_proposals SET state=$1,error=$2,lease_token=NULL,claim_until=NULL,updated_at=$3 WHERE id=$4 AND state='running' AND lease_token=$5 AND company_id=$6 RETURNING id"#,
+        bind_count: 6,
+        scope: "holding",
+    },
+    NativeStatement {
         kind: "records_stmt_9",
-        sql: r#"UPDATE request_ai_usage SET state='failed',lease_until=0 WHERE id=$1"#,
-        bind_count: 1,
+        sql: r#"UPDATE request_ai_usage SET state='failed',lease_until=0 WHERE id=$1 AND company_id=$2"#,
+        bind_count: 2,
         scope: "holding",
     },
     NativeStatement {
@@ -124,19 +124,19 @@ const STATEMENTS: &[NativeStatement] = &[
     },
     NativeStatement {
         kind: "records_stmt_19",
-        sql: r#"INSERT INTO record_field_suggestions(id,module_id,record_id,field_key,proposed_value_json,previous_value_digest,source_versions_json,provenance_json,state,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"#,
+        sql: r#"INSERT INTO record_field_suggestions(id,module_id,record_id,field_key,proposed_value_json,previous_value_digest,source_versions_json,provenance_json,state,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (id) DO NOTHING"#,
         bind_count: 12,
         scope: "holding",
     },
     NativeStatement {
         kind: "records_stmt_20",
-        sql: r#"UPDATE workspace_records SET fields_json=$1,version=version+1,updated_by=$2,updated_at=$3 WHERE module_id=$4 AND id=$5"#,
-        bind_count: 5,
+        sql: r#"UPDATE workspace_records SET fields_json=$1,version=version+1,updated_by=$2,updated_at=$3 WHERE module_id=$4 AND id=$5 AND company_id=$6"#,
+        bind_count: 6,
         scope: "holding",
     },
     NativeStatement {
         kind: "records_stmt_21",
-        sql: r#"UPDATE record_field_suggestions SET state=$1,applied_by=$2,updated_at=$3 WHERE id=$4"#,
+        sql: r#"UPDATE record_field_suggestions SET state=$1,applied_by=$2,updated_at=$3 WHERE id=$4 AND state='ready'"#,
         bind_count: 4,
         scope: "holding",
     },
@@ -144,6 +144,13 @@ const STATEMENTS: &[NativeStatement] = &[
 
 pub fn statement(kind: &str) -> Option<&'static NativeStatement> {
     STATEMENTS.iter().find(|s| s.kind == kind)
+}
+
+pub fn kind_for_sql(sql: &str) -> Option<&'static str> {
+    STATEMENTS
+        .iter()
+        .find(|statement| statement.sql == sql)
+        .map(|statement| statement.kind)
 }
 
 pub fn supported(kind: &str) -> bool {

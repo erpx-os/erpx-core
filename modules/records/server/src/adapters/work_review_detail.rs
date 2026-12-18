@@ -29,6 +29,8 @@ use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
+const ATTACHMENT_LIMIT: usize = 250;
+
 const REQUEST_SELECT: &str = "SELECT id,company_id,branch_id,department_id,kind,category,state,version,\
  evidence_version,items_json,approval_json,title,currency,requester_user_id,created_by,\
  team_id,assignee_user_id,purchase_order_id,updated_at,needed_date,blocked_reason,description,impact \
@@ -78,11 +80,14 @@ async fn request_attachments(
     let rows = sqlx::query(
         "SELECT id,original_name,media_type,bytes FROM attachments \
          WHERE owner_type='employee_request' AND owner_id=$1 AND revoked_at IS NULL \
-         ORDER BY created_at,id",
+         ORDER BY created_at,id LIMIT 251",
     )
     .bind(request_id)
     .fetch_all(&mut *connection)
     .await?;
+    if rows.len() > ATTACHMENT_LIMIT {
+        return Err(PersistenceError::new("RECORDS_WORK_REVIEW_ATTACHMENT_LIMIT").into());
+    }
     rows.iter()
         .map(attachment)
         .collect::<Result<_, _>>()
@@ -96,11 +101,14 @@ async fn task_attachments(
     let rows = sqlx::query(
         "SELECT id,original_name,media_type,bytes FROM attachments \
          WHERE owner_type='staff_task' AND owner_id=$1 AND revoked_at IS NULL \
-         ORDER BY created_at",
+         ORDER BY created_at,id LIMIT 251",
     )
     .bind(task_id)
     .fetch_all(&mut *connection)
     .await?;
+    if rows.len() > ATTACHMENT_LIMIT {
+        return Err(PersistenceError::new("RECORDS_WORK_REVIEW_ATTACHMENT_LIMIT").into());
+    }
     rows.iter()
         .map(attachment)
         .collect::<Result<_, _>>()

@@ -603,8 +603,16 @@ mod tests {
 
     #[test]
     fn every_registered_kind_resolves_with_exact_arity() {
+        assert!(
+            crate::adapters::native_records_read_sql::read_statement(
+                crate::adapters::native_records_read_sql::RD_LEGAL_REQUEST_SOURCE_IMAGE
+            )
+            .is_none()
+        );
+        assert!(!executes_plan(
+            crate::adapters::native_records_read_sql::RD_LEGAL_REQUEST_SOURCE_IMAGE
+        ));
         let reads: &[(&str, usize)] = &[
-            (crate::adapters::native_records_read_sql::RD_LEGAL_REQUEST_SOURCE_IMAGE, 2),
             (RD_EMPLOYEE_REQUEST_ROW, 2),
             (crate::adapters::native_records_read_sql::RD_EMPLOYEE_REQUEST_EVENTS, 2),
             (crate::adapters::native_records_read_sql::RD_EMPLOYEE_REQUEST_CHILDREN, 2),

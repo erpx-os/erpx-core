@@ -19,11 +19,13 @@ pub const LEGACY_CANDIDATES_SQL: &str = "SELECT approval_json,items_json,r.id,'r
 /// ordering moved into Rust; the extra `id` column preserves tie-break order.
 pub const LEGACY_EVENTS_SQL: &str = "SELECT request_id record_id,action,actor_id actor,created_at at,note reason FROM employee_request_events WHERE company_id=? AND request_id IN (SELECT jsonb_array_elements_text(?::jsonb)) ORDER BY created_at,id";
 
-pub const CANDIDATES_SQL: &str = "SELECT approval_json,items_json,r.id,kind,title,state,requester_user_id,branch_id,department_id,currency,created_at,updated_at FROM employee_requests r WHERE company_id=$1";
+pub const CANDIDATES_SQL: &str = "SELECT approval_json,items_json,r.id,kind,title,state,requester_user_id,branch_id,department_id,currency,created_at,updated_at FROM employee_requests r WHERE company_id=$1 ORDER BY r.created_at,r.id LIMIT 10001";
 
-pub const SUBMITS_SQL: &str = "SELECT request_id,MIN(created_at) submitted_at FROM employee_request_events WHERE company_id=$1 AND action='submit' AND request_id IN (SELECT jsonb_array_elements_text($2::jsonb)) GROUP BY request_id";
+pub const SUBMITS_SQL: &str = "SELECT request_id,MIN(created_at) submitted_at FROM employee_request_events WHERE company_id=$1 AND action='submit' AND request_id IN (SELECT jsonb_array_elements_text($2::jsonb)) GROUP BY request_id LIMIT 10001";
 
-pub const EVENTS_SQL: &str = "SELECT id,request_id record_id,action,actor_id actor,created_at at,note reason FROM employee_request_events WHERE company_id=$1 AND request_id IN (SELECT jsonb_array_elements_text($2::jsonb))";
+pub const EVENTS_SQL: &str = "SELECT id,request_id record_id,action,actor_id actor,created_at at,note reason FROM employee_request_events WHERE company_id=$1 AND request_id IN (SELECT jsonb_array_elements_text($2::jsonb)) ORDER BY created_at,id LIMIT 10001";
+
+pub const FETCH_LIMIT: usize = 10_000;
 
 /// Postgres-backed owner reader for the lane family.
 pub struct PgWorkReportSource {
@@ -51,6 +53,9 @@ impl WorkReportSource for PgWorkReportSource {
                 .fetch_all(&mut *connection)
                 .await
                 .map_err(|_| unavailable())?;
+            if rows.len() > FETCH_LIMIT {
+                return Err(unavailable());
+            }
             rows.into_iter()
                 .map(|row| {
                     Ok(CandidateRow {
@@ -95,6 +100,9 @@ impl WorkReportSource for PgWorkReportSource {
                 .fetch_all(&mut *connection)
                 .await
                 .map_err(|_| unavailable())?;
+            if rows.len() > FETCH_LIMIT {
+                return Err(unavailable());
+            }
             rows.into_iter()
                 .map(|row| {
                     Ok(SubmitTime {
@@ -122,6 +130,9 @@ impl WorkReportSource for PgWorkReportSource {
                 .fetch_all(&mut *connection)
                 .await
                 .map_err(|_| unavailable())?;
+            if rows.len() > FETCH_LIMIT {
+                return Err(unavailable());
+            }
             rows.into_iter()
                 .map(|row| {
                     Ok(EventRow {
@@ -161,6 +172,8 @@ mod tests {
         assert!(SUBMITS_SQL.contains("company_id=$1"));
         assert!(EVENTS_SQL.contains("company_id=$1"));
         assert!(!CANDIDATES_SQL.contains("kind IN"));
-        assert!(!EVENTS_SQL.contains("ORDER BY"));
+        assert!(EVENTS_SQL.contains("ORDER BY created_at,id LIMIT 10001"));
+        assert!(CANDIDATES_SQL.contains("LIMIT 10001"));
+        assert!(SUBMITS_SQL.contains("LIMIT 10001"));
     }
 }

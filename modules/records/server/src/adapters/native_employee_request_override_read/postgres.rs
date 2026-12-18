@@ -133,13 +133,10 @@ impl EmployeeRequestOverrideRead for PgEmployeeRequestOverrideRead {
         &'a self,
         request_id: &'a str,
         company_id: &'a str,
-        actor: Option<&'a OverrideActorFacts>,
+        actor: &'a OverrideActorFacts,
     ) -> super::application::OverrideReadFuture<'a> {
         Box::pin(async move {
-            if !valid_id(request_id)
-                || !valid_id(company_id)
-                || actor.is_some_and(|actor| !valid_actor(actor))
-            {
+            if !valid_id(request_id) || !valid_id(company_id) || !valid_actor(actor) {
                 return Err(invalid());
             }
             let sql = override_row_sql();
@@ -163,12 +160,6 @@ impl EmployeeRequestOverrideRead for PgEmployeeRequestOverrideRead {
                 return Ok(OverrideReadResult {
                     request,
                     can_override: false,
-                });
-            };
-            let Some(actor) = actor else {
-                return Ok(OverrideReadResult {
-                    request,
-                    can_override: true,
                 });
             };
             let Some(staff_check) = &self.staff_check else {

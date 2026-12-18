@@ -5,23 +5,37 @@
 
 use super::application::{PendingRequestsFuture, PendingRequestsRead};
 use super::domain::{
-    MAX_SAFE_INTEGER, PendingRequest, numeric_overflow, pending_requests_sql, unavailable,
+    MAX_SAFE_INTEGER, PendingRequest, invalid, numeric_overflow, pending_requests_sql,
+    unavailable,
 };
+use crate::adapters::native_employee_request_override_read::StaffOverrideCheck;
+use crate::adapters::native_employee_request_override_read::{
+    OverrideActorFacts, OverrideRequestFacts, overridable_step, valid_actor,
+};
+use crate::adapters::native_employee_request_override_read::PgStaffOverrideCheck;
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Row};
+use std::sync::Arc;
 
 /// sqlx-backed owner reader. It is the only layer that prepares and executes the
 /// statement; there is no TypeScript fallback and no plan-only reply.
 #[derive(Clone)]
 pub struct PgPendingRequestsRead {
     pool: DatabasePool,
+    staff_check: Arc<dyn StaffOverrideCheck>,
 }
 
 impl PgPendingRequestsRead {
     pub fn new(pool: DatabasePool) -> Self {
-        Self { pool }
+        let staff_check: Arc<dyn StaffOverrideCheck> =
+            Arc::new(PgStaffOverrideCheck::new(pool.clone()));
+        Self { pool, staff_check }
+    }
+
+    pub fn with_staff_check(pool: DatabasePool, staff_check: Arc<dyn StaffOverrideCheck>) -> Self {
+        Self { pool, staff_check }
     }
 }
 
@@ -80,8 +94,15 @@ pub(crate) fn pending_request(row: &PgRow) -> Result<PendingRequest, BusinessErr
 }
 
 impl PendingRequestsRead for PgPendingRequestsRead {
-    fn read<'a>(&'a self, company_id: &'a str) -> PendingRequestsFuture<'a> {
+    fn read<'a>(
+        &'a self,
+        company_id: &'a str,
+        actor: &'a OverrideActorFacts,
+    ) -> PendingRequestsFuture<'a> {
         Box::pin(async move {
+            if !valid_actor(actor) {
+                return Err(invalid());
+            }
             let sql = pending_requests_sql();
             let mut connection = self
                 .pool
@@ -96,7 +117,27 @@ impl PendingRequestsRead for PgPendingRequestsRead {
                 .fetch_all(&mut *connection)
                 .await
                 .map_err(|_| unavailable())?;
-            rows.iter().map(pending_request).collect()
+            let mut visible = Vec::new();
+            for row in rows {
+                let request = pending_request(&row)?;
+                let Some(step) = overridable_step(&request.state, &request.approval_json) else {
+                    continue;
+                };
+                let facts = OverrideRequestFacts {
+                    requester_user_id: request.requester_user_id.clone(),
+                    created_by: request.created_by.clone(),
+                    branch_id: request.branch_id.clone(),
+                    department_id: request.department_id.clone(),
+                };
+                if self
+                    .staff_check
+                    .can_override(company_id, actor, &facts, &step)
+                    .await?
+                {
+                    visible.push(request);
+                }
+            }
+            Ok(visible)
         })
     }
 }
