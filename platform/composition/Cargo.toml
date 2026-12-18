@@ -872,6 +872,11 @@ path = "../../tests/integration/pos/rust-pos-live-round-trip-postgres.test.rs"
 required-features = ["existing-business"]
 
 [[test]]
+name = "pos_pair_cross_server_postgres"
+path = "../../tests/integration/pos/rust-pos-pair-cross-server-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "learn_live_round_trip_postgres"
 path = "../../tests/integration/learning/rust-learn-live-round-trip-postgres.test.rs"
 required-features = ["existing-business"]

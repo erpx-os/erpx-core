@@ -1,0 +1,778 @@
+#![allow(dead_code)]
+#[path = "../../support/rust-postgres.rs"]
+mod fixture;
+
+pub mod pair_command_transport {
+    pub use erpx_platform_composition::pair_command_transport::{
+        PairCommandOwner, PairOwnerFuture,
+    };
+    pub fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+}
+
+#[path = "../../../platform/composition/src/pair_pms_owner.rs"]
+mod pair_pms_owner;
+
+use erpx_identity_access_server::public::field_sharing::{
+    AppGrantBatch, AppGrantChange, CommandEnvelope, CommandInput, CommandStatus,
+    FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition, FieldSharingError,
+    FieldSharingKey, FieldSharingPolicy, InstallationId, PairCommandTransport, PairDirection,
+    PairFuture, PgFieldSharing, ProjectedField, ReceiptOutcome, SharingDisposition,
+    TransportReply, apply_pair_app_grant_batch, command_payload_hash, decide_installation_pair,
+    pair_app_grant_revision, prepare_and_send_pair_command, propose_installation_pair,
+    reconcile_queued_pair_commands, verify_pair_command, CommandTransportOutcome,
+    DecidePair, ProposePair, QueuedReplayTrigger,
+};
+use erpx_identity_access_server::public::permission_catalog::{
+    PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
+    PermissionNamespace,
+};
+use erpx_platform_composition::pair_command_transport::{
+    HttpPairCommandTransport, PairCommandBackend, PairCommandDestination,
+    PairInstallationIdentity, pair_command_router,
+};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, MigrationTrack, PgUnitOfWork, TransactionOptions, load_migrations,
+    migrate_database,
+};
+use erpx_pms_server::public::guest_account::PmsGuestAccountActor;
+use erpx_pms_server::public::room_board::PmsBoardActor;
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
+};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+fn revision() -> String {
+    "a".repeat(64)
+}
+
+fn pair_id() -> RecordId {
+    RecordId::new("pair-1").unwrap()
+}
+
+fn propose() -> ProposePair {
+    ProposePair {
+        id: pair_id(),
+        holding_id: HoldingId::new("holding-1").unwrap(),
+        company_id: CompanyId::new("company-1").unwrap(),
+        initiator_company_id: CompanyId::new("company-1").unwrap(),
+        peer_company_id: CompanyId::new("company-1").unwrap(),
+        initiator_installation_id: InstallationId::new("install-a").unwrap(),
+        peer_installation_id: InstallationId::new("install-b").unwrap(),
+        peer_fingerprint: "b".repeat(64),
+        confirmed_fingerprint: "b".repeat(64),
+        agreement_ref: "agreement-1".to_owned(),
+        grant_revision: revision(),
+        initiator_person_id: "person-initiator".to_owned(),
+        initiator_user_id: UserId::new("user-initiator").unwrap(),
+        proposed_at: 100,
+        effective_at: None,
+        expires_at: None,
+    }
+}
+
+fn decide() -> DecidePair {
+    DecidePair {
+        approver_person_id: "person-peer".to_owned(),
+        approver_user_id: UserId::new("user-peer").unwrap(),
+        peer_fingerprint: "b".repeat(64),
+        peer_grant_revision: revision(),
+        expected_version: 1,
+    }
+}
+
+fn catalog() -> PermissionCatalog {
+    let permission = |id: &str| PermissionMetadata {
+        id: id.to_owned(),
+        label: id.to_owned(),
+        module: "pos".to_owned(),
+        roles: Vec::new(),
+        conditions: Vec::new(),
+        risk: "normal".to_owned(),
+        availability: PermissionAvailability::Live,
+        edition: PermissionEdition::Community,
+        namespace: PermissionNamespace::Customer,
+        permitted_scopes: None,
+        identity_based: false,
+    };
+    PermissionCatalog::new(vec![permission("pos.read")]).unwrap()
+}
+
+fn cmd_key() -> FieldSharingKey {
+    FieldSharingKey {
+        app_id: "pos".to_owned(),
+        module_id: "pos".to_owned(),
+        record_type: "room_charge".to_owned(),
+        field_id: "room_charge.amount".to_owned(),
+    }
+}
+
+fn config() -> String {
+    json!({
+        "country": "TH", "currency": "THB", "minorUnit": 2, "timezone": "Asia/Bangkok",
+        "checkIn": "14:00", "checkOut": "12:00", "cancellationPolicy": "",
+        "chartId": "chart",
+        "accounts": {
+            "cash": "cash", "bank": "bank", "edc": "edc", "receivable": "receivable",
+            "advance": "advance", "deposit": "deposit", "revenue": "revenue",
+            "service": "service", "tax": "tax", "prepaidTax": "prepaidTax",
+            "inventory": "inventory", "consumption": "consumption",
+            "commission": "commission", "cashDifference": "cashDifference"
+        },
+        "taxBps": 700, "serviceBps": 1000, "taxInclusive": false, "advanceTax": true,
+        "preparedBy": "maker", "approvedBy": "reviewer", "revision": 1
+    })
+    .to_string()
+}
+
+async fn migrate(pool: &DatabasePool) {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
+    let migrations = load_migrations(&root, MigrationTrack::HoldingWrite)
+        .await
+        .unwrap();
+    migrate_database(pool, MigrationTrack::HoldingWrite, &migrations)
+        .await
+        .unwrap();
+}
+
+async fn seed_pair(pool: &DatabasePool) {
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let input = propose();
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                propose_installation_pair(&mut repository, input).await
+            })
+        })
+        .await
+        .unwrap();
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let input = decide();
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                decide_installation_pair(&mut repository, "pair-1", &input, 200).await
+            })
+        })
+        .await
+        .unwrap();
+    let empty = pair_app_grant_revision(&pair_id(), &[]).unwrap();
+    let batch = AppGrantBatch {
+        pair_id: pair_id(),
+        expected_revision: empty,
+        changes: vec![AppGrantChange::Upsert {
+            package_id: "pos".to_owned(),
+            directions: vec![PairDirection::Transact],
+            permission_ids: vec!["pos.read".to_owned()],
+            expected_version: 0,
+        }],
+        idempotency_key: "cmd-grant-key-0001".to_owned(),
+    };
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let batch = batch.clone();
+            Box::pin(async move {
+                let catalog = catalog();
+                let mut repository = PgFieldSharing::new(connection);
+                apply_pair_app_grant_batch(&mut repository, &catalog, &batch).await
+            })
+        })
+        .await
+        .unwrap();
+    let policies = vec![FieldSharingPolicy {
+        pair_id: pair_id(),
+        app_id: "pos".to_owned(),
+        module_id: "pos".to_owned(),
+        record_type: "room_charge".to_owned(),
+        field_id: "room_charge.amount".to_owned(),
+        sharing: SharingDisposition::Shareable,
+        purpose: "charge".to_owned(),
+        approver_person_id: "person-peer".to_owned(),
+        effective_at: 150,
+        grant_revision: revision(),
+        version: 1,
+        field_class: Some(FieldClass::Normal),
+        fresh_until: Some(i64::MAX / 2),
+    }];
+    let grants = vec![FieldAccessGrant {
+        key: cmd_key(),
+        access: FieldAccess {
+            disposition: FieldDisposition::Ranged { min: 0, max: 100_000 },
+            can_read: true,
+            can_write: true,
+            can_export: true,
+        },
+    }];
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let policies = policies.clone();
+            let grants = grants.clone();
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                repository.save_field_sharing_policies(&policies, &grants).await
+            })
+        })
+        .await
+        .unwrap();
+}
+
+async fn seed_pms(pool: &DatabasePool) {
+    sqlx::query(
+        "INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('property-1','company-1','north','Hotel property-1','2026-11-04','open',$1,1,'maker',1)",
+    )
+    .bind(config())
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES('account-1','property-1','guest_account',$1,1,1)",
+    )
+    .bind(
+        json!({
+            "guestId": "guest-1", "reservationId": "reservation-1", "name": "Bill account-1",
+            "partyId": "", "state": "open", "due": 0, "advance": 0,
+            "advanceTax": 0, "deposit": 0, "invoiceId": ""
+        })
+        .to_string(),
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+fn actor() -> PmsGuestAccountActor {
+    PmsGuestAccountActor {
+        board: PmsBoardActor {
+            user_id: "user".into(),
+            company_id: "company-1".into(),
+            branch_id: Some("north".into()),
+            department_id: None,
+            permissions: vec!["pms.read".into(), "pms.cashier".into()],
+            modules: vec!["pms".into()],
+            expires_at: 9_007_199_254_740_991,
+        },
+        assignment_id: "assignment-1".into(),
+        role: "cashier".into(),
+        revision: 1,
+        assignment_version: 1,
+    }
+}
+
+fn owner(pool: &DatabasePool) -> Arc<pair_pms_owner::PmsPairCommandOwner> {
+    Arc::new(pair_pms_owner::PmsPairCommandOwner::new(
+        pool.clone(),
+        CompanyId::new("company-1").unwrap(),
+        actor(),
+        pair_pms_owner::PmsPairChargeTarget {
+            property_id: "property-1".into(),
+            account_id: "account-1".into(),
+            stay_id: "stay-1".into(),
+            description: "POS room charge".into(),
+        },
+    ))
+}
+
+fn cmd_input(command_id: &str, amount: i64) -> CommandInput {
+    CommandInput {
+        command_id: command_id.to_owned(),
+        pair_id: pair_id(),
+        package_id: "pos".to_owned(),
+        kind: "charge_to_room".to_owned(),
+        purpose: "charge".to_owned(),
+        fields: vec![(cmd_key(), amount)],
+    }
+}
+
+fn envelope(command_id: &str, company: &str, amount: i64) -> CommandEnvelope {
+    let fields = vec![ProjectedField {
+        key: cmd_key(),
+        value: amount,
+        masked: false,
+    }];
+    CommandEnvelope {
+        command_id: command_id.to_owned(),
+        pair_id: pair_id(),
+        company_id: CompanyId::new(company).unwrap(),
+        package_id: "pos".to_owned(),
+        kind: "charge_to_room".to_owned(),
+        purpose: "charge".to_owned(),
+        payload_hash: command_payload_hash(&pair_id(), "pos", "charge_to_room", "charge", &fields)
+            .unwrap(),
+        grant_revision: revision(),
+        prepared_at: 900,
+        fields,
+    }
+}
+
+fn source_identity() -> PairInstallationIdentity {
+    PairInstallationIdentity {
+        installation_id: "install-a".to_owned(),
+        fingerprint: pair_command_transport::sha256_hex(&[0xdd; 32]),
+        public_key: "d".repeat(64),
+    }
+}
+
+fn local_identity() -> PairInstallationIdentity {
+    PairInstallationIdentity {
+        installation_id: "install-b".to_owned(),
+        fingerprint: "b".repeat(64),
+        public_key: "e".repeat(64),
+    }
+}
+
+fn http_transport(port: u16, identity: PairInstallationIdentity) -> HttpPairCommandTransport {
+    HttpPairCommandTransport::new(
+        BTreeMap::from([("pair-1".to_owned(), format!("http://127.0.0.1:{port}"))]),
+        Some(identity),
+    )
+}
+
+struct DropReply {
+    inner: HttpPairCommandTransport,
+    armed: bool,
+}
+
+impl PairCommandTransport for DropReply {
+    type Error = FieldSharingError;
+
+    fn send<'a>(
+        &'a mut self,
+        envelope: &'a CommandEnvelope,
+    ) -> PairFuture<'a, TransportReply, Self::Error> {
+        Box::pin(async move {
+            let reply = self.inner.send(envelope).await;
+            if self.armed {
+                self.armed = false;
+                return Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "PAIR_TRANSPORT_UNAVAILABLE",
+                    "The peer installation did not answer.",
+                )
+                .into());
+            }
+            reply
+        })
+    }
+
+    fn lookup_receipt<'a>(
+        &'a mut self,
+        command_id: &'a str,
+    ) -> PairFuture<'a, Option<erpx_identity_access_server::public::field_sharing::CommandReceipt>, Self::Error> {
+        self.inner.lookup_receipt(command_id)
+    }
+}
+
+async fn serve(app: axum::Router) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test server");
+    let addr = listener.local_addr().expect("test server addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    addr
+}
+
+async fn run_prepare<T>(
+    pool: &DatabasePool,
+    transport: &mut T,
+    input: CommandInput,
+    now: i64,
+) -> Result<CommandTransportOutcome, FieldSharingError>
+where
+    T: PairCommandTransport<Error = FieldSharingError> + Send + 'static,
+{
+    PgUnitOfWork::new(pool.clone())
+        .run_with_context::<CommandTransportOutcome, BusinessError, T, _>(
+            TransactionOptions::default(),
+            transport,
+            move |connection, transport| {
+                let input = input.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    prepare_and_send_pair_command(&mut repository, transport, &input, now).await
+                })
+            },
+        )
+        .await
+}
+
+async fn run_verify<T>(
+    pool: &DatabasePool,
+    transport: &mut T,
+    command_id: &str,
+    now: i64,
+) -> Result<CommandTransportOutcome, FieldSharingError>
+where
+    T: PairCommandTransport<Error = FieldSharingError> + Send + 'static,
+{
+    let command_id = command_id.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run_with_context::<CommandTransportOutcome, BusinessError, T, _>(
+            TransactionOptions::default(),
+            transport,
+            move |connection, transport| {
+                let command_id = command_id.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    verify_pair_command(&mut repository, transport, &command_id, now).await
+                })
+            },
+        )
+        .await
+}
+
+async fn run_reconcile<T>(
+    pool: &DatabasePool,
+    transport: &mut T,
+    command_id: &str,
+    now: i64,
+) -> Result<erpx_identity_access_server::public::field_sharing::QueuedReplayReport, FieldSharingError>
+where
+    T: PairCommandTransport<Error = FieldSharingError> + Send + 'static,
+{
+    let command_ids = vec![command_id.to_owned()];
+    PgUnitOfWork::new(pool.clone())
+        .run_with_context::<_, BusinessError, T, _>(
+            TransactionOptions::default(),
+            transport,
+            move |connection, transport| {
+                let command_ids = command_ids.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    reconcile_queued_pair_commands(
+                        &mut repository,
+                        transport,
+                        "pair-1",
+                        &command_ids,
+                        QueuedReplayTrigger::NetworkRecovered,
+                        now,
+                    )
+                    .await
+                })
+            },
+        )
+        .await
+}
+
+async fn count(pool: &DatabasePool, sql: &'static str, id: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>(sql)
+        .bind(id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
+async fn due(pool: &DatabasePool) -> i64 {
+    sqlx::query_scalar::<_, String>(
+        "SELECT data_json::jsonb->>'due' FROM pms_records WHERE id='account-1'",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+    .parse()
+    .unwrap()
+}
+
+struct DestBackend {
+    inner: Arc<PairCommandBackend>,
+}
+
+impl PairCommandDestination for DestBackend {
+    fn execute<'a>(
+        &'a self,
+        pair_id: &'a str,
+        sender: &'a erpx_platform_composition::pair_command_transport::PairSenderIdentity,
+        envelope: &'a CommandEnvelope,
+        now: i64,
+    ) -> erpx_platform_composition::pair_command_transport::PairDestinationFuture<
+        'a,
+        erpx_identity_access_server::public::field_sharing::CommandReceipt,
+    > {
+        Box::pin(async move {
+            let mut last = None;
+            for _ in 0..4 {
+                match self.inner.execute(pair_id, sender, envelope, now).await {
+                    Ok(receipt) => return Ok(receipt),
+                    Err(error) if error.code == "PAIR_DESTINATION_UNAVAILABLE" => {
+                        last = Some(error);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(last.expect("retry loop runs at least once"))
+        })
+    }
+
+    fn lookup<'a>(
+        &'a self,
+        pair_id: &'a str,
+        command_id: &'a str,
+        sender: &'a erpx_platform_composition::pair_command_transport::PairSenderIdentity,
+        now: i64,
+    ) -> erpx_platform_composition::pair_command_transport::PairDestinationFuture<
+        'a,
+        Option<erpx_identity_access_server::public::field_sharing::CommandReceipt>,
+    > {
+        self.inner.lookup(pair_id, command_id, sender, now)
+    }
+}
+
+#[tokio::test]
+async fn pos_pair_cross_server_charge_to_room_two_installations() {
+    fixture::with_database(6, |pos| async move {
+        fixture::with_database(6, |pms| async move {
+            migrate(&pos).await;
+            migrate(&pms).await;
+            seed_pair(&pos).await;
+            seed_pair(&pms).await;
+            seed_pms(&pms).await;
+            let backend = PairCommandBackend::new(
+                [("holding-1".to_owned(), pms.clone())],
+                owner(&pms),
+                Some(local_identity()),
+                BTreeMap::new(),
+            );
+            let backend = Arc::new(backend);
+            let destination: Arc<dyn PairCommandDestination> = Arc::new(DestBackend {
+                inner: backend,
+            });
+            let addr = serve(pair_command_router(destination)).await;
+            let port = addr.port();
+            let mut transport = http_transport(port, source_identity());
+
+            let happy = run_prepare(
+                &pos,
+                &mut transport,
+                cmd_input("pair-xserver-0001", 1500),
+                300,
+            )
+            .await
+            .unwrap();
+            assert_eq!(happy.status, CommandStatus::Confirmed, "{happy:?}");
+            assert_eq!(
+                happy.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(happy.receipt.as_ref().unwrap().kind, "charge_to_room");
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "pair-xserver-0001"
+                )
+                .await,
+                1
+            );
+            assert_eq!(
+                count(
+                    &pms,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "pair-xserver-0001"
+                )
+                .await,
+                1
+            );
+            assert_eq!(
+                count(
+                    &pms,
+                    "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1",
+                    "pair-xserver-0001"
+                )
+                .await,
+                1
+            );
+            assert_eq!(due(&pms).await, 1500);
+
+            let replay = run_prepare(
+                &pos,
+                &mut transport,
+                cmd_input("pair-xserver-0001", 1500),
+                400,
+            )
+            .await
+            .unwrap();
+            assert_eq!(replay.status, CommandStatus::Confirmed, "{replay:?}");
+            assert_eq!(
+                count(
+                    &pms,
+                    "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1",
+                    "pair-xserver-0001"
+                )
+                .await,
+                1
+            );
+            assert_eq!(due(&pms).await, 1500);
+
+            let mut dropping = DropReply {
+                inner: http_transport(port, source_identity()),
+                armed: true,
+            };
+            let lost = run_prepare(
+                &pos,
+                &mut dropping,
+                cmd_input("pair-xserver-0002", 2500),
+                500,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost.status, CommandStatus::AwaitingOutcome, "{lost:?}");
+            assert!(lost.receipt.is_none());
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "pair-xserver-0002"
+                )
+                .await,
+                0
+            );
+            assert_eq!(
+                count(
+                    &pms,
+                    "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1",
+                    "pair-xserver-0002"
+                )
+                .await,
+                1
+            );
+            assert_eq!(due(&pms).await, 4000);
+
+            let verified = run_verify(&pos, &mut dropping, "pair-xserver-0002", 600)
+                .await
+                .unwrap();
+            assert_eq!(verified.status, CommandStatus::Confirmed, "{verified:?}");
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "pair-xserver-0002"
+                )
+                .await,
+                1
+            );
+            assert_eq!(
+                count(
+                    &pms,
+                    "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1",
+                    "pair-xserver-0002"
+                )
+                .await,
+                1
+            );
+            assert_eq!(due(&pms).await, 4000);
+
+            let mut dropping2 = DropReply {
+                inner: http_transport(port, source_identity()),
+                armed: true,
+            };
+            let lost2 = run_prepare(
+                &pos,
+                &mut dropping2,
+                cmd_input("pair-xserver-0003", 500),
+                700,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost2.status, CommandStatus::AwaitingOutcome, "{lost2:?}");
+            assert_eq!(due(&pms).await, 4500);
+
+            let mut fresh = http_transport(port, source_identity());
+            let report = run_reconcile(&pos, &mut fresh, "pair-xserver-0003", 800)
+                .await
+                .unwrap();
+            assert_eq!(report.outcomes.len(), 1, "{report:?}");
+            assert_eq!(report.outcomes[0].status, CommandStatus::Confirmed);
+            assert!(report.outcomes[0].resent, "{report:?}");
+            assert_eq!(report.outcomes[0].held, None, "{report:?}");
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "pair-xserver-0003"
+                )
+                .await,
+                1
+            );
+            assert_eq!(
+                count(
+                    &pms,
+                    "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1",
+                    "pair-xserver-0003"
+                )
+                .await,
+                1
+            );
+            assert_eq!(due(&pms).await, 4500);
+
+            let foreign = envelope("pair-xserver-0004", "company-2", 1500);
+            let reply = transport.send(&foreign).await.unwrap();
+            let TransportReply::Receipt(receipt) = reply else {
+                panic!("foreign envelope must return a receipt reply");
+            };
+            assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+            assert_eq!(
+                receipt.reason.as_deref(),
+                Some("CROSS_COMPANY_PAIRING_FORBIDDEN")
+            );
+            assert_eq!(
+                count(
+                    &pms,
+                    "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1",
+                    "pair-xserver-0004"
+                )
+                .await,
+                0
+            );
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "pair-xserver-0004"
+                )
+                .await,
+                0
+            );
+            assert_eq!(due(&pms).await, 4500);
+
+            let forged_identity = PairInstallationIdentity {
+                installation_id: "install-b".to_owned(),
+                fingerprint: "b".repeat(64),
+                public_key: "e".repeat(64),
+            };
+            let mut forged = http_transport(port, forged_identity);
+            let forged_envelope = envelope("pair-xserver-0005", "company-1", 1500);
+            assert!(forged.send(&forged_envelope).await.is_err());
+            assert_eq!(
+                count(
+                    &pms,
+                    "SELECT count(*) FROM installation_pair_commands WHERE command_id=$1",
+                    "pair-xserver-0005"
+                )
+                .await,
+                0
+            );
+            assert_eq!(
+                count(
+                    &pms,
+                    "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1",
+                    "pair-xserver-0005"
+                )
+                .await,
+                0
+            );
+            assert_eq!(due(&pms).await, 4500);
+        })
+        .await
+    })
+    .await;
+}
+
