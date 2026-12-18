@@ -14,6 +14,7 @@ pub enum FormError {
     Denied(String),
     Conflict(String),
     RateLimited(String),
+    Campaign(String),
     Unavailable(String),
 }
 
@@ -36,6 +37,7 @@ impl FormError {
             | FormError::Denied(message)
             | FormError::Conflict(message)
             | FormError::RateLimited(message)
+            | FormError::Campaign(message)
             | FormError::Unavailable(message) => message,
         }
     }
@@ -410,8 +412,14 @@ fn unavailable(message: &str) -> FormError {
 }
 
 fn map_status(status: u16, body: &str) -> FormError {
-    let (_, message) = error_fields(body);
+    let (code, message) = error_fields(body);
     let text = message.unwrap_or_else(|| format!("http {status}"));
+    if status == 422 && code.as_deref() == Some("CAMPAIGN_UNKNOWN") {
+        return FormError::Campaign(text);
+    }
+    if status == 422 && code.as_deref() == Some("FORM_VERSION_REQUIRED") {
+        return FormError::Conflict(text);
+    }
     match status {
         404 => FormError::NotFound(text),
         401 | 403 => FormError::Denied(text),
@@ -627,7 +635,7 @@ impl<T: Transport + Send + Sync> FormPort for HttpFormPort<T> {
 mod tests {
     use serde_json::json;
 
-    use super::{parse_presentation, tracking_from_query};
+    use super::{FormError, map_status, parse_presentation, tracking_from_query};
 
     fn presentation_body(content: serde_json::Value) -> String {
         json!({
@@ -760,5 +768,28 @@ mod tests {
         assert_eq!(campaign, None);
         let (source, _) = tracking_from_query(&format!("utm_source={}", "é".repeat(121)));
         assert_eq!(source.unwrap().chars().count(), 120);
+    }
+
+    #[test]
+    fn campaign_unknown_maps_to_campaign_error() {
+        let body = r#"{"error":{"code":"CAMPAIGN_UNKNOWN","message":"Campaign ID is unavailable."}}"#;
+        let error = map_status(422, body);
+        assert!(matches!(error, FormError::Campaign(_)), "{error:?}");
+        assert_eq!(error.message(), "Campaign ID is unavailable.");
+        assert!(!error.retryable());
+        assert!(!error.load_retryable());
+    }
+
+    #[test]
+    fn version_required_maps_to_conflict_while_generic_422_stays_invalid() {
+        let body = r#"{"error":{"code":"FORM_VERSION_REQUIRED","message":"Reload the approved form before submitting your request."}}"#;
+        let error = map_status(422, body);
+        assert!(matches!(error, FormError::Conflict(_)), "{error:?}");
+        assert!(!error.retryable());
+        let generic = map_status(
+            422,
+            r#"{"error":{"code":"MARKETING_PUBLIC_SUBMISSION_INVALID","message":"Use one bounded public form submission."}}"#,
+        );
+        assert!(matches!(generic, FormError::Invalid(_)), "{generic:?}");
     }
 }

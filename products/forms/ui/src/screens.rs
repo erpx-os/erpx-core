@@ -150,8 +150,15 @@ pub fn fail_hint(error: &FormError) -> Option<&'static str> {
         FormError::RateLimited(_) => Some(
             "Too many submissions. Wait a moment, then try again. Your details are still here.",
         ),
+        FormError::Campaign(_) => Some(
+            "This link's campaign is no longer available. Your details are still here.",
+        ),
         _ => None,
     }
+}
+
+pub fn fail_campaign(error: &FormError) -> bool {
+    matches!(error, FormError::Campaign(_))
 }
 
 pub fn intro_text(presentation: &Presentation) -> String {
@@ -436,6 +443,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     let mut held = use_signal(Vec::<Attempt>::new);
     let mut drafts = use_signal(Vec::<Draft>::new);
     let mut held_error = use_signal(|| None::<FormError>);
+    let mut drop_campaign = use_signal(|| false);
     let mut leave_dest = use_signal(|| None::<String>);
     let leave_poll = use_resource(move || {
         let destination = leave_dest;
@@ -542,6 +550,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
         edits.set(0);
         pending.set(false);
         held_error.set(None);
+        drop_campaign.set(false);
         leave_dest.set(None);
         let back = {
             let mut list = held.read().clone();
@@ -700,10 +709,14 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                         .as_deref()
                         .and_then(usable_source)
                         .unwrap_or_else(|| "Direct web form".to_owned()),
-                    campaign_id: form_config
-                        .campaign_id
-                        .as_deref()
-                        .and_then(usable_campaign),
+                    campaign_id: if *drop_campaign.read() {
+                        None
+                    } else {
+                        form_config
+                            .campaign_id
+                            .as_deref()
+                            .and_then(usable_campaign)
+                    },
                 };
                 let normalized = match draft.normalized() {
                     Ok(value) => value,
@@ -760,6 +773,13 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                     }
                 }
             });
+            let on_campaign_retry = Callback::new(move |_: ()| {
+                if *pending.read() {
+                    return;
+                }
+                drop_campaign.set(true);
+                on_submit.call(());
+            });
             let on_keep = Callback::new(move |_: ()| {
                 leave_dest.set(None);
                 guard_js(guard_keep_script());
@@ -781,6 +801,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 on_submit,
                 retry_attempt,
                 reload,
+                on_campaign_retry,
                 contact_name,
                 contact_detail,
                 brief,
@@ -852,6 +873,7 @@ fn form_element(
     on_submit: Callback<()>,
     on_retry: Callback<()>,
     on_reload: Callback<()>,
+    on_campaign_retry: Callback<()>,
     mut name_sig: Signal<String>,
     mut detail_sig: Signal<String>,
     mut brief_sig: Signal<String>,
@@ -1039,6 +1061,15 @@ fn form_element(
                                 if let Some(hint) = fail_hint(error) {
                                     p { class: "frm-note", "{hint}" }
                                 }
+                                if fail_campaign(error) {
+                                    button {
+                                        class: "frm-btn frm-btn-ghost",
+                                        type: "button",
+                                        disabled: submitting,
+                                        onclick: move |_| on_campaign_retry.call(()),
+                                        "Send without campaign"
+                                    }
+                                }
                                 if fail_reload(error) {
                                     button {
                                         class: "frm-btn frm-btn-ghost",
@@ -1086,8 +1117,8 @@ fn form_element(
 #[cfg(test)]
 mod tests {
     use super::{
-        AttemptPlan, Click, Draft, View, approved_lines, attempt_plan, effective_view, fail_hint,
-        fail_reload,
+        AttemptPlan, Click, Draft, View, approved_lines, attempt_plan, effective_view,
+        fail_campaign, fail_hint, fail_reload,
         guard_go_script, guard_install_script, guard_keep_script, guard_remove_script,
         guard_script, held_attempt, held_draft, intro_text, leave_click, leave_guard, leave_pop,
         leave_text, leave_trav, route_config_from_query, same_form, show_approved, stash_draft,
@@ -1371,6 +1402,14 @@ mod tests {
         );
         assert_eq!(fail_hint(&FormError::Conflict("Changed.".into())), None);
         assert_eq!(fail_hint(&FormError::Denied("No.".into())), None);
+        let campaign = FormError::Campaign("Campaign ID is unavailable.".into());
+        assert!(fail_campaign(&campaign));
+        assert!(!fail_campaign(&FormError::Invalid("Bad.".into())));
+        assert!(!fail_reload(&campaign));
+        assert_eq!(
+            fail_hint(&campaign),
+            Some("This link's campaign is no longer available. Your details are still here.")
+        );
     }
 
     fn draft(config: Config, edits: u64) -> Draft {
@@ -1681,6 +1720,7 @@ mod tests {
             String::new(),
             String::new(),
             false,
+            Callback::new(move |_: ()| {}),
             Callback::new(move |_: ()| {}),
             Callback::new(move |_: ()| {}),
             Callback::new(move |_: ()| {}),
@@ -2205,7 +2245,7 @@ mod tests {
         }
 
         fn switch_to(&mut self, config: Config) {
-            let signal = self
+            let mut signal = self
                 .slot
                 .as_ref()
                 .expect("switch slot")
@@ -2609,6 +2649,51 @@ mod tests {
         assert_eq!(sent.len(), 2);
         assert_ne!(sent[1].key, sent[0].key);
         assert_eq!(sent[1].body, sent[0].body);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_unknown_campaign_sends_without_campaign() {
+        let fake = Fake::new(
+            vec![Ok(ready())],
+            vec![
+                Err(FormError::Campaign(
+                    "Campaign ID is unavailable.".into(),
+                )),
+                Ok(receipt()),
+            ],
+        );
+        let config = form_config().with_campaign_id("camp-gone");
+        let mut live = Live::start_cfg(fake.clone(), config);
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].body.campaign_id.as_deref(), Some("camp-gone"));
+        assert!(
+            live.has("Campaign ID is unavailable."),
+            "{:?}",
+            live.texts
+        );
+        assert!(
+            live.has("This link's campaign is no longer available."),
+            "{:?}",
+            live.texts
+        );
+        assert!(live.has("Send without campaign"), "{:?}", live.texts);
+        assert!(!live.has("Reload form"), "{:?}", live.texts);
+        assert_eq!(
+            live.attr("frm-name", "value").as_deref(),
+            Some("  Ada Lovelace  ")
+        );
+        live.click_button("Send without campaign");
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[1].body.campaign_id, None);
+        assert_ne!(sent[1].key, sent[0].key);
+        assert_eq!(sent[1].body.contact_name, "Ada Lovelace");
+        assert_eq!(sent[1].body.brief, "Please help with delivery");
         assert!(live.has("Thank you"), "{:?}", live.texts);
     }
 

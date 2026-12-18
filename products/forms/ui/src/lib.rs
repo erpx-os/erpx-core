@@ -9,7 +9,8 @@ pub use screens::{
     Attempt, AttemptPlan, Click, Draft, EntryView, FormsEntry, Invalid, PublicForm, PublicFormRoute,
     View, attempt_plan, effective_view, entry_text, entry_view, fail_hint, fail_reload,
     guard_go_script, guard_install_script, guard_keep_script, guard_remove_script, guard_script,
-    held_attempt, held_draft, intro_text, invalid_fields, leave_click, leave_guard, leave_pop,
+    fail_campaign, held_attempt, held_draft, intro_text, invalid_fields, leave_click,
+    leave_guard, leave_pop,
     leave_text, leave_trav, media_url, mint_key, route_config, route_config_from_query, same_form,
     show_approved, stash_draft, stash_held, unstash_draft, unstash_held, view_for,
 };
