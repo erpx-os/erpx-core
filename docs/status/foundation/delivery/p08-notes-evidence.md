@@ -18,20 +18,76 @@ release approval (see [GOAL.md](../../../../GOAL.md) P08 row and
   browser/platform behaviour that live code has since contradicted or removed
   (gaps N3 and N8).
 - **Base drift:** the draft was written at
-  `70f30863dc4801a700a0d11fe44b29b7dacb2876` (2026-12-17). HEAD is
-  `6777bc0fd500ca4a67e1f903b378ca71992503be`. Queue counts, task states, port
+  `70f30863dc4801a700a0d11fe44b29b7dacb2876` (2026-12-17). This file's original
+  lane read committed HEAD `6777bc0fd500ca4a67e1f903b378ca71992503be`; the
+  correction erratum below re-verified every reachability claim at current
+  HEAD `76160a510baa2e84f9c244378552df3e262766bf` (235 commits past
+  `6777bc0f`, 498 past the draft base). Queue counts, task states, port
   surfaces, and milestone batches have all moved (section A).
-- **Dirty tree:** 175 `git status --short` entries at writing time, including
-  53 files under `products/` (+18,046 lines). No run in this lane binds to a
-  clean candidate SHA. Implemented-behaviour claims below are read from
-  committed HEAD (`git show HEAD:<path>`) unless marked dirty-tree; dirty-tree
-  expansions earn no credit and must not be described as shipped behaviour.
+- **Dirty tree:** 175 `git status --short` entries at original writing time;
+  129 at correction time including this file (fleet writers active — recount
+  before quoting; no run in either lane binds to a clean candidate SHA).
+  Implemented-behaviour claims below are read from committed HEAD
+  (`git show HEAD:<path>`) unless marked dirty-tree or as-of the original
+  `6777bc0f` measurement; dirty-tree expansions earn no credit and must not
+  be described as shipped behaviour.
 - **Per-product coverage is the largest omission.** The draft carries one
   shared product bullet (its section 4) plus one generic stub sentence (K6).
-  Every family's `-05` submission records absent journeys, unmounted screens,
-  derivation caveats, and a NO-GO for family certification (section C). None
+  Every family's `-05` submission records absent journeys, screens unmounted
+  at submission time, derivation caveats, and a NO-GO for family
+  certification (section C; mount state since re-verified at HEAD — see
+  correction erratum). None
   of that per-family remainder reaches the draft's install guide, known
   issues, or issue template.
+
+## Correction erratum — 2026-12-18 (review REV-P08-NOTES-84)
+
+This erratum corrects only this evidence file. It re-verified every
+reachability claim at committed HEAD
+`76160a510baa2e84f9c244378552df3e262766bf` (`git show HEAD:<path>` per cited
+screen/route/predicate; the working tree was dirty throughout and earns no
+credit). Review base `5be17db644` to current HEAD touched no
+`apps/launcher/src/` or `platform/ui/src/foundation.rs` file
+(`git diff --stat 5be17db644..76160a510b`, products only), so launcher/Shell
+inventories below hold at both SHAs. Corrections, in review-finding order:
+
+1. **N4 and every section-C standalone/Shell line rewritten.** "Mounts only
+   `*Home`" and "Shell stacks Home + two lists" are false at HEAD for all 18
+   families: each launcher mounts a multi-variant `Screen` enum and each
+   Shell panel mounts a parallel multi-variant screen enum (inventories in
+   N4 and section C). `FinanceApp` and `ItSuite` now have launcher and Shell
+   consumers. Remaining standalone-unreachable screens are the per-family
+   Shell-only enum diffs named in section C, plus exported components
+   mounted on neither surface (EXT list in section C method erratum).
+2. **N2 downgraded.** The 12-error composition failure quoted below is
+   superseded by FIX-P08-NOTES-80's clean `--locked` check (`EXIT:0`); it is
+   kept as dated history, not a standing blocker. Clean-tree attribution at
+   the candidate SHA is still owed (N2 erratum; Container run record).
+3. **Header rebound** to current HEAD with recomputed dirty count and
+   current `foundation.rs` line references (Evidence header; N4/N5).
+4. **Deep-link record parameters:** Finance **and** Support consume theirs
+   at HEAD. This corrects both the original N4 line ("only Finance") and
+   review finding 4 ("SupportPanel … never consumes it"): at both
+   `5be17db644` and `76160a510b`, `SupportPanel` ends in
+   `match &record` rendering Incident/Session/Sla/ServiceTeam record views
+   (`foundation.rs:5454`), as `FinancePanel` does for Invoice/Journal
+   (`foundation.rs:3300`). No other panel takes a record parameter.
+5. **Section-C counts labelled as-of `6777bc0f`** (REQ / DFT→HTTP /
+   write-call numbers; recount owed). `products/` changed by 164 files
+   (+455,128 / −56,252) between `6777bc0f` and current HEAD, so those exact
+   numbers must stay out of the draft errata until recounted.
+6. **B1.3 idempotency** sentence added (refuse-on-repeat bootstrap).
+7. **N5/N9 booking/portal:** `portal_active` (`foundation.rs:509`) and
+   `booking_active` (`foundation.rs:583`) give the portal and booking crates
+   Shell destinations at HEAD; neither has a matrix row, so N9's "no matrix
+   row — triage only" rule stands for all six extra crates (N5/N9).
+8. **Post-review C10 drift (B1.4/K1/E/D):** HEAD `76160a510b` landed a
+   loopback slug only in `platform/client`
+   (`slug_for_host` → `"local"`, `lib.rs:188`, test `:902`) with no consumer
+   outside its tests; the Shell (`foundation.rs:2066`) and launcher
+   (`select.rs:787`) copies still refuse loopback and `local-api` still
+   mounts no bundle. Web-from-Local remains unreachable end-to-end; the
+   unqualified "no loopback holding slug" claim is withdrawn.
 
 Verdict vocabulary: `CONFIRMED` (holds live) · `PARTIAL` (holds with material
 caveat) · `STALE` (was true at draft base, drifted) · `CONTRADICTED` (wrong
@@ -41,10 +97,13 @@ coverage in the draft).
 ## Evidence header
 
 ```text
-candidate_sha (HEAD): 6777bc0fd500ca4a67e1f903b378ca71992503be
+candidate_sha (HEAD): 76160a510baa2e84f9c244378552df3e262766bf
+original_lane_sha: 6777bc0fd500ca4a67e1f903b378ca71992503be
+review_sha: 5be17db644 (REV-P08-NOTES-84)
 draft_base_sha: 70f30863dc4801a700a0d11fe44b29b7dacb2876
 branch: codex/erpx-dioxus-foundation
-git_status_short: 175 entries (dirty; products/ expansions uncommitted)
+git_status_short: 129 entries at correction time including this file
+  (dirty; fleet writers active — recount before quoting)
 queue_live: 141 tasks — 60 done / 66 review / 7 in_progress / 6 planned /
   1 blocked (P03-QUALITY) / 1 waived
 queue_rehearsal_paths: platform/catalog, ops/macos/install-local-api.sh,
@@ -60,21 +119,22 @@ in `/workspace/erpx`, with `ERPX_BUN_BIN=/usr/local/bin/bun` and
 reads (`git show HEAD:`, file reads) on the host, which run no build.
 Container result: `rustc 1.99.1` / `cargo 1.99.1` / HEAD confirmed in-container;
 `cargo check --locked -p erpx-platform-composition` failed on the live tree
-(12 lib errors; see N2 and Container run record).
+(12 lib errors; see N2 and Container run record). **Superseded** by
+FIX-P08-NOTES-80's clean `--locked` rerun (`EXIT:0`) — see N2 erratum.
 
 ## A. Cross-cutting gaps
 
 | ID | Gap | Verdict |
 | --- | --- | --- |
 | N1 | Draft SHA, queue counts, and task states are stale. Draft banner: 43 done / 82 review / 4 in progress / 10 planned. Live queue: 60 / 66 / 7 / 6 planned, still 1 blocked + 1 waived. `P08-NOTES` itself is `review`, `P08-UPGRADE` is `in_progress` (draft header says both `planned`-era state), `P03-CUT` and `P03-CAT` are `done` (draft says `P03-CAT` in review), `P04-LOGIN` is `done`, `P04-SHELL`/`P04-LOCAL`/`P04-READY` are `review` (draft section 4 implies earlier states). | STALE |
-| N2 | The draft never states whether the `erpx-server` binary behind its install guide (section 1.2/1.3) builds at HEAD. The sibling lane at this same HEAD records `erpx-platform-composition` failing to compile (`E0106` present at committed HEAD in `pair_field_masking.rs`, plus follow-on dirty-tree errors) in [p04-ready-evidence.md](p04-ready-evidence.md) commands 5–7, which blocks re-confirming first-admin (C1), Local (C9), and LAN (C11) composition tests. This lane's own container check confirms the failure on the live tree (HEAD plus 175 dirty entries): `cargo check --locked -p erpx-platform-composition` failed with 12 errors in the lib (e.g. `E0271` at `project_read.rs:323`, missing-argument error at `:294`; full record in Container run record), so the binary cannot be built from the tree as found. Attribution between committed HEAD and concurrent WIP in those wave files is not separable here. Until a clean-tree `--locked` build is receipted, every executable command in draft sections 1.2–1.3 is carried evidence, not current-HEAD proof. | OMITTED (blocker) |
+| N2 | The draft never states whether the `erpx-server` binary behind its install guide (section 1.2/1.3) builds at HEAD. The sibling lane at this same HEAD records `erpx-platform-composition` failing to compile (`E0106` present at committed HEAD in `pair_field_masking.rs`, plus follow-on dirty-tree errors) in [p04-ready-evidence.md](p04-ready-evidence.md) commands 5–7, which blocks re-confirming first-admin (C1), Local (C9), and LAN (C11) composition tests. This lane's own container check confirms the failure on the live tree (HEAD plus 175 dirty entries): `cargo check --locked -p erpx-platform-composition` failed with 12 errors in the lib (e.g. `E0271` at `project_read.rs:323`, missing-argument error at `:294`; full record in Container run record), so the binary cannot be built from the tree as found. Attribution between committed HEAD and concurrent WIP in those wave files is not separable here. Until a clean-tree `--locked` build is receipted, every executable command in draft sections 1.2–1.3 is carried evidence, not current-HEAD proof. **Erratum (2026-12-18 correction lane): superseded as a standing blocker.** FIX-P08-NOTES-80 reran `cargo check --locked -p erpx-platform-composition` in the Foundation container on the then-current tree (HEAD `42114ba01f` plus fleet WIP) and got `Finished dev profile … in 3m 42s`, `EXIT:0` (`check2.log`), with no composition fix from that lane — the 12 errors above no longer reproduce on that tree. Downgraded wording for the draft: clean-tree attribution at the candidate SHA is still owed; until receipted there, draft sections 1.2–1.3 stay carried evidence, but the tree must not be described as known-unbuildable. | OMITTED (blocker at `6777bc0f`; superseded — see erratum) |
 | N3 | Signed-package install/verification is absent from the install guide. There is no operator CLI for catalog install/enable (library-only crate, [platform/catalog/Cargo.toml](../../../../platform/catalog/Cargo.toml)); the HTTP verify plane's default routers now deny anonymous calls with `503 CATALOG_VERIFY_LEGACY_UNAVAILABLE` ([catalog_verify.rs](../../../../platform/composition/src/catalog_verify.rs) `router()`/`denied_router()` at HEAD), and verdicts require the authenticated Holding-bound router mounted in the private-development composition. The draft's section 1.4 warns only that a `dx build` artifact is not a supported install; it gives evaluators no path — because none is executable anonymously today — and never names the verify route, trust config env `ERPX_CATALOG_TRUST_CONFIG`, snapshot freshness, or the fact that catalog `enable` does not run product data migrations ([p08-upgrade.md](p08-upgrade.md) sections 1, 6.1; [p08-upgrade-evidence.md](p08-upgrade-evidence.md) sections 1, 6). | OMITTED |
-| N4 | Standalone vs Shell reachability is undescribed. At HEAD every standalone launcher wrapper mounts only the family `*Home` screen (`apps/launcher/src/<family>.rs`), with four exceptions: ASSETS mounts a stacked `AssetsStandalone` (Home + Asset/Work/Plan/Financial lists), CUSTOMER mounts `CustomerHomeWithPorts` plus public-route handling, MANUFACTURING also mounts `SpecList`/`ScenarioList`, RECRUIT also mounts `RequisitionList`, SERVICE also mounts `JobList`/`ExceptionList`. Shell panels (`platform/ui/src/foundation.rs` at HEAD: `FinancePanel` :2861 through `AppsPanel` :3902) stack Home + two lists on one page; only Finance accepts a deep-link record parameter. Consequences the draft never states: most write/record screens committed inside product crates are unreachable standalone; Finance's tabbed `FinanceApp` and IT's `ItSuite` root components have no consumer outside their crates; PMS port write methods have no screen caller at all. | OMITTED |
-| N5 | Shell entitlement by server section id is undescribed. Activation predicates key on registry section ids that differ from family codes for 8 of 18 families (`customer_active`→`customer_360`, `it_active`→`identity_access`, `people_active`→`people_payroll`, `supply_active`→`procurement`, `learn_active`→`learning`, `recruit_active`→`talent`, `service_active`→`field_service`, `apps_active`→`collaboration`; `foundation.rs` HEAD :415–581). Most destinations are reachable by section only (the tile term never equals the section id); the draft's issue template (its section 3) asks only for the 18-family code, so a "destination never appears" report cannot be routed. See also K6 errata (section B). | OMITTED |
-| N6 | Post-submission port expansion is unrecorded. Each `-05` submission describes a 4-method read-only slice. At HEAD every family port declares those required reads plus 0–37 default methods that the HTTP port now overrides with real calls (audit method in section C header; e.g. FINANCE 17 overrides incl. `create_journal`/`post_journal`, SUPPORT 32, IT 37), and screens call writes in 17 of 18 families (PMS excepted). The draft neither claims nor bounds this surface, and the `-05` docs have not been re-issued for it, so neither document tells an evaluator which writes are actually reachable (see N4) or proven. Dirty-tree expansions beyond HEAD (53 files) must not be read as behaviour either. | OMITTED / STALE docs |
-| N7 | No clean candidate exists to bind notes to. The draft banner SHA predates 263+ commits already counted by [p08-upgrade-evidence.md](p08-upgrade-evidence.md), and the working tree is dirty. Draft section 4 already requires promotion against a reviewed candidate; add: no section of the draft may be quoted against HEAD until the tree is clean at one SHA and the container build (N2) is green there. | PARTIAL (rule present, state missing) |
+| N4 | Standalone vs Shell reachability is undescribed. **Rewritten at HEAD `76160a510b` (supersedes the original "`*Home` only" inventory, which journey commits after `6777bc0f` invalidated):** every standalone launcher now mounts a multi-screen `Screen` enum behind nav tabs — APPS 14 (`apps.rs:21`, `AppsStandalone:270`), ASSETS 9 (`assets.rs:19`, `:269`), CRM 10 (`crm.rs:20`, `:222`), CUSTOMER 16 (`customer.rs:69`, `:358`), FINANCE 12 (`finance.rs:20`, `:297`), IT 19 (`it.rs:49`, `:577`), LEARN 8 (`learn.rs:19`, `:210`), LEGAL 7 (`legal.rs:20`, `:217`), MANUFACTURING 7 (`manufacturing.rs:19`, `:238`), PEOPLE 13 (`people.rs:20`, `:301`), PMS 14 (`pms.rs:20`, `:327`), POS 10 (`pos.rs:19`, `:273`), PROJECTS 11 (`projects.rs:20`, `:376`), RECRUIT 8 (`recruit.rs:19`, `:260`), SALES 10 (`sales.rs:19`, `:276`), SERVICE 7 (`service.rs:19`, `:202`), SUPPLY 21 (`supply.rs:23`, `:510`), SUPPORT 15 (`support.rs:20`, `:316`) — dispatched by the 18-variant `Product` enum (`apps/launcher/src/select.rs:2`) through `root()` (`apps/launcher/src/main.rs:230`). Shell panels (`platform/ui/src/foundation.rs`: `FinancePanel:3007` through `BookingPanel:13343`, callsites `:14298–14357`) each mount a parallel screen enum (FINANCE 16 `:2894`, SALES 19 `:3359`, ASSETS 10 `:3947`, POS 8 `:4318`, PROJECTS 7 `:4607`, SUPPORT 17 `:4923`, MANUFACTURING 7 `:5520`, PMS 13 `:5829`, CRM 8 `:6207`, CUSTOMER 23 `:6547`, LEGAL 16 `:7322`, PORTAL 5 `:7805`, IT 19 `:8069`, PEOPLE 38 `:8723`, SUPPLY 29 `:9583`, LEARN 8 `:10699`, RECRUIT 8 `:10953`, SERVICE 15 `:11234`, APPS 48 `:11673`, BOOKING 6 `:13285`). Two panels accept a deep-link record parameter and both consume it: Finance (`FinancePanel:3007`, `match &record:3300` renders Invoice/Journal record views; derived by `finance_record:620` from `/finance/invoices\|journals/{id}`) and Support (`SupportPanel:5042`, `match &record:5454` renders Incident/Session/Sla/ServiceTeam record views; derived by `support_record:645` from `/support/incidents\|sessions\|sla\|service-teams/{id}`; both derived at `:14016–14017`, passed at `:14299`/`:14314`). Finance's tabbed `FinanceApp` is mounted standalone (`finance.rs` `AppView:292` → `FinanceApp:293`) and in Shell (`FinanceScreen::App`); IT's `ItSuite` is mounted standalone (`it.rs` `SuiteView:572`, imported `:4`) and in Shell (`ItScreen::Suite`). Consequences the draft never states: reachability now differs per surface by the enum diffs in section C (largest standalone-unreachable sets: APPS, PEOPLE, SUPPLY transits, SERVICE, LEGAL, CUSTOMER identity/upload screens); exported components mounted on neither surface are listed per family in section C; PMS port write methods had no screen caller at the `6777bc0f` scan (recount owed). | OMITTED |
+| N5 | Shell entitlement by server section id is undescribed. Activation predicates key on registry section ids that differ from family codes for 8 of 18 families (`customer_active`→`customer_360`, `it_active`→`identity_access`, `people_active`→`people_payroll`, `supply_active`→`procurement`, `learn_active`→`learning`, `recruit_active`→`talent`, `service_active`→`field_service`, `apps_active`→`collaboration`; `foundation.rs` at HEAD :415–587, `booking_active:583` last). Two further predicates key on their own names — `portal_active:509` (section/tile `portal`) and `booking_active:583` (section/tile `booking`) — so the booking and portal crates (N9) do have Shell destinations at HEAD (`PortalPanel:7873`, `BookingPanel:13343`; callsites `:14332`, `:14356`) while still having no matrix rows (N9). Most destinations are reachable by section only (the tile term never equals the section id); the draft's issue template (its section 3) asks only for the 18-family code, so a "destination never appears" report cannot be routed. See also K6 errata (section B). | OMITTED |
+| N6 | Post-submission port expansion is unrecorded. Each `-05` submission describes a 4-method read-only slice. At `6777bc0f` (counts; recount owed at HEAD — see section-C method erratum) every family port declares those required reads plus 0–37 default methods that the HTTP port now overrides with real calls (audit method in section C header; e.g. FINANCE 17 overrides incl. `create_journal`/`post_journal`, SUPPORT 32, IT 37), and screens call writes in 17 of 18 families (PMS excepted, same as-of scan). The draft neither claims nor bounds this surface, and the `-05` docs have not been re-issued for it, so neither document tells an evaluator which writes are actually reachable (see N4) or proven. Dirty-tree expansions beyond HEAD (53 files) must not be read as behaviour either. | OMITTED / STALE docs |
+| N7 | No clean candidate exists to bind notes to. The draft banner SHA predates 498 commits to HEAD `76160a510b` (235 past this file's original `6777bc0f` base; the original row counted 263+ at its writing), and the working tree is dirty. Draft section 4 already requires promotion against a reviewed candidate; add: no section of the draft may be quoted against HEAD until the tree is clean at one SHA and the container build (N2) is green there. | PARTIAL (rule present, state missing) |
 | N8 | `P03-CAT` queue/doc divergence is invisible in the draft. Queue says `done`; [p03.md](p03.md) P03-CAT still carries the unchecked item "Provide trusted keys and current revocation data, and open an independently built product from the running Shell" and states the fixture "proves the registry contract only." K3 in the draft ("signed independent-product Shell launch with real publisher keys … open") matches the doc, not the queue. The draft should name the divergence instead of letting either source read as settled. | CONTRADICTED (sources disagree) |
-| N9 | Extra Dioxus product crates outside the 18 families — `account`, `admin`, `booking`, `forms`, `legal-portal`, `portal` (each with `src/port.rs` at HEAD) — have no matrix rows, no draft coverage, and no issue-template routing ("18-family code, or CORE" does not obviously cover them). [p08-matrix.md](p08-matrix.md) section 1.1 deliberately excludes Booking/Forms/Portal as ownerless gaps; the draft should say the same so beta reports against them are triaged, not lost. | OMITTED |
+| N9 | Extra Dioxus product crates outside the 18 families — `account`, `admin`, `booking`, `forms`, `legal-portal`, `portal` (each with `src/port.rs` at HEAD: `products/account/ui/src/port.rs`, `products/admin/ui-dioxus/src/port.rs`, `products/booking/ui/src/port.rs`, `products/forms/ui/src/port.rs`, `products/legal-portal/ui-dioxus/src/port.rs`, `products/portal/ui-dioxus/src/port.rs`) — have no matrix rows, no draft coverage, and no issue-template routing ("18-family code, or CORE" does not obviously cover them). Reachability at HEAD is split (verified per crate): **booking** and **portal** have Shell destinations (`booking_active:583` → `BookingPanel:13343`; `portal_active:509` → `PortalPanel:7873` in `foundation.rs`) but no standalone `Product` entry (`select.rs:2` holds only the 18 families); **forms** and **legal-portal** crates are consumed by no other crate at HEAD (their names appear only in their own `Cargo.toml` outside `Cargo.lock`/docs) — the reachable public-form and legal-portal screens are CUSTOMER-crate local modules (`products/customer/ui/src/forms.rs`, `legal_portal.rs`) mounted via `CustomerPanel`/`CustomerStandalone`; **account** and **admin** likewise have no consumer in `platform/ui` or `apps/launcher` at HEAD (no Shell panel, no standalone entry). [p08-matrix.md](p08-matrix.md) section 1.1 (`:32`) deliberately excludes Booking/Forms/Portal as ownerless gaps and the matrix product list (`:17`) is the 18 families only; the draft should say the same for all six so beta reports against them are triaged, not lost — Shell reachability for booking/portal does not create matrix rows. | OMITTED |
 | N10 | Support instructions required by the GOAL P08 row ("release notes, known issues and support instructions") reduce in the draft to one routing paragraph. There is no per-product owner/publisher channel (matrix gap G12 in [p08-matrix.md](p08-matrix.md)), no statement of what evidence the lead needs beyond the template, and no handling rule for reports against dirty-tree-only behaviour (N6/N7). | OMITTED |
 
 ## B. Section errata for the draft
@@ -124,10 +184,29 @@ blocker (K2). Gaps, in draft order:
    (item 1.3 + K1) matches the 2026-12-17 integration re-score but not the
    later same-HEAD lane verdict (2 PASS / 1 FAIL / 8 UNVERIFIED in
    [p04-ready-evidence.md](p04-ready-evidence.md), C10 FAIL); the draft should
-   cite the stricter lane or hold both with dates.
-4. **Section 1.4 web builds.** Confirmed: no bundle mount in `local-api`, no
-   loopback holding slug (`slug_for_host` returns `None` for loopback at HEAD),
-   fingerprint pinning implemented client-side. Omitted: the development
+   cite the stricter lane or hold both with dates. Idempotency (also
+   unmentioned): bootstrap is refuse-on-repeat with no duplicate rows —
+   validation runs before any repository call (`FirstAdmin::create`,
+   `modules/identity-access/server/src/application/first_admin.rs:63` at
+   HEAD; name/email checks `:70–76` precede `create_first_admin:81`), an
+   existing active platform admin refuses `FIRST_ADMIN_EXISTS` before insert
+   (`first_admin.rs:29`), and the recorded receipt shows second-create row
+   counts unchanged (`users=1`, `platform_assignments=1`, second email
+   absent; [p04-login-evidence.md](p04-login-evidence.md) C1 cases). The
+   draft erratum should tie this to an acknowledged-writes field: a repeat
+   create is a typed refusal, not a second success.
+4. **Section 1.4 web builds.** Confirmed: no bundle mount in `local-api` at
+   HEAD (no static/`ServeDir` mount in `private_development_api.rs`),
+   fingerprint pinning implemented client-side. Loopback slug (corrected):
+   three copies now disagree — `platform/client` `slug_for_host`
+   (`lib.rs:188`) maps `127.0.0.1`/`localhost`/`::1` to `"local"` (landed in
+   `76160a510b`; test `slug_for_host_maps_loopback_hosts_to_the_local_slug`,
+   `:902`) but `slug_from` there has no consumer outside its own tests,
+   while the Shell copy (`foundation.rs:2066`) and launcher copy
+   (`apps/launcher/src/select.rs:787`, test asserts `localhost → None` at
+   `:1083`) still return `None` for loopback. Web-from-Local remains
+   unreachable end-to-end; the draft must state neither "no loopback slug"
+   nor any web-from-Local availability. Omitted: the development
    gateway serving contract (`/blitz/` + `/dom/` fallback,
    [FALLBACK.md](../../../../apps/launcher/FALLBACK.md)) is a *development*
    path only and must not be presented as a Local install path; exhaustive
@@ -145,10 +224,10 @@ blocker (K2). Gaps, in draft order:
 
 | ID | Draft claim | Live verdict |
 | --- | --- | --- |
-| K1 | P04-READY 3 proven / 8 partial / 0 open; real-build rows lack receipts. | PARTIAL. Matches integration re-score (2026-12-17). Superseded in strictness by [p04-ready-evidence.md](p04-ready-evidence.md) at HEAD: 2 PASS (C2, C3) / 1 FAIL (C10 web-from-Local leg code-absent) / 8 UNVERIFIED, `P04-READY` still `review`. "0 open" overstates C10 today. |
-| K2 | Installer never run live on clean Mac; round trip + launchd unproven. | CONFIRMED. No `--load` receipt exists; dry-run receipted in-container by sibling lanes. Add N2 (server binary build) as a predecessor blocker. |
+| K1 | P04-READY 3 proven / 8 partial / 0 open; real-build rows lack receipts. | PARTIAL. Matches integration re-score (2026-12-17). Superseded in strictness by [p04-ready-evidence.md](p04-ready-evidence.md): 2 PASS (C2, C3) / 1 FAIL (C10 web-from-Local leg code-absent at that lane's HEAD; at `76160a510b` only the unconsumed client loopback slug landed — Shell/launcher copies and bundle mount still absent, B1.4) / 8 UNVERIFIED, `P04-READY` still `review` in queue at HEAD. "0 open" overstates C10 today. |
+| K2 | Installer never run live on clean Mac; round trip + launchd unproven. | CONFIRMED. No `--load` receipt exists; dry-run receipted in-container by sibling lanes. Predecessor per N2 erratum: a clean-tree candidate-SHA build receipt is still owed (the `6777bc0f` compile failure itself is superseded — do not list the tree as known-unbuildable). |
 | K3 | `P03-QUALITY` blocked, `P03-DEV` in progress, `P03-RENDER`/`P03-CAT` in review. | STALE in part. `P03-QUALITY` blocked ✓, `P03-DEV` in_progress ✓ (native AMD64 + WSL 2 + editor attach still open per [p03.md](p03.md)), `P03-RENDER` review ✓, `P03-CAT` now `done` in queue with doc divergence (N8). |
-| K4 | LAN pinning implemented; second-device join + expiry/revoke/close denials unproven; IPv6 unmentioned. | PARTIAL. Confirmed, plus: every IPv6 address is refused by code (`validate_lan_address`), and composition LAN tests currently cannot run (N2). Draft should state the IPv6 refusal as behaviour, not absence of evidence. |
+| K4 | LAN pinning implemented; second-device join + expiry/revoke/close denials unproven; IPv6 unmentioned. | PARTIAL. Confirmed, plus: every IPv6 address is refused by code (`validate_lan_address`), and composition LAN tests have no receipt at HEAD (the N2 compile blocker is superseded per erratum; no LAN test run is cited either way). Draft should state the IPv6 refusal as behaviour, not absence of evidence. |
 | K5 | Screen reader / native focus / long-session unproven; Blitz no semantics; `focus_id` no-op off wasm. | CONFIRMED. Matches [p03.md](p03.md) P03-RENDER unchecked item. Add: release bundle sizes are recorded but the macOS GUI app was not launched in that environment. |
 | K6 | Record stubs (manufacturing spec/scenario, CRM activity, customer doc, IT assignment error with zero rows); POS needs signed stamp; sections `identity_access`/`learning`/`talent` granted to no business role. | CONTRADICTED as written at HEAD; see below. |
 | K7 | No N/N−1 rehearsal; 216 cells 0 pass; legacy builder proves only retained runtime. | CONFIRMED. Authority: [p08-upgrade-evidence.md](p08-upgrade-evidence.md) (catalog filters green as diagnostics on dirty tree; verify plane contradicted as anonymous; data plane blocked-not-run). |
@@ -186,9 +265,11 @@ K6 errata, item by item (all at committed HEAD):
   today (`iam.*` grants never yield the tile term). Per-family reachability
   is tabled in section C; the draft's blanket sentence should be replaced.
 
-Missing known issues (no K-number today): N2 build state; N3 verify-plane
+Missing known issues (no K-number today): N2 build state (per erratum:
+candidate-SHA clean-tree receipt owed, not a known-broken tree); N3 verify-plane
 authentication + no executed migrations on catalog enable; N4 standalone /
-Shell reachability limits; N5 section-id entitlement surprises; per-family
+Shell reachability limits (per erratum: the per-family enum diffs and
+neither-surface components in section C, not Home-only mounts); N5 section-id entitlement surprises; per-family
 NO-GO remainders (section C); P06 cross-server leg (`P06-LINK` in progress
 with no pairing runtime, `P06-OFF` planned — draft section 4 mentions states
 but K-list carries no P06 entry); P07 provider setup (BYOK/local/metered
@@ -209,10 +290,29 @@ submission ran recording-transport/mock tests only — no live
 Dioxus→Rust→PostgreSQL round trip, browser render, or role matrix is claimed
 for any family below, and the draft must say so per family instead of once.
 
+**Method erratum (2026-12-18, HEAD `76160a510b`):** the REQ / DFT→HTTP /
+write-call counts in the family blocks below were measured at `6777bc0f`
+and are labelled as-of that SHA — recount owed at HEAD (`products/`
+changed by 164 files, +455,128 / −56,252 lines, `6777bc0f..76160a510b`);
+keep those exact numbers out of the draft errata until recounted. Mount
+claims below were re-verified at HEAD: standalone = the launcher `Screen`
+enum variants in `apps/launcher/src/<family>.rs` (each variant has a
+matching `*View` mounting the named product component; dispatch in
+`select.rs:2`/`main.rs:230`), Shell = the panel screen enum in
+`platform/ui/src/foundation.rs`. Exported `pub fn` components in each
+product crate that the launcher does not import, `foundation.rs` does not
+reference, and no product screen calls (definition + export only; spot-
+verified by whole-tree grep) are mounted on **neither** surface and are
+named per family below as "neither-surface: …" (components called
+internally by other product screens are not listed — their reachability
+follows their caller).
+
 Shared to all 18 unless a block says otherwise: `-01` done, `-02`/`-03`/`-05`
 in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
-`*Home` only; Shell stacks Home + two lists; component rendering unproven
-(port/helper tests only at `-05` time).
+the family's full launcher `Screen` enum and Shell mounts a parallel
+panel screen enum (sets differ per family — see each block); component
+rendering unproven (port/helper tests only at `-05` time) — a mounted
+screen at HEAD is not a render receipt.
 
 ### CORE (Account / Holding / Shell) — prerequisite gate, not a 19th product
 
@@ -237,7 +337,12 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
   post/notice publishes, reaction/follow/notification writes, milestones
   list) — the widest required surface; screens call 8 writes. `-05` doc still
   describes the earlier 4-read slice; docs lag HEAD.
-- Shell: `collaboration` section-only (N5). Standalone: `AppsHome` tiles only.
+- Shell: `collaboration` section-only (N5); `AppsPanel` (`foundation.rs:12067`)
+  mounts `AppsScreen` (48 variants, `:11673`). Standalone: `AppsStandalone`
+  (`apps.rs:270`) mounts 14 `Screen` variants (`:21`); the Shell-only screens
+  (PostRevisions/Report/Stories/Appointments/Conversations/compose forms/
+  Handbook editors/ExecutiveData, per the `:11673` enum) remain
+  standalone-unreachable.
 - Draft gap: `-05` absent remainder covers J1–J4 entry/shell/role flows and
   J7 Work (13 intents), J8 Calendar, J9 Knowledge/handbook, J11 Insights,
   J12 Leave/Overtime remnants. Post-slice screens (`PostActions`,
@@ -251,8 +356,12 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
   refunds, kitchen). Screens call `complete_sale`, `set_line_qty`,
   `approve_refund`, `reject_refund`, `transition_kitchen`; `CashTicket` plus
   Sale/Shift/Kitchen/History screens exist.
-- Shell: `pos` section/tile both keyed `pos`. Standalone: `PosHome` only
-  (tiles), so cashier flows are Shell-list-internal at best.
+- Shell: `pos` section/tile both keyed `pos`; `PosPanel` (`foundation.rs:4383`)
+  mounts `PosScreen` (8 variants, `:4318`). Standalone: `PosStandalone`
+  (`pos.rs:273`) mounts 10 `Screen` variants (`:19`) including `CashTicket`
+  (Ticket screen), `DayCloseList` and `SettingsList` — the last two are
+  standalone-only (absent from `PosScreen`); cashier ticket flow is mounted
+  on both surfaces.
 - Draft gap: K6 POS clause contradicted (B2). Unstated: reads/writes still
   require a valid product session + beta admission (now landed); no live
   till/payment round trip; `-05` absent rows 15 (sale lifecycle, payments,
@@ -264,7 +373,10 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
   port capability without UI reachability. Screens are boards/lists
   (`RoomList`, `StayList`, `Housekeeping`, `NightAudit`, `Cashier`, `Today`,
   `Reservations`).
-- Shell: `pms` both routes. Standalone: `PmsHome` only.
+- Shell: `pms` both routes; `PmsPanel` (`foundation.rs:5924`) mounts
+  `PmsScreen` (13 variants, `:5829`). Standalone: `PmsStandalone` (`pms.rs:327`)
+  mounts 14 `Screen` variants (`:20`) including `DocumentRecord` (standalone-only,
+  absent from `PmsScreen`). Neither-surface: `Inventory`, `Reports`.
 - Draft gap: J-04–J-14/J-18 commands, J-16 Today, J-19 public booking absent
   at `-05`; booking ownership (CUSTOMER vs PMS) undecided; 232–233 trace
   cases still not verified ([p05-pms.md](p05-pms.md) recommendation;
@@ -275,11 +387,14 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
 - Queue: `-04` done. HEAD port: REQ 4; DFT→HTTP 17 (invoice void, chart/
   period/account lists, journal create/edit/reverse/post, bank match/
   reconcile, refunds). Screens call 6 writes; `JournalCreate` reachable via
-  `JournalList` (Shell) and the unmounted `FinanceApp` tabs.
-- Shell: `finance` both routes; only panel with a deep-link record parameter
-  (`FinanceRecord::Invoice/Journal`). Standalone: `FinanceHome` tiles +
-  embedded `BankReconcileView` only; `FinanceApp` has no consumer outside the
-  crate (N4).
+  `JournalList` (Shell) and the `FinanceApp` tabs (mounted standalone and in
+  Shell at HEAD — see the Shell/Standalone bullet below).
+- Shell: `finance` both routes; `FinancePanel` (`foundation.rs:3007`) mounts
+  `FinanceScreen` (16 variants, `:2894`) and consumes the deep-link record
+  parameter (`match &record:3300`, Invoice/Journal). Standalone:
+  `FinanceStandalone` (`finance.rs:297`) mounts 12 `Screen` variants (`:20`)
+  including `App` → `FinanceApp` (`AppView:292`); Shell-only screens are
+  Books/DueDrafts/BookAdjustments/Accruals (`FinanceScreen:2894`).
 - Draft gap: `-05` absent rows 18 of 27 journeys (cash, reports, setup, tax,
   hotel/restaurant accounting, entry chain). Server notes: journal detail
   denies secondary-book journals the list includes; invoice by-id route added
@@ -291,7 +406,15 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
 - Queue: `-04` done (lead acceptance: 44 tests slice-pass). HEAD port: REQ 4;
   DFT→HTTP 18 (leave/overtime commands, payslips, benefits). Screens call
   `create_leave`, `decide_leave`, `create_overtime`.
-- Shell: `people_payroll` section-only. Standalone: `PeopleHome` only.
+- Shell: `people_payroll` section-only; `PeoplePanel` (`foundation.rs:8781`)
+  mounts `PeopleScreen` (38 variants, `:8723`). Standalone: `PeopleStandalone`
+  (`people.rs:301`) mounts 13 `Screen` variants (`:20`); the org/payroll-settings
+  Shell screens (NewPerson/PersonManage/OrgDrafts/OrgDraft/OrgMoves/OrgMove/
+  Roster/Relationships/HireHandoffs/HireHandoff/Advances/Advance/Recoveries/
+  Recovery/Evaluations/Evaluation/HrSettings/Retirement/MoveBatch/
+  PayrollDashboard/PayrollSettings/PayrollPosting/Explorer/CountryPacks/
+  TimeEntries, `:8723`) remain standalone-unreachable. Neither-surface: `EngagementSetup`,
+  `PayrollMappings`.
 - Draft gap: `-05` NO-GO lists J01/J03–J10/J12–J16 + Shell task surface
   absent; server gaps (detail `branch_name` absent so UI shows branch id,
   payment-only run net in sibling field, branch-header translation presumed,
@@ -304,7 +427,11 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
   service catalogue, followups). Screens call 8 writes.
 - Shell: `sales` both routes (section `sales`; no `sales.read` permission —
   capabilities are `sales.quotes`/`sales.orders`, Batch S in
-  [muse-handoff.md](muse-handoff.md)). Standalone: `SalesHome` only.
+  [muse-handoff.md](muse-handoff.md)); `SalesPanel` (`foundation.rs:3490`)
+  mounts `SalesScreen` (19 variants, `:3359`). Standalone: `SalesStandalone`
+  (`sales.rs:276`) mounts 10 `Screen` variants (`:19`); Shell-only screens
+  Today/Pipeline/Reports/Notes/Posting/Notifications/Notification/
+  InitialStock/InitialStockRecord (`:3359`) remain standalone-unreachable.
 - Draft gap: J01/J02/J05–J11/B01–B05 absent at `-05`; J03/J04 first-page
   reads only (no filters/pagination/drawer); detail Counterparty blank until
   Commerce wire carries `party_name`. Unstated in draft.
@@ -314,7 +441,17 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
 - Queue: `-04` done. HEAD port: REQ 4; DFT→HTTP 19 (availability/movements,
   RFQ create/act, bill decide, stock counts, promises, transfers). Screens
   call 6 writes across many journey components.
-- Shell: `procurement` section-only. Standalone: `SupplyHome` only.
+- Shell: `procurement` section-only; `SupplyPanel` (`foundation.rs:9893`)
+  mounts `SupplyScreen` (29 variants, `:9583`). Standalone: `SupplyStandalone`
+  (`supply.rs:510`) mounts 21 `Screen` variants (`:23`); Shell-only screens
+  BillCapture and Transits/TransitJourney/Transit/TransitDispatch/
+  TransitCancel/TransitReceive/TransitLoss (`:9583`) remain
+  standalone-unreachable. Neither-surface: `LandedCostList`, `LandedCostRecord`,
+  `MovementRecord`, `PostingSetupPage`, `ProductList`, `ProductRecord`,
+  `PurchaseOrderList`, `PurchaseOrderRecord`, `QualityHoldList`,
+  `QualityHoldRecord`, `ReorderPolicyList`, `ReorderPolicyRecord`,
+  `StockPositionRecord`, `SupplierList`, `SupplierRecord`, `WarehouseList`,
+  `WarehouseRecord`.
 - Draft gap: largest `-05` absent count (23 rows; covered slice 3). No live
   procurement round trip; Commerce–Inventory–Finance transaction order
   frozen on paper only. Draft has no SUPPLY entry.
@@ -325,8 +462,11 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
   retirement pair, work lifecycle, plans, financial list/detail). Screens
   call `create_asset`, `create_work`, `create_plan`, `complete_work`,
   `approve_retirement`.
-- Shell: `assets` both routes. Standalone: **exception** — `AssetsStandalone`
-  stacks Home + Asset/Work/Plan/Financial lists (fullest standalone mount).
+- Shell: `assets` both routes; `AssetsPanel` (`foundation.rs:4024`) mounts
+  `AssetsScreen` (10 variants, `:3947`) including `App` → `AssetsAppView`
+  (`:4019`, mounting the assets crate's `AssetsStandalone` component; arm
+  `:4247`). Standalone: `AssetsStandalone` launcher (`assets.rs:269`) mounts
+  9 `Screen` variants (`:19`); the Shell `App` screen is the only enum diff.
 - Draft gap: `-05` absent 11 / partial 6 rows (documents, issue handoff,
   accounting workspace, plan detail at slice time). HEAD financial/plan
   overrides postdate `-05`; docs lag. No preventive-scheduler claim may be
@@ -336,10 +476,13 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
 
 - Queue: `-04` done. HEAD port: REQ 4; DFT→HTTP 12 (members, save/transition,
   milestones, work logs, cost allocations/decisions). Screens call 7 writes.
-- Shell: `projects` both routes, but `MilestoneList`/`WbsRecord` need a
-  parent project id and remain standalone-only surfaces (no fabricated id in
-  Shell). Standalone: `ProjectsHome` only, so even standalone cannot reach
-  milestones without a picked project path — state this precisely.
+- Shell: `projects` both routes; `ProjectsPanel` (`foundation.rs:4668`) mounts
+  `ProjectsScreen` (7 variants, `:4607`) including Milestones/Wbs/Actuals arms
+  that take a user-entered Project ID lookup (arms `:4768`, `:4820` — mounted
+  in Shell, no fabricated id). Standalone: `ProjectsStandalone` (`projects.rs:376`)
+  mounts 11 `Screen` variants (`:20`); Graph/Handoffs/Structure/Attachments are
+  standalone-only (absent from `ProjectsScreen`). Neither-surface:
+  `ProjectTasks`, `ProjectWorkers`.
 - Draft gap: `-05` absent 8 / partial 5 rows. Handoff Batch V records the
   parent-id limit; draft never mentions it.
 
@@ -348,8 +491,16 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
 - Queue: `-04` done. HEAD port: REQ 5; DFT→HTTP 12 (requisition/candidate/
   application/proposal/offer writes, privacy). Screens call 10 writes.
 - Shell: `talent` — tile reachable via `talent.documents.read`, section
-  ungranted to business roles today. Standalone: `RecruitHome` +
-  `RequisitionList`.
+  ungranted to business roles today; `RecruitPanel` (`foundation.rs:10978`)
+  mounts `RecruitScreen` (8 variants, `:10953`). Standalone: `RecruitStandalone`
+  (`recruit.rs:260`) mounts the same 8 `Screen` variants (`:19`). Neither-surface:
+  the exported `*PaneSection`/`*Section` record helpers
+  (`ApplicationRecordPaneSection`, `ApplicationRecordSection`,
+  `CandidateRecordSection`,
+  `CandidatePrivacyRecordPaneSection`, `CandidateRecordPaneSection`,
+  `HireHandoffRecordPaneSection`, `HireHandoffRecordSection`,
+  `RequisitionRecordPaneSection`, `RequisitionRecordSection`) and
+  `HireHandoffQueue`.
 - Draft gap: `-05` absent 11 / partial 4. Browser detail headers are now
   translated server-side (Batch BH middleware), but the DB-backed
   happy-path + foreign-company-denial proof is still owed per handoff —
@@ -361,8 +512,10 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
   assignment/course commands, certificate revoke, eligibility, worker
   startup). Screens call 6 writes.
 - Shell: `learning` — tile reachable via `learning.documents.*`, section
-  first-admin only (B2/K6). Standalone: `LearnHome` only (`apps/learn` has
-  no Dioxus host entry beyond the launcher selection).
+  first-admin only (B2/K6); `LearnPanel` (`foundation.rs:10724`) mounts
+  `LearnScreen` (8 variants, `:10699`). Standalone: `LearnStandalone`
+  (`learn.rs:210`) mounts 8 `Screen` variants (`:19`) — same screen set on
+  both surfaces.
 - Draft gap: `-05` absent 9 / partial 4 (personal list never sent at slice
   time — HEAD override postdates it, docs lag; settings/worker-startup,
   documents/certificates, `@record` parity open). Draft's blanket
@@ -373,8 +526,11 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
 - Queue: `-04` done. HEAD port: REQ 4; DFT→HTTP 32 — largest override set
   (ticket/incident/session/SLA/evidence/portal/service-team workspaces +
   keyed writes). Screens call 12 writes; Session/SLA screens exist at HEAD.
-- Shell: `support` both routes (`support.read` real). Standalone:
-  `SupportHome` only.
+- Shell: `support` both routes (`support.read` real); `SupportPanel`
+  (`foundation.rs:5042`) mounts `SupportScreen` (17 variants, `:4923`) and
+  consumes the deep-link record parameter (`match &record:5454`). Standalone:
+  `SupportStandalone` (`support.rs:316`) mounts 15 `Screen` variants (`:20`).
+  Neither-surface: `TicketNewFromSource`.
 - Draft gap: `-05` absent 5 rows at slice time (sessions/SLA/evidence kinds
   + writes). HEAD surface far exceeds the `-05` table with no updated
   journey evidence; live desk round trip unproven. Draft silent.
@@ -385,8 +541,13 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
   details, roster/support/context); DFT→HTTP 8 (reserve, visit/exception
   actions, billing release). Screens call `complete_visit`, `reserve_part`.
 - Shell: `field_service` section-only; IAM catalog has no field-service
-  entry (seed/test grants only). Standalone: Home + `JobList` +
-  `ExceptionList`.
+  entry (seed/test grants only); `ServicePanel` (`foundation.rs:11341`) mounts
+  `ServiceScreen` (15 variants, `:11234`). Standalone: `ServiceStandalone`
+  (`service.rs:202`) mounts 7 `Screen` variants (`:19`) including Support
+  (`SupportRecord`) and Collaboration; Shell-only screens Customers/Requests/
+  Orders/Agreements/PartsSetup/InitialCounts/InitialCount/Inbox (`:11234`)
+  remain standalone-unreachable. Neither-surface: `ExecutiveScreen`,
+  `PartsPrerequisitesScreen`, `VisitFilesPanel`.
 - Draft gap: `-05` absent 7 / covered 3. Entitlement surprise (N5) is
   sharpest here: a correctly granted field-service user may still see no
   destination. Draft never names `field_service`.
@@ -398,9 +559,13 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
   exact-kind operations; `list_requests/get_request/list_contracts/
   get_contract` are delegating defaults (not stubs). Screens call only
   `transition_exact` as a write.
-- Shell: `legal` both routes genuinely reachable. Standalone: `LegalHome`
-  only. Separate `products/legal-portal/ui-dioxus` crate (shares/enroll/
-  preferences/commands) has no P05 family row (N9).
+- Shell: `legal` both routes genuinely reachable; `LegalPanel`
+  (`foundation.rs:7452`) mounts `LegalScreen` (16 variants, `:7322`).
+  Standalone: `LegalStandalone` (`legal.rs:217`) mounts 7 `Screen` variants
+  (`:20`); Shell-only screens Mine/Citations/Citation/Knowledge/Laws/
+  Thailand/Reports/Releases/Create (`:7322`) remain standalone-unreachable.
+  Separate `products/legal-portal/ui-dioxus` crate has no P05 family row and
+  no consumer at HEAD (N9 — reachable legal-portal screens are CUSTOMER-local).
 - Draft gap: at `-05`, 10 remaining kinds + citations + five tools +
   mine/deadlines + entry/shell + pane variants blocked family release;
   portal scope J28–J30 undecided; screens fetch page 1 only (records beyond
@@ -413,7 +578,13 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
   scenario calculate/cancel, recommendations, full order lifecycle).
   Screens call `create_spec`, `reserve_order`, `complete_order_operation`.
 - Shell: `manufacturing` both routes (capabilities `manufacturing.bom` etc.;
-  no `manufacturing.read`). Standalone: Home + `SpecList` + `ScenarioList`.
+  no `manufacturing.read`); `ManufacturingPanel` (`foundation.rs:5585`) mounts
+  `MfgScreen` (7 variants, `:5520`). Standalone: `ManufacturingStandalone`
+  (`manufacturing.rs:238`) mounts the same 7 `Screen` variants (`:19`).
+  Neither-surface: `ExistingPostingSetup`, `InitialStockRecord`,
+  `InitialStockSettings`, `ManufacturingSettings`, `OrderList`,
+  `PostingPreparation`, `ResourceList` (manufacturing-crate components; the
+  sales crate's same-purpose screens are Shell-mounted under SALES).
 - Draft gap: K6 stub claim contradicted (B2) — records now derive from
   filtered lists. `-05` absent 14 / covered 4 at slice time; order lifecycle
   screens postdate it. Planning-owner pairing (manufacturing + planning)
@@ -426,8 +597,11 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
   readiness/usage). Screens call 7 writes incl. `revoke_assignment`,
   `apply_access_change`.
 - Shell: `identity_access` — **neither route reachable by business roles
-  today** (B2). `ItSuite` (tabbed full app incl. `AiAdminSection`) has no
-  consumer outside the crate. Standalone: `ItHome` only.
+  today** (B2; predicate unchanged at HEAD, `it_active:515`); `ItPanel`
+  (`foundation.rs:8255`) mounts `ItScreen` (19 variants, `:8069`) including
+  `Suite` → `ItSuite`. Standalone: `ItStandalone` (`it.rs:577`) mounts the
+  same 19 `Screen` variants (`:49`) including `SuiteView:572` → `ItSuite`
+  (imported `it.rs:4`). Neither-surface: `PlatformUsageSection`.
 - Draft gap: `-05` verdict "no journey fully covered" (2 read surfaces,
   Partial/Absent everywhere; J05 explorer sections absent; directory
   Preview→Apply/provisioning/GPO/IAM writes absent at slice time).
@@ -442,9 +616,14 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
   create/change). Screens call `create_lead`, `change_opportunity`,
   `create_activity`, `change_activity`.
 - Shell: `crm` section-only via `module.crm.read` (no `crm.*` IAM grant;
-  tile branch unreachable). Activities render inline under the picked lead
-  in `LeadList` (Batch BF correction) — reachable in Shell, unreachable
-  standalone (`CrmHome` tiles only). Standalone: `CrmHome` only.
+  tile branch unreachable); `CrmPanel` (`foundation.rs:6272`) mounts
+  `CrmScreen` (8 variants, `:6207`), with activities inline under the picked
+  lead in `LeadList`. Standalone: `CrmStandalone` (`crm.rs:222`) mounts 10
+  `Screen` variants (`:20`) including Activities/Activity/ActivityChange —
+  activities are reachable on both surfaces; Identities/Reports are
+  standalone-only (absent from `CrmScreen`). Neither-surface:
+  `AttachmentPolicyPanel`, `CalendarPanel`, `MarketingReportsPanel`,
+  `SalesProjectionPanel`.
 - Draft gap: `-05` absent 6 / covered 4 (prospects J4 absent, section URLs/
   drawer absent). K6 stub claim contradicted (B2). CRM/CUSTOMER/SALES hub
   ownership (prospects/pipeline/follow-ups) undecided at `-01` — draft
@@ -456,11 +635,17 @@ in `review`, approval `not-submitted`, 0/12 cells pass; standalone mounts
   request/evidence, organizations, notes, sub-port accessors). Screens call
   only `acknowledge_delivery` as a write; `CustomerHomeWithPorts` +
   `CustomerPublicRoute` add booking/form/legal-enroll public surfaces via
-  sibling ports (`booking`, `forms`, `legal-portal` crates, N9).
+  CUSTOMER-local modules (`products/customer/ui/src/booking.rs`, `forms.rs`,
+  `legal_portal.rs`, `portal_enroll.rs` — not the sibling `booking`/`forms`/
+  `legal-portal` crates, which have no consumer at HEAD; N9).
 - Shell: `customer_360` section-only (sole grant `module.customer_360.read`
-  yields tile term `module`). Standalone: richest public routing (scoped
-  public routes render; unknown/mis-scoped routes render unavailable;
-  unknown routes fall back home).
+  yields tile term `module`); `CustomerPanel` (`foundation.rs:6656`) mounts
+  `CustomerScreen` (23 variants, `:6547`). Standalone: `CustomerStandalone`
+  (`customer.rs:358`) mounts 16 `Screen` variants (`:69`) with richest public
+  routing (scoped public routes render; unknown/mis-scoped routes render
+  unavailable; unknown routes fall back home); Shell-only screens outside
+  the standalone enum are PortalHome/Upload/SupportThreads/Identity/
+  IdentityReview/CustomerIdentity/PublicRoute (`:6547`).
 - Draft gap: `-05` absent 10 / partial 3 (enrollment, tickets, PMS booking,
   public forms, legal shares, binding admin all absent in-crate at slice
   time). K6 stub claim contradicted (B2). Staff-vs-portal audience handling
@@ -479,17 +664,19 @@ Release notes (draft section 4) errata:
 2. "Foundation base: `P03-CUT` done; `P03-RENDER`/`P03-CAT` in review" —
    `P03-CAT` is `done` (N8 divergence caveat required).
 3. Single product bullet must be replaced by the per-family included /
-   explicitly-not-included split in section C, including: standalone mount
-   limits (N4), section-id entitlement (N5), post-`-05` write surfaces with
-   no live proof (N6), and each family's NO-GO remainder. "Ships no claim"
+   explicitly-not-included split in section C, including: standalone/Shell
+   screen sets and their diffs (N4, section C), section-id entitlement (N5),
+   post-`-05` write surfaces with
+   no live proof (N6; exact counts as-of `6777bc0f` until recounted), and each family's NO-GO remainder. "Ships no claim"
    language for P06/P07 is correct but incomplete without the P06/P07 setup
    omissions (B2 missing issues).
 4. Promotion checklist (draft section 4, items 1–4) additionally requires:
    clean tree at candidate SHA (N7); composition build green at that SHA
    (N2); verify-plane authenticated probes + denial matrix executed
    ([p08-upgrade.md](p08-upgrade.md) section 6); executed-migration evidence
-   per product declaring migrations; loopback slug + bundle mount if any
-   web-from-Local claim is ever made (C10 FAIL).
+   per product declaring migrations; loopback-slug convergence across the
+   Shell/launcher copies + bundle mount if any
+   web-from-Local claim is ever made (C10 leg still unreachable, B1.4).
 
 Issue template (draft section 3) gaps — add fields, keep existing ones:
 
@@ -509,7 +696,9 @@ Issue template (draft section 3) gaps — add fields, keep existing ones:
 - Routing table must add: per-family `-05` docs (section C), P06/P07 docs,
   [p08-upgrade-evidence.md](p08-upgrade-evidence.md) for verify/install
   reports, and N9 crates (booking/forms/portal/account/admin/legal-portal)
-  with an explicit "no matrix row — triage only" rule.
+  with an explicit "no matrix row — triage only" rule (booking and portal
+  have Shell panels at HEAD — N5/N9 — but still no matrix rows; forms/
+  legal-portal/account/admin have no Shell or standalone destination).
 
 ## E. Coverage the draft gets right (keep verbatim at promotion)
 
@@ -523,8 +712,9 @@ Issue template (draft section 3) gaps — add fields, keep existing ones:
   (sections 1.2, K2).
 - First-admin typed refusals exist as named (section 1.3 codes confirmed at
   HEAD; invocation text still owed, B1.3).
-- Web-from-Local absence and pinning-without-second-device limits
-  (sections 1.4, K4) — confirmed, with C10 FAIL strictness owed (K1 errata).
+- Web-from-Local absence (split loopback slug, no bundle mount — B1.4) and
+  pinning-without-second-device limits (sections 1.4, K4) — confirmed, with
+  C10 FAIL strictness owed (K1 errata, as updated).
 - No N/N−1/restore claim, no screen-reader/native-keyboard claim, deferred
   CI stated as pending never green (K5/K7, section 4 "Explicitly not
   included") — all confirmed at HEAD.
@@ -552,12 +742,22 @@ host cargo: none run by this lane.
 files written by this lane: this evidence file only.
 ```
 
+**Correction (2026-12-18):** the FAILED result above is superseded.
+FIX-P08-NOTES-80 reran the same command in-container on the then-current
+tree (HEAD `42114ba01f` plus fleet WIP): `Finished dev profile … in 3m 42s`,
+`EXIT:0`, no fix from that lane. Standing position (N2 erratum): clean-tree
+attribution at the candidate SHA is still owed; the tree must not be
+described as known-unbuildable.
+
 ## Blockers and executable next step (lead)
 
-Blockers in dependency order: (1) dirty tree (175 entries) — land or shelve
+Blockers in dependency order: (1) dirty tree (129 entries at correction
+time including this file — recount) — land or shelve
 to one candidate SHA before any notes promotion (N7); (2) composition build
-state at that SHA must be receipted `--locked` before sections 1.2–1.3 of
-the draft are executable claims (N2); (3) draft errata B1/B2/D applied in
+state at that SHA must be receipted `--locked` on the clean candidate
+before sections 1.2–1.3 of
+the draft are executable claims (N2 erratum — compile failure superseded,
+clean-tree receipt still owed); (3) draft errata B1/B2/D applied in
 `p08-notes.md` itself (this lane edits no draft text): command form,
 prerequisites, first-admin invocation, K1/K3/K6/K8 corrections, per-family
 section C split; (4) `P08-UPGRADE` rehearsals + final CI gate unchanged —
