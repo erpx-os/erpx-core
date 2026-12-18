@@ -7,14 +7,14 @@ use dioxus::prelude::*;
 use erpx_client::{Context, Transport, TransportResponse};
 
 use crate::port::{
-    BookingImage, BookingReadiness, BookingRoomContent, BookingSettings, BookingSettingsPage, Fut, HttpPmsPort,
+    BookingEmail, BookingImage, BookingReadiness, BookingRoomContent, BookingSettings, BookingSettingsPage, Fut, HttpPmsPort,
     PmsError, PmsPort, PropertySettings, RateOption, Room, RoomPage, RoomTypeOption, SectionAction,
-    SectionIntent, SettingsPage, Stay, StayPage, build_section_command, can_booking_save,
-    can_rate_calendar, can_rate_save, can_room_type_save,
+    SectionIntent, SettingsPage, Stay, StayPage, build_section_command, can_booking_retry_email,
+    can_booking_save, can_rate_calendar, can_rate_save, can_room_type_save,
 };
 use crate::screens::{
-    Settings, booking_room_content, booking_room_drafts, next_section_intent, public_rates,
-    section_terms_changed,
+    Settings, booking_email_row, booking_room_content, booking_room_drafts, failed_booking_emails,
+    next_section_intent, public_rates, section_terms_changed,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -408,6 +408,7 @@ fn http_setup_bad_receipt_is_unavailable() {
 struct RenderPort {
     permissions: Vec<String>,
     property_state: String,
+    emails: Vec<BookingEmail>,
 }
 
 fn settings_page(permissions: Vec<String>, property_state: &str) -> SettingsPage {
@@ -530,6 +531,14 @@ impl PmsPort for RenderPort {
             })
         })
     }
+
+    fn list_booking_emails<'a>(
+        &'a self,
+        _property_id: Option<&'a str>,
+    ) -> Fut<'a, Vec<BookingEmail>> {
+        let emails = self.emails.clone();
+        Box::pin(async move { Ok(emails) })
+    }
 }
 
 #[derive(Clone)]
@@ -580,10 +589,29 @@ fn render_text(mut dom: VirtualDom) -> String {
     out
 }
 
+fn failed_email() -> BookingEmail {
+    BookingEmail {
+        id: "em1".to_owned(),
+        reservation_id: "res1".to_owned(),
+        state: "failed".to_owned(),
+        attempts: 3,
+        last_error: "SMTP_DOWN".to_owned(),
+    }
+}
+
 fn settings_text(permissions: Vec<String>, property_state: &str) -> String {
+    settings_text_with(vec![failed_email()], permissions, property_state)
+}
+
+fn settings_text_with(
+    emails: Vec<BookingEmail>,
+    permissions: Vec<String>,
+    property_state: &str,
+) -> String {
     let port: Arc<dyn PmsPort> = Arc::new(RenderPort {
         permissions,
         property_state: property_state.to_owned(),
+        emails,
     });
     let dom = VirtualDom::new_with_props(root, RootProps {
         port,
@@ -896,4 +924,162 @@ fn http_booking_settings_parse_and_save() {
     let port = http(wrong_rec);
     let err = run(port.section_action(&intent("", booking_save()))).expect_err("bad receipt");
     assert!(matches!(err, PmsError::Unavailable(_)), "{err:?}");
+}
+
+fn booking_retry(email_id: &str) -> SectionAction {
+    SectionAction::BookingRetryEmail {
+        email_id: email_id.to_owned(),
+    }
+}
+
+#[test]
+fn booking_retry_gates_match_server() {
+    let configure = vec!["pms.configure".to_owned()];
+    let frontdesk = vec!["pms.frontdesk".to_owned()];
+    assert!(can_booking_retry_email(&configure, "open", "failed"));
+    assert!(!can_booking_retry_email(&configure, "setup", "failed"));
+    assert!(!can_booking_retry_email(&configure, "closing", "failed"));
+    assert!(!can_booking_retry_email(&configure, "open", "pending"));
+    assert!(!can_booking_retry_email(&configure, "open", "sent"));
+    assert!(!can_booking_retry_email(&frontdesk, "open", "failed"));
+    assert!(!can_booking_retry_email(&[], "open", "failed"));
+
+    let pending = BookingEmail {
+        id: "em2".to_owned(),
+        reservation_id: "res2".to_owned(),
+        state: "pending".to_owned(),
+        attempts: 0,
+        last_error: String::new(),
+    };
+    let failed = failed_booking_emails(&[pending.clone(), failed_email()]);
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].id, "em1");
+    let row = booking_email_row(&failed[0]);
+    assert_eq!(row.id, "em1");
+    assert_eq!(row.title, "res1");
+    assert!(row.sub.contains("failed"), "{}", row.sub);
+    assert!(row.sub.contains("3 attempt(s)"), "{}", row.sub);
+    assert!(row.sub.contains("SMTP_DOWN"), "{}", row.sub);
+    assert_eq!(booking_email_row(&pending).title, "res2");
+}
+
+#[test]
+fn build_booking_retry_command_holds() {
+    let retry = build_section_command("prop1", 1, None, &intent("em1", booking_retry("em1")))
+        .expect("booking retry");
+    assert_eq!(retry["operation"], "booking.retry_email");
+    assert_eq!(retry["propertyId"], "prop1");
+    assert_eq!(retry["expectedVersion"], 1);
+    assert_eq!(retry["input"]["id"], "em1");
+
+    let rejects = |target: &str, action: SectionAction| {
+        assert!(matches!(
+            build_section_command("prop1", 1, None, &intent(target, action)),
+            Err(PmsError::Invalid(_))
+        ));
+    };
+    rejects("em1", booking_retry(""));
+    rejects("em1", booking_retry("em2"));
+    rejects("", booking_retry("em1"));
+    rejects("em1", booking_retry(&"e".repeat(129)));
+    rejects("em1", booking_retry("em\u{0007}1"));
+}
+
+fn booking_emails_body() -> String {
+    r#"{"data":{"properties":[],"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[{"id":"rt1","kind":"room_type","version":2,"updatedAt":100,"data":{"name":"Deluxe King","capacity":3,"amenities":"Sea view"}}]},"defaultDate":"2026-01-01","permissions":["pms.configure"],"userId":"u1","bookingDelivery":[{"id":"em1","reservation_id":"res1","state":"failed","attempts":3,"last_error":"SMTP_DOWN"},{"id":"em2","reservationId":"res2","state":"pending","attempts":null,"lastError":null}]},"context":{}}"#.to_owned()
+}
+
+#[test]
+fn http_booking_emails_parse_and_retry_posts() {
+    let rec = RouteRec::new(&booking_emails_body());
+    let port = http(rec.clone());
+    let emails = run(port.list_booking_emails(None)).expect("booking emails parse");
+    assert_eq!(emails.len(), 2);
+    assert_eq!(emails[0].id, "em1");
+    assert_eq!(emails[0].reservation_id, "res1");
+    assert_eq!(emails[0].state, "failed");
+    assert_eq!(emails[0].attempts, 3);
+    assert_eq!(emails[0].last_error, "SMTP_DOWN");
+    assert_eq!(emails[1].reservation_id, "res2");
+    assert_eq!(emails[1].attempts, 0);
+    assert_eq!(emails[1].last_error, "");
+    assert!(rec.calls()[0].1.contains("view=setup"), "{}", rec.calls()[0].1);
+
+    let rec = RouteRec::new(&setup_body());
+    let port = http(rec);
+    let emails = run(port.list_booking_emails(None)).expect("missing delivery is empty");
+    assert!(emails.is_empty());
+
+    let bad_body = booking_emails_body().replace(r#""attempts":3"#, r#""attempts":"three""#);
+    let rec = RouteRec::new(&bad_body);
+    let port = http(rec);
+    let err = run(port.list_booking_emails(None)).expect_err("malformed attempts");
+    assert!(matches!(err, PmsError::Unavailable(_)), "{err:?}");
+
+    let rec = RouteRec::new(&booking_emails_body());
+    let mut retry_rec = rec.clone();
+    retry_rec.receipt_id = "prop1".to_owned();
+    let port = http(retry_rec.clone());
+    run(port.section_action(&intent("em1", booking_retry("em1")))).expect("booking retry post");
+    let calls = retry_rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].1.contains("view=setup"), "{}", calls[0].1);
+    assert!(calls[1].0.contains(r#""operation":"booking.retry_email""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""propertyId":"prop1""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""expectedVersion":1"#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""input":{"id":"em1"}"#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    let _ = rec;
+
+    let rec = RouteRec::denied(&booking_emails_body());
+    let mut denied_rec = rec.clone();
+    denied_rec.receipt_id = "prop1".to_owned();
+    let port = http(denied_rec);
+    let err = run(port.section_action(&intent("em1", booking_retry("em1")))).expect_err("must deny");
+    assert_eq!(err, PmsError::Forbidden);
+
+    let rec = RouteRec::new(&booking_emails_body());
+    let port = http(rec);
+    let err = run(port.section_action(&intent("em1", booking_retry("em1")))).expect_err("bad receipt");
+    assert!(matches!(err, PmsError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn rendered_booking_email_retry_by_role() {
+    let allowed = settings_text(vec!["pms.configure".to_owned()], "open");
+    assert!(allowed.contains("Booking emails"), "{allowed}");
+    assert!(allowed.contains("res1"), "{allowed}");
+    assert!(allowed.contains("SMTP_DOWN"), "{allowed}");
+    assert!(allowed.contains("Retry email"), "{allowed}");
+
+    let denied = settings_text(vec!["pms.frontdesk".to_owned()], "open");
+    assert!(
+        denied.contains("Retrying a booking email needs the configure permission"),
+        "{denied}"
+    );
+
+    let setup = settings_text(vec!["pms.configure".to_owned()], "setup");
+    assert!(
+        setup.contains("Retrying a booking email is available while the hotel is open"),
+        "{setup}"
+    );
+
+    let pending = BookingEmail {
+        id: "em2".to_owned(),
+        reservation_id: "res2".to_owned(),
+        state: "pending".to_owned(),
+        attempts: 0,
+        last_error: String::new(),
+    };
+    let waiting = settings_text_with(
+        vec![pending],
+        vec!["pms.configure".to_owned()],
+        "open",
+    );
+    assert!(waiting.contains("Booking emails"), "{waiting}");
+    assert!(
+        waiting.contains("This booking email has not failed, so there is nothing to retry"),
+        "{waiting}"
+    );
+    assert!(!waiting.contains("Retry email"), "{waiting}");
 }

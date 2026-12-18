@@ -12,7 +12,8 @@ use erpx_pms_product_ui::port::{
     Reservation, ReservationDetail, ReservationFilter, ReservationGuestInput,
     ReservationLineInput, ReservationPage, Room, RoomFilter, RoomPage, RoomTypeOption,
     SectionAction, SectionIntent, ServiceRequest, SettingsPage, Shift, StaffOption, Stay,
-    StayAction, StayFilter, StayIntent, StayPage, Task, TodayView, build_section_command,
+    StayAction, StayFilter, StayIntent, StayPage, Task, TodayView, TransferPage,
+    build_section_command,
     build_stay_command, can_accounting_approve, can_accounting_prepare, can_approve,
     can_assign_room, can_audit, can_block, can_booking_fees_approve, can_booking_fees_prepare,
     can_cancel,
@@ -801,6 +802,25 @@ impl PmsPort for Mock {
 
     fn get_settings<'a>(&'a self, _property_id: Option<&'a str>) -> Fut<'a, SettingsPage> {
         let page = self.settings.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn list_transfers<'a>(&'a self) -> Fut<'a, TransferPage> {
+        let page = TransferPage {
+            items: Vec::new(),
+            bank_evidence: Vec::new(),
+            permissions: vec!["pms.cashier".to_owned()],
+            user_id: "u1".to_owned(),
+            business_date: "2026-01-01".to_owned(),
+            property_state: "open".to_owned(),
+            currency: "THB".to_owned(),
+        };
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
@@ -2192,10 +2212,10 @@ fn folio_lines_by_role_hold() {
 #[test]
 fn screens_lock_every_action_while_result_unknown() {
     let src = include_str!("../src/screens.rs");
-    assert_eq!(src.matches("disabled: submitting || uncertain").count(), 8);
+    assert_eq!(src.matches("disabled: submitting || uncertain").count(), 10);
     assert_eq!(
         src.matches("disabled: state.submitting || state.uncertain").count(),
-        52
+        53
     );
 }
 

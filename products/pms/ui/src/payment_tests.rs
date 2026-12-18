@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::port::{
     AccountFilter, CashierPage, Fut, GuestAccount, GuestAccountDetail, GuestAccountPage,
     HttpPmsPort, PmsError, PmsPort, RoomPage, SectionAction, SectionIntent, Shift, StayPage,
-    build_section_command, can_apply_deposit, can_payment, can_refund_request,
+    TransferPage, build_section_command, can_apply_deposit, can_payment, can_refund_request,
 };
 use crate::screens::{GuestAccounts, own_open_shifts};
 
@@ -425,6 +425,21 @@ impl PmsPort for RenderPort {
             entries: Vec::new(),
         });
         Box::pin(async move { Ok(found) })
+    }
+
+    fn list_transfers<'a>(&'a self) -> Fut<'a, TransferPage> {
+        let permissions = self.permissions.clone();
+        Box::pin(async move {
+            Ok(TransferPage {
+                items: Vec::new(),
+                bank_evidence: Vec::new(),
+                permissions,
+                user_id: "u1".to_owned(),
+                business_date: "2026-01-01".to_owned(),
+                property_state: "open".to_owned(),
+                currency: "THB".to_owned(),
+            })
+        })
     }
 }
 

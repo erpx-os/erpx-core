@@ -11,7 +11,8 @@ use crate::port::{
     AccountFilter, CashierPage, ChargeCorrection, ChargeCorrectionPage, Entry, Fut, Guest,
     GuestAccount, GuestAccountDetail, GuestAccountPage, GuestFilter, GuestPage, HttpPmsPort,
     MAX_ADJUSTMENT_MINOR, PmsError, PmsPort, Reservation, ReservationFilter, ReservationPage,
-    RoomPage, SectionAction, SectionIntent, StayPage, build_section_command, can_adjustment,
+    RoomPage, SectionAction, SectionIntent, StayPage, TransferPage, build_section_command,
+    can_adjustment,
     can_account_close, can_account_create, can_account_merge, can_account_rename,
     can_correction_request, can_correction_review, can_entry_transfer,
 };
@@ -1176,6 +1177,21 @@ impl PmsPort for RenderPort {
                 items: vec![Self::corrections()],
                 permissions,
                 user_id: "u1".to_owned(),
+                property_state: "open".to_owned(),
+                currency: "THB".to_owned(),
+            })
+        })
+    }
+
+    fn list_transfers<'a>(&'a self) -> Fut<'a, TransferPage> {
+        let permissions = self.permissions.clone();
+        Box::pin(async move {
+            Ok(TransferPage {
+                items: Vec::new(),
+                bank_evidence: Vec::new(),
+                permissions,
+                user_id: "u1".to_owned(),
+                business_date: "2026-01-01".to_owned(),
                 property_state: "open".to_owned(),
                 currency: "THB".to_owned(),
             })

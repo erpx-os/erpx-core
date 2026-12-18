@@ -276,6 +276,42 @@ pub struct ChargeCorrectionPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferRequest {
+    pub id: String,
+    pub guest_account_id: String,
+    pub shift_id: String,
+    pub kind: String,
+    pub business_date: String,
+    pub currency: String,
+    pub amount_minor: i64,
+    pub reference: String,
+    pub state: String,
+    pub version: i64,
+    pub recorded_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankEvidence {
+    pub id: String,
+    pub transaction_date: String,
+    pub external_id: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferPage {
+    pub items: Vec<TransferRequest>,
+    pub bank_evidence: Vec<BankEvidence>,
+    pub permissions: Vec<String>,
+    pub user_id: String,
+    pub business_date: String,
+    pub property_state: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceRequest {
     pub id: String,
     pub text: String,
@@ -582,6 +618,50 @@ pub struct Document {
     pub created_at: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportCounts {
+    pub room_types: i64,
+    pub rooms: i64,
+    pub rates: i64,
+    pub guests: i64,
+    pub reservations: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportTotals {
+    pub due: i64,
+    pub advance: i64,
+    pub advance_tax: i64,
+    pub deposit: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportReportError {
+    pub row: String,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportReport {
+    pub errors: Vec<ImportReportError>,
+    pub counts: ImportCounts,
+    pub totals: ImportTotals,
+    pub can_approve: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportBatch {
+    pub id: String,
+    pub state: String,
+    pub version: i64,
+    pub created_by: String,
+    pub approved_by: Option<String>,
+    pub opening_journal_id: Option<String>,
+    pub created_at: i64,
+    pub report: ImportReport,
+}
+
 pub const ACCOUNT_KEYS: [&str; 14] = [
     "cash",
     "bank",
@@ -687,6 +767,15 @@ pub struct PropertySettings {
 pub struct BookingSettingsPage {
     pub booking: BookingSettings,
     pub rate_markets: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookingEmail {
+    pub id: String,
+    pub reservation_id: String,
+    pub state: String,
+    pub attempts: i64,
+    pub last_error: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -933,6 +1022,8 @@ pub const PAYMENT_METHODS: &[&str] = &["cash", "transfer", "edc"];
 
 pub const REFUND_POCKETS: &[&str] = &["advance", "deposit"];
 
+pub const TRANSFER_KINDS: &[&str] = &["receipt", "deposit"];
+
 pub const MAX_QUANTITY: i64 = 100_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1111,6 +1202,17 @@ pub enum StayAction {
     MoveRoom { room_id: String, reason: String },
     ChangeGuest { guest_id: String },
     RouteGuestAccount { guest_account_id: String },
+    ChangeDates {
+        arrival: String,
+        departure: String,
+        rate_id: String,
+        reason: String,
+    },
+    Upgrade {
+        room_id: String,
+        rate_id: String,
+        reason: String,
+    },
 }
 
 impl StayAction {
@@ -1125,6 +1227,8 @@ impl StayAction {
             StayAction::MoveRoom { .. } => "stay.move",
             StayAction::ChangeGuest { .. } => "stay.guest",
             StayAction::RouteGuestAccount { .. } => "stay.route_guest_account",
+            StayAction::ChangeDates { .. } => "stay.change_dates",
+            StayAction::Upgrade { .. } => "stay.upgrade",
         }
     }
 }
@@ -1178,6 +1282,14 @@ pub fn can_change_guest(state: &str) -> bool {
 
 pub fn can_route_guest_account(state: &str) -> bool {
     state == "reserved" || state == "in_house"
+}
+
+pub fn can_change_dates(state: &str) -> bool {
+    state == "reserved" || state == "in_house"
+}
+
+pub fn can_upgrade(state: &str) -> bool {
+    state == "in_house"
 }
 
 pub fn can_frontdesk(permissions: &[String]) -> bool {
@@ -1406,6 +1518,59 @@ pub fn can_correction_review(
         && correction.requested_by != user_id
 }
 
+pub fn can_transfer_request(
+    permissions: &[String],
+    property_state: &str,
+    account: &GuestAccount,
+    shift: Option<&Shift>,
+) -> bool {
+    can_cashier(permissions)
+        && property_state == "open"
+        && can_charge_add(&account.state)
+        && shift.is_some_and(|shift| shift.state == "open")
+}
+
+pub fn can_transfer_cancel(
+    transfer: &TransferRequest,
+    permissions: &[String],
+    user_id: &str,
+) -> bool {
+    can_cashier(permissions)
+        && transfer.state == "pending"
+        && transfer.version >= 1
+        && !user_id.trim().is_empty()
+        && (transfer.recorded_by == user_id || can_approve(permissions))
+}
+
+pub fn can_transfer_verify(
+    transfer: &TransferRequest,
+    permissions: &[String],
+    property_state: &str,
+    business_date: &str,
+    user_id: &str,
+) -> bool {
+    has_perm(permissions, "finance.approve")
+        && property_state == "open"
+        && transfer.state == "pending"
+        && transfer.version >= 1
+        && transfer.business_date == business_date
+        && !user_id.trim().is_empty()
+        && transfer.recorded_by != user_id
+}
+
+pub fn can_ota_settle(
+    permissions: &[String],
+    property_state: &str,
+    account: &GuestAccount,
+    shift: Option<&Shift>,
+) -> bool {
+    can_cashier(permissions)
+        && property_state == "open"
+        && account.state == "credit"
+        && account.due_minor.is_some_and(|due| due > 0)
+        && shift.is_some_and(|shift| shift.state == "open")
+}
+
 pub fn can_shift_close(state: &str) -> bool {
     state == "open"
 }
@@ -1505,6 +1670,14 @@ pub fn can_booking_save(permissions: &[String], property_state: &str) -> bool {
     can_configure(permissions) && (property_state == "open" || property_state == "setup")
 }
 
+pub fn can_booking_retry_email(
+    permissions: &[String],
+    property_state: &str,
+    email_state: &str,
+) -> bool {
+    can_configure(permissions) && property_state == "open" && email_state == "failed"
+}
+
 pub fn can_accounting_prepare(permissions: &[String], property_state: &str) -> bool {
     has_perm(permissions, "pms.accounting.prepare")
         && (property_state == "open" || property_state == "setup")
@@ -1555,7 +1728,331 @@ pub fn can_online_accounting_approve(
     can_booking_fees_approve(permissions, property_state, prepared, prepared_by, user_id)
 }
 
+pub fn can_import_prepare(permissions: &[String]) -> bool {
+    has_perm(permissions, "pms.configure") && has_perm(permissions, "pms.reservations")
+}
+
+pub fn can_import_approve(permissions: &[String]) -> bool {
+    has_perm(permissions, "pms.accounting.approve") && has_perm(permissions, "finance.read")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ImportAction {
+    Preview { definition: Value },
+    Approve {
+        id: String,
+        expected_version: i64,
+        opening_journal_id: Option<String>,
+    },
+    Apply {
+        id: String,
+        expected_version: i64,
+        property_id: String,
+        property_version: i64,
+    },
+}
+
+impl ImportAction {
+    pub fn operation(&self) -> &'static str {
+        match self {
+            ImportAction::Preview { .. } => "preview",
+            ImportAction::Approve { .. } => "approve",
+            ImportAction::Apply { .. } => "apply",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportIntent {
+    pub action: ImportAction,
+    pub key: String,
+}
+
+pub const MAX_IMPORT_ROOM_TYPES: usize = 100;
+pub const MAX_IMPORT_ROOMS: usize = 1000;
+pub const MAX_IMPORT_RATES: usize = 200;
+pub const MAX_IMPORT_GUESTS: usize = 2000;
+pub const MAX_IMPORT_RESERVATIONS: usize = 500;
+pub const MAX_IMPORT_MINOR: i64 = 1_000_000_000;
+
 pub const MAX_CASH_MOVE_MINOR: i64 = 999_999_999;
+
+fn imp_invalid(message: &str) -> PmsError {
+    PmsError::Invalid(format!("Import JSON: {message}"))
+}
+
+fn imp_no_unknown(obj: &serde_json::Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), PmsError> {
+    if let Some(key) = obj.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(imp_invalid(&format!("{what} has an unknown field \"{key}\"")));
+    }
+    Ok(())
+}
+
+fn imp_text(obj: &serde_json::Map<String, Value>, field: &str, max: usize, what: &str) -> Result<String, PmsError> {
+    match obj.get(field) {
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control) => {
+            Ok(value.clone())
+        }
+        _ => Err(imp_invalid(&format!("{what} needs a \"{field}\" of up to {max} characters"))),
+    }
+}
+
+fn imp_key(obj: &serde_json::Map<String, Value>, field: &str, what: &str) -> Result<String, PmsError> {
+    match obj.get(field) {
+        Some(Value::String(value)) if !value.trim().is_empty() && value.trim().chars().count() <= 100 => {
+            Ok(value.clone())
+        }
+        _ => Err(imp_invalid(&format!("{what} needs a \"{field}\" key of up to 100 characters"))),
+    }
+}
+
+fn imp_opt_id(obj: &serde_json::Map<String, Value>, field: &str, max: usize, what: &str) -> Result<(), PmsError> {
+    match obj.get(field) {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control) => {
+            Ok(())
+        }
+        _ => Err(imp_invalid(&format!("{what} \"{field}\" must be up to {max} characters when present"))),
+    }
+}
+
+fn imp_opt_text(obj: &serde_json::Map<String, Value>, field: &str, max: usize, what: &str) -> Result<(), PmsError> {
+    match obj.get(field) {
+        None => Ok(()),
+        Some(Value::String(value)) if value.chars().count() <= max => Ok(()),
+        _ => Err(imp_invalid(&format!("{what} \"{field}\" must be up to {max} characters when present"))),
+    }
+}
+
+fn imp_int(obj: &serde_json::Map<String, Value>, field: &str, min: i64, max: i64, what: &str) -> Result<i64, PmsError> {
+    match obj.get(field).and_then(Value::as_i64) {
+        Some(value) if (min..=max).contains(&value) => Ok(value),
+        _ => Err(imp_invalid(&format!("{what} needs an integer \"{field}\" between {min} and {max}"))),
+    }
+}
+
+fn imp_date(obj: &serde_json::Map<String, Value>, field: &str, what: &str) -> Result<String, PmsError> {
+    match obj.get(field) {
+        Some(Value::String(value)) if parse_day(value).is_some() => Ok(value.clone()),
+        _ => Err(imp_invalid(&format!("{what} needs a valid \"{field}\" date (YYYY-MM-DD)"))),
+    }
+}
+
+fn imp_rows<'a>(obj: &'a serde_json::Map<String, Value>, field: &str, max: usize) -> Result<&'a Vec<Value>, PmsError> {
+    match obj.get(field) {
+        Some(Value::Array(rows)) if rows.len() <= max => Ok(rows),
+        _ => Err(imp_invalid(&format!("\"{field}\" must be a list of at most {max} rows"))),
+    }
+}
+
+fn imp_row<'a>(row: &'a Value, what: &str) -> Result<&'a serde_json::Map<String, Value>, PmsError> {
+    row.as_object()
+        .ok_or_else(|| imp_invalid(&format!("{what} must be an object")))
+}
+
+pub fn validate_import_definition(definition: &Value) -> Result<Value, PmsError> {
+    let top = definition
+        .as_object()
+        .ok_or_else(|| imp_invalid("the import definition must be a JSON object"))?;
+    imp_no_unknown(
+        top,
+        &[
+            "propertyId",
+            "expectedVersion",
+            "cutoverDate",
+            "source",
+            "currency",
+            "roomTypes",
+            "rooms",
+            "rates",
+            "guests",
+            "reservations",
+        ],
+        "the import definition",
+    )?;
+    imp_text(top, "propertyId", 160, "the import definition")?;
+    imp_int(top, "expectedVersion", 1, i64::MAX, "the import definition")?;
+    imp_date(top, "cutoverDate", "the import definition")?;
+    let source = imp_text(top, "source", 100, "the import definition")?;
+    if source.trim().is_empty() {
+        return Err(imp_invalid("the import definition needs a \"source\""));
+    }
+    if top.get("currency").and_then(Value::as_str) != Some("THB") {
+        return Err(imp_invalid("the import definition currency must be \"THB\""));
+    }
+    let room_types = imp_rows(top, "roomTypes", MAX_IMPORT_ROOM_TYPES)?;
+    for row in room_types {
+        let row = imp_row(row, "a room type row")?;
+        imp_no_unknown(row, &["key", "existingId", "name", "capacity", "amenities"], "a room type row")?;
+        imp_key(row, "key", "a room type row")?;
+        imp_opt_id(row, "existingId", 160, "a room type row")?;
+        imp_text(row, "name", 200, "a room type row")?;
+        imp_int(row, "capacity", 1, 50, "a room type row")?;
+        imp_opt_text(row, "amenities", 2000, "a room type row")?;
+    }
+    let rooms = imp_rows(top, "rooms", MAX_IMPORT_ROOMS)?;
+    for row in rooms {
+        let row = imp_row(row, "a room row")?;
+        imp_no_unknown(row, &["key", "existingId", "number", "typeKey", "building", "floor"], "a room row")?;
+        imp_key(row, "key", "a room row")?;
+        imp_opt_id(row, "existingId", 160, "a room row")?;
+        imp_text(row, "number", 100, "a room row")?;
+        imp_key(row, "typeKey", "a room row")?;
+        imp_opt_text(row, "building", 100, "a room row")?;
+        imp_opt_text(row, "floor", 100, "a room row")?;
+    }
+    let rates = imp_rows(top, "rates", MAX_IMPORT_RATES)?;
+    for row in rates {
+        let row = imp_row(row, "a rate row")?;
+        imp_no_unknown(row, &["key", "existingId", "name", "typeKey", "from", "to", "priceMinor"], "a rate row")?;
+        imp_key(row, "key", "a rate row")?;
+        imp_opt_id(row, "existingId", 160, "a rate row")?;
+        imp_text(row, "name", 200, "a rate row")?;
+        imp_key(row, "typeKey", "a rate row")?;
+        imp_date(row, "from", "a rate row")?;
+        imp_date(row, "to", "a rate row")?;
+        imp_int(row, "priceMinor", 1, MAX_IMPORT_MINOR, "a rate row")?;
+    }
+    let guests = imp_rows(top, "guests", MAX_IMPORT_GUESTS)?;
+    for row in guests {
+        let row = imp_row(row, "a guest row")?;
+        imp_no_unknown(row, &["key", "existingId", "partyId", "name", "email", "phone"], "a guest row")?;
+        imp_key(row, "key", "a guest row")?;
+        imp_opt_id(row, "existingId", 160, "a guest row")?;
+        imp_opt_id(row, "partyId", 160, "a guest row")?;
+        imp_text(row, "name", 200, "a guest row")?;
+        imp_opt_text(row, "email", 200, "a guest row")?;
+        imp_opt_text(row, "phone", 100, "a guest row")?;
+    }
+    let reservations = imp_rows(top, "reservations", MAX_IMPORT_RESERVATIONS)?;
+    for row in reservations {
+        let row = imp_row(row, "a reservation row")?;
+        imp_no_unknown(
+            row,
+            &[
+                "key",
+                "guestKey",
+                "typeKey",
+                "rateKey",
+                "roomKey",
+                "arrival",
+                "departure",
+                "adults",
+                "state",
+                "openingInvoiceId",
+                "opening",
+            ],
+            "a reservation row",
+        )?;
+        imp_key(row, "key", "a reservation row")?;
+        imp_key(row, "guestKey", "a reservation row")?;
+        imp_key(row, "typeKey", "a reservation row")?;
+        imp_key(row, "rateKey", "a reservation row")?;
+        imp_opt_id(row, "roomKey", 160, "a reservation row")?;
+        imp_date(row, "arrival", "a reservation row")?;
+        imp_date(row, "departure", "a reservation row")?;
+        imp_int(row, "adults", 1, 50, "a reservation row")?;
+        if !matches!(row.get("state").and_then(Value::as_str), Some("reserved" | "in_house")) {
+            return Err(imp_invalid("a reservation row \"state\" must be \"reserved\" or \"in_house\""));
+        }
+        imp_opt_id(row, "openingInvoiceId", 160, "a reservation row")?;
+        if let Some(opening) = row.get("opening") {
+            let opening = imp_row(opening, "a reservation opening row")?;
+            imp_no_unknown(opening, &["due", "advance", "advanceTax", "deposit"], "a reservation opening row")?;
+            for field in ["due", "advance", "advanceTax", "deposit"] {
+                if opening.contains_key(field) {
+                    imp_int(opening, field, 0, MAX_IMPORT_MINOR, "a reservation opening row")?;
+                }
+            }
+        }
+    }
+    Ok(definition.clone())
+}
+
+pub fn import_definition_totals(definition: &Value) -> Result<(ImportCounts, ImportTotals), PmsError> {
+    let top = definition
+        .as_object()
+        .ok_or_else(|| imp_invalid("the import definition must be a JSON object"))?;
+    let counts = ImportCounts {
+        room_types: imp_rows(top, "roomTypes", MAX_IMPORT_ROOM_TYPES)?.len() as i64,
+        rooms: imp_rows(top, "rooms", MAX_IMPORT_ROOMS)?.len() as i64,
+        rates: imp_rows(top, "rates", MAX_IMPORT_RATES)?.len() as i64,
+        guests: imp_rows(top, "guests", MAX_IMPORT_GUESTS)?.len() as i64,
+        reservations: imp_rows(top, "reservations", MAX_IMPORT_RESERVATIONS)?.len() as i64,
+    };
+    let mut totals = ImportTotals {
+        due: 0,
+        advance: 0,
+        advance_tax: 0,
+        deposit: 0,
+    };
+    for row in imp_rows(top, "reservations", MAX_IMPORT_RESERVATIONS)? {
+        let row = imp_row(row, "a reservation row")?;
+        if let Some(opening) = row.get("opening") {
+            let opening = imp_row(opening, "a reservation opening row")?;
+            totals.due += opening.get("due").and_then(Value::as_i64).unwrap_or(0);
+            totals.advance += opening.get("advance").and_then(Value::as_i64).unwrap_or(0);
+            totals.advance_tax += opening.get("advanceTax").and_then(Value::as_i64).unwrap_or(0);
+            totals.deposit += opening.get("deposit").and_then(Value::as_i64).unwrap_or(0);
+        }
+    }
+    Ok((counts, totals))
+}
+
+fn imp_decision_id(id: &str, what: &str) -> Result<(), PmsError> {
+    if id.is_empty() || id.chars().count() > 160 || id.chars().any(char::is_control) {
+        return Err(PmsError::Invalid(format!("{what} needs a batch id of up to 160 characters")));
+    }
+    Ok(())
+}
+
+pub fn build_import_body(intent: &ImportIntent) -> Result<Value, PmsError> {
+    if !valid_command_key(&intent.key) {
+        return Err(PmsError::Invalid("This import action could not start safely on this device. Reload the page, then try again.".to_owned()));
+    }
+    match &intent.action {
+        ImportAction::Preview { definition } => {
+            let definition = validate_import_definition(definition)?;
+            Ok(serde_json::json!({"action": "preview", "input": definition}))
+        }
+        ImportAction::Approve {
+            id,
+            expected_version,
+            opening_journal_id,
+        } => {
+            imp_decision_id(id, "Approval")?;
+            if *expected_version < 1 {
+                return Err(PmsError::Invalid("Approval needs the current batch version. Reload the batches, then try again.".to_owned()));
+            }
+            if let Some(journal) = opening_journal_id {
+                imp_decision_id(journal, "Approval")?;
+            }
+            Ok(serde_json::json!({
+                "action": "approve",
+                "input": {
+                    "id": id,
+                    "expectedVersion": expected_version,
+                    "openingJournalId": opening_journal_id,
+                },
+            }))
+        }
+        ImportAction::Apply {
+            id,
+            expected_version,
+            property_id,
+            property_version,
+        } => {
+            imp_decision_id(id, "Applying the batch")?;
+            if *expected_version < 1 || *property_version < 1 || property_id.trim().is_empty() {
+                return Err(PmsError::Invalid("Applying needs the current batch and hotel versions. Reload the batches, then try again.".to_owned()));
+            }
+            Ok(serde_json::json!({
+                "action": "apply",
+                "input": {"id": id, "expectedVersion": expected_version},
+            }))
+        }
+    }
+}
 
 pub fn parse_signed_minor(value: &str) -> Option<i64> {
     let text = value.trim();
@@ -1720,6 +2217,71 @@ pub fn build_stay_command(
                 "expectedStayVersion": stay_version,
             })
         }
+        StayAction::ChangeDates {
+            arrival,
+            departure,
+            rate_id,
+            reason,
+        } => {
+            let arrival = arrival.trim();
+            let departure = departure.trim();
+            let (Some(arrival_days), Some(departure_days)) =
+                (parse_day(arrival), parse_day(departure))
+            else {
+                return Err(PmsError::Invalid(
+                    "choose valid arrival and departure dates".into(),
+                ));
+            };
+            if departure_days <= arrival_days || departure_days - arrival_days > 730 {
+                return Err(PmsError::Invalid(
+                    "departure must be after arrival, within 730 nights".into(),
+                ));
+            }
+            if !valid_id(rate_id) {
+                return Err(PmsError::Invalid(
+                    "choose a rate plan for these dates".into(),
+                ));
+            }
+            let reason = req_reason(
+                reason,
+                1,
+                "give a reason for changing these dates (up to 2000 characters)",
+            )?;
+            serde_json::json!({
+                "id": intent.stay_id,
+                "arrival": arrival,
+                "departure": departure,
+                "rateId": rate_id,
+                "reason": reason,
+                "expectedStayVersion": stay_version,
+            })
+        }
+        StayAction::Upgrade {
+            room_id,
+            rate_id,
+            reason,
+        } => {
+            if !valid_room_id(room_id) {
+                return Err(PmsError::Invalid("choose a room for this upgrade".into()));
+            }
+            if !valid_id(rate_id) {
+                return Err(PmsError::Invalid(
+                    "choose a rate plan for the new room".into(),
+                ));
+            }
+            let reason = req_reason(
+                reason,
+                1,
+                "give a reason for upgrading this stay (up to 2000 characters)",
+            )?;
+            serde_json::json!({
+                "id": intent.stay_id,
+                "roomId": room_id,
+                "rateId": rate_id,
+                "reason": reason,
+                "expectedStayVersion": stay_version,
+            })
+        }
         StayAction::Cancel { reason } => void_input(
             &intent.stay_id,
             reason,
@@ -1835,6 +2397,10 @@ pub enum SectionAction {
     PaymentReceive { account_id: String, amount_minor: i64, method: String, reference: String, shift_id: String },
     PaymentDeposit { account_id: String, amount_minor: i64, method: String, reference: String, shift_id: String },
     PaymentApplyDeposit { account_id: String, amount_minor: i64, reason: String },
+    PaymentTransferRequest { account_id: String, shift_id: String, amount_minor: i64, reference: String, kind: String },
+    PaymentTransferCancel { transfer_id: String, expected_version: i64 },
+    PaymentTransferVerify { transfer_id: String, expected_version: i64, bank_transaction_id: String, bank_version: i64 },
+    OtaSettle { account_id: String, gross_minor: i64, commission_minor: i64, fees_minor: i64, reference: String, shift_id: String },
     RefundRequest { account_id: String, amount_minor: i64, pocket: String, reason: String },
     RefundApprove { refund_id: String },
     RefundReject { refund_id: String },
@@ -2016,6 +2582,9 @@ pub enum SectionAction {
         room_content: Vec<BookingRoomContent>,
         rate_ids: Vec<String>,
     },
+    BookingRetryEmail {
+        email_id: String,
+    },
 }
 
 impl SectionAction {
@@ -2045,6 +2614,10 @@ impl SectionAction {
             SectionAction::PaymentReceive { .. } => "payment.receive",
             SectionAction::PaymentDeposit { .. } => "payment.deposit",
             SectionAction::PaymentApplyDeposit { .. } => "payment.apply_deposit",
+            SectionAction::PaymentTransferRequest { .. } => "payment.request_transfer",
+            SectionAction::PaymentTransferCancel { .. } => "payment.cancel_transfer",
+            SectionAction::PaymentTransferVerify { .. } => "payment.verify_transfer",
+            SectionAction::OtaSettle { .. } => "ota.settle",
             SectionAction::RefundRequest { .. } => "refund.request",
             SectionAction::RefundApprove { .. } => "refund.approve",
             SectionAction::RefundReject { .. } => "refund.reject",
@@ -2089,6 +2662,7 @@ impl SectionAction {
             SectionAction::OnlineAccountingPrepare { .. } => "online_accounting.prepare",
             SectionAction::OnlineAccountingApprove => "online_accounting.approve",
             SectionAction::BookingSave { .. } => "booking.save",
+            SectionAction::BookingRetryEmail { .. } => "booking.retry_email",
         }
     }
 
@@ -2115,17 +2689,22 @@ impl SectionAction {
             | SectionAction::PaymentReceive { account_id, .. }
             | SectionAction::PaymentDeposit { account_id, .. }
             | SectionAction::PaymentApplyDeposit { account_id, .. }
+            | SectionAction::PaymentTransferRequest { account_id, .. }
             | SectionAction::RefundRequest { account_id, .. }
             | SectionAction::GuestAccountUpdate { account_id, .. }
             | SectionAction::GuestAccountTransfer { account_id, .. }
             | SectionAction::GuestAccountClose { account_id, .. }
             | SectionAction::GuestAccountMerge { account_id, .. }
-            | SectionAction::GuestAccountAdjustment { account_id, .. } => Some(account_id),
+            | SectionAction::GuestAccountAdjustment { account_id, .. }
+            | SectionAction::OtaSettle { account_id, .. } => Some(account_id),
             SectionAction::RefundApprove { refund_id }
             | SectionAction::RefundReject { refund_id }
             | SectionAction::RefundPay { refund_id, .. } => Some(refund_id),
+            SectionAction::BookingRetryEmail { email_id } => Some(email_id),
             SectionAction::ChargeCorrectionRequest { .. }
-            | SectionAction::ChargeCorrectionReview { .. } => None,
+            | SectionAction::ChargeCorrectionReview { .. }
+            | SectionAction::PaymentTransferCancel { .. }
+            | SectionAction::PaymentTransferVerify { .. } => None,
             SectionAction::CashMove { shift_id, .. }
             | SectionAction::ShiftClose { shift_id, .. }
             | SectionAction::ShiftReview { shift_id } => Some(shift_id),
@@ -2188,12 +2767,14 @@ impl SectionAction {
             | SectionAction::PaymentReceive { .. }
             | SectionAction::PaymentDeposit { .. }
             | SectionAction::PaymentApplyDeposit { .. }
+            | SectionAction::PaymentTransferRequest { .. }
             | SectionAction::RefundRequest { .. }
             | SectionAction::GuestAccountUpdate { .. }
             | SectionAction::GuestAccountTransfer { .. }
             | SectionAction::GuestAccountClose { .. }
             | SectionAction::GuestAccountMerge { .. }
-            | SectionAction::GuestAccountAdjustment { .. } => Some("guest_account"),
+            | SectionAction::GuestAccountAdjustment { .. }
+            | SectionAction::OtaSettle { .. } => Some("guest_account"),
             SectionAction::RefundApprove { .. }
             | SectionAction::RefundReject { .. }
             | SectionAction::RefundPay { .. } => Some("refund"),
@@ -2240,8 +2821,11 @@ impl SectionAction {
             | SectionAction::OnlineAccountingPrepare { .. }
             | SectionAction::OnlineAccountingApprove
             | SectionAction::BookingSave { .. }
+            | SectionAction::BookingRetryEmail { .. }
             | SectionAction::ChargeCorrectionRequest { .. }
-            | SectionAction::ChargeCorrectionReview { .. } => None,
+            | SectionAction::ChargeCorrectionReview { .. }
+            | SectionAction::PaymentTransferCancel { .. }
+            | SectionAction::PaymentTransferVerify { .. } => None,
         }
     }
 }
@@ -2898,6 +3482,117 @@ pub fn build_section_command(
                 "guestAccountId": account_id,
                 "amount": amount_minor,
                 "reason": reason,
+            })
+        }
+        SectionAction::PaymentTransferRequest { account_id, shift_id, amount_minor, reference, kind } => {
+            if !(1..=MAX_LATE_FEE_MINOR).contains(amount_minor) {
+                return Err(PmsError::Invalid("enter a transfer amount above zero".into()));
+            }
+            if !valid_id(shift_id) {
+                return Err(PmsError::Invalid("choose your open cashier shift".into()));
+            }
+            if !TRANSFER_KINDS.contains(&kind.as_str()) {
+                return Err(PmsError::Invalid(
+                    "choose whether this transfer pays the bill or a deposit".into(),
+                ));
+            }
+            let reference = req_reason(reference, 2, "enter the bank reference (2 to 150 characters)")?;
+            if reference.chars().count() > 150 {
+                return Err(PmsError::Invalid(
+                    "enter the bank reference (2 to 150 characters)".into(),
+                ));
+            }
+            serde_json::json!({
+                "guestAccountId": account_id,
+                "shiftId": shift_id,
+                "amount": amount_minor,
+                "reference": reference,
+                "kind": kind,
+            })
+        }
+        SectionAction::PaymentTransferCancel { transfer_id, expected_version } => {
+            if !valid_id(transfer_id) {
+                return Err(PmsError::Invalid("choose a transfer to cancel".into()));
+            }
+            if *expected_version < 1 {
+                return Err(PmsError::Invalid(
+                    "reload this transfer request before cancelling".into(),
+                ));
+            }
+            serde_json::json!({
+                "id": transfer_id,
+                "expectedTransferVersion": expected_version,
+            })
+        }
+        SectionAction::PaymentTransferVerify {
+            transfer_id,
+            expected_version,
+            bank_transaction_id,
+            bank_version,
+        } => {
+            if !valid_id(transfer_id) {
+                return Err(PmsError::Invalid("choose a transfer to verify".into()));
+            }
+            if *expected_version < 1 {
+                return Err(PmsError::Invalid(
+                    "reload this transfer request before verifying".into(),
+                ));
+            }
+            if !valid_id(bank_transaction_id) {
+                return Err(PmsError::Invalid("choose the matching bank transaction".into()));
+            }
+            if *bank_version < 1 {
+                return Err(PmsError::Invalid(
+                    "reload this bank transaction before verifying".into(),
+                ));
+            }
+            serde_json::json!({
+                "id": transfer_id,
+                "expectedTransferVersion": expected_version,
+                "bankTransactionId": bank_transaction_id,
+                "bankVersion": bank_version,
+            })
+        }
+        SectionAction::OtaSettle {
+            account_id,
+            gross_minor,
+            commission_minor,
+            fees_minor,
+            reference,
+            shift_id,
+        } => {
+            if !(1..=MAX_LATE_FEE_MINOR).contains(gross_minor) {
+                return Err(PmsError::Invalid(
+                    "enter the receivable settled above zero".into(),
+                ));
+            }
+            if !(0..=MAX_LATE_FEE_MINOR).contains(commission_minor)
+                || !(0..=MAX_LATE_FEE_MINOR).contains(fees_minor)
+            {
+                return Err(PmsError::Invalid(
+                    "commission and fees must be zero or more".into(),
+                ));
+            }
+            if commission_minor.checked_add(*fees_minor).is_none_or(|kept| kept >= *gross_minor) {
+                return Err(PmsError::Invalid(
+                    "commission and fees must be less than the receivable settled".into(),
+                ));
+            }
+            if !valid_id(shift_id) {
+                return Err(PmsError::Invalid("choose your open cashier shift".into()));
+            }
+            let reference = req_reason(
+                reference,
+                1,
+                "enter the OTA or company remittance reference (up to 2000 characters)",
+            )?;
+            serde_json::json!({
+                "guestAccountId": account_id,
+                "gross": gross_minor,
+                "commission": commission_minor,
+                "fees": fees_minor,
+                "reference": reference,
+                "shiftId": shift_id,
             })
         }
         SectionAction::RefundRequest { account_id, amount_minor, pocket, reason } => {
@@ -3664,6 +4359,14 @@ pub fn build_section_command(
                 "rateIds": rate_ids,
             })
         }
+        SectionAction::BookingRetryEmail { email_id } => {
+            if !valid_id(email_id) {
+                return Err(PmsError::Invalid(
+                    "choose a failed booking email to retry".into(),
+                ));
+            }
+            serde_json::json!({"id": email_id})
+        }
     };
     Ok(serde_json::json!({
         "operation": intent.action.operation(),
@@ -3671,6 +4374,152 @@ pub fn build_section_command(
         "expectedVersion": property_version,
         "input": input,
     }))
+}
+
+fn imp_req_text(row: &Value, field: &str, what: &str) -> Result<String, PmsError> {
+    row.get(field)
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| bad(&format!("missing {what} {field} in PMS response")))
+}
+
+fn imp_req_int(row: &Value, field: &str, what: &str) -> Result<i64, PmsError> {
+    row.get(field)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad(&format!("missing {what} {field} in PMS response")))
+}
+
+fn import_report_of(value: &Value) -> Result<ImportReport, PmsError> {
+    let errors_raw = value
+        .get("errors")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad("missing import report errors in PMS response"))?;
+    let mut errors = Vec::new();
+    for row in errors_raw {
+        errors.push(ImportReportError {
+            row: imp_req_text(row, "row", "import report error")?,
+            code: imp_req_text(row, "code", "import report error")?,
+            message: imp_req_text(row, "message", "import report error")?,
+        });
+    }
+    let counts_raw = value
+        .get("counts")
+        .ok_or_else(|| bad("missing import report counts in PMS response"))?;
+    let counts = ImportCounts {
+        room_types: imp_req_int(counts_raw, "roomTypes", "import counts")?,
+        rooms: imp_req_int(counts_raw, "rooms", "import counts")?,
+        rates: imp_req_int(counts_raw, "rates", "import counts")?,
+        guests: imp_req_int(counts_raw, "guests", "import counts")?,
+        reservations: imp_req_int(counts_raw, "reservations", "import counts")?,
+    };
+    let totals_raw = value
+        .get("totals")
+        .ok_or_else(|| bad("missing import report totals in PMS response"))?;
+    let totals = ImportTotals {
+        due: imp_req_int(totals_raw, "due", "import totals")?,
+        advance: imp_req_int(totals_raw, "advance", "import totals")?,
+        advance_tax: imp_req_int(totals_raw, "advanceTax", "import totals")?,
+        deposit: imp_req_int(totals_raw, "deposit", "import totals")?,
+    };
+    let can_approve = value
+        .get("canApprove")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| bad("missing import report canApprove in PMS response"))?;
+    Ok(ImportReport {
+        errors,
+        counts,
+        totals,
+        can_approve,
+    })
+}
+
+fn import_batch_of(row: &Value) -> Result<ImportBatch, PmsError> {
+    let opt_text = |field: &str| -> Result<Option<String>, PmsError> {
+        match row.get(field) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.clone())),
+            _ => Err(bad(&format!("malformed import batch {field} in PMS response"))),
+        }
+    };
+    let report_raw = row
+        .get("report")
+        .ok_or_else(|| bad("missing import batch report in PMS response"))?;
+    Ok(ImportBatch {
+        id: imp_req_text(row, "id", "import batch")?,
+        state: imp_req_text(row, "state", "import batch")?,
+        version: imp_req_int(row, "version", "import batch")?,
+        created_by: imp_req_text(row, "created_by", "import batch")?,
+        approved_by: opt_text("approved_by")?,
+        opening_journal_id: opt_text("opening_journal_id")?,
+        created_at: imp_req_int(row, "created_at", "import batch")?,
+        report: import_report_of(report_raw)?,
+    })
+}
+
+fn import_batches_of(data: &Value) -> Result<Vec<ImportBatch>, PmsError> {
+    let rows = data
+        .as_array()
+        .ok_or_else(|| bad("missing import batch list in PMS response"))?;
+    rows.iter().map(import_batch_of).collect()
+}
+
+fn import_receipt_mismatch() -> PmsError {
+    bad("import acknowledgement is incomplete in PMS response")
+}
+
+pub fn import_preview_receipt(data: &Value, definition: &Value) -> Result<ImportReport, PmsError> {
+    let id = imp_req_text(data, "id", "import receipt")?;
+    if id.trim().is_empty() || id.chars().count() > 200 {
+        return Err(import_receipt_mismatch());
+    }
+    if data.get("version").and_then(Value::as_i64) != Some(1)
+        || data.get("state").and_then(Value::as_str) != Some("preview")
+    {
+        return Err(import_receipt_mismatch());
+    }
+    let report_raw = data
+        .get("report")
+        .ok_or_else(import_receipt_mismatch)?;
+    let report = import_report_of(report_raw).map_err(|_| import_receipt_mismatch())?;
+    let (counts, totals) = import_definition_totals(definition).map_err(|_| import_receipt_mismatch())?;
+    if report.counts != counts
+        || report.totals != totals
+        || report.can_approve != report.errors.is_empty()
+    {
+        return Err(import_receipt_mismatch());
+    }
+    Ok(report)
+}
+
+pub fn import_decision_receipt(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+    state: &str,
+) -> Result<(), PmsError> {
+    if data.get("id").and_then(Value::as_str) != Some(id)
+        || data.get("version").and_then(Value::as_i64) != Some(expected_version + 1)
+        || data.get("state").and_then(Value::as_str) != Some(state)
+    {
+        return Err(import_receipt_mismatch());
+    }
+    Ok(())
+}
+
+pub fn import_apply_receipt(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+    property_id: &str,
+    property_version: i64,
+) -> Result<(), PmsError> {
+    import_decision_receipt(data, id, expected_version, "applied")?;
+    if data.get("propertyId").and_then(Value::as_str) != Some(property_id)
+        || data.get("propertyVersion").and_then(Value::as_i64) != Some(property_version + 1)
+    {
+        return Err(import_receipt_mismatch());
+    }
+    Ok(())
 }
 
 pub trait PmsPort: Send + Sync {
@@ -3853,6 +4702,13 @@ pub trait PmsPort: Send + Sync {
             ))
         })
     }
+    fn list_transfers<'a>(&'a self) -> Fut<'a, TransferPage> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "bank transfers are not supported by this port".to_owned(),
+            ))
+        })
+    }
     fn list_guests_in<'a>(
         &'a self,
         _filter: &'a GuestFilter,
@@ -3945,6 +4801,30 @@ pub trait PmsPort: Send + Sync {
         Box::pin(async move {
             Err(PmsError::Invalid(
                 "booking settings are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_booking_emails<'a>(
+        &'a self,
+        _property_id: Option<&'a str>,
+    ) -> Fut<'a, Vec<BookingEmail>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "booking emails are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_import_batches<'a>(&'a self, _property_id: &'a str) -> Fut<'a, Vec<ImportBatch>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "imports are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn import_action<'a>(&'a self, _intent: &'a ImportIntent) -> Fut<'a, Value> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "imports are not supported by this port".to_owned(),
             ))
         })
     }
@@ -5671,6 +6551,115 @@ fn corrections_page_of(body: &str) -> Result<ChargeCorrectionPage, PmsError> {
     })
 }
 
+fn transfer_of(row: &Value) -> Result<TransferRequest, PmsError> {
+    if !row.is_object() {
+        return Err(bad("malformed bank transfer in PMS response"));
+    }
+    let version = req_int_of(row, "version", "transfer version")?;
+    if version < 1 {
+        return Err(bad("malformed transfer version in PMS response"));
+    }
+    Ok(TransferRequest {
+        id: req_text(row, &["id"], true, "transfer id")?.to_owned(),
+        guest_account_id: req_text(row, &["guest_account_id"], true, "transfer guest account")?
+            .to_owned(),
+        shift_id: req_text(row, &["shift_id"], true, "transfer shift")?.to_owned(),
+        kind: req_text(row, &["kind"], true, "transfer kind")?.to_owned(),
+        business_date: req_text(row, &["business_date"], true, "transfer date")?.to_owned(),
+        currency: req_text(row, &["currency"], true, "transfer currency")?.to_owned(),
+        amount_minor: req_int_of(row, "amount_minor", "transfer amount")?,
+        reference: req_text(row, &["reference"], true, "transfer reference")?.to_owned(),
+        state: req_text(row, &["state"], true, "transfer state")?.to_owned(),
+        version,
+        recorded_by: req_text(row, &["recorded_by"], true, "transfer recorder")?.to_owned(),
+    })
+}
+
+fn transfers_of(data: &Value) -> Result<Vec<TransferRequest>, PmsError> {
+    match data.get("transferRequests") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => {
+            if list.len() > 100 {
+                return Err(bad("malformed bank transfers in PMS response"));
+            }
+            let mut out = Vec::with_capacity(list.len());
+            for row in list {
+                out.push(transfer_of(row)?);
+            }
+            Ok(out)
+        }
+        Some(_) => Err(bad("malformed bank transfers in PMS response")),
+    }
+}
+
+fn bank_evidence_of(row: &Value) -> Result<BankEvidence, PmsError> {
+    if !row.is_object() {
+        return Err(bad("malformed bank evidence in PMS response"));
+    }
+    let version = req_int_of(row, "version", "bank transaction version")?;
+    if version < 1 {
+        return Err(bad("malformed bank transaction version in PMS response"));
+    }
+    Ok(BankEvidence {
+        id: req_text(row, &["id"], true, "bank transaction id")?.to_owned(),
+        transaction_date: req_text(
+            row,
+            &["transaction_date"],
+            true,
+            "bank transaction date",
+        )?
+        .to_owned(),
+        external_id: req_text(row, &["external_id"], true, "bank reference")?.to_owned(),
+        amount_minor: req_int_of(row, "amount_minor", "bank transaction amount")?,
+        currency: req_text(row, &["currency"], true, "bank transaction currency")?.to_owned(),
+        version,
+    })
+}
+
+fn bank_evidence_list(data: &Value) -> Result<Vec<BankEvidence>, PmsError> {
+    match data.get("transferBankEvidence") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => {
+            if list.len() > 100 {
+                return Err(bad("malformed bank evidence in PMS response"));
+            }
+            let mut out = Vec::with_capacity(list.len());
+            for row in list {
+                out.push(bank_evidence_of(row)?);
+            }
+            Ok(out)
+        }
+        Some(_) => Err(bad("malformed bank evidence in PMS response")),
+    }
+}
+
+fn transfers_page_of(body: &str) -> Result<TransferPage, PmsError> {
+    let data = data_of(body)?;
+    let permissions = permissions_of(&data)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(TransferPage {
+            items: Vec::new(),
+            bank_evidence: Vec::new(),
+            permissions,
+            user_id: String::new(),
+            business_date: String::new(),
+            property_state: String::new(),
+            currency: String::new(),
+        });
+    };
+    let (business_date, property_state) = property_view_of(snapshot)?;
+    let currency = currency_of(snapshot).unwrap_or_default().to_owned();
+    Ok(TransferPage {
+        items: transfers_of(&data)?,
+        bank_evidence: bank_evidence_list(&data)?,
+        permissions,
+        user_id: user_id_of(&data)?,
+        business_date,
+        property_state,
+        currency,
+    })
+}
+
 fn guests_page_of(body: &str) -> Result<GuestPage, PmsError> {
     let data = data_of(body)?;
     let Some(snapshot) = snapshot_of(&data)? else {
@@ -6099,6 +7088,47 @@ fn settings_page_of(body: &str) -> Result<SettingsPage, PmsError> {
     })
 }
 
+fn booking_email_of(row: &Value) -> Result<BookingEmail, PmsError> {
+    if !row.is_object() {
+        return Err(bad("malformed booking email in PMS response"));
+    }
+    let attempts = match row.get("attempts") {
+        None | Some(Value::Null) => 0,
+        Some(value) => value
+            .as_i64()
+            .ok_or_else(|| bad("malformed booking email attempts in PMS response"))?,
+    };
+    let last_error = match row.get("last_error").or_else(|| row.get("lastError")) {
+        None | Some(Value::Null) => String::new(),
+        Some(value) => value
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| bad("malformed booking email error in PMS response"))?,
+    };
+    Ok(BookingEmail {
+        id: req_text(row, &["id"], true, "booking email id")?.to_owned(),
+        reservation_id: req_text(
+            row,
+            &["reservation_id", "reservationId"],
+            false,
+            "booking email reservation",
+        )?
+        .to_owned(),
+        state: req_text(row, &["state"], true, "booking email state")?.to_owned(),
+        attempts,
+        last_error,
+    })
+}
+
+fn booking_emails_of(body: &str) -> Result<Vec<BookingEmail>, PmsError> {
+    let data = data_of(body)?;
+    match data.get("bookingDelivery") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => list.iter().map(booking_email_of).collect(),
+        Some(_) => Err(bad("malformed booking delivery in PMS response")),
+    }
+}
+
 fn settings_suffix(property_id: Option<&str>) -> Result<String, PmsError> {
     match property_id {
         None => Ok("?view=setup".to_owned()),
@@ -6311,6 +7341,51 @@ fn correction_review_receipt(
         Some(Value::String(value)) if approve && valid_id(value) => {}
         None | Some(Value::Null) if !approve => {}
         _ => return Err(bad("malformed correction receipt in PMS response")),
+    }
+    Ok(())
+}
+
+fn transfer_receipt(
+    data: &Value,
+    property_id: &str,
+    property_version: i64,
+    expect_id: Option<&str>,
+    want_state: &str,
+    want_transfer_version: i64,
+) -> Result<(), PmsError> {
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed transfer receipt in PMS response"))?;
+    let receipt_property = data
+        .get("propertyId")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed transfer receipt in PMS response"))?;
+    let version = data
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("malformed transfer receipt in PMS response"))?;
+    let state = data
+        .get("state")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("malformed transfer receipt in PMS response"))?;
+    let transfer_version = data
+        .get("transferVersion")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("malformed transfer receipt in PMS response"))?;
+    if receipt_property != property_id
+        || version != property_version + 1
+        || state != want_state
+        || transfer_version != want_transfer_version
+    {
+        return Err(bad("malformed transfer receipt in PMS response"));
+    }
+    if let Some(expected) = expect_id {
+        if id != expected {
+            return Err(bad("malformed transfer receipt in PMS response"));
+        }
     }
     Ok(())
 }
@@ -7030,6 +8105,14 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
         })
     }
 
+    fn list_transfers<'a>(&'a self) -> Fut<'a, TransferPage> {
+        Box::pin(async move {
+            let suffix = section_suffix("guest-accounts", None, &[])?;
+            let reply = self.get(&suffix)?;
+            transfers_page_of(&reply.body)
+        })
+    }
+
     fn list_guests_in<'a>(
         &'a self,
         filter: &'a GuestFilter,
@@ -7092,7 +8175,9 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                             }
                             SectionAction::GuestAccountCreate { .. }
                             | SectionAction::ChargeCorrectionRequest { .. }
-                            | SectionAction::ChargeCorrectionReview { .. } => {
+                            | SectionAction::ChargeCorrectionReview { .. }
+                            | SectionAction::PaymentTransferCancel { .. }
+                            | SectionAction::PaymentTransferVerify { .. } => {
                                 section_suffix("guest-accounts", None, &[])?
                             }
                             SectionAction::RoomSave { id: None, .. } => {
@@ -7115,7 +8200,8 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                             | SectionAction::BookingFeesApprove
                             | SectionAction::OnlineAccountingPrepare { .. }
                             | SectionAction::OnlineAccountingApprove
-                            | SectionAction::BookingSave { .. } => {
+                            | SectionAction::BookingSave { .. }
+                            | SectionAction::BookingRetryEmail { .. } => {
                                 "?view=setup".to_owned()
                             }
                             _ => section_suffix("reservations", None, &[])?,
@@ -7145,6 +8231,7 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                     | SectionAction::OnlineAccountingPrepare { .. }
                     | SectionAction::OnlineAccountingApprove
                     | SectionAction::BookingSave { .. }
+                    | SectionAction::BookingRetryEmail { .. }
             ) {
                 property_receipt(&data, Some(&property_id))?;
             }
@@ -7203,6 +8290,36 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                         correction_id,
                         *expected_version,
                         *approve,
+                    )?;
+                }
+                SectionAction::PaymentTransferRequest { .. } => {
+                    transfer_receipt(&data, &property_id, property_version, None, "pending", 1)?;
+                }
+                SectionAction::PaymentTransferCancel {
+                    transfer_id,
+                    expected_version,
+                } => {
+                    transfer_receipt(
+                        &data,
+                        &property_id,
+                        property_version,
+                        Some(transfer_id),
+                        "cancelled",
+                        expected_version + 1,
+                    )?;
+                }
+                SectionAction::PaymentTransferVerify {
+                    transfer_id,
+                    expected_version,
+                    ..
+                } => {
+                    transfer_receipt(
+                        &data,
+                        &property_id,
+                        property_version,
+                        Some(transfer_id),
+                        "verified",
+                        expected_version + 1,
                     )?;
                 }
                 _ => {}
@@ -7320,6 +8437,64 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             let suffix = settings_suffix(property_id)?;
             let reply = self.get(&suffix)?;
             booking_page_of(&reply.body)
+        })
+    }
+
+    fn list_booking_emails<'a>(
+        &'a self,
+        property_id: Option<&'a str>,
+    ) -> Fut<'a, Vec<BookingEmail>> {
+        Box::pin(async move {
+            let suffix = settings_suffix(property_id)?;
+            let reply = self.get(&suffix)?;
+            booking_emails_of(&reply.body)
+        })
+    }
+
+    fn list_import_batches<'a>(&'a self, property_id: &'a str) -> Fut<'a, Vec<ImportBatch>> {
+        Box::pin(async move {
+            if property_id.is_empty() || property_id.chars().count() > 160 || property_id.chars().any(char::is_control) {
+                return Err(PmsError::Invalid("hotel id is required for import batches".into()));
+            }
+            let suffix = format!("/imports?property={}", escape(property_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            import_batches_of(&data)
+        })
+    }
+
+    fn import_action<'a>(&'a self, intent: &'a ImportIntent) -> Fut<'a, Value> {
+        Box::pin(async move {
+            let command = build_import_body(intent)?;
+            let reply = self.post("/imports", &command.to_string(), &intent.key)?;
+            let data = data_of(&reply.body)?;
+            match &intent.action {
+                ImportAction::Preview { definition } => {
+                    import_preview_receipt(&data, definition)?;
+                }
+                ImportAction::Approve {
+                    id,
+                    expected_version,
+                    ..
+                } => {
+                    import_decision_receipt(&data, id, *expected_version, "approved")?;
+                }
+                ImportAction::Apply {
+                    id,
+                    expected_version,
+                    property_id,
+                    property_version,
+                } => {
+                    import_apply_receipt(
+                        &data,
+                        id,
+                        *expected_version,
+                        property_id,
+                        *property_version,
+                    )?;
+                }
+            }
+            Ok(data)
         })
     }
 }
