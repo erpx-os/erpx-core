@@ -1437,7 +1437,7 @@ fn company_bind_at(lower: &[u8], mut position: usize) -> Option<usize> {
         if end == start {
             return None;
         }
-        return lower[start..end].parse().ok();
+        return std::str::from_utf8(&lower[start..end]).ok().and_then(|s| s.parse().ok());
     }
     if position < lower.len() && lower[position] == b'?' {
         return Some(

@@ -239,6 +239,7 @@ impl FreshMfaProbe for PgFreshMfaProbe {
                     host: "",
                     holding_slug: "",
                     headers: &headers,
+                    actor: user_id,
                     kind: PC_FRESH_MFA,
                     values: &values,
                 })

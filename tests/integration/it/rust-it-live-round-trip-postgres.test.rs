@@ -135,6 +135,7 @@ async fn it_live_round_trip_entries_detail_denied_and_foreign() {
         seed(&p).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let pool = p.system.holdings[0].clone();
         let server = tokio::spawn(async move {
             let _ = serve(listener, app(&p)).await;
         });
@@ -220,7 +221,7 @@ async fn it_live_round_trip_entries_detail_denied_and_foreign() {
         sqlx::query(
             "UPDATE hr_people SET legal_name='Target Person Renamed' WHERE id='person-target'",
         )
-        .execute(p.system.holdings[0].raw())
+        .execute(pool.raw())
         .await
         .unwrap();
         let (status, renamed) = get(

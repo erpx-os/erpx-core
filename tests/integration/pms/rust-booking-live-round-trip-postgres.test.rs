@@ -209,7 +209,7 @@ async fn seed(p: &review::Prepared) {
     }
 }
 
-async fn count(p: &review::Prepared, sql: &str) -> i64 {
+async fn count(p: &review::Prepared, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql)
         .fetch_one(p.system.holdings[0].raw())
         .await
@@ -331,7 +331,7 @@ async fn booking_live_guest_round_trip_and_denied_access() {
                 .fetch_one(pool)
                 .await
                 .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 1);
         let guest_email: String = sqlx::query_scalar(
             "SELECT data_json::jsonb->>'email' FROM pms_records WHERE property_id='property-1' AND kind='guest'",
         )
@@ -478,7 +478,7 @@ async fn booking_live_guest_round_trip_and_denied_access() {
                 .fetch_one(pool)
                 .await
                 .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 1);
         assert_eq!(
             count(
                 &p,

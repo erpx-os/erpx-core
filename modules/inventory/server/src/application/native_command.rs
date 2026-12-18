@@ -56,7 +56,7 @@ pub fn plan<'a>(
 pub fn execute_native_command<'a, R: NativeCommandRepository>(
     command: &'a NativeCommand,
     key: &'a str,
-    actor: &ActorScope,
+    actor: &'a ActorScope,
     repository: &'a mut R,
 ) -> NativeCommandFuture<'a, NativeCommandOutcome> {
     Box::pin(async move {

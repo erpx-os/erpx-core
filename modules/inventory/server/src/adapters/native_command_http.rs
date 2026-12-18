@@ -248,7 +248,7 @@ fn target<'a>(
         .targets
         .get(&(host.to_owned(), slug.to_owned()))
         .ok_or_else(missing)?;
-    if unique(headers, ORIGIN_HEADER)?.filter(|v| v == t.origin).is_none() {
+    if unique(headers, ORIGIN_HEADER)?.filter(|v| *v == t.origin).is_none() {
         return Err(BusinessError::new(
             FailureKind::Forbidden,
             "ORIGIN_FORBIDDEN",
