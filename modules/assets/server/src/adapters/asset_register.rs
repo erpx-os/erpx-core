@@ -17,7 +17,9 @@ use crate::{
     domain::maintenance::MaintenanceAssetLifecycle,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, UserId};
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, DecimalAmount, FailureKind, UserId,
+};
 use sqlx::{Connection, PgConnection, Row};
 use std::sync::Arc;
 
@@ -555,6 +557,8 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
                 id: id.to_owned(),
                 version: transition.version,
                 status: transition.lifecycle.as_str().to_owned(),
+                cost: None,
+                currency: None,
             },
             receipt,
         ))
@@ -688,7 +692,7 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
                 .collect::<Result<Vec<_>, sqlx::Error>>()?;
             let finance_assets = if include_finance {
                 let rows = sqlx::query(
-                    "SELECT f.id,f.asset_number,f.name,f.currency,f.cost_minor,f.version,f.status \
+                    "SELECT f.id,f.asset_number,f.name,f.currency,f.cost_minor,f.version,f.status,f.activation_journal_id \
                      FROM finance_assets f WHERE f.company_id=$1 AND f.status IN ('in_service','retired') \
                      AND NOT EXISTS(SELECT 1 FROM operational_assets a WHERE a.finance_asset_id=f.id) ORDER BY f.asset_number LIMIT $2",
                 )
@@ -709,6 +713,7 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
                             cost_minor: row.try_get("cost_minor")?,
                             version: row.try_get("version")?,
                             status: row.try_get("status")?,
+                            activation_journal_id: row.try_get("activation_journal_id")?,
                         })
                     })
                     .collect::<Result<Vec<_>, sqlx::Error>>()?
@@ -815,7 +820,7 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
     fn finance<'a>(&'a mut self, id: &'a str) -> AssetFuture<'a, Option<FinanceAsset>, Error> {
         Box::pin(async move {
             sqlx::query(
-                "SELECT id,asset_number,name,status,currency,cost_minor,accumulated_depreciation_minor,version \
+                "SELECT id,asset_number,name,status,currency,cost_minor,accumulated_depreciation_minor,version,activation_journal_id \
                  FROM finance_assets WHERE id=$1 AND company_id=$2",
             )
             .bind(id)
@@ -833,6 +838,7 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
                     accumulated_depreciation_minor: row
                         .try_get("accumulated_depreciation_minor")?,
                     version: row.try_get("version")?,
+                    activation_journal_id: row.try_get("activation_journal_id")?,
                 })
             })
             .transpose()
@@ -1018,11 +1024,20 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
                 transaction: transaction(&mut *self.connection).await?,
             };
             receipt.require_current(&mut *self.connection).await?;
+            let scale = self
+                .currency_scale(asset.currency.as_str())
+                .await?
+                .unwrap_or(2);
+            let scale = u8::try_from(scale).map_err(|_| invalid_source())?;
+            let cost =
+                DecimalAmount::from_units(i128::from(asset.cost_minor), scale)?.decimal_string();
             Ok((
                 AssetChangeResult {
                     id: id.to_owned(),
                     version: 1,
                     status: "registered".to_owned(),
+                    cost: Some(cost),
+                    currency: Some(asset.currency.clone()),
                 },
                 receipt,
             ))

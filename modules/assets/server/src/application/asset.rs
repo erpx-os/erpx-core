@@ -173,6 +173,7 @@ pub struct FinanceAsset {
     pub cost_minor: i64,
     pub accumulated_depreciation_minor: Option<i64>,
     pub version: i64,
+    pub activation_journal_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -184,6 +185,7 @@ pub struct FinanceCandidate {
     pub cost_minor: i64,
     pub version: i64,
     pub status: String,
+    pub activation_journal_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -241,6 +243,10 @@ pub struct AssetChangeResult {
     pub id: String,
     pub version: i64,
     pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
 }
 impl AssetChangeResult {
     pub fn value(&self) -> Value {
@@ -248,6 +254,12 @@ impl AssetChangeResult {
         value.insert("id".into(), Value::String(self.id.clone()));
         value.insert("version".into(), Value::Number(self.version.into()));
         value.insert("status".into(), Value::String(self.status.clone()));
+        if let Some(cost) = &self.cost {
+            value.insert("cost".into(), Value::String(cost.clone()));
+        }
+        if let Some(currency) = &self.currency {
+            value.insert("currency".into(), Value::String(currency.clone()));
+        }
         Value::Object(value)
     }
 }
@@ -553,6 +565,14 @@ pub async fn create_asset<
                     .and_then(Value::as_str)
                     .unwrap_or("registered")
                     .to_owned(),
+                cost: prior
+                    .get("cost")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                currency: prior
+                    .get("currency")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
             },
             receipt: None,
         });
@@ -604,6 +624,14 @@ where
                     .and_then(Value::as_str)
                     .unwrap_or("registered")
                     .to_owned(),
+                cost: prior
+                    .get("cost")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                currency: prior
+                    .get("currency")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
             },
             receipt: None,
         });
@@ -644,6 +672,8 @@ pub async fn change_asset<R: AssetRepository, L: AssetCommandLedger<Error = R::E
                     .and_then(Value::as_str)
                     .unwrap_or("registered")
                     .to_owned(),
+                cost: None,
+                currency: None,
             },
             receipt: None,
         });

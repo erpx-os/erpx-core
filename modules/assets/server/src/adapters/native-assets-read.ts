@@ -26,35 +26,12 @@ const ASSETS_RD_PACKAGE_CLOCK = 'package-clock-now-ms';
 /** Wire order mirrors the owner `BindField` registry. */
 export type NativeAssetsReadScope = Readonly<{
   assetId?: string;
-  companyId?: string;
-  /** `packageId === 'assets'`; bound as a PG boolean. */
   isBase?: boolean;
   targetId?: string;
-  assignmentId?: string;
-  userId?: string;
-  role?: string;
-  branchId?: string | null;
-  departmentId?: string | null;
   financeAssetId?: string;
   witness?: string;
-  /** Executive retirements range lower bound, epoch milliseconds. */
   fromMs?: number;
-  /** Executive retirements range upper bound (exclusive), epoch milliseconds. */
   toMs?: number;
-  /** Optional assignment version; absent binds SQL `NULL` behind its guard. */
-  assignmentVersion?: number;
-  /** Optional role revision; absent binds SQL `NULL` behind its guard. */
-  roleRevision?: number;
-  /** Optional work-context session id; absent binds SQL `NULL`. */
-  sessionId?: string;
-  /** Optional identity version; absent binds SQL `NULL` behind its guard. */
-  identityVersion?: number;
-  /** Optional emergency expiry, epoch milliseconds; absent binds SQL `NULL`. */
-  emergencyUntil?: number;
-  /** Current work-context revision; required on authority variants. */
-  revision?: number;
-  /** Optional HR appointment version; absent binds SQL `NULL`. */
-  hrAppointmentVersion?: number;
 }>;
 
 type NativeAssetsPlan = Readonly<{
@@ -164,10 +141,7 @@ const PREDICATES = new Set<string>([
   'asset-source-actual-maintenance-work',
   'asset-source-actual-maintenance-plan',
 ]);
-const SCOPE_FIELDS = [
-  'assetId', 'companyId', 'targetId', 'assignmentId', 'userId', 'role',
-  'branchId', 'departmentId', 'financeAssetId', 'witness', 'sessionId',
-] as const;
+const SCOPE_FIELDS = ['assetId', 'targetId', 'financeAssetId', 'witness'] as const;
 
 const unavailable = (): never => {
   throw new ApiError(503, 'ASSETS_NATIVE_READ_UNAVAILABLE', 'The native Assets read service is unavailable.');
@@ -221,7 +195,7 @@ const ROUTES: Record<Route, Readonly<{
 
 function planScopeValid(scope: NativeAssetsReadScope): boolean {
   if (scope.isBase !== undefined && typeof scope.isBase !== 'boolean') return false;
-  for (const value of [scope.fromMs, scope.toMs, scope.assignmentVersion, scope.roleRevision, scope.identityVersion, scope.emergencyUntil, scope.revision, scope.hrAppointmentVersion]) {
+  for (const value of [scope.fromMs, scope.toMs]) {
     if (value !== undefined && !Number.isSafeInteger(value)) return false;
   }
   for (const field of SCOPE_FIELDS) {
@@ -255,7 +229,6 @@ async function planRoute(route: Route, kind: string, scope: NativeAssetsReadScop
       'cache-control': 'no-cache',
       'idempotency-key': key,
     });
-    if (scope.companyId) headers.set('x-erpx-context-company', scope.companyId);
     response = await fetch(url, {
       method: 'POST',
       headers,

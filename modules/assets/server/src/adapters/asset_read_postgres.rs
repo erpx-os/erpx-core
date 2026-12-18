@@ -1,7 +1,7 @@
 use crate::adapters::native_read_http::{
     AssetsPlanExecuteFuture, AssetsPlanExecutePort, AssetsPlanExecuteRequest,
-    NativeReadPlanBackend, NativeReadPlanFuture, NativeReadPlanRequest, NativeReadPlanTarget,
-    native_assets_read_router_with_plan_executor, plan,
+    NativeReadActorPort, NativeReadPlanBackend, NativeReadPlanFuture, NativeReadPlanRequest,
+    NativeReadPlanTarget, native_assets_read_router_with_plan_executor, plan,
 };
 use crate::adapters::plan_execute::{
     PgAssetsPlanExecutor, execute_plan_statement, resolve_plan, unavailable,
@@ -35,16 +35,16 @@ impl PgAssetsReadBackend {
 impl NativeReadPlanBackend for PgAssetsReadBackend {
     fn plan<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a> {
         Box::pin(async move {
+            let planned = plan(request.kind, request.scope, request.actor)?;
             if !Self::executes_read(request.kind) {
-                return plan(request.kind, request.scope);
+                return Err(unavailable());
             }
-            let planned = plan(request.kind, request.scope)?;
             let caller = planned
                 .get("caller")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(invalid)?
                 .to_owned();
-            let scope = request.scope.as_scope();
+            let scope = request.scope.as_scope(request.actor);
             let resolved = resolve_plan(request.kind, &scope)?;
             let kind = resolved.kind.clone();
             let unit = PgUnitOfWork::new(self.pool.clone());
@@ -110,12 +110,17 @@ pub fn assets_read_postgres_router(
     holding_slug: impl Into<String>,
     origin: impl Into<String>,
     pool: DatabasePool,
+    actor: Arc<dyn NativeReadActorPort>,
 ) -> Result<Router, BusinessError> {
-    assets_read_postgres_all_router(vec![(host.into(), holding_slug.into(), origin.into(), pool)])
+    assets_read_postgres_all_router(
+        vec![(host.into(), holding_slug.into(), origin.into(), pool)],
+        actor,
+    )
 }
 
 pub fn assets_read_postgres_all_router(
     targets: Vec<(String, String, String, DatabasePool)>,
+    actor: Arc<dyn NativeReadActorPort>,
 ) -> Result<Router, BusinessError> {
     let mut configured = Vec::with_capacity(targets.len());
     let mut executors = std::collections::BTreeMap::new();
@@ -128,6 +133,7 @@ pub fn assets_read_postgres_all_router(
             holding_slug,
             origin,
             backend: plan_backend,
+            actor: Some(actor.clone()),
         });
     }
     let executor: Arc<dyn AssetsPlanExecutePort> = Arc::new(RoutedAssetsPlanExecutor {
@@ -139,7 +145,9 @@ pub fn assets_read_postgres_all_router(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_read_http::NativeReadPlanScope;
+    use crate::adapters::native_read_http::{
+        NativeReadActorFuture, NativeReadActorPort, NativeReadPlanScope, ValidatedActor,
+    };
     use crate::public::native_read as kinds;
     use erpx_platform_runtime_server::public::http_support::{
         HeaderMap, StatusCode, body::Body, header,
@@ -169,18 +177,23 @@ mod tests {
     fn full_scope() -> NativeReadPlanScope {
         NativeReadPlanScope {
             asset_id: Some("asset-1".into()),
-            company_id: Some("company-1".into()),
             is_base: Some(true),
             target_id: Some("target-1".into()),
+            finance_asset_id: Some("finance-1".into()),
+            witness: Some("witness-1".into()),
+            from_ms: Some(1_704_067_200_000),
+            to_ms: Some(1_735_689_600_000),
+        }
+    }
+
+    fn actor() -> ValidatedActor {
+        ValidatedActor {
+            company_id: "company-1".into(),
             assignment_id: Some("assignment-1".into()),
             user_id: Some("user-1".into()),
             role: Some("owner".into()),
             branch_id: None,
             department_id: Some("department-1".into()),
-            finance_asset_id: Some("finance-1".into()),
-            witness: Some("witness-1".into()),
-            from_ms: Some(1_704_067_200_000),
-            to_ms: Some(1_735_689_600_000),
             assignment_version: Some(7),
             role_revision: Some(3),
             session_id: Some("session-1".into()),
@@ -191,9 +204,27 @@ mod tests {
         }
     }
 
+    struct StubActor;
+
+    impl NativeReadActorPort for StubActor {
+        fn actor<'a>(
+            &'a self,
+            _host: &'a str,
+            _holding_slug: &'a str,
+            _headers: &'a HeaderMap,
+        ) -> NativeReadActorFuture<'a> {
+            Box::pin(async move { Ok(actor()) })
+        }
+    }
+
+    fn stub_actor() -> Arc<dyn NativeReadActorPort> {
+        Arc::new(StubActor)
+    }
+
     fn request<'a>(
         headers: &'a HeaderMap,
         scope: &'a NativeReadPlanScope,
+        actor: &'a ValidatedActor,
         kind: &'a str,
     ) -> NativeReadPlanRequest<'a> {
         NativeReadPlanRequest {
@@ -202,6 +233,7 @@ mod tests {
             headers,
             kind,
             scope,
+            actor,
         }
     }
 
@@ -222,10 +254,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn guards_locks_and_predicates_return_exact_plans_without_execution() {
+    async fn guards_locks_and_predicates_fail_closed_without_execution() {
         let backend = backend();
         let headers = HeaderMap::new();
         let scope = full_scope();
+        let actor = actor();
         for kind in [
             kinds::GD_FILE_AUTHORITY,
             kinds::GD_OWNER_SOURCE,
@@ -234,16 +267,11 @@ mod tests {
             kinds::PD_S_OPEN,
             kinds::PD_NATIVE_ASSET,
         ] {
-            let value = backend
-                .plan(request(&headers, &scope, kind))
+            let error = backend
+                .plan(request(&headers, &scope, &actor, kind))
                 .await
-                .unwrap_or_else(|e| panic!("{kind}: {e:?}"));
-            let entry = kinds::plan(kind).unwrap();
-            assert_eq!(value["kind"], kind, "{kind}");
-            assert_eq!(value["statement"]["sql"], entry.sql, "{kind}");
-            let values = value["statement"]["values"].as_array().unwrap();
-            assert_eq!(values.len(), entry.binds.len(), "{kind}");
-            assert!(value.get("rows").is_none(), "{kind}");
+                .unwrap_err();
+            assert_eq!(error.code, "ASSETS_READ_PLAN_UNAVAILABLE", "{kind}");
         }
     }
 
@@ -252,9 +280,10 @@ mod tests {
         let backend = backend();
         let headers = HeaderMap::new();
         let scope = full_scope();
+        let actor = actor();
         for kind in ["bogus.read", "", "asset-metric-permission "] {
             let error = backend
-                .plan(request(&headers, &scope, kind))
+                .plan(request(&headers, &scope, &actor, kind))
                 .await
                 .unwrap_err();
             assert_eq!(error.code, "ASSETS_READ_PLAN_INVALID", "{kind}");
@@ -267,21 +296,27 @@ mod tests {
         let headers = HeaderMap::new();
         let mut scope = NativeReadPlanScope::default();
         scope.asset_id = Some("asset-1".into());
+        let mut no_company = actor();
+        no_company.company_id = String::new();
         let error = backend
             .plan(request(
                 &headers,
                 &scope,
+                &no_company,
                 kinds::RD_FS_ASSET_ATTACHMENT_IMAGE,
             ))
             .await
             .unwrap_err();
-        assert_eq!(error.code, "ASSETS_READ_SCOPE_REQUIRED");
-        let mut scope = NativeReadPlanScope::default();
-        scope.company_id = Some("company-1".into());
+        assert_eq!(error.code, "UNAUTHENTICATED");
+        let company_only = ValidatedActor {
+            company_id: "company-1".into(),
+            ..ValidatedActor::default()
+        };
         let error = backend
             .plan(request(
                 &headers,
                 &scope,
+                &company_only,
                 kinds::RD_METRIC_SOURCE_ENFORCED_ASSETS,
             ))
             .await
@@ -311,6 +346,7 @@ mod tests {
         let headers = HeaderMap::new();
         let scope = full_scope();
         let empty = NativeReadPlanScope::default();
+        let actor = actor();
         for (kind, bound_scope, code) in [
             ("bogus.read", &scope, "ASSETS_READ_PLAN_INVALID"),
             (kinds::PD_NATIVE_ASSET, &scope, "ASSETS_READ_PLAN_INVALID"),
@@ -327,20 +363,24 @@ mod tests {
                     headers: &headers,
                     kind,
                     scope: bound_scope,
+                    actor: &actor,
                 })
                 .await
                 .unwrap_err();
             assert_eq!(error.code, code, "{kind}");
         }
-        let mut company_only = NativeReadPlanScope::default();
-        company_only.company_id = Some("company-1".into());
+        let company_only = ValidatedActor {
+            company_id: "company-1".into(),
+            ..ValidatedActor::default()
+        };
         let error = backend
             .execute_plan(AssetsPlanExecuteRequest {
                 host: "acme.example.test",
                 holding_slug: "acme",
                 headers: &headers,
                 kind: kinds::RD_METRIC_SOURCE_ENFORCED_ASSETS,
-                scope: &company_only,
+                scope: &empty,
+                actor: &company_only,
             })
             .await
             .unwrap_err();
@@ -354,36 +394,44 @@ mod tests {
             "acme",
             "https://acme.example.test",
             lazy_pool(),
+            stub_actor(),
         )
         .is_ok());
-        assert!(assets_read_postgres_all_router(vec![(
-            "acme.example.test".to_owned(),
-            "acme".to_owned(),
-            "https://acme.example.test".to_owned(),
-            lazy_pool(),
-        )])
+        assert!(assets_read_postgres_all_router(
+            vec![(
+                "acme.example.test".to_owned(),
+                "acme".to_owned(),
+                "https://acme.example.test".to_owned(),
+                lazy_pool(),
+            )],
+            stub_actor(),
+        )
         .is_ok());
-        assert!(assets_read_postgres_all_router(Vec::new()).is_err());
-        assert!(assets_read_postgres_all_router(vec![
-            (
-                "acme.example.test".to_owned(),
-                "acme".to_owned(),
-                "https://acme.example.test".to_owned(),
-                lazy_pool(),
-            ),
-            (
-                "acme.example.test".to_owned(),
-                "acme".to_owned(),
-                "https://acme.example.test".to_owned(),
-                lazy_pool(),
-            ),
-        ])
+        assert!(assets_read_postgres_all_router(Vec::new(), stub_actor()).is_err());
+        assert!(assets_read_postgres_all_router(
+            vec![
+                (
+                    "acme.example.test".to_owned(),
+                    "acme".to_owned(),
+                    "https://acme.example.test".to_owned(),
+                    lazy_pool(),
+                ),
+                (
+                    "acme.example.test".to_owned(),
+                    "acme".to_owned(),
+                    "https://acme.example.test".to_owned(),
+                    lazy_pool(),
+                ),
+            ],
+            stub_actor(),
+        )
         .is_err());
         assert!(assets_read_postgres_router(
             "acme.example.test",
             "acme",
             "http://acme.example.test",
             lazy_pool(),
+            stub_actor(),
         )
         .is_err());
     }
@@ -391,34 +439,23 @@ mod tests {
     fn scope_json() -> serde_json::Value {
         serde_json::json!({
             "assetId": "asset-1",
-            "companyId": "company-1",
             "isBase": true,
             "targetId": "target-1",
-            "assignmentId": "assignment-1",
-            "userId": "user-1",
-            "role": "owner",
-            "departmentId": "department-1",
             "financeAssetId": "finance-1",
             "witness": "witness-1",
             "fromMs": 1704067200000_i64,
-            "toMs": 1735689600000_i64,
-            "assignmentVersion": 7,
-            "roleRevision": 3,
-            "sessionId": "session-1",
-            "identityVersion": 2,
-            "emergencyUntil": 9999999999999_i64,
-            "revision": 5,
-            "hrAppointmentVersion": 11
+            "toMs": 1735689600000_i64
         })
     }
 
     #[tokio::test]
-    async fn predicate_route_plans_without_touching_the_pool() {
+    async fn predicate_route_fails_closed_without_statement_disclosure() {
         let router = assets_read_postgres_router(
             "acme.example.test",
             "acme",
             "https://acme.example.test",
             lazy_pool(),
+            stub_actor(),
         )
         .unwrap();
         let body = serde_json::json!({"kind": kinds::PD_NATIVE_ASSET, "scope": scope_json()});
@@ -431,7 +468,7 @@ mod tests {
             .body(Body::from(body.to_string()))
             .unwrap();
         let response = router.oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(
             response.into_body(),
             usize::MAX,
@@ -439,17 +476,8 @@ mod tests {
         .await
         .unwrap();
         let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(parsed["data"]["kind"], kinds::PD_NATIVE_ASSET);
-        let entry = kinds::plan(kinds::PD_NATIVE_ASSET).unwrap();
-        assert_eq!(parsed["data"]["statement"]["sql"], entry.sql);
-        assert_eq!(
-            parsed["data"]["statement"]["values"]
-                .as_array()
-                .unwrap()
-                .len(),
-            entry.binds.len()
-        );
-        assert!(parsed["data"].get("rows").is_none());
+        assert_eq!(parsed["error"]["code"], "ASSETS_READ_PLAN_UNAVAILABLE");
+        assert!(!String::from_utf8_lossy(&bytes).contains("statement"));
     }
 
     #[tokio::test]
@@ -459,6 +487,7 @@ mod tests {
             "acme",
             "https://acme.example.test",
             lazy_pool(),
+            stub_actor(),
         )
         .unwrap();
         let body = serde_json::json!({"kind": "bogus.read", "scope": {}});

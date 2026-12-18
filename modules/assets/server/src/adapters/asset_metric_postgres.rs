@@ -101,10 +101,14 @@ async fn fetch_bound(
     for value in &bound.binds {
         query = query.bind(value.clone());
     }
-    query
+    let rows = query
         .fetch_all(pool.raw())
         .await
-        .map_err(|_| unavailable())
+        .map_err(|_| unavailable())?;
+    if rows.len() > crate::adapters::plan_execute::MAX_ROWS {
+        return Err(unavailable());
+    }
+    Ok(rows)
 }
 
 /// Composition-bound facts: the Holding pool, the resolved enforcement
@@ -250,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn planned_source_binds_enforced_trio_and_open_nothing() {
+    fn planned_source_binds_enforced_trio_and_open_company() {
         let definition = AssetMetricId::ActiveAssets.definition();
         let enforced_source = MetricSource {
             metric: AssetMetricId::ActiveAssets,
@@ -274,7 +278,7 @@ mod tests {
             ..enforced_source
         };
         let bound = PgAssetMetricExec::planned_source(&actor(), &open_source).unwrap();
-        assert!(bound.binds.is_empty());
+        assert_eq!(bound.binds, vec![Some("company-1".to_owned())]);
     }
 
     #[test]

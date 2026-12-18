@@ -318,7 +318,7 @@ impl AssetsPlanExecutePort for PgAssetsPlanExecutor {
         request: AssetsPlanExecuteRequest<'a>,
     ) -> AssetsPlanExecuteFuture<'a> {
         Box::pin(async move {
-            let scope = request.scope.as_scope();
+            let scope = request.scope.as_scope(request.actor);
             let resolved = resolve_plan(request.kind, &scope)?;
             let unit = PgUnitOfWork::new(self.pool.clone());
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -502,6 +502,38 @@ mod tests {
             assert_eq!(resolved.fields.len(), resolved.binds.len(), "{kind}");
             assert_eq!(convert(&resolved.sql).1, resolved.binds.len(), "{kind}");
             assert!(PgAssetsPlanExecutor::resolves(kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn company_scoped_kinds_require_company_and_bind_it() {
+        for kind in [
+            kinds::RD_FS_ASSET_SOURCE_ROWS,
+            kinds::RD_PKG_ASSET_SOURCES,
+            kinds::RD_PKG_LINKS,
+            kinds::RD_METRIC_SOURCE_OPEN_ASSETS,
+            kinds::RD_METRIC_SOURCE_OPEN_WORK,
+        ] {
+            assert_eq!(
+                resolve_plan(kind, &ReadScope::default()).unwrap_err().code,
+                "ASSETS_READ_SCOPE_REQUIRED",
+                "{kind}"
+            );
+            let resolved = resolve_plan(kind, &full_scope()).unwrap();
+            assert_eq!(resolved.binds, vec![Some("company-1".to_owned())], "{kind}");
+        }
+        for kind in [
+            kinds::RD_ASSET_EXISTS,
+            kinds::RD_WORK_EXISTS,
+            kinds::RD_PLAN_EXISTS,
+        ] {
+            let resolved = resolve_plan(kind, &full_scope()).unwrap();
+            assert_eq!(
+                resolved.binds,
+                vec![Some("target-1".to_owned()), Some("company-1".to_owned())],
+                "{kind}"
+            );
+            assert!(resolved.sql.contains("company_id=?"), "{kind}");
         }
     }
 

@@ -1,11 +1,7 @@
 //! Native Assets read-plan axum ingress.
 //!
 //! Transport facts only: an exact registered Host/Holding target, browser
-//! Origin, a closed owner read kind and a bounded caller scope. The scope is
-//! planned by the owner against the frozen `ReadPlan` registry; no SQL is
-//! accepted from the wire and no TypeScript fallback exists. The returned
-//! statement is executed by the caller on its own unit, so caller filters and
-//! the caller's single SQL snapshot stay inside the caller's transaction.
+//! Origin, a closed owner read kind and a bounded caller scope.
 use crate::adapters::native_read::{ReadScope, bind};
 use crate::public::native_read::{
     invalid, is_owner_guard, is_owner_lock, is_owner_predicate, is_owner_read,
@@ -27,68 +23,124 @@ const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
 pub type NativeReadPlanFuture<'a> =
     Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
 
-/// Scope facts the live caller already resolved from its WorkContext. Wire
-/// names mirror the owner `ReadScope` bind fields in wire order.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NativeReadPlanScope {
     pub asset_id: Option<String>,
-    pub company_id: Option<String>,
-    /// `packageId === 'assets'`; bound as a PG boolean.
     pub is_base: Option<bool>,
     pub target_id: Option<String>,
+    pub finance_asset_id: Option<String>,
+    pub witness: Option<String>,
+    pub from_ms: Option<i64>,
+    pub to_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ValidatedActor {
+    pub company_id: String,
     pub assignment_id: Option<String>,
     pub user_id: Option<String>,
     pub role: Option<String>,
     pub branch_id: Option<String>,
     pub department_id: Option<String>,
-    pub finance_asset_id: Option<String>,
-    pub witness: Option<String>,
-    /// Executive retirements range lower bound, epoch milliseconds.
-    pub from_ms: Option<i64>,
-    /// Executive retirements range upper bound (exclusive), epoch milliseconds.
-    pub to_ms: Option<i64>,
-    /// Optional assignment version; absent binds SQL `NULL`.
     pub assignment_version: Option<i64>,
-    /// Optional role revision; absent binds SQL `NULL`.
     pub role_revision: Option<i64>,
-    /// Optional work-context session id; absent binds SQL `NULL`.
     pub session_id: Option<String>,
-    /// Optional identity version; absent binds SQL `NULL`.
     pub identity_version: Option<i64>,
-    /// Optional emergency expiry, epoch milliseconds; absent binds SQL `NULL`.
     pub emergency_until: Option<i64>,
-    /// Current work-context revision; required on authority variants.
     pub revision: Option<i64>,
-    /// Optional HR appointment version; absent binds SQL `NULL`.
     pub hr_appointment_version: Option<i64>,
 }
 
 impl NativeReadPlanScope {
-    pub(crate) fn as_scope(&self) -> ReadScope<'_> {
+    pub(crate) fn as_scope<'a>(&'a self, actor: &'a ValidatedActor) -> ReadScope<'a> {
         ReadScope {
             asset_id: self.asset_id.as_deref(),
-            company_id: self.company_id.as_deref(),
+            company_id: Some(&actor.company_id),
             is_base: self.is_base,
             target_id: self.target_id.as_deref(),
-            assignment_id: self.assignment_id.as_deref(),
-            user_id: self.user_id.as_deref(),
-            role: self.role.as_deref(),
-            branch_id: self.branch_id.as_deref(),
-            department_id: self.department_id.as_deref(),
+            assignment_id: actor.assignment_id.as_deref(),
+            user_id: actor.user_id.as_deref(),
+            role: actor.role.as_deref(),
+            branch_id: actor.branch_id.as_deref(),
+            department_id: actor.department_id.as_deref(),
             finance_asset_id: self.finance_asset_id.as_deref(),
             witness: self.witness.as_deref(),
             from_ms: self.from_ms,
             to_ms: self.to_ms,
-            assignment_version: self.assignment_version,
-            role_revision: self.role_revision,
-            session_id: self.session_id.as_deref(),
-            identity_version: self.identity_version,
-            emergency_until: self.emergency_until,
-            revision: self.revision,
-            hr_appointment_version: self.hr_appointment_version,
+            assignment_version: actor.assignment_version,
+            role_revision: actor.role_revision,
+            session_id: actor.session_id.as_deref(),
+            identity_version: actor.identity_version,
+            emergency_until: actor.emergency_until,
+            revision: actor.revision,
+            hr_appointment_version: actor.hr_appointment_version,
         }
     }
+}
+
+pub type NativeReadActorFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<ValidatedActor, BusinessError>> + Send + 'a>>;
+
+pub trait NativeReadActorPort: Send + Sync {
+    fn actor<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> NativeReadActorFuture<'a>;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnavailableNativeReadActor;
+
+impl NativeReadActorPort for UnavailableNativeReadActor {
+    fn actor<'a>(
+        &'a self,
+        _host: &'a str,
+        _holding_slug: &'a str,
+        _headers: &'a HeaderMap,
+    ) -> NativeReadActorFuture<'a> {
+        Box::pin(async move { Err(unauthenticated()) })
+    }
+}
+
+fn unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "UNAUTHENTICATED",
+        "Sign in to continue.",
+    )
+}
+
+fn validate_actor(actor: &ValidatedActor) -> Result<(), BusinessError> {
+    if actor.company_id.is_empty() || actor.company_id.chars().count() > 200 {
+        return Err(unauthenticated());
+    }
+    for value in [
+        actor.assignment_id.as_deref(),
+        actor.user_id.as_deref(),
+        actor.role.as_deref(),
+        actor.branch_id.as_deref(),
+        actor.department_id.as_deref(),
+        actor.session_id.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if value.is_empty() || value.chars().count() > 200 {
+            return Err(unauthenticated());
+        }
+    }
+    let trio = [
+        actor.assignment_id.is_some(),
+        actor.user_id.is_some(),
+        actor.role.is_some(),
+    ];
+    if trio.iter().any(|present| *present) && !trio.iter().all(|present| *present) {
+        return Err(unauthenticated());
+    }
+    Ok(())
 }
 
 pub struct NativeReadPlanRequest<'a> {
@@ -97,6 +149,7 @@ pub struct NativeReadPlanRequest<'a> {
     pub headers: &'a HeaderMap,
     pub kind: &'a str,
     pub scope: &'a NativeReadPlanScope,
+    pub actor: &'a ValidatedActor,
 }
 
 /// Pure owner backend. Composition injects it; it plans one exact static
@@ -114,6 +167,7 @@ pub struct AssetsPlanExecuteRequest<'a> {
     pub headers: &'a HeaderMap,
     pub kind: &'a str,
     pub scope: &'a NativeReadPlanScope,
+    pub actor: &'a ValidatedActor,
 }
 
 pub trait AssetsPlanExecutePort: Send + Sync {
@@ -140,6 +194,7 @@ pub struct NativeReadPlanTarget {
     pub holding_slug: String,
     pub origin: String,
     pub backend: Arc<dyn NativeReadPlanBackend>,
+    pub actor: Option<Arc<dyn NativeReadActorPort>>,
 }
 
 struct AppState {
@@ -204,16 +259,9 @@ fn valid_slug(slug: &str) -> bool {
 fn bounded_scope(scope: &NativeReadPlanScope) -> Result<(), BusinessError> {
     for value in [
         scope.asset_id.as_deref(),
-        scope.company_id.as_deref(),
         scope.target_id.as_deref(),
-        scope.assignment_id.as_deref(),
-        scope.user_id.as_deref(),
-        scope.role.as_deref(),
-        scope.branch_id.as_deref(),
-        scope.department_id.as_deref(),
         scope.finance_asset_id.as_deref(),
         scope.witness.as_deref(),
-        scope.session_id.as_deref(),
     ]
     .into_iter()
     .flatten()
@@ -225,19 +273,50 @@ fn bounded_scope(scope: &NativeReadPlanScope) -> Result<(), BusinessError> {
     Ok(())
 }
 
-/// Plan a closed owner kind on the registry. The caller receives the exact
-/// static SQL and its ordered binds; the owner never sees a live row. Route
-/// handlers enforce whether the kind belongs to the read, guard or lock set.
-pub fn plan(kind: &str, scope: &NativeReadPlanScope) -> Result<serde_json::Value, BusinessError> {
+const MAX_ROWS: usize = 5000;
+
+fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "ASSETS_READ_PLAN_UNAVAILABLE",
+        "The Assets read service is unavailable.",
+    )
+}
+
+fn executed_response(
+    kind: &str,
+    caller: &str,
+    executed: serde_json::Value,
+) -> Result<serde_json::Value, BusinessError> {
+    let mut object = match executed {
+        serde_json::Value::Object(object) => object,
+        _ => return Err(unavailable()),
+    };
+    object.remove("statement");
+    if let Some(rows) = object.get("rows").and_then(serde_json::Value::as_array) {
+        if rows.len() > MAX_ROWS {
+            return Err(unavailable());
+        }
+    }
+    object.insert("kind".to_owned(), serde_json::json!(kind));
+    object.insert("caller".to_owned(), serde_json::json!(caller));
+    Ok(serde_json::Value::Object(object))
+}
+
+pub fn plan(
+    kind: &str,
+    scope: &NativeReadPlanScope,
+    actor: &ValidatedActor,
+) -> Result<serde_json::Value, BusinessError> {
     bounded_scope(scope)?;
+    validate_actor(actor)?;
     let caller = registry_plan(kind)
         .map(|entry| entry.caller)
         .ok_or_else(invalid)?;
-    let bound = bind(kind, &scope.as_scope())?;
+    let bound = bind(kind, &scope.as_scope(actor))?;
     Ok(serde_json::json!({
         "kind": bound.kind,
         "caller": caller,
-        "statement": {"sql": bound.sql, "values": bound.binds},
     }))
 }
 
@@ -401,9 +480,20 @@ async fn plan_route(
         {
             return Err(invalid());
         }
+        bounded_scope(&envelope.scope)?;
+        let actor_port = target.actor.as_ref().ok_or_else(unauthenticated)?;
+        let actor = actor_port
+            .actor(&target.host, &target.holding_slug, &headers)
+            .await?;
+        validate_actor(&actor)?;
         if let Some(executor) = &state.plan_executor {
             if executes(&envelope.kind) {
-                let mut planned = plan(&envelope.kind, &envelope.scope)?;
+                let planned = plan(&envelope.kind, &envelope.scope, &actor)?;
+                let caller = planned
+                    .get("caller")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(invalid)?
+                    .to_owned();
                 let executed = executor
                     .execute_plan(AssetsPlanExecuteRequest {
                         host: &target.host,
@@ -411,20 +501,13 @@ async fn plan_route(
                         headers: &headers,
                         kind: &envelope.kind,
                         scope: &envelope.scope,
+                        actor: &actor,
                     })
                     .await?;
-                if let serde_json::Value::Object(object) = &mut planned {
-                    match executed {
-                        serde_json::Value::Object(values) => object.extend(values),
-                        other => {
-                            object.insert("rows".to_owned(), other);
-                        }
-                    }
-                }
-                return Ok(planned);
+                return executed_response(&envelope.kind, &caller, executed);
             }
         }
-        target
+        let planned = target
             .backend
             .plan(NativeReadPlanRequest {
                 host: &target.host,
@@ -432,8 +515,15 @@ async fn plan_route(
                 headers: &headers,
                 kind: &envelope.kind,
                 scope: &envelope.scope,
+                actor: &actor,
             })
-            .await
+            .await?;
+        let caller = planned
+            .get("caller")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(invalid)?
+            .to_owned();
+        executed_response(&envelope.kind, &caller, planned)
     }
     .await;
     match result {
@@ -450,18 +540,23 @@ mod tests {
     fn scope() -> NativeReadPlanScope {
         NativeReadPlanScope {
             asset_id: Some("asset-1".into()),
-            company_id: Some("company-1".into()),
             is_base: Some(true),
             target_id: Some("target-1".into()),
+            finance_asset_id: Some("finance-1".into()),
+            witness: Some("witness-1".into()),
+            from_ms: Some(1_704_067_200_000),
+            to_ms: Some(1_735_689_600_000),
+        }
+    }
+
+    fn actor() -> ValidatedActor {
+        ValidatedActor {
+            company_id: "company-1".into(),
             assignment_id: Some("assignment-1".into()),
             user_id: Some("user-1".into()),
             role: Some("owner".into()),
             branch_id: None,
             department_id: Some("department-1".into()),
-            finance_asset_id: Some("finance-1".into()),
-            witness: Some("witness-1".into()),
-            from_ms: Some(1_704_067_200_000),
-            to_ms: Some(1_735_689_600_000),
             assignment_version: Some(7),
             role_revision: Some(3),
             session_id: Some("session-1".into()),
@@ -472,18 +567,37 @@ mod tests {
         }
     }
 
+    struct StubActor;
+
+    impl NativeReadActorPort for StubActor {
+        fn actor<'a>(
+            &'a self,
+            _host: &'a str,
+            _holding_slug: &'a str,
+            _headers: &'a HeaderMap,
+        ) -> NativeReadActorFuture<'a> {
+            Box::pin(async move { Ok(actor()) })
+        }
+    }
+
+    fn stub_actor() -> Option<Arc<dyn NativeReadActorPort>> {
+        Some(Arc::new(StubActor))
+    }
+
     #[test]
-    fn every_registered_kind_plans_an_exact_static_statement() {
+    fn every_registered_kind_plans_without_statement_disclosure() {
         for kind in kinds::kinds()
             .chain(kinds::guard_kinds())
             .chain(kinds::lock_kinds())
         {
-            let value = plan(kind, &scope()).unwrap_or_else(|e| panic!("{kind}: {e:?}"));
-            let statement = &value["statement"];
-            let sql = statement["sql"].as_str().unwrap();
-            assert_eq!(sql, kinds::plan(kind).unwrap().sql, "{kind}");
-            let values = statement["values"].as_array().unwrap();
-            assert_eq!(values.len(), sql.matches('?').count(), "{kind}");
+            let value = plan(kind, &scope(), &actor())
+                .unwrap_or_else(|e| panic!("{kind}: {e:?}"));
+            assert_eq!(value["kind"], kind, "{kind}");
+            assert!(value.get("statement").is_none(), "{kind}");
+            let bound = bind(kind, &scope().as_scope(&actor()))
+                .unwrap_or_else(|e| panic!("{kind}: {e:?}"));
+            assert_eq!(bound.sql, kinds::plan(kind).unwrap().sql, "{kind}");
+            assert_eq!(bound.binds.len(), bound.sql.matches('?').count(), "{kind}");
         }
         assert!(!kinds::is_owner_read(kinds::LK_ATTACHMENT_READ));
         assert!(kinds::is_owner_lock(kinds::LK_ATTACHMENT_READ));
@@ -493,45 +607,47 @@ mod tests {
 
     #[test]
     fn guard_and_lock_kinds_keep_their_retired_bytes() {
-        let guard = plan(kinds::GD_FILE_AUTHORITY, &scope()).unwrap();
-        assert!(guard["statement"]["sql"]
-            .as_str()
-            .unwrap()
-            .starts_with("(SELECT EXISTS("));
-        let lock = plan(kinds::LK_ASSIGNMENT, &scope()).unwrap();
+        let guard = kinds::plan(kinds::GD_FILE_AUTHORITY).unwrap();
+        assert!(guard.sql.starts_with("(SELECT EXISTS("));
+        let lock = bind(kinds::LK_ASSIGNMENT, &scope().as_scope(&actor())).unwrap();
         assert_eq!(
-            lock["statement"]["values"],
-            serde_json::json!(["assignment-1", "company-1"])
+            lock.binds,
+            vec![Some("assignment-1".to_owned()), Some("company-1".to_owned())]
         );
-        let lock = plan(kinds::LK_FINANCE_ASSET, &scope()).unwrap();
-        assert_eq!(lock["statement"]["sql"], "LOCK TABLE finance_assets IN SHARE MODE");
-        assert_eq!(lock["statement"]["values"], serde_json::json!([]));
+        let lock = kinds::plan(kinds::LK_FINANCE_ASSET).unwrap();
+        assert_eq!(lock.sql, "LOCK TABLE finance_assets IN SHARE MODE");
+        assert!(lock.binds.is_empty());
     }
 
     #[test]
     fn obligation_binds_preserve_company_and_boolean_order() {
-        let value = plan(kinds::RD_OBLIGATIONS_BASE, &scope()).unwrap();
+        let value = bind(kinds::RD_OBLIGATIONS_BASE, &scope().as_scope(&actor())).unwrap();
         assert_eq!(
-            value["statement"]["values"],
-            serde_json::json!(["company-1", "true"])
+            value.binds,
+            vec![Some("company-1".to_owned()), Some("true".to_owned())]
         );
-        let image = plan(kinds::RD_FS_ASSET_ATTACHMENT_IMAGE, &scope()).unwrap();
+        let image = bind(
+            kinds::RD_FS_ASSET_ATTACHMENT_IMAGE,
+            &scope().as_scope(&actor()),
+        )
+        .unwrap();
         assert_eq!(
-            image["statement"]["values"],
-            serde_json::json!(["asset-1", "company-1"])
+            image.binds,
+            vec![Some("asset-1".to_owned()), Some("company-1".to_owned())]
         );
     }
 
     #[test]
     fn unknown_kind_and_invalid_scope_fail_closed() {
         assert_eq!(
-            plan("bogus.read", &scope()).unwrap_err().code,
+            plan("bogus.read", &scope(), &actor()).unwrap_err().code,
             "ASSETS_READ_PLAN_INVALID"
         );
         assert_eq!(
             plan(
                 kinds::RD_FS_ASSET_ATTACHMENT_IMAGE,
-                &NativeReadPlanScope::default()
+                &NativeReadPlanScope::default(),
+                &actor(),
             )
             .unwrap_err()
             .code,
@@ -542,10 +658,26 @@ mod tests {
             ..scope()
         };
         assert_eq!(
-            plan(kinds::RD_FS_ASSET_ATTACHMENT_IMAGE, &long)
+            plan(kinds::RD_FS_ASSET_ATTACHMENT_IMAGE, &long, &actor())
                 .unwrap_err()
                 .code,
             "ASSETS_READ_PLAN_INVALID"
+        );
+        let mut partial = actor();
+        partial.role = None;
+        assert_eq!(
+            plan(kinds::RD_RECORD_ASSET_SOURCE, &scope(), &partial)
+                .unwrap_err()
+                .code,
+            "UNAUTHENTICATED"
+        );
+        let mut no_company = actor();
+        no_company.company_id = String::new();
+        assert_eq!(
+            plan(kinds::RD_FS_ASSET_SOURCE_ROWS, &scope(), &no_company)
+                .unwrap_err()
+                .code,
+            "UNAUTHENTICATED"
         );
     }
 
@@ -555,17 +687,16 @@ mod tests {
             target_id: Some("é".repeat(200)),
             ..scope()
         };
-        let value = plan(kinds::RD_RECORD_ASSET_SOURCE, &wide).unwrap();
-        assert_eq!(
-            value["statement"]["values"][0],
-            serde_json::json!("é".repeat(200))
-        );
+        let bound = bind(kinds::RD_RECORD_ASSET_SOURCE, &wide.as_scope(&actor())).unwrap();
+        assert_eq!(bound.binds[0], Some("é".repeat(200)));
         let over = NativeReadPlanScope {
             target_id: Some("é".repeat(201)),
             ..scope()
         };
         assert_eq!(
-            plan(kinds::RD_RECORD_ASSET_SOURCE, &over).unwrap_err().code,
+            plan(kinds::RD_RECORD_ASSET_SOURCE, &over, &actor())
+                .unwrap_err()
+                .code,
             "ASSETS_READ_PLAN_INVALID"
         );
     }
@@ -575,7 +706,7 @@ mod tests {
         struct Noop;
         impl NativeReadPlanBackend for Noop {
             fn plan<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a> {
-                let value = plan(request.kind, request.scope);
+                let value = plan(request.kind, request.scope, request.actor);
                 Box::pin(async move { value })
             }
         }
@@ -584,6 +715,7 @@ mod tests {
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
             backend: Arc::new(Noop),
+            actor: stub_actor(),
         };
         assert!(native_assets_read_router(vec![target()]).is_ok());
         assert!(native_assets_read_router(vec![]).is_err());
@@ -602,7 +734,7 @@ mod tests {
         fn plan<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a> {
             Box::pin(async move {
                 self.seen.lock().unwrap().push(request.kind.to_owned());
-                plan(request.kind, request.scope)
+                plan(request.kind, request.scope, request.actor)
             })
         }
     }
@@ -641,24 +773,12 @@ mod tests {
     fn scope_json() -> serde_json::Value {
         serde_json::json!({
             "assetId": "asset-1",
-            "companyId": "company-1",
             "isBase": true,
             "targetId": "target-1",
-            "assignmentId": "assignment-1",
-            "userId": "user-1",
-            "role": "owner",
-            "departmentId": "department-1",
             "financeAssetId": "finance-1",
             "witness": "witness-1",
             "fromMs": 1704067200000i64,
-            "toMs": 1735689600000i64,
-            "assignmentVersion": 7,
-            "roleRevision": 3,
-            "sessionId": "session-1",
-            "identityVersion": 2,
-            "emergencyUntil": 9999999999999i64,
-            "revision": 5,
-            "hrAppointmentVersion": 11
+            "toMs": 1735689600000i64
         })
     }
 
@@ -703,6 +823,7 @@ mod tests {
                 backend: Arc::new(ProbeBackend {
                     seen: backend_seen.clone(),
                 }),
+                actor: stub_actor(),
             }],
             Some(executor),
         )
@@ -722,8 +843,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{payload}");
         assert_eq!(payload["data"]["kind"], kinds::RD_ATTACHMENT_DESCRIPTOR);
         assert_eq!(payload["data"]["rows"][0]["id"], "asset-1");
-        assert!(payload["data"]["statement"]["sql"].as_str().is_some());
-        assert_eq!(payload["data"]["statement"]["values"], serde_json::json!(["target-1", "company-1"]));
+        assert!(payload["data"].get("statement").is_none());
         let guard_body = serde_json::json!({
             "kind": kinds::GD_FILE_AUTHORITY,
             "scope": scope_json()
@@ -738,7 +858,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{payload}");
         assert_eq!(payload["data"]["rows"][0]["id"], "asset-1");
-        assert!(payload["data"]["statement"]["sql"].as_str().is_some());
+        assert!(payload["data"].get("statement").is_none());
         let lock_body = serde_json::json!({
             "kind": kinds::LK_FINANCE_ASSET,
             "scope": scope_json()
@@ -753,7 +873,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{payload}");
         assert_eq!(payload["data"]["affected"], 0);
-        assert_eq!(payload["data"]["statement"]["sql"], "LOCK TABLE finance_assets IN SHARE MODE");
+        assert!(payload["data"].get("statement").is_none());
         assert!(backend_seen.lock().unwrap().is_empty());
         assert_eq!(plan_seen.lock().unwrap().len(), 3);
         let predicate_body = serde_json::json!({
@@ -769,7 +889,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{payload}");
-        assert!(payload["data"]["statement"]["sql"].as_str().is_some());
+        assert!(payload["data"].get("statement").is_none());
         assert!(payload["data"].get("rows").is_none());
         assert_eq!(plan_seen.lock().unwrap().len(), 3);
         assert_eq!(
@@ -794,13 +914,14 @@ mod tests {
                 backend: Arc::new(ProbeBackend {
                     seen: backend_seen.clone(),
                 }),
+                actor: stub_actor(),
             }],
             Some(executor),
         )
         .unwrap();
         let body = serde_json::json!({
             "kind": kinds::RD_ATTACHMENT_DESCRIPTOR,
-            "scope": {"targetId": "target-1", "companyId": "company-1"}
+            "scope": {"targetId": "target-1"}
         })
         .to_string();
         let (status, payload) = post(
@@ -844,6 +965,7 @@ mod tests {
                 backend: Arc::new(ProbeBackend {
                     seen: backend_seen.clone(),
                 }),
+                actor: stub_actor(),
             }],
             Some(denying),
         )
@@ -858,6 +980,73 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN, "{payload}");
         assert_eq!(payload["error"]["code"], "PLAN_DENIED");
         assert_eq!(plan_seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn missing_actor_port_and_wire_authority_fail_closed() {
+        let backend_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let plan_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor: Arc<dyn AssetsPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: plan_seen.clone(),
+            deny: false,
+        });
+        let unauthenticated_router = native_assets_read_router_with_plan_executor(
+            vec![NativeReadPlanTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend: Arc::new(ProbeBackend {
+                    seen: backend_seen.clone(),
+                }),
+                actor: None,
+            }],
+            Some(executor.clone()),
+        )
+        .unwrap();
+        let body = serde_json::json!({
+            "kind": kinds::RD_ATTACHMENT_DESCRIPTOR,
+            "scope": {"targetId": "target-1"}
+        })
+        .to_string();
+        let (status, payload) = post(
+            &unauthenticated_router,
+            "/api/v1/holdings/acme/assets/read-plan",
+            "https://acme.example.test",
+            &body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{payload}");
+        assert_eq!(payload["error"]["code"], "UNAUTHENTICATED");
+        assert!(plan_seen.lock().unwrap().is_empty());
+        assert!(backend_seen.lock().unwrap().is_empty());
+        let router = native_assets_read_router_with_plan_executor(
+            vec![NativeReadPlanTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend: Arc::new(ProbeBackend {
+                    seen: backend_seen.clone(),
+                }),
+                actor: stub_actor(),
+            }],
+            Some(executor),
+        )
+        .unwrap();
+        let forged = serde_json::json!({
+            "kind": kinds::RD_ATTACHMENT_DESCRIPTOR,
+            "scope": {"targetId": "target-1", "companyId": "company-1", "assignmentId": "assignment-1", "userId": "user-1", "role": "owner"}
+        })
+        .to_string();
+        let (status, payload) = post(
+            &router,
+            "/api/v1/holdings/acme/assets/read-plan",
+            "https://acme.example.test",
+            &forged,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{payload}");
+        assert!(plan_seen.lock().unwrap().is_empty());
+        assert!(backend_seen.lock().unwrap().is_empty());
     }
 
     #[test]
