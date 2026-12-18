@@ -31,7 +31,9 @@ use crate::port::{
     BenefitElectionCreate, BenefitPlan, BenefitPurchase, BenefitWindow, BenefitWorkspace,
     HIRE_PAY_GROUP_FREQUENCIES, HIRE_PRORATION_METHODS, HireConsume, HireHandoffQueueRow,
     HirePayGroupCreate, HirePayGroupOption, HirePersonMatch, HirePurchase, HireWorkspace,
-    CountryPack, CountryPackCreate, CountryPackTransition, PayslipDetail, PayslipItem,
+    CountryPack, CountryPackCreate, CountryPackTransition, PAYMENT_FORMATS, PaymentApprove,
+    PaymentBatch, PaymentBatchView, PaymentConfirm, PaymentConfirmRow, PaymentCreate,
+    PaymentExport, PaymentItem, PaymentRetry, PayslipDetail, PayslipItem,
     TimeEntryApprove, TimeEntryCreate, TimeEntryReview, TimeEntryUpdate,
     PayslipPage, clock_ok, country_pack_allowed_transition, date_span, key_ok, org_definition_ok,
     run_digest_ok,
@@ -3124,6 +3126,9 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
                                             submit_post_now,
                                             retry_post,
                                         )}
+                                        if detail.state == "posted" {
+                                            {PaymentBatchPanel(port.clone(), run.id.clone())}
+                                        }
                                     }
                                 }
                             }
@@ -19648,5 +19653,1335 @@ pub fn TimeEntries(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                 }
             }
         }
+    }
+}
+
+pub fn payment_item_row(item: &PaymentItem) -> Row {
+    Row {
+        id: item.id.clone(),
+        title: item.payee_name.clone(),
+        sub: join_bits(&[&item.reference, &item.status]),
+        amount: money(item.amount_minor, &item.currency),
+    }
+}
+
+pub fn payment_item_rows(items: &[PaymentItem]) -> Vec<Row> {
+    items.iter().map(payment_item_row).collect()
+}
+
+pub fn payment_outstanding(view: &PaymentBatchView) -> Vec<PaymentItem> {
+    view.items
+        .iter()
+        .filter(|item| matches!(item.status.as_str(), "outstanding" | "failed"))
+        .cloned()
+        .collect()
+}
+
+pub fn payment_failed_count(view: &PaymentBatchView) -> usize {
+    view.items.iter().filter(|item| item.status == "failed").count()
+}
+
+pub fn payment_creator(batch: &PaymentBatch) -> &str {
+    batch
+        .retry_requested_by
+        .as_deref()
+        .unwrap_or(batch.created_by.as_str())
+}
+
+fn payment_id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 180
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'-'
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b':'
+        })
+}
+
+fn payment_perm(view: &PaymentBatchView, permission: &str) -> bool {
+    view.permissions.iter().any(|held| held == permission)
+}
+
+fn payment_scope(view: &PaymentBatchView) -> bool {
+    !view.actor_id.trim().is_empty()
+        && view.branch_id.is_none()
+        && view.department_id.is_none()
+}
+
+pub fn can_prepare_payment(view: &PaymentBatchView) -> bool {
+    view.run_state == "posted"
+        && view.batch.is_none()
+        && payment_scope(view)
+        && payment_perm(view, "payroll.payment.prepare")
+        && !view.run_id.trim().is_empty()
+}
+
+pub fn can_approve_payment(view: &PaymentBatchView) -> bool {
+    let Some(batch) = &view.batch else {
+        return false;
+    };
+    batch.status == "draft"
+        && batch.version >= 1
+        && !batch.id.trim().is_empty()
+        && payment_scope(view)
+        && payment_perm(view, "finance.pay")
+        && view.actor_id != payment_creator(batch)
+}
+
+pub fn can_export_payment(view: &PaymentBatchView) -> bool {
+    let Some(batch) = &view.batch else {
+        return false;
+    };
+    batch.status == "approved"
+        && batch.version >= 1
+        && !batch.id.trim().is_empty()
+        && payment_scope(view)
+        && payment_perm(view, "payroll.payment.execute")
+}
+
+pub fn can_retry_payment(view: &PaymentBatchView) -> bool {
+    let Some(batch) = &view.batch else {
+        return false;
+    };
+    batch.status == "partially_settled"
+        && batch.version >= 1
+        && !batch.id.trim().is_empty()
+        && payment_scope(view)
+        && payment_perm(view, "payroll.payment.prepare")
+        && payment_failed_count(view) > 0
+}
+
+pub fn can_confirm_payment(view: &PaymentBatchView) -> bool {
+    let Some(batch) = &view.batch else {
+        return false;
+    };
+    matches!(batch.status.as_str(), "exported" | "partially_settled")
+        && batch.version >= 1
+        && !batch.id.trim().is_empty()
+        && payment_scope(view)
+        && payment_perm(view, "finance.pay")
+        && !payment_outstanding(view).is_empty()
+}
+
+pub fn can_download_payment_file(view: &PaymentBatchView) -> bool {
+    let Some(batch) = &view.batch else {
+        return false;
+    };
+    matches!(
+        batch.status.as_str(),
+        "exported" | "partially_settled" | "settled"
+    ) && !batch.id.trim().is_empty()
+        && payment_perm(view, "payroll.payment.read")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentCreateForm {
+    pub format_code: String,
+    pub bank_account_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentCreateDraft {
+    pub req: PaymentCreate,
+    pub key: String,
+}
+
+pub fn plan_payment_create(
+    current: &Option<PaymentCreateDraft>,
+    view: &PaymentBatchView,
+    form: &PaymentCreateForm,
+) -> Option<PaymentCreateDraft> {
+    if !can_prepare_payment(view) {
+        return None;
+    }
+    let format_code = form.format_code.trim();
+    if !PAYMENT_FORMATS.contains(&format_code) {
+        return None;
+    }
+    let bank_text = form.bank_account_id.trim();
+    let bank_account_id = if bank_text.is_empty() {
+        None
+    } else if payment_id_ok(bank_text) {
+        Some(bank_text.to_owned())
+    } else {
+        return None;
+    };
+    let req = PaymentCreate {
+        source_type: "payroll".to_owned(),
+        source_id: view.run_id.clone(),
+        format_code: format_code.to_owned(),
+        bank_account_id,
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payment-create")?;
+    Some(PaymentCreateDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentApproveDraft {
+    pub req: PaymentApprove,
+    pub key: String,
+}
+
+pub fn plan_payment_approve(
+    current: &Option<PaymentApproveDraft>,
+    view: &PaymentBatchView,
+) -> Option<PaymentApproveDraft> {
+    if !can_approve_payment(view) {
+        return None;
+    }
+    let batch = view.batch.as_ref()?;
+    let req = PaymentApprove {
+        id: batch.id.clone(),
+        expected_version: batch.version,
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payment-approve")?;
+    Some(PaymentApproveDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentRetryDraft {
+    pub req: PaymentRetry,
+    pub key: String,
+}
+
+pub fn plan_payment_retry(
+    current: &Option<PaymentRetryDraft>,
+    view: &PaymentBatchView,
+) -> Option<PaymentRetryDraft> {
+    if !can_retry_payment(view) {
+        return None;
+    }
+    let batch = view.batch.as_ref()?;
+    let req = PaymentRetry {
+        id: batch.id.clone(),
+        expected_version: batch.version,
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payment-retry")?;
+    Some(PaymentRetryDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentExportDraft {
+    pub req: PaymentExport,
+    pub key: String,
+}
+
+pub fn plan_payment_export(
+    current: &Option<PaymentExportDraft>,
+    view: &PaymentBatchView,
+) -> Option<PaymentExportDraft> {
+    if !can_export_payment(view) {
+        return None;
+    }
+    let batch = view.batch.as_ref()?;
+    let req = PaymentExport {
+        id: batch.id.clone(),
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payment-export")?;
+    Some(PaymentExportDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentConfirmLine {
+    pub reference: String,
+    pub status: String,
+    pub confirmation_ref: String,
+    pub bank_transaction_id: String,
+    pub bank_version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentConfirmDraft {
+    pub req: PaymentConfirm,
+    pub key: String,
+}
+
+pub fn payment_confirm_lines(view: &PaymentBatchView) -> Vec<PaymentConfirmLine> {
+    payment_outstanding(view)
+        .iter()
+        .map(|item| PaymentConfirmLine {
+            reference: item.reference.clone(),
+            status: "confirmed".to_owned(),
+            confirmation_ref: String::new(),
+            bank_transaction_id: String::new(),
+            bank_version: String::new(),
+        })
+        .collect()
+}
+
+pub fn plan_payment_confirm(
+    current: &Option<PaymentConfirmDraft>,
+    view: &PaymentBatchView,
+    lines: &[PaymentConfirmLine],
+) -> Option<PaymentConfirmDraft> {
+    if !can_confirm_payment(view) {
+        return None;
+    }
+    let batch = view.batch.as_ref()?;
+    let wants: Vec<String> = payment_outstanding(view)
+        .iter()
+        .map(|item| item.reference.clone())
+        .collect();
+    let got: Vec<String> = lines.iter().map(|line| line.reference.clone()).collect();
+    if wants != got {
+        return None;
+    }
+    let mut rows: Vec<PaymentConfirmRow> = Vec::with_capacity(lines.len());
+    for line in lines {
+        let status = line.status.trim();
+        let confirmation = line.confirmation_ref.trim();
+        let bank_id = line.bank_transaction_id.trim();
+        let bank_version = line.bank_version.trim();
+        let row = match status {
+            "confirmed" => {
+                if confirmation.is_empty()
+                    || confirmation.chars().count() > 160
+                    || !payment_id_ok(bank_id)
+                {
+                    return None;
+                }
+                let version: i64 = bank_version.parse().ok()?;
+                if version < 1 {
+                    return None;
+                }
+                PaymentConfirmRow {
+                    reference: line.reference.clone(),
+                    status: "confirmed".to_owned(),
+                    confirmation_ref: Some(confirmation.to_owned()),
+                    bank_transaction_id: Some(bank_id.to_owned()),
+                    bank_version: Some(version),
+                }
+            }
+            "failed" => {
+                if !bank_id.is_empty() || !bank_version.is_empty() {
+                    return None;
+                }
+                if confirmation.chars().count() > 160 {
+                    return None;
+                }
+                PaymentConfirmRow {
+                    reference: line.reference.clone(),
+                    status: "failed".to_owned(),
+                    confirmation_ref: if confirmation.is_empty() {
+                        None
+                    } else {
+                        Some(confirmation.to_owned())
+                    },
+                    bank_transaction_id: None,
+                    bank_version: None,
+                }
+            }
+            _ => return None,
+        };
+        rows.push(row);
+    }
+    let req = PaymentConfirm {
+        id: batch.id.clone(),
+        rows,
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payment-confirm")?;
+    Some(PaymentConfirmDraft { req, key })
+}
+
+fn payment_lines_match(lines: &[PaymentConfirmLine], view: &PaymentBatchView) -> bool {
+    let wants: Vec<String> = payment_outstanding(view)
+        .iter()
+        .map(|item| item.reference.clone())
+        .collect();
+    let got: Vec<String> = lines.iter().map(|line| line.reference.clone()).collect();
+    wants == got
+}
+
+fn payment_with_line(
+    lines: &[PaymentConfirmLine],
+    index: usize,
+    apply: impl Fn(&mut PaymentConfirmLine),
+) -> Vec<PaymentConfirmLine> {
+    let mut next = lines.to_vec();
+    if let Some(line) = next.get_mut(index) {
+        apply(line);
+    }
+    next
+}
+
+#[allow(non_snake_case)]
+pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
+    let first = port.clone();
+    let want = run_id.clone();
+    let view_res = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_payment_batch(&want).await }
+    });
+    let mut create_held = use_signal(|| None::<PaymentCreateDraft>);
+    let mut create_error = use_signal(String::new);
+    let mut format_text = use_signal(|| "generic-csv".to_owned());
+    let mut bank_text = use_signal(String::new);
+    let second = port.clone();
+    let create_res = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match create_held.read().clone() {
+                Some(draft) => {
+                    let result = p.create_payment_batch(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut approve_held = use_signal(|| None::<PaymentApproveDraft>);
+    let mut approve_error = use_signal(String::new);
+    let third = port.clone();
+    let approve_res = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match approve_held.read().clone() {
+                Some(draft) => {
+                    let result = p.approve_payment_batch(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut retry_held = use_signal(|| None::<PaymentRetryDraft>);
+    let mut retry_error = use_signal(String::new);
+    let fourth = port.clone();
+    let retry_res = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match retry_held.read().clone() {
+                Some(draft) => {
+                    let result = p.retry_payment_batch(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut export_held = use_signal(|| None::<PaymentExportDraft>);
+    let mut export_error = use_signal(String::new);
+    let fifth = port.clone();
+    let export_res = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            match export_held.read().clone() {
+                Some(draft) => {
+                    let result = p.export_payment_batch(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut confirm_held = use_signal(|| None::<PaymentConfirmDraft>);
+    let mut confirm_error = use_signal(String::new);
+    let mut confirm_lines = use_signal(Vec::<PaymentConfirmLine>::new);
+    let sixth = port.clone();
+    let confirm_res = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            match confirm_held.read().clone() {
+                Some(draft) => {
+                    let result = p.confirm_payment_batch(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut file_for = use_signal(|| None::<String>);
+    let seventh = port.clone();
+    let file_res = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            match file_for.read().clone() {
+                Some(mid) => Some((mid.clone(), p.get_payment_batch_file(&mid).await)),
+                None => None,
+            }
+        }
+    });
+    let got = view_res.read();
+    let retry_view = Callback::new(move |_: ()| {
+        let mut r = view_res;
+        r.restart();
+    });
+    let view_now = match view((*got).as_ref()) {
+        View::Ready(found) if found.run_id == run_id => Some(found.clone()),
+        _ => None,
+    };
+    let stored_lines = confirm_lines.read().clone();
+    let lines_now = match &view_now {
+        Some(found) if payment_lines_match(&stored_lines, found) => stored_lines.clone(),
+        Some(found) => payment_confirm_lines(found),
+        None => Vec::new(),
+    };
+    let create_held_now = create_held.read().clone();
+    let got_create = create_res.read();
+    let create_paired = (*got_create).clone().flatten();
+    let create_result = match (&create_paired, &create_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let create_done = match &create_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let create_call_error = match &create_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let creating = create_held_now.is_some() && create_result.is_none();
+    let approve_held_now = approve_held.read().clone();
+    let got_approve = approve_res.read();
+    let approve_paired = (*got_approve).clone().flatten();
+    let approve_result = match (&approve_paired, &approve_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let approve_done = match &approve_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let approve_call_error = match &approve_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let approving = approve_held_now.is_some() && approve_result.is_none();
+    let retry_held_now = retry_held.read().clone();
+    let got_retry = retry_res.read();
+    let retry_paired = (*got_retry).clone().flatten();
+    let retry_result = match (&retry_paired, &retry_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let retry_done = match &retry_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let retry_call_error = match &retry_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let retrying = retry_held_now.is_some() && retry_result.is_none();
+    let export_held_now = export_held.read().clone();
+    let got_export = export_res.read();
+    let export_paired = (*got_export).clone().flatten();
+    let export_result = match (&export_paired, &export_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let export_done = match &export_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let export_call_error = match &export_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let exporting = export_held_now.is_some() && export_result.is_none();
+    let confirm_held_now = confirm_held.read().clone();
+    let got_confirm = confirm_res.read();
+    let confirm_paired = (*got_confirm).clone().flatten();
+    let confirm_result = match (&confirm_paired, &confirm_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let confirm_done = match &confirm_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let confirm_call_error = match &confirm_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let confirming = confirm_held_now.is_some() && confirm_result.is_none();
+    let file_asked = file_for.read().clone();
+    let got_file = file_res.read();
+    let file_paired = (*got_file).clone().flatten();
+    let file_result = match (&file_paired, &file_asked) {
+        (Some((mid, result)), Some(asked)) if mid == asked => Some(result.clone()),
+        _ => None,
+    };
+    let downloading = file_asked.is_some() && file_result.is_none();
+    let submit_create = {
+        let view_c = view_now.clone();
+        let res = create_res;
+        Callback::new(move |_: ()| {
+            if create_held.read().is_some() && (*res.read()).is_none() {
+                return;
+            }
+            create_error.set(String::new());
+            let Some(found) = view_c.clone() else {
+                return;
+            };
+            let form = PaymentCreateForm {
+                format_code: format_text.read().clone(),
+                bank_account_id: bank_text.read().clone(),
+            };
+            let held_now = create_held.read().clone();
+            match plan_payment_create(&held_now, &found, &form) {
+                Some(draft) => {
+                    create_held.set(Some(draft));
+                    let mut r = res;
+                    r.restart();
+                }
+                None => {
+                    create_error.set("Review the export format and bank account.".to_owned());
+                }
+            }
+        })
+    };
+    let submit_approve = {
+        let view_c = view_now.clone();
+        let res = approve_res;
+        Callback::new(move |_: ()| {
+            if approve_held.read().is_some() && (*res.read()).is_none() {
+                return;
+            }
+            approve_error.set(String::new());
+            let Some(found) = view_c.clone() else {
+                return;
+            };
+            let held_now = approve_held.read().clone();
+            match plan_payment_approve(&held_now, &found) {
+                Some(draft) => {
+                    approve_held.set(Some(draft));
+                    let mut r = res;
+                    r.restart();
+                }
+                None => {
+                    approve_error.set("Reload the payment batch before approving it.".to_owned());
+                }
+            }
+        })
+    };
+    let submit_retry = {
+        let view_c = view_now.clone();
+        let res = retry_res;
+        Callback::new(move |_: ()| {
+            if retry_held.read().is_some() && (*res.read()).is_none() {
+                return;
+            }
+            retry_error.set(String::new());
+            let Some(found) = view_c.clone() else {
+                return;
+            };
+            let held_now = retry_held.read().clone();
+            match plan_payment_retry(&held_now, &found) {
+                Some(draft) => {
+                    retry_held.set(Some(draft));
+                    let mut r = res;
+                    r.restart();
+                }
+                None => {
+                    retry_error.set("Refresh the payment batch before preparing a retry.".to_owned());
+                }
+            }
+        })
+    };
+    let submit_export = {
+        let view_c = view_now.clone();
+        let res = export_res;
+        Callback::new(move |_: ()| {
+            if export_held.read().is_some() && (*res.read()).is_none() {
+                return;
+            }
+            export_error.set(String::new());
+            let Some(found) = view_c.clone() else {
+                return;
+            };
+            let held_now = export_held.read().clone();
+            match plan_payment_export(&held_now, &found) {
+                Some(draft) => {
+                    export_held.set(Some(draft));
+                    let mut r = res;
+                    r.restart();
+                }
+                None => {
+                    export_error.set("Reload the payment batch before exporting it.".to_owned());
+                }
+            }
+        })
+    };
+    let submit_confirm = {
+        let view_c = view_now.clone();
+        let base_lines = lines_now.clone();
+        let res = confirm_res;
+        Callback::new(move |_: ()| {
+            if confirm_held.read().is_some() && (*res.read()).is_none() {
+                return;
+            }
+            confirm_error.set(String::new());
+            let Some(found) = view_c.clone() else {
+                return;
+            };
+            let held_now = confirm_held.read().clone();
+            match plan_payment_confirm(&held_now, &found, &base_lines) {
+                Some(draft) => {
+                    confirm_held.set(Some(draft));
+                    let mut r = res;
+                    r.restart();
+                }
+                None => {
+                    confirm_error.set(
+                        "Match bank evidence for confirmed rows, then try again.".to_owned(),
+                    );
+                }
+            }
+        })
+    };
+    let fetch_file = {
+        let view_c = view_now.clone();
+        let res = file_res;
+        Callback::new(move |_: ()| {
+            if downloading {
+                return;
+            }
+            let Some(found) = view_c.clone() else {
+                return;
+            };
+            let Some(batch) = found.batch.clone() else {
+                return;
+            };
+            if !can_download_payment_file(&found) {
+                return;
+            }
+            file_for.set(Some(batch.id.clone()));
+            let mut r = res;
+            r.restart();
+        })
+    };
+    let retry_create = Callback::new(move |_: ()| {
+        let mut r = create_res;
+        r.restart();
+    });
+    let retry_approve = Callback::new(move |_: ()| {
+        let mut r = approve_res;
+        r.restart();
+    });
+    let retry_retry = Callback::new(move |_: ()| {
+        let mut r = retry_res;
+        r.restart();
+    });
+    let retry_export = Callback::new(move |_: ()| {
+        let mut r = export_res;
+        r.restart();
+    });
+    let retry_confirm = Callback::new(move |_: ()| {
+        let mut r = confirm_res;
+        r.restart();
+    });
+    let retry_file = Callback::new(move |_: ()| {
+        let mut r = file_res;
+        r.restart();
+    });
+    let reload_panel = Callback::new(move |_: ()| {
+        create_held.set(None);
+        approve_held.set(None);
+        retry_held.set(None);
+        export_held.set(None);
+        confirm_held.set(None);
+        file_for.set(None);
+        confirm_lines.set(Vec::new());
+        create_error.set(String::new());
+        approve_error.set(String::new());
+        retry_error.set(String::new());
+        export_error.set(String::new());
+        confirm_error.set(String::new());
+        let mut r = view_res;
+        r.restart();
+    });
+    let format_now = format_text.read().clone();
+    let bank_now = bank_text.read().clone();
+    let create_note = create_error.read().clone();
+    let approve_note = approve_error.read().clone();
+    let retry_note = retry_error.read().clone();
+    let export_note = export_error.read().clone();
+    let confirm_note = confirm_error.read().clone();
+    rsx! {
+        section { class: "ppl-card", aria_label: "Payment batch",
+            p { class: "ppl-label ppl-section-label", "Payment batch" }
+            match view((*got).as_ref()) {
+                View::Wait => rsx! { p { class: "ppl-muted", "Loading payment batch…" } },
+                View::Fail(error) => fail_block(error, retry_view),
+                View::Ready(found) => {
+                    if found.run_id != run_id {
+                        rsx! { p { class: "ppl-muted", "Loading payment batch…" } }
+                    } else {
+                        rsx! {
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    onclick: move |_| reload_panel.call(()),
+                                    "Reload payment batch"
+                                }
+                            }
+                            match &found.batch {
+                                None => {
+                                    rsx! {
+                                        p { class: "ppl-muted", "No payment batch yet." }
+                                        if can_prepare_payment(found) {
+                                            div { class: "ppl-fields",
+                                                div { class: "ppl-field",
+                                                    label { class: "ppl-label", r#for: "ppl-pay-format", "Export format" }
+                                                    select {
+                                                        id: "ppl-pay-format",
+                                                        class: "ppl-input",
+                                                        value: "{format_now}",
+                                                        onchange: move |event| format_text.set(event.value()),
+                                                        option { value: "generic-csv", "Generic CSV sandbox" }
+                                                        option { value: "iso20022", "ISO 20022 sandbox" }
+                                                    }
+                                                }
+                                                div { class: "ppl-field",
+                                                    label { class: "ppl-label", r#for: "ppl-pay-bank", "Finance bank account ID" }
+                                                    input {
+                                                        id: "ppl-pay-bank",
+                                                        class: "ppl-input",
+                                                        value: "{bank_now}",
+                                                        placeholder: "Finance bank account",
+                                                        oninput: move |event| bank_text.set(event.value()),
+                                                    }
+                                                }
+                                            }
+                                            p { class: "ppl-muted", "Prepare from posted net payable, then approve and export the instruction." }
+                                            div { class: "ppl-form-actions",
+                                                button {
+                                                    class: "ppl-btn",
+                                                    disabled: creating,
+                                                    onclick: move |_| submit_create.call(()),
+                                                    if creating { "Preparing…" } else { "Prepare batch" }
+                                                }
+                                            }
+                                        }
+                                        if !create_note.is_empty() {
+                                            p { class: "ppl-error", role: "alert", "{create_note}" }
+                                        }
+                                        if let Some(done) = &create_done {
+                                            p { class: "ppl-muted", aria_live: "polite", "Batch prepared — {done.status}, {done.item_count} payees, {done.total_minor} minor units. Reload to approve it." }
+                                        }
+                                        if let Some(error) = &create_call_error {
+                                            {fail_block(error, retry_create)}
+                                        }
+                                    }
+                                }
+                                Some(batch) => {
+                                    let rows = payment_item_rows(&found.items);
+                                    rsx! {
+                                        dl { class: "ppl-fields",
+                                            div { class: "ppl-field", dt { "Status" } dd { "{batch.status}" } }
+                                            div { class: "ppl-field", dt { "Format" } dd { "{batch.format_code}" } }
+                                            div { class: "ppl-field", dt { "Total" } dd { "{money(batch.total_minor, &batch.currency)}" } }
+                                            div { class: "ppl-field", dt { "Payees" } dd { "{found.items.len()}" } }
+                                            div { class: "ppl-field", dt { "Version" } dd { "{batch.version}" } }
+                                        }
+                                        p { class: "ppl-muted", "Exported instructions do not transfer funds from this page." }
+                                        div { class: "ppl-rows",
+                                            for row in rows {
+                                                div { class: "ppl-row", key: "{row.id}",
+                                                    div {
+                                                        span { class: "ppl-row-title", "{row.title}" }
+                                                        span { class: "ppl-row-sub", "{row.sub}" }
+                                                    }
+                                                    span { class: "ppl-row-amount", "{row.amount}" }
+                                                }
+                                            }
+                                        }
+                                        div { class: "ppl-form-actions",
+                                            if can_approve_payment(found) {
+                                                button {
+                                                    class: "ppl-btn",
+                                                    disabled: approving,
+                                                    onclick: move |_| submit_approve.call(()),
+                                                    if approving { "Approving…" } else { "Approve batch" }
+                                                }
+                                            }
+                                            if can_export_payment(found) {
+                                                button {
+                                                    class: "ppl-btn",
+                                                    disabled: exporting,
+                                                    onclick: move |_| submit_export.call(()),
+                                                    if exporting { "Exporting…" } else { "Export instruction" }
+                                                }
+                                            }
+                                            if can_retry_payment(found) {
+                                                button {
+                                                    class: "ppl-btn ppl-btn-ghost",
+                                                    disabled: retrying,
+                                                    onclick: move |_| submit_retry.call(()),
+                                                    if retrying { "Preparing…" } else { "Prepare retry for rejected rows" }
+                                                }
+                                            }
+                                            if can_download_payment_file(found) {
+                                                button {
+                                                    class: "ppl-btn ppl-btn-ghost",
+                                                    disabled: downloading,
+                                                    onclick: move |_| fetch_file.call(()),
+                                                    if downloading { "Loading file…" } else { "Download file" }
+                                                }
+                                            }
+                                        }
+                                        if batch.status == "partially_settled" {
+                                            p { class: "ppl-muted", "A retry requires another approval. The new file includes rejected rows only." }
+                                        }
+                                        if !approve_note.is_empty() {
+                                            p { class: "ppl-error", role: "alert", "{approve_note}" }
+                                        }
+                                        if let Some(done) = &approve_done {
+                                            p { class: "ppl-muted", aria_live: "polite", "Approved — {done.status} (version {done.version}). Reload to export it." }
+                                        }
+                                        if let Some(error) = &approve_call_error {
+                                            {fail_block(error, retry_approve)}
+                                        }
+                                        if !export_note.is_empty() {
+                                            p { class: "ppl-error", role: "alert", "{export_note}" }
+                                        }
+                                        if let Some(done) = &export_done {
+                                            p { class: "ppl-muted", aria_live: "polite", "Exported — {done.item_count} payees. Reload to download or reconcile it." }
+                                        }
+                                        if let Some(error) = &export_call_error {
+                                            {fail_block(error, retry_export)}
+                                        }
+                                        if !retry_note.is_empty() {
+                                            p { class: "ppl-error", role: "alert", "{retry_note}" }
+                                        }
+                                        if let Some(done) = &retry_done {
+                                            p { class: "ppl-muted", aria_live: "polite", "Retry prepared — {done.retry_items} rejected rows (version {done.version}). Reload to approve it." }
+                                        }
+                                        if let Some(error) = &retry_call_error {
+                                            {fail_block(error, retry_retry)}
+                                        }
+                                        match &file_result {
+                                            Some(Ok(text)) => {
+                                                rsx! { pre { class: "ppl-file", "{text}" } }
+                                            }
+                                            Some(Err(error)) => fail_block(error, retry_file),
+                                            None => rsx! {},
+                                        }
+                                        if can_confirm_payment(found) {
+                                            {
+                                                let base_lines = lines_now.clone();
+                                                rsx! {
+                                                    p { class: "ppl-label ppl-section-label", "Reconcile bank results" }
+                                                    p { class: "ppl-muted", "Confirm only accepted payments with transaction ID and version from Bank transactions. Rejected rows remain payable." }
+                                                    for (index, line) in base_lines.iter().enumerate() {
+                                                        div { class: "ppl-fields", key: "{line.reference}",
+                                                            div { class: "ppl-field",
+                                                                dt { "Payee" }
+                                                                dd { "{line.reference}" }
+                                                            }
+                                                            div { class: "ppl-field",
+                                                                label { class: "ppl-label", r#for: "ppl-pay-status-{index}", "Result" }
+                                                                select {
+                                                                    id: "ppl-pay-status-{index}",
+                                                                    class: "ppl-input",
+                                                                    value: "{line.status}",
+                                                                    onchange: {
+                                                                        let lines_c = base_lines.clone();
+                                                                        move |event| {
+                                                                            let value = event.value();
+                                                                            confirm_lines.set(payment_with_line(&lines_c, index, move |held| held.status = value.clone()));
+                                                                        }
+                                                                    },
+                                                                    option { value: "confirmed", "Confirmed" }
+                                                                    option { value: "failed", "Failed" }
+                                                                }
+                                                            }
+                                                            div { class: "ppl-field",
+                                                                label { class: "ppl-label", r#for: "ppl-pay-ref-{index}", "Bank reference" }
+                                                                input {
+                                                                    id: "ppl-pay-ref-{index}",
+                                                                    class: "ppl-input",
+                                                                    value: "{line.confirmation_ref}",
+                                                                    oninput: {
+                                                                        let lines_c = base_lines.clone();
+                                                                        move |event| {
+                                                                            let value = event.value();
+                                                                            confirm_lines.set(payment_with_line(&lines_c, index, move |held| held.confirmation_ref = value.clone()));
+                                                                        }
+                                                                    },
+                                                                }
+                                                            }
+                                                            div { class: "ppl-field",
+                                                                label { class: "ppl-label", r#for: "ppl-pay-bankid-{index}", "Bank transaction ID" }
+                                                                input {
+                                                                    id: "ppl-pay-bankid-{index}",
+                                                                    class: "ppl-input",
+                                                                    value: "{line.bank_transaction_id}",
+                                                                    oninput: {
+                                                                        let lines_c = base_lines.clone();
+                                                                        move |event| {
+                                                                            let value = event.value();
+                                                                            confirm_lines.set(payment_with_line(&lines_c, index, move |held| held.bank_transaction_id = value.clone()));
+                                                                        }
+                                                                    },
+                                                                }
+                                                            }
+                                                            div { class: "ppl-field",
+                                                                label { class: "ppl-label", r#for: "ppl-pay-bankver-{index}", "Bank transaction version" }
+                                                                input {
+                                                                    id: "ppl-pay-bankver-{index}",
+                                                                    class: "ppl-input",
+                                                                    r#type: "number",
+                                                                    min: "1",
+                                                                    step: "1",
+                                                                    value: "{line.bank_version}",
+                                                                    oninput: {
+                                                                        let lines_c = base_lines.clone();
+                                                                        move |event| {
+                                                                            let value = event.value();
+                                                                            confirm_lines.set(payment_with_line(&lines_c, index, move |held| held.bank_version = value.clone()));
+                                                                        }
+                                                                    },
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    div { class: "ppl-form-actions",
+                                                        button {
+                                                            class: "ppl-btn",
+                                                            disabled: confirming,
+                                                            onclick: move |_| submit_confirm.call(()),
+                                                            if confirming { "Confirming…" } else { "Confirm results" }
+                                                        }
+                                                    }
+                                                    if !confirm_note.is_empty() {
+                                                        p { class: "ppl-error", role: "alert", "{confirm_note}" }
+                                                    }
+                                                    if let Some(done) = &confirm_done {
+                                                        p { class: "ppl-muted", aria_live: "polite", "Confirmed {done.confirmed}, failed {done.failed} — {done.status}. Reload to review remaining items." }
+                                                    }
+                                                    if let Some(error) = &confirm_call_error {
+                                                        {fail_block(error, retry_confirm)}
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod payment_tests {
+    use super::*;
+
+    fn batch(status: &str, version: i64, created_by: &str, retry_by: Option<&str>) -> PaymentBatch {
+        PaymentBatch {
+            id: "batch-1".to_owned(),
+            source_type: "payroll".to_owned(),
+            source_id: "run-1".to_owned(),
+            currency: "THB".to_owned(),
+            status: status.to_owned(),
+            format_code: "generic-csv".to_owned(),
+            file_key: None,
+            file_checksum: None,
+            total_minor: 150000,
+            version,
+            created_by: created_by.to_owned(),
+            approved_by: None,
+            exported_at: None,
+            bank_account_id: Some("bank-1".to_owned()),
+            retry_requested_by: retry_by.map(str::to_owned),
+        }
+    }
+
+    fn item(reference: &str, status: &str, amount: i64) -> PaymentItem {
+        PaymentItem {
+            id: format!("item-{reference}"),
+            batch_id: "batch-1".to_owned(),
+            engagement_id: Some("eng-1".to_owned()),
+            person_id: Some("person-1".to_owned()),
+            reference: reference.to_owned(),
+            payee_name: "Ada Lovelace".to_owned(),
+            amount_minor: amount,
+            currency: "THB".to_owned(),
+            status: status.to_owned(),
+            confirmation_ref: None,
+            settled_at: None,
+        }
+    }
+
+    fn view(batch: Option<PaymentBatch>, items: Vec<PaymentItem>) -> PaymentBatchView {
+        PaymentBatchView {
+            run_id: "run-1".to_owned(),
+            run_state: "posted".to_owned(),
+            batch,
+            items,
+            actor_id: "user-2".to_owned(),
+            permissions: vec![
+                "payroll.payment.prepare".to_owned(),
+                "payroll.payment.execute".to_owned(),
+                "payroll.payment.read".to_owned(),
+                "finance.pay".to_owned(),
+            ],
+            branch_id: None,
+            department_id: None,
+        }
+    }
+
+    fn sample_items(status_a: &str, status_b: &str) -> Vec<PaymentItem> {
+        vec![
+            item("PAY-run-1-item-1", status_a, 100000),
+            item("PAY-run-1-item-2", status_b, 50000),
+        ]
+    }
+
+    #[test]
+    fn payment_gate_matrix_matches_server() {
+        let empty = view(None, Vec::new());
+        assert!(can_prepare_payment(&empty));
+        assert!(!can_approve_payment(&empty));
+
+        let mut unposted = view(None, Vec::new());
+        unposted.run_state = "approved".to_owned();
+        assert!(!can_prepare_payment(&unposted));
+
+        let mut scoped = view(None, Vec::new());
+        scoped.branch_id = Some("branch-1".to_owned());
+        assert!(!can_prepare_payment(&scoped));
+
+        let mut no_perm = view(None, Vec::new());
+        no_perm.permissions.retain(|held| held != "payroll.payment.prepare");
+        assert!(!can_prepare_payment(&no_perm));
+
+        let draft = view(
+            Some(batch("draft", 1, "user-1", None)),
+            sample_items("outstanding", "outstanding"),
+        );
+        assert!(can_approve_payment(&draft));
+        assert!(!can_prepare_payment(&draft));
+        assert!(!can_export_payment(&draft));
+        assert!(!can_confirm_payment(&draft));
+        assert!(!can_download_payment_file(&draft));
+
+        let own = view(
+            Some(batch("draft", 1, "user-2", None)),
+            sample_items("outstanding", "outstanding"),
+        );
+        assert!(!can_approve_payment(&own));
+
+        let retry_owned = view(
+            Some(batch("draft", 2, "user-1", Some("user-2"))),
+            sample_items("failed", "settled"),
+        );
+        assert!(!can_approve_payment(&retry_owned));
+        assert_eq!(payment_creator(retry_owned.batch.as_ref().unwrap()), "user-2");
+
+        let approved = view(
+            Some(batch("approved", 2, "user-1", None)),
+            sample_items("outstanding", "outstanding"),
+        );
+        assert!(can_export_payment(&approved));
+        assert!(!can_approve_payment(&approved));
+
+        let exported = view(
+            Some(batch("exported", 3, "user-1", None)),
+            sample_items("outstanding", "outstanding"),
+        );
+        assert!(can_confirm_payment(&exported));
+        assert!(can_download_payment_file(&exported));
+        assert!(!can_retry_payment(&exported));
+
+        let partial = view(
+            Some(batch("partially_settled", 4, "user-1", None)),
+            sample_items("settled", "failed"),
+        );
+        assert!(can_retry_payment(&partial));
+        assert_eq!(payment_failed_count(&partial), 1);
+        assert_eq!(payment_outstanding(&partial).len(), 1);
+
+        let settled = view(
+            Some(batch("settled", 5, "user-1", None)),
+            sample_items("settled", "settled"),
+        );
+        assert!(!can_confirm_payment(&settled));
+        assert!(can_download_payment_file(&settled));
+
+        let mut no_reader = exported.clone();
+        no_reader.permissions.retain(|held| held != "payroll.payment.read");
+        assert!(!can_download_payment_file(&no_reader));
+    }
+
+    #[test]
+    fn payment_rows_and_total_text() {
+        let draft = view(
+            Some(batch("draft", 1, "user-1", None)),
+            sample_items("outstanding", "failed"),
+        );
+        let rows = payment_item_rows(&draft.items);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "Ada Lovelace");
+        assert!(rows[0].sub.contains("outstanding"));
+        assert_eq!(rows[0].amount, "1,000.00 THB");
+        assert_eq!(payment_item_row(&draft.items[1]).amount, "500.00 THB");
+    }
+
+    #[test]
+    fn payment_create_plan_gates_and_key_replay() {
+        let empty = view(None, Vec::new());
+        let form = PaymentCreateForm {
+            format_code: "generic-csv".to_owned(),
+            bank_account_id: "bank-1".to_owned(),
+        };
+        let first = plan_payment_create(&None, &empty, &form).expect("create plan");
+        assert_eq!(first.req.source_type, "payroll");
+        assert_eq!(first.req.source_id, "run-1");
+        assert_eq!(first.req.bank_account_id.as_deref(), Some("bank-1"));
+        assert!(key_ok(&first.key));
+
+        let replay = plan_payment_create(&Some(first.clone()), &empty, &form).expect("replay");
+        assert_eq!(replay, first);
+
+        let changed = PaymentCreateForm {
+            bank_account_id: "bank-9".to_owned(),
+            ..form.clone()
+        };
+        let reminted = plan_payment_create(&Some(first.clone()), &empty, &changed).expect("remint");
+        assert_ne!(reminted.key, first.key);
+
+        let bare = PaymentCreateForm {
+            format_code: "iso20022".to_owned(),
+            bank_account_id: "  ".to_owned(),
+        };
+        let bare_plan = plan_payment_create(&None, &empty, &bare).expect("bare plan");
+        assert!(bare_plan.req.bank_account_id.is_none());
+
+        let bad_format = PaymentCreateForm {
+            format_code: "edi".to_owned(),
+            bank_account_id: String::new(),
+        };
+        assert!(plan_payment_create(&None, &empty, &bad_format).is_none());
+
+        let bad_bank = PaymentCreateForm {
+            format_code: "generic-csv".to_owned(),
+            bank_account_id: "not a bank".to_owned(),
+        };
+        assert!(plan_payment_create(&None, &empty, &bad_bank).is_none());
+
+        let drafted = view(
+            Some(batch("draft", 1, "user-1", None)),
+            sample_items("outstanding", "outstanding"),
+        );
+        assert!(plan_payment_create(&None, &drafted, &form).is_none());
+    }
+
+    #[test]
+    fn payment_command_plans_and_key_replay() {
+        let draft = view(
+            Some(batch("draft", 1, "user-1", None)),
+            sample_items("outstanding", "outstanding"),
+        );
+        let approve = plan_payment_approve(&None, &draft).expect("approve plan");
+        assert_eq!(approve.req.expected_version, 1);
+        let replay = plan_payment_approve(&Some(approve.clone()), &draft).expect("approve replay");
+        assert_eq!(replay, approve);
+        assert!(plan_payment_export(&None, &draft).is_none());
+
+        let approved = view(
+            Some(batch("approved", 2, "user-1", None)),
+            sample_items("outstanding", "outstanding"),
+        );
+        let export = plan_payment_export(&None, &approved).expect("export plan");
+        assert_eq!(export.req.id, "batch-1");
+        assert!(key_ok(&export.key));
+
+        let partial = view(
+            Some(batch("partially_settled", 4, "user-1", None)),
+            sample_items("failed", "failed"),
+        );
+        let retry = plan_payment_retry(&None, &partial).expect("retry plan");
+        assert_eq!(retry.req.expected_version, 4);
+
+        let no_failed = view(
+            Some(batch("partially_settled", 4, "user-1", None)),
+            sample_items("settled", "outstanding"),
+        );
+        assert!(plan_payment_retry(&None, &no_failed).is_none());
+    }
+
+    #[test]
+    fn payment_confirm_plan_gates_and_key_replay() {
+        let exported = view(
+            Some(batch("exported", 3, "user-1", None)),
+            sample_items("outstanding", "outstanding"),
+        );
+        let defaults = payment_confirm_lines(&exported);
+        assert_eq!(defaults.len(), 2);
+        assert!(plan_payment_confirm(&None, &exported, &defaults).is_none());
+
+        let ready = vec![
+            PaymentConfirmLine {
+                reference: "PAY-run-1-item-1".to_owned(),
+                status: "confirmed".to_owned(),
+                confirmation_ref: "bank-ref-1".to_owned(),
+                bank_transaction_id: "btx-1".to_owned(),
+                bank_version: "2".to_owned(),
+            },
+            PaymentConfirmLine {
+                reference: "PAY-run-1-item-2".to_owned(),
+                status: "failed".to_owned(),
+                confirmation_ref: String::new(),
+                bank_transaction_id: String::new(),
+                bank_version: String::new(),
+            },
+        ];
+        let first = plan_payment_confirm(&None, &exported, &ready).expect("confirm plan");
+        assert_eq!(first.req.rows.len(), 2);
+        assert_eq!(first.req.rows[0].bank_version, Some(2));
+        assert!(first.req.rows[1].confirmation_ref.is_none());
+        let replay = plan_payment_confirm(&Some(first.clone()), &exported, &ready).expect("replay");
+        assert_eq!(replay, first);
+
+        let mut changed = ready.clone();
+        changed[0].bank_version = "3".to_owned();
+        let reminted = plan_payment_confirm(&Some(first.clone()), &exported, &changed).expect("remint");
+        assert_ne!(reminted.key, first.key);
+
+        let mut failed_with_bank = ready.clone();
+        failed_with_bank[1].bank_transaction_id = "btx-9".to_owned();
+        assert!(plan_payment_confirm(&None, &exported, &failed_with_bank).is_none());
+
+        let partial_lines = ready[..1].to_vec();
+        assert!(plan_payment_confirm(&None, &exported, &partial_lines).is_none());
+
+        let mut bad_version = ready.clone();
+        bad_version[0].bank_version = "0".to_owned();
+        assert!(plan_payment_confirm(&None, &exported, &bad_version).is_none());
     }
 }

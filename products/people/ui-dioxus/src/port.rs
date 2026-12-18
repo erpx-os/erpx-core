@@ -138,6 +138,145 @@ pub struct RunPosted {
     pub net_payable_minor: i64,
 }
 
+pub const PAYMENT_FORMATS: [&str; 2] = ["generic-csv", "iso20022"];
+pub const PAYMENT_BATCH_STATUSES: [&str; 6] = [
+    "draft",
+    "approved",
+    "exported",
+    "partially_settled",
+    "settled",
+    "cancelled",
+];
+pub const PAYMENT_ITEM_STATUSES: [&str; 4] = ["outstanding", "confirmed", "failed", "settled"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentBatch {
+    pub id: String,
+    pub source_type: String,
+    pub source_id: String,
+    pub currency: String,
+    pub status: String,
+    pub format_code: String,
+    pub file_key: Option<String>,
+    pub file_checksum: Option<String>,
+    pub total_minor: i64,
+    pub version: i64,
+    pub created_by: String,
+    pub approved_by: Option<String>,
+    pub exported_at: Option<i64>,
+    pub bank_account_id: Option<String>,
+    pub retry_requested_by: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentItem {
+    pub id: String,
+    pub batch_id: String,
+    pub engagement_id: Option<String>,
+    pub person_id: Option<String>,
+    pub reference: String,
+    pub payee_name: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub status: String,
+    pub confirmation_ref: Option<String>,
+    pub settled_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentBatchView {
+    pub run_id: String,
+    pub run_state: String,
+    pub batch: Option<PaymentBatch>,
+    pub items: Vec<PaymentItem>,
+    pub actor_id: String,
+    pub permissions: Vec<String>,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentCreate {
+    pub source_type: String,
+    pub source_id: String,
+    pub format_code: String,
+    pub bank_account_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentCreated {
+    pub id: String,
+    pub status: String,
+    pub total_minor: i64,
+    pub item_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentApprove {
+    pub id: String,
+    pub expected_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentApproved {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentRetry {
+    pub id: String,
+    pub expected_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentRetried {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub retry_items: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentExport {
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentExported {
+    pub id: String,
+    pub status: String,
+    pub file_key: String,
+    pub checksum: String,
+    pub item_count: i64,
+    pub total_minor: i64,
+    pub synthetic: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentConfirmRow {
+    pub reference: String,
+    pub status: String,
+    pub confirmation_ref: Option<String>,
+    pub bank_transaction_id: Option<String>,
+    pub bank_version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentConfirm {
+    pub id: String,
+    pub rows: Vec<PaymentConfirmRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentConfirmed {
+    pub id: String,
+    pub status: String,
+    pub confirmed: i64,
+    pub failed: i64,
+}
+
 pub fn run_digest_ok(value: &str) -> bool {
     value.len() == 64
         && value
@@ -3093,6 +3232,75 @@ pub trait PeoplePort: Send + Sync {
             ))
         })
     }
+    fn get_payment_batch<'a>(&'a self, _run_id: &'a str) -> Fut<'a, PaymentBatchView> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payment batch is unavailable".into(),
+            ))
+        })
+    }
+    fn create_payment_batch<'a>(
+        &'a self,
+        _req: &'a PaymentCreate,
+        _key: &'a str,
+    ) -> Fut<'a, PaymentCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payment batch create is unavailable".into(),
+            ))
+        })
+    }
+    fn approve_payment_batch<'a>(
+        &'a self,
+        _req: &'a PaymentApprove,
+        _key: &'a str,
+    ) -> Fut<'a, PaymentApproved> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payment batch approve is unavailable".into(),
+            ))
+        })
+    }
+    fn retry_payment_batch<'a>(
+        &'a self,
+        _req: &'a PaymentRetry,
+        _key: &'a str,
+    ) -> Fut<'a, PaymentRetried> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payment batch retry is unavailable".into(),
+            ))
+        })
+    }
+    fn export_payment_batch<'a>(
+        &'a self,
+        _req: &'a PaymentExport,
+        _key: &'a str,
+    ) -> Fut<'a, PaymentExported> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payment batch export is unavailable".into(),
+            ))
+        })
+    }
+    fn confirm_payment_batch<'a>(
+        &'a self,
+        _req: &'a PaymentConfirm,
+        _key: &'a str,
+    ) -> Fut<'a, PaymentConfirmed> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payment batch confirm is unavailable".into(),
+            ))
+        })
+    }
+    fn get_payment_batch_file<'a>(&'a self, _id: &'a str) -> Fut<'a, String> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payment batch file is unavailable".into(),
+            ))
+        })
+    }
 }
 
 pub fn valid_date(value: &str) -> bool {
@@ -5564,6 +5772,283 @@ fn person_save_value(req: &PersonSave) -> Value {
         "positionId": trimmed(&req.position_id),
         "reason": trimmed(&req.reason),
     })
+}
+
+fn payment_batch_of(row: &Value) -> Option<PaymentBatch> {
+    let status = req_str(row, "status")?;
+    if !PAYMENT_BATCH_STATUSES.contains(&status.as_str()) {
+        return None;
+    }
+    let format_code = req_str(row, "format_code")?;
+    if format_code.trim().is_empty() || format_code.chars().count() > 80 {
+        return None;
+    }
+    let total_minor = row.get("total_minor")?.as_i64()?;
+    let version = row.get("version")?.as_i64()?;
+    if total_minor < 0 || version < 1 {
+        return None;
+    }
+    Some(PaymentBatch {
+        id: id_of(row)?,
+        source_type: req_str(row, "source_type")?,
+        source_id: req_str(row, "source_id")?,
+        currency: req_str(row, "currency")?,
+        status,
+        format_code,
+        file_key: opt_text_of(row, "file_key")?,
+        file_checksum: opt_text_of(row, "file_checksum")?,
+        total_minor,
+        version,
+        created_by: req_str(row, "created_by")?,
+        approved_by: opt_id_of(row, "approved_by")?,
+        exported_at: opt_num_i64(row, "exported_at")?,
+        bank_account_id: opt_id_of(row, "bank_account_id")?,
+        retry_requested_by: opt_id_of(row, "retry_requested_by")?,
+    })
+}
+
+fn opt_num_i64(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(value) => value.as_i64().map(Some),
+    }
+}
+
+fn payment_item_of(row: &Value) -> Option<PaymentItem> {
+    let status = req_str(row, "status")?;
+    if !PAYMENT_ITEM_STATUSES.contains(&status.as_str()) {
+        return None;
+    }
+    let reference = req_str(row, "reference")?;
+    if reference.trim().is_empty() || reference.len() > 256 {
+        return None;
+    }
+    let payee_name = req_str(row, "payee_name")?;
+    if payee_name.trim().is_empty() {
+        return None;
+    }
+    let amount_minor = row.get("amount_minor")?.as_i64()?;
+    if amount_minor <= 0 {
+        return None;
+    }
+    Some(PaymentItem {
+        id: id_of(row)?,
+        batch_id: req_str(row, "batch_id")?,
+        engagement_id: opt_id_of(row, "engagement_id")?,
+        person_id: opt_id_of(row, "person_id")?,
+        reference,
+        payee_name,
+        amount_minor,
+        currency: req_str(row, "currency")?,
+        status,
+        confirmation_ref: opt_text_of(row, "confirmation_ref")?,
+        settled_at: opt_num_i64(row, "settled_at")?,
+    })
+}
+
+fn payment_context_of(body: &str) -> Option<(String, Vec<String>, Option<String>, Option<String>)> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    let context = root.get("context")?;
+    let actor_id = context.get("userId")?.as_str()?.to_owned();
+    if actor_id.trim().is_empty() {
+        return None;
+    }
+    let raw_permissions = context.get("permissions")?.as_array()?;
+    let mut permissions = Vec::with_capacity(raw_permissions.len());
+    for entry in raw_permissions {
+        permissions.push(entry.as_str()?.to_owned());
+    }
+    Some((
+        actor_id,
+        permissions,
+        opt_text_of(context, "branchId")?,
+        opt_text_of(context, "departmentId")?,
+    ))
+}
+
+fn payment_view_of(
+    data: &Value,
+    run_id: &str,
+    actor_id: String,
+    permissions: Vec<String>,
+    branch_id: Option<String>,
+    department_id: Option<String>,
+) -> Option<PaymentBatchView> {
+    let raw_run = data.get("run")?;
+    let run = run_detail_of(raw_run)?;
+    if run.id != run_id {
+        return None;
+    }
+    let batch_raw = data.get("paymentBatch")?;
+    let items_raw = data.get("paymentItems")?.as_array()?;
+    let batch = match batch_raw {
+        Value::Null => None,
+        Value::Object(_) => Some(payment_batch_of(batch_raw)?),
+        _ => return None,
+    };
+    let mut items = Vec::with_capacity(items_raw.len());
+    for row in items_raw {
+        items.push(payment_item_of(row)?);
+    }
+    if let Some(found) = &batch {
+        if found.source_type != "payroll" || found.source_id != run_id {
+            return None;
+        }
+        if items.iter().any(|item| item.batch_id != found.id) {
+            return None;
+        }
+    } else if !items.is_empty() {
+        return None;
+    }
+    Some(PaymentBatchView {
+        run_id: run_id.to_owned(),
+        run_state: run.state,
+        batch,
+        items,
+        actor_id,
+        permissions,
+        branch_id,
+        department_id,
+    })
+}
+
+fn check_payment_create(req: &PaymentCreate) -> Result<(), PeopleError> {
+    if req.source_type != "payroll" {
+        return Err(PeopleError::Invalid(
+            "Prepare the payment batch from a posted payroll run.".into(),
+        ));
+    }
+    if !query_id_ok(&req.source_id) {
+        return Err(PeopleError::Invalid("payroll run id is required".into()));
+    }
+    let format_code = req.format_code.trim();
+    if format_code.is_empty()
+        || format_code.len() != req.format_code.len()
+        || format_code.chars().count() > 80
+    {
+        return Err(PeopleError::Invalid(
+            "Choose the payment export format.".into(),
+        ));
+    }
+    if let Some(bank) = &req.bank_account_id {
+        if !query_id_ok(bank) {
+            return Err(PeopleError::Invalid(
+                "Choose a valid Finance bank account.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_payment_version(id: &str, expected_version: i64) -> Result<(), PeopleError> {
+    if !query_id_ok(id) {
+        return Err(PeopleError::Invalid("payment batch id is required".into()));
+    }
+    if expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the payment batch before continuing.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_payment_confirm(req: &PaymentConfirm) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.id) {
+        return Err(PeopleError::Invalid("payment batch id is required".into()));
+    }
+    if req.rows.is_empty() || req.rows.len() > 5000 {
+        return Err(PeopleError::Invalid(
+            "Review the outstanding payment items.".into(),
+        ));
+    }
+    let mut seen: Vec<&str> = Vec::with_capacity(req.rows.len());
+    for row in &req.rows {
+        let reference = row.reference.trim();
+        if reference.is_empty()
+            || reference.len() != row.reference.len()
+            || reference.len() > 256
+            || seen.contains(&reference)
+        {
+            return Err(PeopleError::Invalid(
+                "Review the outstanding payment items.".into(),
+            ));
+        }
+        seen.push(reference);
+        if let Some(confirmation) = &row.confirmation_ref {
+            if confirmation.chars().count() > 160 {
+                return Err(PeopleError::Invalid(
+                    "Review the bank reference for this payment.".into(),
+                ));
+            }
+        }
+        match row.status.as_str() {
+            "confirmed" => {
+                let ready = row
+                    .confirmation_ref
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
+                    && row
+                        .bank_transaction_id
+                        .as_deref()
+                        .is_some_and(|value| query_id_ok(value))
+                    && row.bank_version.is_some_and(|version| version >= 1);
+                if !ready {
+                    return Err(PeopleError::Invalid(
+                        "Match the bank transaction, version and reference for each confirmed payment."
+                            .into(),
+                    ));
+                }
+            }
+            "failed" => {
+                if row.bank_transaction_id.is_some() || row.bank_version.is_some() {
+                    return Err(PeopleError::Invalid(
+                        "Rejected rows carry no bank transaction evidence.".into(),
+                    ));
+                }
+            }
+            _ => {
+                return Err(PeopleError::Invalid(
+                    "Choose Confirmed or Failed for each payment.".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn payment_confirm_value(req: &PaymentConfirm) -> Value {
+    let rows: Vec<Value> = req
+        .rows
+        .iter()
+        .map(|row| {
+            let mut object = serde_json::Map::new();
+            object.insert(
+                "reference".to_owned(),
+                Value::String(row.reference.clone()),
+            );
+            object.insert("status".to_owned(), Value::String(row.status.clone()));
+            if let Some(confirmation) = &row.confirmation_ref {
+                object.insert(
+                    "confirmationRef".to_owned(),
+                    Value::String(confirmation.clone()),
+                );
+            }
+            if let Some(transaction) = &row.bank_transaction_id {
+                object.insert(
+                    "bankTransactionId".to_owned(),
+                    Value::String(transaction.clone()),
+                );
+            }
+            if let Some(version) = row.bank_version {
+                object.insert("bankVersion".to_owned(), Value::from(version));
+            }
+            Value::Object(object)
+        })
+        .collect();
+    Value::Object(serde_json::Map::from_iter([(
+        "rows".to_owned(),
+        Value::Array(rows),
+    )]))
 }
 
 fn check_run_create(req: &RunCreate) -> Result<(), PeopleError> {
@@ -11068,6 +11553,210 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             .ok_or_else(|| PeopleError::Unavailable("malformed time entry result".into()))
         })
     }
+
+    fn get_payment_batch<'a>(&'a self, run_id: &'a str) -> Fut<'a, PaymentBatchView> {
+        Box::pin(async move {
+            if !query_id_ok(run_id) {
+                return Err(PeopleError::Invalid("payroll run id is required".into()));
+            }
+            let suffix = format!("/people/payroll/runs/{}", escape(run_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let (actor_id, permissions, branch_id, department_id) =
+                payment_context_of(&reply.body)
+                    .ok_or_else(|| PeopleError::Unavailable("malformed payment batch".into()))?;
+            payment_view_of(&data, run_id, actor_id, permissions, branch_id, department_id)
+                .ok_or_else(|| PeopleError::Unavailable("malformed payment batch".into()))
+        })
+    }
+
+    fn create_payment_batch<'a>(
+        &'a self,
+        req: &'a PaymentCreate,
+        key: &'a str,
+    ) -> Fut<'a, PaymentCreated> {
+        Box::pin(async move {
+            check_payment_create(req)?;
+            let mut object = serde_json::Map::new();
+            object.insert(
+                "sourceType".to_owned(),
+                Value::String(req.source_type.clone()),
+            );
+            object.insert(
+                "sourceId".to_owned(),
+                Value::String(req.source_id.clone()),
+            );
+            object.insert(
+                "formatCode".to_owned(),
+                Value::String(req.format_code.clone()),
+            );
+            if let Some(bank) = &req.bank_account_id {
+                object.insert("bankAccountId".to_owned(), Value::String(bank.clone()));
+            }
+            let body = Value::Object(object).to_string();
+            let reply = self.post("/people/payments/batches", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let created = PaymentCreated {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                total_minor: data.get("totalMinor").and_then(Value::as_i64).unwrap_or(0),
+                item_count: data.get("itemCount").and_then(Value::as_i64).unwrap_or(0),
+            };
+            if !query_id_ok(&created.id)
+                || created.status != "draft"
+                || created.total_minor <= 0
+                || created.item_count < 1
+                || data.get("totalMinor").and_then(Value::as_i64) != Some(created.total_minor)
+                || data.get("itemCount").and_then(Value::as_i64) != Some(created.item_count)
+            {
+                return Err(PeopleError::Unavailable(
+                    "malformed payment batch result".into(),
+                ));
+            }
+            Ok(created)
+        })
+    }
+
+    fn approve_payment_batch<'a>(
+        &'a self,
+        req: &'a PaymentApprove,
+        key: &'a str,
+    ) -> Fut<'a, PaymentApproved> {
+        Box::pin(async move {
+            check_payment_version(&req.id, req.expected_version)?;
+            let body = serde_json::json!({"expectedVersion": req.expected_version}).to_string();
+            let suffix = format!("/people/payments/batches/{}/approve", escape(&req.id));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let approved = PaymentApproved {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+            };
+            if approved.id != req.id
+                || approved.status != "approved"
+                || approved.version != req.expected_version + 1
+            {
+                return Err(PeopleError::Unavailable(
+                    "malformed payment batch result".into(),
+                ));
+            }
+            Ok(approved)
+        })
+    }
+
+    fn retry_payment_batch<'a>(
+        &'a self,
+        req: &'a PaymentRetry,
+        key: &'a str,
+    ) -> Fut<'a, PaymentRetried> {
+        Box::pin(async move {
+            check_payment_version(&req.id, req.expected_version)?;
+            let body = serde_json::json!({"expectedVersion": req.expected_version}).to_string();
+            let suffix = format!("/people/payments/batches/{}/retry", escape(&req.id));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let retried = PaymentRetried {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+                retry_items: data.get("retryItems").and_then(Value::as_i64).unwrap_or(0),
+            };
+            if retried.id != req.id
+                || retried.status != "draft"
+                || retried.version != req.expected_version + 1
+                || retried.retry_items < 1
+                || data.get("retryItems").and_then(Value::as_i64) != Some(retried.retry_items)
+            {
+                return Err(PeopleError::Unavailable(
+                    "malformed payment batch result".into(),
+                ));
+            }
+            Ok(retried)
+        })
+    }
+
+    fn export_payment_batch<'a>(
+        &'a self,
+        req: &'a PaymentExport,
+        key: &'a str,
+    ) -> Fut<'a, PaymentExported> {
+        Box::pin(async move {
+            if !query_id_ok(&req.id) {
+                return Err(PeopleError::Invalid("payment batch id is required".into()));
+            }
+            let suffix = format!("/people/payments/batches/{}/export", escape(&req.id));
+            let reply = self.post(&suffix, "{}", Some(key))?;
+            let data = data_of(&reply.body)?;
+            let exported = PaymentExported {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                file_key: req_str(&data, "fileKey").unwrap_or_default(),
+                checksum: req_str(&data, "checksum").unwrap_or_default(),
+                item_count: data.get("itemCount").and_then(Value::as_i64).unwrap_or(0),
+                total_minor: data.get("totalMinor").and_then(Value::as_i64).unwrap_or(0),
+                synthetic: data.get("synthetic").and_then(Value::as_bool).unwrap_or(false),
+            };
+            if exported.id != req.id
+                || exported.status != "exported"
+                || exported.file_key.is_empty()
+                || !run_digest_ok(&exported.checksum)
+                || exported.item_count < 1
+                || exported.total_minor <= 0
+                || !exported.synthetic
+            {
+                return Err(PeopleError::Unavailable(
+                    "malformed payment batch result".into(),
+                ));
+            }
+            Ok(exported)
+        })
+    }
+
+    fn confirm_payment_batch<'a>(
+        &'a self,
+        req: &'a PaymentConfirm,
+        key: &'a str,
+    ) -> Fut<'a, PaymentConfirmed> {
+        Box::pin(async move {
+            check_payment_confirm(req)?;
+            let body = payment_confirm_value(req).to_string();
+            let suffix = format!("/people/payments/batches/{}/confirm", escape(&req.id));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let confirmed = PaymentConfirmed {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                confirmed: data.get("confirmed").and_then(Value::as_i64).unwrap_or(-1),
+                failed: data.get("failed").and_then(Value::as_i64).unwrap_or(-1),
+            };
+            if confirmed.id != req.id
+                || !matches!(confirmed.status.as_str(), "partially_settled" | "settled")
+                || confirmed.confirmed < 0
+                || confirmed.failed < 0
+                || confirmed.confirmed + confirmed.failed != req.rows.len() as i64
+            {
+                return Err(PeopleError::Unavailable(
+                    "malformed payment batch result".into(),
+                ));
+            }
+            Ok(confirmed)
+        })
+    }
+
+    fn get_payment_batch_file<'a>(&'a self, id: &'a str) -> Fut<'a, String> {
+        Box::pin(async move {
+            if !query_id_ok(id) {
+                return Err(PeopleError::Invalid("payment batch id is required".into()));
+            }
+            let suffix = format!("/people/payments/batches/{}/file", escape(id));
+            let reply = self.get(&suffix)?;
+            if reply.body.len() > 2_000_000 {
+                return Err(PeopleError::Unavailable("malformed payment batch file".into()));
+            }
+            Ok(reply.body)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -12281,5 +12970,318 @@ mod tests {
         let err =
             run(port.get_run_detail("run-1")).expect_err("bad digest must fail closed");
         assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    fn payment_context() -> &'static str {
+        r#""context":{"userId":"user-2","permissions":["payroll.payment.prepare","finance.pay","payroll.payment.execute","payroll.payment.read"],"branchId":null,"departmentId":null}"#
+    }
+
+    fn payment_view_body(batch: &str, items: &str) -> String {
+        format!(
+            r#"{{"data":{{"run":{{"id":"run-1","status":"posted","mode":"production","version":4,"input_digest":null,"submitted_by":"user-1","approved_by":"user-2","posted_by":"user-2","adjustment_of_run_id":null}},"paymentBatch":{batch},"paymentItems":{items}}},{}}}"#,
+            payment_context()
+        )
+    }
+
+    fn payment_batch_json(status: &str, version: i64) -> String {
+        format!(
+            r#"{{"id":"batch-1","source_type":"payroll","source_id":"run-1","currency":"THB","status":"{status}","format_code":"generic-csv","file_key":null,"file_checksum":null,"total_minor":150000,"version":{version},"created_by":"user-1","approved_by":null,"exported_at":null,"bank_account_id":"bank-1","retry_requested_by":null}}"#
+        )
+    }
+
+    fn payment_item_json(reference: &str, status: &str, amount: i64) -> String {
+        format!(
+            r#"{{"id":"item-{reference}","batch_id":"batch-1","engagement_id":"eng-1","person_id":"person-1","reference":"{reference}","payee_name":"Ada Lovelace","amount_minor":{amount},"currency":"THB","status":"{status}","confirmation_ref":null,"settled_at":null}}"#
+        )
+    }
+
+    fn payment_create() -> PaymentCreate {
+        PaymentCreate {
+            source_type: "payroll".to_owned(),
+            source_id: "run-1".to_owned(),
+            format_code: "generic-csv".to_owned(),
+            bank_account_id: Some("bank-1".to_owned()),
+        }
+    }
+
+    fn payment_confirm() -> PaymentConfirm {
+        PaymentConfirm {
+            id: "batch-1".to_owned(),
+            rows: vec![
+                PaymentConfirmRow {
+                    reference: "PAY-run-1-item-1".to_owned(),
+                    status: "confirmed".to_owned(),
+                    confirmation_ref: Some("bank-ref-1".to_owned()),
+                    bank_transaction_id: Some("btx-1".to_owned()),
+                    bank_version: Some(2),
+                },
+                PaymentConfirmRow {
+                    reference: "PAY-run-1-item-2".to_owned(),
+                    status: "failed".to_owned(),
+                    confirmation_ref: Some("bank-ref-2".to_owned()),
+                    bank_transaction_id: None,
+                    bank_version: None,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn http_get_payment_batch_parse_none_and_batch() {
+        let rec = Rec::new(200, &payment_view_body("null", "[]"));
+        let port = http(rec.clone());
+        let view = run(port.get_payment_batch("run-1")).expect("empty view");
+        assert_eq!(view.run_id, "run-1");
+        assert_eq!(view.run_state, "posted");
+        assert!(view.batch.is_none());
+        assert!(view.items.is_empty());
+        assert_eq!(view.actor_id, "user-2");
+        assert!(view.permissions.contains(&"finance.pay".to_owned()));
+        assert!(view.branch_id.is_none() && view.department_id.is_none());
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/runs/run-1"));
+
+        let items = format!(
+            "[{},{}]",
+            payment_item_json("PAY-run-1-item-1", "outstanding", 100000),
+            payment_item_json("PAY-run-1-item-2", "outstanding", 50000)
+        );
+        let rec = Rec::new(200, &payment_view_body(&payment_batch_json("draft", 1), &items));
+        let port = http(rec.clone());
+        let view = run(port.get_payment_batch("run-1")).expect("batch view");
+        let batch = view.batch.expect("batch");
+        assert_eq!(batch.id, "batch-1");
+        assert_eq!(batch.status, "draft");
+        assert_eq!(batch.created_by, "user-1");
+        assert_eq!(batch.bank_account_id.as_deref(), Some("bank-1"));
+        assert_eq!(view.items.len(), 2);
+        assert_eq!(view.items[0].payee_name, "Ada Lovelace");
+        assert_eq!(view.items[1].amount_minor, 50000);
+    }
+
+    #[test]
+    fn http_get_payment_batch_malformed_fails_closed() {
+        let wrong_source = payment_batch_json("draft", 1).replace("run-1", "run-2");
+        let rec = Rec::new(200, &payment_view_body(&wrong_source, "[]"));
+        let port = http(rec.clone());
+        let err = run(port.get_payment_batch("run-1")).expect_err("source mismatch");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let orphan = format!("[{}]", payment_item_json("PAY-run-1-item-1", "outstanding", 1000));
+        let rec = Rec::new(200, &payment_view_body("null", &orphan));
+        let port = http(rec.clone());
+        let err = run(port.get_payment_batch("run-1")).expect_err("items without batch");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let no_context = r#"{"data":{"run":{"id":"run-1","status":"posted","mode":"production","version":4,"input_digest":null,"submitted_by":null,"approved_by":null,"posted_by":null,"adjustment_of_run_id":null},"paymentBatch":null,"paymentItems":[]}}"#;
+        let rec = Rec::new(200, no_context);
+        let port = http(rec.clone());
+        let err = run(port.get_payment_batch("run-1")).expect_err("missing context");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let bad_status = payment_batch_json("shipped", 1);
+        let rec = Rec::new(200, &payment_view_body(&bad_status, "[]"));
+        let port = http(rec.clone());
+        let err = run(port.get_payment_batch("run-1")).expect_err("unknown batch status");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_create_payment_batch_shape_replay_and_parse() {
+        let rec = Rec::new(
+            201,
+            r#"{"data":{"id":"batch-1","status":"draft","totalMinor":150000,"itemCount":2}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.create_payment_batch(&payment_create(), "people-payment-create:abc123"))
+            .expect("created");
+        assert_eq!(done.id, "batch-1");
+        assert_eq!(done.total_minor, 150000);
+        assert_eq!(done.item_count, 2);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payments/batches"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-payment-create:abc123")
+        );
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["sourceType"], "payroll");
+        assert_eq!(body["sourceId"], "run-1");
+        assert_eq!(body["formatCode"], "generic-csv");
+        assert_eq!(body["bankAccountId"], "bank-1");
+
+        let mut bare = payment_create();
+        bare.bank_account_id = None;
+        let rec = Rec::new(
+            201,
+            r#"{"data":{"id":"batch-1","status":"approved","totalMinor":150000,"itemCount":2}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.create_payment_batch(&bare, "people-payment-create:abc123"))
+            .expect_err("non-draft receipt must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+        let calls = rec.calls();
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert!(body.get("bankAccountId").is_none());
+    }
+
+    #[test]
+    fn http_payment_batch_command_shapes_and_parse() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"batch-1","status":"approved","version":2}}"#,
+        );
+        let port = http(rec.clone());
+        let approve = PaymentApprove {
+            id: "batch-1".to_owned(),
+            expected_version: 1,
+        };
+        let done = run(port.approve_payment_batch(&approve, "people-payment-approve:abc123"))
+            .expect("approved");
+        assert_eq!(done.version, 2);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payments/batches/batch-1/approve"));
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["expectedVersion"], 1);
+
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"batch-1","status":"draft","version":4,"retryItems":1}}"#,
+        );
+        let port = http(rec.clone());
+        let retry = PaymentRetry {
+            id: "batch-1".to_owned(),
+            expected_version: 3,
+        };
+        let done = run(port.retry_payment_batch(&retry, "people-payment-retry:abc123"))
+            .expect("retried");
+        assert_eq!(done.retry_items, 1);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payments/batches/batch-1/retry"));
+
+        let checksum = "a".repeat(64);
+        let body = format!(
+            r#"{{"data":{{"id":"batch-1","status":"exported","fileKey":"acme/people/payments/batch-1/attempt-2.csv","checksum":"{checksum}","itemCount":2,"totalMinor":150000,"synthetic":true}}}}"#
+        );
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let export = PaymentExport {
+            id: "batch-1".to_owned(),
+        };
+        let done = run(port.export_payment_batch(&export, "people-payment-export:abc123"))
+            .expect("exported");
+        assert!(done.file_key.ends_with("attempt-2.csv"));
+        assert_eq!(done.item_count, 2);
+
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"batch-1","status":"partially_settled","confirmed":1,"failed":1}}"#,
+        );
+        let port = http(rec.clone());
+        let done =
+            run(port.confirm_payment_batch(&payment_confirm(), "people-payment-confirm:abc123"))
+                .expect("confirmed");
+        assert_eq!(done.confirmed, 1);
+        assert_eq!(done.failed, 1);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payments/batches/batch-1/confirm"));
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["rows"][0]["reference"], "PAY-run-1-item-1");
+        assert_eq!(body["rows"][0]["bankTransactionId"], "btx-1");
+        assert_eq!(body["rows"][0]["bankVersion"], 2);
+        assert!(body["rows"][1].get("bankTransactionId").is_none());
+
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"batch-1","status":"settled","confirmed":1,"failed":0}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.confirm_payment_batch(&payment_confirm(), "people-payment-confirm:abc123"))
+            .expect_err("count mismatch must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let rec = Rec::new(200, "reference,status\nPAY-1,confirmed\n");
+        let port = http(rec.clone());
+        let file = run(port.get_payment_batch_file("batch-1")).expect("file");
+        assert!(file.contains("PAY-1"));
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payments/batches/batch-1/file"));
+    }
+
+    #[test]
+    fn http_payment_batch_errors_map_honestly() {
+        let denied = r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#;
+        let rec = Rec::new(403, denied);
+        let port = http(rec.clone());
+        let approve = PaymentApprove {
+            id: "batch-1".to_owned(),
+            expected_version: 1,
+        };
+        let err = run(port.approve_payment_batch(&approve, "people-payment-approve:abc123"))
+            .expect_err("denied approve");
+        assert!(matches!(err, PeopleError::Unauthorized));
+
+        let conflict = r#"{"error":{"code":"SELF_REVIEW_FORBIDDEN","message":"A different person must approve the payment batch."}}"#;
+        let rec = Rec::new(409, conflict);
+        let port = http(rec.clone());
+        let approve = PaymentApprove {
+            id: "batch-1".to_owned(),
+            expected_version: 1,
+        };
+        let err = run(port.approve_payment_batch(&approve, "people-payment-approve:abc123"))
+            .expect_err("self review conflict");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let rec = Rec::new(503, "down");
+        let port = http(rec.clone());
+        let export = PaymentExport {
+            id: "batch-1".to_owned(),
+        };
+        let err = run(port.export_payment_batch(&export, "people-payment-export:abc123"))
+            .expect_err("unavailable export");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_payment_batch_validation_stays_local() {
+        let mut wrong_source = payment_create();
+        wrong_source.source_type = "contractor".to_owned();
+        let rec = Rec::new(201, "{}");
+        let port = http(rec.clone());
+        let err = run(port.create_payment_batch(&wrong_source, "people-payment-create:abc123"))
+            .expect_err("contractor source is outside this journey");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut blank_bank = payment_create();
+        blank_bank.bank_account_id = Some(" ".to_owned());
+        let rec = Rec::new(201, "{}");
+        let port = http(rec.clone());
+        let err = run(port.create_payment_batch(&blank_bank, "people-payment-create:abc123"))
+            .expect_err("blank bank account");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut missing_evidence = payment_confirm();
+        missing_evidence.rows[0].bank_version = None;
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.confirm_payment_batch(&missing_evidence, "people-payment-confirm:abc123"))
+            .expect_err("confirmed row needs bank version");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut duplicate = payment_confirm();
+        duplicate.rows[1].reference = duplicate.rows[0].reference.clone();
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.confirm_payment_batch(&duplicate, "people-payment-confirm:abc123"))
+            .expect_err("duplicate references");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
     }
 }
