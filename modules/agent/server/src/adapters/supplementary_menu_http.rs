@@ -7,9 +7,9 @@ use crate::application::supplementary_menu::{
     publish_menu_definition, read_menu_submissions, submit_menu_submission,
     validate_menu_definition, validate_menu_submission,
 };
-use crate::domain::menu_impact::{MenuHumanDecision, classify_menu_impact};
+use crate::domain::menu_impact::{MenuHumanDecision, MenuImpactReason, classify_menu_impact};
 use crate::domain::supplementary_menu::{
-    MenuDefinition, MenuDefinitionState, ValidatedMenuSubmission,
+    MenuDefinition, MenuDefinitionState, MenuFieldKind, ValidatedMenuSubmission,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -36,6 +36,8 @@ pub struct MenuPublishContext {
     pub actor_id: Option<String>,
     pub company_id: String,
     pub has_publish_permission: bool,
+    pub money_write: bool,
+    pub visible_menu_ids: BTreeSet<String>,
     pub approved_extension_fields: BTreeSet<String>,
 }
 
@@ -59,6 +61,7 @@ pub struct MenuSubmissionContext {
     pub approved_extension_fields: BTreeSet<String>,
     pub actor_roles: BTreeSet<String>,
     pub authorized_fields: BTreeSet<String>,
+    pub money_write: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +74,8 @@ pub struct MenuSubmissionHttpInput {
 pub struct MenuReadContext {
     pub actor_id: Option<String>,
     pub company_id: String,
+    pub visible_menu_ids: BTreeSet<String>,
+    pub read_all_records: bool,
     pub approved_extension_fields: BTreeSet<String>,
     pub actor_roles: BTreeSet<String>,
     pub read_authorized_fields: BTreeSet<String>,
@@ -265,6 +270,79 @@ fn published_not_found() -> BusinessError {
         "MENU_PUBLISHED_NOT_FOUND",
         "No published supplementary menu exists for this menu.",
     )
+}
+
+fn menu_not_visible() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "MENU_NOT_VISIBLE",
+        "No visible supplementary menu exists for this menu.",
+    )
+}
+
+fn menu_visible(visible_menu_ids: &BTreeSet<String>, menu_id: &str) -> bool {
+    visible_menu_ids.contains(menu_id)
+}
+
+fn money_write_denied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MENU_PUBLISH_MONEY_WRITE_DENIED",
+        "Publishing a supplementary menu that adds or changes a money field requires money-write permission.",
+    )
+}
+
+fn submission_money_write_denied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MENU_SUBMISSION_MONEY_WRITE_DENIED",
+        "Submitting a value for a money field requires money-write permission.",
+    )
+}
+
+fn money_field_names(definition: &MenuDefinition) -> BTreeSet<&str> {
+    definition
+        .fields
+        .iter()
+        .filter(|field| field.kind == MenuFieldKind::Money)
+        .map(|field| field.name.as_str())
+        .collect()
+}
+
+fn publish_is_money_affecting(published: Option<&MenuDefinition>, draft: &MenuDefinition) -> bool {
+    let money = money_field_names(draft);
+    let Some(published) = published else {
+        return !money.is_empty();
+    };
+    if classify_menu_impact(published, draft)
+        .impact
+        .contains(MenuImpactReason::MoneyFieldChanged)
+    {
+        return true;
+    }
+    if money != money_field_names(published) {
+        return true;
+    }
+    draft.fields.iter().any(|after| {
+        let Some(before) = published
+            .fields
+            .iter()
+            .find(|field| field.name == after.name)
+        else {
+            return false;
+        };
+        before != after
+            && (before.kind == MenuFieldKind::Money || after.kind == MenuFieldKind::Money)
+    })
+}
+
+fn record_visible(context: &MenuReadContext, row: &VisibleMenuSubmission) -> bool {
+    context.read_all_records
+        || context
+            .actor_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|actor| !actor.is_empty() && actor == row.actor_id.as_str())
 }
 
 fn no_published_version() -> BusinessError {
@@ -478,6 +556,9 @@ pub async fn publish_initial_http<P: SupplementaryMenuPorts>(
     if draft.company_id != context.company_id {
         return Err(company_mismatch().into());
     }
+    if !context.money_write && publish_is_money_affecting(None, &draft) {
+        return Err(money_write_denied().into());
+    }
     publish_initial_menu_definition(ports, &publish_input(context, input)).await
 }
 
@@ -490,6 +571,12 @@ pub async fn publish_http<P: SupplementaryMenuPorts>(
     let draft = parse_menu_definition(&input.draft, &context.approved_extension_fields)?;
     if draft.company_id != context.company_id {
         return Err(company_mismatch().into());
+    }
+    if !context.money_write {
+        let published = ports.published(&draft.id, &draft.company_id).await?;
+        if publish_is_money_affecting(published.as_ref(), &draft) {
+            return Err(money_write_denied().into());
+        }
     }
     publish_menu_definition(ports, &publish_input(context, input)).await
 }
@@ -542,7 +629,9 @@ pub async fn published_http<P: SupplementaryMenuPorts>(
     require_actor::<P>(context)?;
     let found = ports.published(menu_id, &context.company_id).await?;
     if let Some(definition) = &found {
-        if definition.company_id != context.company_id {
+        if definition.company_id != context.company_id
+            || !menu_visible(&context.visible_menu_ids, &definition.id)
+        {
             return Ok(None);
         }
         validate_menu_definition(definition, &context.approved_extension_fields)?;
@@ -563,15 +652,20 @@ pub async fn list_published_http<P: SupplementaryMenuPorts>(
     let definitions = ports
         .list_published(&context.company_id, after_id, limit)
         .await?;
-    for definition in &definitions {
+    let mut visible = Vec::with_capacity(definitions.len());
+    for definition in definitions {
         if definition.company_id != context.company_id
             || definition.state != MenuDefinitionState::Published
         {
             return Err(unavailable().into());
         }
-        validate_menu_definition(definition, &context.approved_extension_fields)?;
+        if !menu_visible(&context.visible_menu_ids, &definition.id) {
+            continue;
+        }
+        validate_menu_definition(&definition, &context.approved_extension_fields)?;
+        visible.push(definition);
     }
-    Ok(definitions)
+    Ok(visible)
 }
 
 pub async fn review_decision_http<P: SupplementaryMenuPorts>(
@@ -599,6 +693,9 @@ pub async fn review_decision_http<P: SupplementaryMenuPorts>(
     validate_menu_definition(&published, &context.approved_extension_fields)?;
     if classify_menu_impact(&published, &stored) != stored_gate.assessment {
         return Err(stored_assessment_mismatch().into());
+    }
+    if !context.money_write && publish_is_money_affecting(Some(&published), &stored) {
+        return Err(money_write_denied().into());
     }
     let record = if stored_gate.decision == MenuHumanDecision::PublishDenied {
         stored_gate.assessment.clone().decide(
@@ -673,6 +770,31 @@ fn submission_input(
     }
 }
 
+async fn require_submission_money_write<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuSubmissionContext,
+    menu_id: &str,
+    values: &Value,
+) -> Result<(), P::Error> {
+    if context.money_write {
+        return Ok(());
+    }
+    let Some(definition) = ports.published(menu_id, &context.company_id).await? else {
+        return Ok(());
+    };
+    if definition.id != menu_id || definition.company_id != context.company_id {
+        return Ok(());
+    }
+    let money = money_field_names(&definition);
+    if values
+        .as_object()
+        .is_some_and(|object| object.keys().any(|name| money.contains(name.as_str())))
+    {
+        return Err(submission_money_write_denied().into());
+    }
+    Ok(())
+}
+
 pub async fn validated_submission_http<P: SupplementaryMenuPorts>(
     ports: &mut P,
     context: &MenuSubmissionContext,
@@ -680,6 +802,7 @@ pub async fn validated_submission_http<P: SupplementaryMenuPorts>(
     input: &MenuSubmissionHttpInput,
 ) -> Result<ValidatedMenuSubmission, P::Error> {
     require_submission_actor::<P>(context)?;
+    require_submission_money_write(ports, context, menu_id, &input.values).await?;
     validate_menu_submission(ports, &submission_input(context, menu_id, input)).await
 }
 
@@ -696,6 +819,7 @@ pub async fn submit_menu_http<P: SupplementaryMenuPorts>(
         .as_deref()
         .map(str::trim)
         .unwrap_or_default();
+    require_submission_money_write(ports, context, menu_id, &input.values).await?;
     submit_menu_submission(
         ports,
         &submission_input(context, menu_id, input),
@@ -751,11 +875,18 @@ pub async fn read_menu_submissions_http<P: SupplementaryMenuPorts>(
     expected_version: i64,
 ) -> Result<Vec<VisibleMenuSubmission>, P::Error> {
     require_read_actor::<P>(context)?;
-    read_menu_submissions(
+    if !menu_visible(&context.visible_menu_ids, menu_id) {
+        return Err(menu_not_visible().into());
+    }
+    let rows = read_menu_submissions(
         ports,
         &submission_read_input(context, menu_id, expected_version, false),
     )
-    .await
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| record_visible(context, row))
+        .collect())
 }
 
 pub async fn export_menu_submissions_http<P: SupplementaryMenuPorts>(
@@ -765,11 +896,18 @@ pub async fn export_menu_submissions_http<P: SupplementaryMenuPorts>(
     expected_version: i64,
 ) -> Result<Vec<VisibleMenuSubmission>, P::Error> {
     require_read_actor::<P>(context)?;
-    export_menu_submissions(
+    if !menu_visible(&context.visible_menu_ids, menu_id) {
+        return Err(menu_not_visible().into());
+    }
+    let rows = export_menu_submissions(
         ports,
         &submission_read_input(context, menu_id, expected_version, true),
     )
-    .await
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| record_visible(context, row))
+        .collect())
 }
 
 fn parse_submission_input(body: &Value) -> Result<MenuSubmissionHttpInput, BusinessError> {
@@ -1510,6 +1648,7 @@ mod tests {
                     approved_extension_fields: publish.approved_extension_fields.clone(),
                     actor_roles: ["managers".to_owned()].into_iter().collect(),
                     authorized_fields: ["note".to_owned()].into_iter().collect(),
+                    money_write: false,
                 };
                 let mut store = self.store.lock().await;
                 submit_menu_http(
@@ -1532,6 +1671,8 @@ mod tests {
                 let context = MenuReadContext {
                     actor_id: publish.actor_id.clone(),
                     company_id: publish.company_id.clone(),
+                    visible_menu_ids: publish.visible_menu_ids.clone(),
+                    read_all_records: false,
                     approved_extension_fields: publish.approved_extension_fields.clone(),
                     actor_roles: ["managers".to_owned()].into_iter().collect(),
                     read_authorized_fields: ["note".to_owned()].into_iter().collect(),
@@ -1559,6 +1700,8 @@ mod tests {
                 let context = MenuReadContext {
                     actor_id: publish.actor_id.clone(),
                     company_id: publish.company_id.clone(),
+                    visible_menu_ids: publish.visible_menu_ids.clone(),
+                    read_all_records: false,
                     approved_extension_fields: publish.approved_extension_fields.clone(),
                     actor_roles: ["managers".to_owned()].into_iter().collect(),
                     read_authorized_fields: ["note".to_owned()].into_iter().collect(),
@@ -1583,6 +1726,15 @@ mod tests {
             actor_id: Some("editor-1".to_owned()),
             company_id: "company".to_owned(),
             has_publish_permission: true,
+            money_write: false,
+            visible_menu_ids: [
+                "menu-shift-record".to_owned(),
+                "menu-a".to_owned(),
+                "menu-b".to_owned(),
+                "menu-c".to_owned(),
+            ]
+            .into_iter()
+            .collect(),
             approved_extension_fields: ["shift.note".to_owned(), "shift.extra".to_owned()]
                 .into_iter()
                 .collect(),
@@ -1689,7 +1841,7 @@ mod tests {
             "versionInUse": 0
         });
         assert!(parse_publish_input(&base, false).is_ok());
-        for field in ["actorId", "companyId", "hasPublishPermission"] {
+        for field in ["actorId", "companyId", "hasPublishPermission", "moneyWrite"] {
             let mut claimed = base.clone();
             claimed[field] = serde_json::json!("forged");
             assert!(parse_publish_input(&claimed, false).is_err(), "{field}");
@@ -2208,6 +2360,7 @@ mod tests {
             approved_extension_fields: context().approved_extension_fields,
             actor_roles: ["managers".to_owned()].into_iter().collect(),
             authorized_fields: ["note".to_owned()].into_iter().collect(),
+            money_write: false,
         }
     }
 
@@ -2249,6 +2402,7 @@ mod tests {
             "collection",
             "extensionValues",
             "menuId",
+            "moneyWrite",
         ] {
             let mut claimed = base.clone();
             claimed[field] = serde_json::json!("forged");
@@ -2504,6 +2658,8 @@ mod tests {
         MenuReadContext {
             actor_id: Some("editor-1".to_owned()),
             company_id: "company".to_owned(),
+            visible_menu_ids: ["menu-shift-record".to_owned()].into_iter().collect(),
+            read_all_records: false,
             approved_extension_fields: [
                 "shift.note".to_owned(),
                 "shift.extra".to_owned(),
@@ -2621,5 +2777,287 @@ mod tests {
         assert_eq!(status, 401);
         assert_eq!(body["error"]["code"], "MENU_SUBMISSION_UNAUTHENTICATED");
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn published_http_hides_menu_without_visibility_grant() {
+        let mut fake = seeded_store();
+        let mut denied = context();
+        denied.visible_menu_ids.clear();
+        let found = published_http(&mut fake, &denied, "menu-shift-record")
+            .await
+            .unwrap();
+        assert!(found.is_none());
+        let mut allowed = context();
+        allowed.has_publish_permission = false;
+        let found = published_http(&mut fake, &allowed, "menu-shift-record")
+            .await
+            .unwrap();
+        assert_eq!(found.unwrap().version, 1);
+    }
+
+    #[tokio::test]
+    async fn list_published_http_excludes_invisible_menus() {
+        let mut fake = Fake {
+            published_list: vec![
+                list_definition("menu-a", "A record", 1),
+                list_definition("menu-b", "B record", 2),
+                list_definition("menu-c", "C record", 3),
+            ],
+            ..Default::default()
+        };
+        let mut restricted = context();
+        restricted.visible_menu_ids = ["menu-b".to_owned()].into_iter().collect();
+        let definitions = list_published_http(&mut fake, &restricted, None, 100)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = definitions.iter().map(|value| value.id.as_str()).collect();
+        assert_eq!(ids, vec!["menu-b"]);
+    }
+
+    #[tokio::test]
+    async fn read_submissions_drop_denied_records_and_keep_allowed() {
+        let mut fake = read_store();
+        fake.stored.push(StoredMenuSubmission {
+            id: 8,
+            version: 1,
+            actor_id: "other-1".to_owned(),
+            values: [("note".to_owned(), serde_json::json!("Other shift"))]
+                .into_iter()
+                .collect(),
+        });
+        let own = read_context(&["auditors"], true, true);
+        let rows = read_menu_submissions_http(&mut fake, &own, "menu-shift-record", 1)
+            .await
+            .unwrap();
+        let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+        assert_eq!(ids, vec![7]);
+        assert!(rows.iter().all(|row| row.actor_id == "editor-1"));
+        let exported = export_menu_submissions_http(&mut fake, &own, "menu-shift-record", 1)
+            .await
+            .unwrap();
+        let ids: Vec<i64> = exported.iter().map(|row| row.id).collect();
+        assert_eq!(ids, vec![7]);
+        let mut all = read_context(&["auditors"], true, true);
+        all.read_all_records = true;
+        let rows = read_menu_submissions_http(&mut fake, &all, "menu-shift-record", 1)
+            .await
+            .unwrap();
+        let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+        assert_eq!(ids, vec![7, 8]);
+    }
+
+    #[tokio::test]
+    async fn read_submissions_denied_without_visible_menu() {
+        let mut fake = read_store();
+        let mut denied = read_context(&["auditors"], true, true);
+        denied.visible_menu_ids.clear();
+        denied.read_all_records = true;
+        let err = read_menu_submissions_http(&mut fake, &denied, "menu-shift-record", 1)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_NOT_VISIBLE");
+        assert_eq!(err.kind, FailureKind::NotFound);
+        let err = export_menu_submissions_http(&mut fake, &denied, "menu-shift-record", 1)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_NOT_VISIBLE");
+        assert_eq!(err.kind, FailureKind::NotFound);
+    }
+
+    fn money_draft(version: i64, title: &str) -> Value {
+        serde_json::json!({
+            "id": "menu-shift-record",
+            "companyId": "company",
+            "title": title,
+            "version": version,
+            "storage": {"collection": "ext_shift_records"},
+            "fields": [
+                {"name": "note", "label": "Note", "kind": "text", "required": true,
+                 "extensionField": "shift.note"},
+                {"name": "amount", "label": "Amount", "kind": "money", "required": false,
+                 "extensionField": "shift.amount"}
+            ]
+        })
+    }
+
+    fn publish_context(money_write: bool) -> MenuPublishContext {
+        let mut value = context();
+        value.money_write = money_write;
+        value
+            .approved_extension_fields
+            .insert("shift.amount".to_owned());
+        value
+    }
+
+    fn publish_input_for(draft: Value, version_in_use: i64) -> MenuPublishHttpInput {
+        MenuPublishHttpInput {
+            draft,
+            decision: MenuHumanDecision::PublishApproved,
+            version_in_use,
+        }
+    }
+
+    #[tokio::test]
+    async fn submission_money_write_requires_money_permission() {
+        let mut fake = read_store();
+        let mut denied = submission_context();
+        denied
+            .approved_extension_fields
+            .insert("shift.amount".to_owned());
+        denied.authorized_fields.insert("amount".to_owned());
+        let money = submission_input(
+            1,
+            serde_json::json!({"note": "Morning shift", "amount": 1250}),
+        );
+        let err = validated_submission_http(
+            &mut fake,
+            &denied,
+            "menu-shift-record",
+            &money,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_MONEY_WRITE_DENIED");
+        assert_eq!(err.kind, FailureKind::Forbidden);
+        let err = submit_menu_http(
+            &mut fake,
+            &denied,
+            "menu-shift-record",
+            &money,
+            "money-key-1",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_MONEY_WRITE_DENIED");
+        assert!(fake.submissions.is_empty());
+        let plain = submission_input(1, serde_json::json!({"note": "Morning shift"}));
+        submit_menu_http(
+            &mut fake,
+            &denied,
+            "menu-shift-record",
+            &plain,
+            "money-key-2",
+        )
+        .await
+        .unwrap();
+        assert_eq!(fake.submissions.len(), 1);
+        let mut allowed = denied.clone();
+        allowed.money_write = true;
+        let validated = submit_menu_http(
+            &mut fake,
+            &allowed,
+            "menu-shift-record",
+            &money,
+            "money-key-3",
+        )
+        .await
+        .unwrap();
+        assert!(validated.values.contains_key("amount"));
+        assert_eq!(fake.submissions.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn publish_money_write_gates_initial_and_money_affecting_drafts() {
+        let mut fake = Fake::default();
+        let denied = publish_context(false);
+        let err = publish_initial_http(
+            &mut fake,
+            &denied,
+            &publish_input_for(money_draft(1, "Shift record"), 0),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_PUBLISH_MONEY_WRITE_DENIED");
+        assert_eq!(err.kind, FailureKind::Forbidden);
+        assert!(fake.published.is_none());
+        let allowed = publish_context(true);
+        let gate = publish_initial_http(
+            &mut fake,
+            &denied,
+            &publish_input_for(draft(1, "Shift record", true, "ext_shift_records"), 0),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        let err = publish_http(
+            &mut fake,
+            &denied,
+            &publish_input_for(money_draft(2, "Shift record"), 1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_PUBLISH_MONEY_WRITE_DENIED");
+        assert_eq!(fake.published.as_ref().unwrap().version, 1);
+        assert!(fake.pending.is_none());
+        let gate = publish_http(
+            &mut fake,
+            &allowed,
+            &publish_input_for(money_draft(2, "Shift record"), 1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(fake.published.as_ref().unwrap().version, 2);
+        let gate = publish_http(
+            &mut fake,
+            &denied,
+            &publish_input_for(money_draft(3, "Shift notes"), 2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        let saved = fake.published.as_ref().unwrap();
+        assert_eq!(saved.version, 3);
+        assert_eq!(saved.title, "Shift notes");
+        let mut flipped = money_draft(4, "Shift notes");
+        flipped["fields"][1]["kind"] = serde_json::json!("text");
+        let err = publish_http(&mut fake, &denied, &publish_input_for(flipped, 3))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_PUBLISH_MONEY_WRITE_DENIED");
+        assert_eq!(fake.published.as_ref().unwrap().version, 3);
+    }
+
+    #[tokio::test]
+    async fn review_money_write_gates_money_affecting_pending_draft() {
+        let mut fake = Fake::default();
+        let denied = publish_context(false);
+        let allowed = publish_context(true);
+        let gate = publish_initial_http(
+            &mut fake,
+            &denied,
+            &publish_input_for(draft(1, "Shift record", true, "ext_shift_records"), 0),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        let pending_input = MenuPublishHttpInput {
+            draft: money_draft(2, "Shift record"),
+            decision: MenuHumanDecision::Pending,
+            version_in_use: 1,
+        };
+        let gate = publish_http(&mut fake, &allowed, &pending_input)
+            .await
+            .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+        assert!(fake.pending.is_some());
+        let decision = MenuReviewDecisionHttpInput {
+            decision: MenuHumanDecision::PublishApproved,
+            version_in_use: 1,
+        };
+        let err = review_decision_http(&mut fake, &denied, "menu-shift-record", &decision)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_PUBLISH_MONEY_WRITE_DENIED");
+        assert_eq!(err.kind, FailureKind::Forbidden);
+        assert_eq!(fake.published.as_ref().unwrap().version, 1);
+        assert!(fake.pending.is_some());
+        let gate = review_decision_http(&mut fake, &allowed, "menu-shift-record", &decision)
+            .await
+            .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(fake.published.as_ref().unwrap().version, 2);
+        assert!(fake.pending.is_none());
     }
 }

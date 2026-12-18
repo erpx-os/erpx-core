@@ -38,6 +38,7 @@ pub(crate) const MENU_VISIBLE_PREFIX: &str = "agent.menu.visible:";
 pub(crate) const MENU_RECORDS_READ_ALL_PERMISSION: &str = "agent.menu.records.read_all";
 pub(crate) const MENU_MONEY_READ_PERMISSION: &str = "agent.menu.money.read";
 pub(crate) const MENU_MONEY_EXPORT_PERMISSION: &str = "agent.menu.money.export";
+pub(crate) const MENU_MONEY_WRITE_PERMISSION: &str = "agent.menu.money.write";
 const MAX_VISIBLE_GRANTS: usize = 512;
 
 fn unavailable() -> BusinessError {
@@ -451,6 +452,7 @@ impl SupplementaryMenuBackend {
             ),
             company_id,
             has_publish_permission: permissions.contains(MENU_PUBLISH_PERMISSION),
+            money_write: permissions.contains(MENU_MONEY_WRITE_PERMISSION),
             visible_menu_ids: visible_grants(&permissions),
         })
     }
@@ -461,6 +463,7 @@ impl SupplementaryMenuBackend {
         holding_slug: &str,
     ) -> Result<MenuSubmissionContext, BusinessError> {
         let company_id = single_header(headers, CONTEXT_COMPANY)?.unwrap_or_default();
+        let permissions = permission_set(headers)?;
         Ok(MenuSubmissionContext {
             actor_id: single_header(headers, CONTEXT_USER)?,
             approved_extension_fields: approved_for(
@@ -471,6 +474,7 @@ impl SupplementaryMenuBackend {
             company_id,
             actor_roles: parse_roles(single_header(headers, CONTEXT_ROLES)?)?,
             authorized_fields: BTreeSet::new(),
+            money_write: permissions.contains(MENU_MONEY_WRITE_PERMISSION),
         })
     }
 }
@@ -1045,6 +1049,7 @@ mod submission_context_tests {
                 actor_id: actor_id.map(str::to_owned),
                 company_id: company_id.to_owned(),
                 has_publish_permission,
+                money_write: false,
                 visible_menu_ids: BTreeSet::new(),
                 approved_extension_fields: BTreeSet::new(),
             }
@@ -1186,6 +1191,7 @@ mod submission_context_tests {
             actor_id: Some("u-1".to_owned()),
             company_id: "co-1".to_owned(),
             has_publish_permission: false,
+            money_write: false,
             visible_menu_ids: BTreeSet::new(),
             approved_extension_fields: set(&["menu.note", "menu.hours", "menu.audit"]),
         }
