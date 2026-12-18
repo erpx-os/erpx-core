@@ -21401,6 +21401,7 @@ if !finance_payment_export_stub_targets.is_empty() {
             let mut transit_targets = Vec::new();
             let mut count_targets = Vec::new();
             let mut transfer_targets = Vec::new();
+            let mut transfer_options_targets = Vec::new();
             let mut landed_cost_targets = Vec::new();
             let mut landed_cost_detail_targets = Vec::new();
             let mut count_read_targets = Vec::new();
@@ -21570,6 +21571,23 @@ if !finance_payment_export_stub_targets.is_empty() {
                     },
                     pools[index + 1].clone(),
                 ));
+                transfer_options_targets.push(
+                    erpx_inventory_server::public::native_transfer_options::TransferOptionsTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        backend: Arc::new(
+                            crate::inventory_transfer_commands::InventoryTransferOptionsBackend {
+                                policy: config.policy.clone(),
+                                scopes: Arc::new(FieldServiceReadScopeHeaders),
+                                authorizer: authorizer.clone(),
+                                holding: holding_id.clone(),
+                                companies: companies.iter().cloned().collect(),
+                                catalogue: catalogue.clone(),
+                                clock: Arc::new(SharedClock(clock.clone())),
+                            },
+                        ),
+                    },
+                );
                 count_read_targets.push(
                     erpx_inventory_server::public::native_count_reads::CountReadTarget {
                         host: holding.host.clone(),
@@ -21747,6 +21765,14 @@ if !finance_payment_export_stub_targets.is_empty() {
                         landed_cost_detail_targets,
                     )
                     .map_err(|_| "PRIVATE_API_INVENTORY_LANDED_COST_CONFIGURATION_INVALID")?,
+                );
+            }
+            if !transfer_options_targets.is_empty() {
+                router = router.merge(
+                    erpx_inventory_server::public::native_transfer_options::router(
+                        transfer_options_targets,
+                    )
+                    .map_err(|_| "PRIVATE_API_INVENTORY_TRANSFER_OPTIONS_CONFIGURATION_INVALID")?,
                 );
             }
             if !count_read_targets.is_empty() {

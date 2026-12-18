@@ -20,13 +20,12 @@ use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis,
 };
 use erpx_projects_server::public::project_read::{
-    PgProjectRead, ProjectReadScope, ProjectRow, not_found, read_project_milestones,
-    read_visible_project, read_visible_projects,
+    PgProjectRead, ProjectMilestones, ProjectReadScope, ProjectRow, not_found,
+    read_project_milestones, read_visible_project, read_visible_projects,
 };
 use erpx_projects_server::public::project_read_http::{
     ProjectReadHttpBackend, ProjectReadHttpFuture, ProjectReadHttpRequest,
 };
-use erpx_projects_server::public::project_wbs::MilestoneRow;
 use sqlx::PgConnection;
 use std::sync::Arc;
 
@@ -319,20 +318,18 @@ impl ProjectReadHttpBackend for ProjectReadBackend {
     fn list_milestones<'a>(
         &'a self,
         request: ProjectReadHttpRequest<'a>,
-    ) -> ProjectReadHttpFuture<'a, Vec<MilestoneRow>> {
+    ) -> ProjectReadHttpFuture<'a, ProjectMilestones> {
         Box::pin(async move {
             let (company, user) = self.verified_actor(&request).await?;
             self.require_wbs_history(&company).await?;
             let scope = Self::scope(&company, &user, request.project_id.unwrap_or_default())?;
             let repository = PgProjectRead::new(self.pool.clone());
-            let rows = read_project_milestones(&scope, &repository, self.clock.now())
-                .await?
-                .milestones;
+            let milestones = read_project_milestones(&scope, &repository, self.clock.now()).await?;
             self.recheck(&request, &company, &user).await?;
             if read_visible_project(&scope, &repository).await?.is_none() {
                 return Err(not_found());
             }
-            Ok(rows)
+            Ok(milestones)
         })
     }
 }
