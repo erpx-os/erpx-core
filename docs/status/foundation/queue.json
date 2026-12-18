@@ -181,7 +181,8 @@
       "id": "P03-QUALITY",
       "title": "Check code quality, shared Rust reuse, no added comments, caller test results, contracts, documentation, and Markdown sync with GitHub Projects; check dependency direction, adapter swapping, and the change in maintenance points",
       "status": "blocked",
-      "evidence": "delivery/p03-quality.md"
+      "evidence": "delivery/p03-quality.md",
+      "worker": "ember-quality-01"
     },
     {
       "id": "P04-LOGIN",
@@ -201,7 +202,8 @@
       "id": "P04-LOCAL",
       "title": "Test macOS Local, Server, and free LAN sharing modes",
       "status": "review",
-      "evidence": "delivery/p04-local.md"
+      "evidence": "delivery/p04-local.md",
+      "worker": "ember-p04local-01"
     },
     {
       "id": "P04-READY",
@@ -487,7 +489,7 @@
       "id": "P05-FINANCE-02",
       "title": "Standalone use",
       "status": "review",
-      "worker": "muse-lead",
+      "worker": "ember-finance-01",
       "evidence": "delivery/p05-finance.md",
       "resources": [
         "products/finance/ui"
@@ -497,7 +499,7 @@
       "id": "P05-FINANCE-03",
       "title": "Open in ERPX",
       "status": "review",
-      "worker": "muse-lead",
+      "worker": "ember-finance-01",
       "evidence": "delivery/p05-finance.md",
       "resources": [
         "platform/ui/src/foundation.rs"
@@ -517,7 +519,7 @@
       "id": "P05-FINANCE-05",
       "title": "Submit for release review",
       "status": "review",
-      "worker": "muse-lead",
+      "worker": "ember-finance-01",
       "evidence": "delivery/p05-finance.md",
       "resources": [
         "docs/status/foundation/delivery/p05-finance.md"
@@ -883,7 +885,7 @@
       "id": "P05-SUPPORT-02",
       "title": "Standalone use",
       "status": "review",
-      "worker": "muse-lead",
+      "worker": "ember-support-rev-01",
       "evidence": "delivery/p05-support.md",
       "resources": [
         "products/support/ui",
@@ -894,7 +896,7 @@
       "id": "P05-SUPPORT-03",
       "title": "Open in ERPX",
       "status": "review",
-      "worker": "muse-lead",
+      "worker": "ember-support-rev-01",
       "evidence": "delivery/p05-support.md",
       "resources": [
         "platform/ui/src/foundation.rs"
@@ -914,7 +916,7 @@
       "id": "P05-SUPPORT-05",
       "title": "Submit for release review",
       "status": "review",
-      "worker": "muse-lead",
+      "worker": "ember-support-rev-01",
       "evidence": "delivery/p05-support.md",
       "resources": [
         "docs/status/foundation/delivery/p05-support.md"
