@@ -167,7 +167,7 @@ async fn grant(p: &review::Prepared, revision: i64, permissions: &[&str], versio
     .unwrap();
 }
 
-async fn seed(p: &review::Prepared) {
+async fn seed(p: &review::Prepared, run: &str) {
     sqlx::raw_sql(
         "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) \
          VALUES('branch','branch','branch','Branch','company','company','branch','active'),\
@@ -181,6 +181,26 @@ async fn seed(p: &review::Prepared) {
          INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,job_title,currency,version,created_by,created_at,updated_at) \
          VALUES('engagement-maker','person-maker','company','employee','salaried','active','2020-01-01','Asset custodian','THB',1,'fixture-a',0,0) ON CONFLICT DO NOTHING",
     )
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+    let journal = format!("journal-live-{run}");
+    sqlx::query(
+        "INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,status,created_by,created_at,updated_at) \
+         VALUES($1,'company','chart','period',$2,'2026-01-01','THB','posted','fixture-a',0,0)",
+    )
+    .bind(&journal)
+    .bind(format!("J-LIVE-{run}"))
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO finance_assets(id,company_id,asset_number,name,account_id,cost_minor,useful_life_months,in_service_date,status,currency,version,activation_journal_id,created_by,created_at,updated_at) \
+         VALUES($1,'company',$2,'Live Finance Asset','cash',1000,12,'2026-01-01','in_service','THB',1,$3,'fixture-a',0,0)",
+    )
+    .bind(format!("finance-live-{run}"))
+    .bind(format!("FA-LIVE-{run}"))
+    .bind(&journal)
     .execute(p.system.holdings[0].raw())
     .await
     .unwrap();
@@ -204,11 +224,19 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
             4,
         )
         .await;
-        seed(&p).await;
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        let create_key = format!("assets-live-create-{run}");
+        let place_key = format!("assets-live-place-{run}");
+        let code = format!("LIVE-{run}");
+        let finance_id = format!("finance-live-{run}");
+        seed(&p, &run).await;
         let addr = serve(router(&p)).await;
         let pool = p.system.holdings[0].raw();
 
-        let mut ch = hdrs(&p, "4", Some("assets-live-create-1"));
+        let mut ch = hdrs(&p, "4", Some(&create_key));
         ch.push((
             "content-type".to_owned(),
             "application/json".to_owned(),
@@ -222,12 +250,14 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
                 serde_json::json!({
                     "branchId": "branch",
                     "departmentId": "department",
-                    "code": "LIVE-1",
+                    "code": code,
                     "name": "Live Asset",
                     "category": "equipment",
                     "currency": "THB",
                     "costMinor": 1000,
-                    "acquiredDate": "2026-01-15"
+                    "acquiredDate": "2026-01-15",
+                    "financeAssetId": finance_id,
+                    "financeAssetVersion": 1
                 })
                 .to_string(),
             ),
@@ -235,10 +265,13 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 200, "{created}");
         let id = created["data"]["id"].as_str().expect("asset id").to_owned();
-        assert_eq!(id, "asset-assets-live-create-1", "{created}");
+        assert_eq!(id, format!("asset-{create_key}"), "{created}");
         assert_eq!(created["data"]["version"], 1, "{created}");
+        let created_version = created["data"]["version"]
+            .as_i64()
+            .expect("created asset version");
 
-        let mut ph = hdrs(&p, "4", Some("assets-live-place-1"));
+        let mut ph = hdrs(&p, "4", Some(&place_key));
         ph.push((
             "content-type".to_owned(),
             "application/json".to_owned(),
@@ -252,7 +285,7 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
                 serde_json::json!({
                     "id": id,
                     "action": "place",
-                    "expectedVersion": 1,
+                    "expectedVersion": created_version,
                     "placement": "Live desk",
                     "custodianId": "fixture-a",
                     "reason": "Assign the live custodian"
@@ -264,6 +297,9 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         assert_eq!(status, 200, "{placed}");
         assert_eq!(placed["data"]["id"], id, "{placed}");
         assert_eq!(placed["data"]["version"], 2, "{placed}");
+        let placed_version = placed["data"]["version"]
+            .as_i64()
+            .expect("placed asset version");
         assert_eq!(placed["data"]["status"], "in_service", "{placed}");
 
         let (status, detail) = call(
@@ -276,7 +312,7 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 200, "{detail}");
         assert_eq!(detail["data"]["asset"]["id"], id, "{detail}");
-        assert_eq!(detail["data"]["asset"]["code"], "LIVE-1", "{detail}");
+        assert_eq!(detail["data"]["asset"]["code"], code.as_str(), "{detail}");
         assert_eq!(detail["data"]["asset"]["version"], 2, "{detail}");
         assert_eq!(
             detail["data"]["asset"]["lifecycle_status"], "in_service",
@@ -301,7 +337,7 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         assert!(
             items
                 .iter()
-                .any(|row| row["id"] == id && row["code"] == "LIVE-1"),
+                .any(|row| row["id"] == id && row["code"] == code.as_str()),
             "{list}"
         );
 
@@ -313,8 +349,9 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
             String,
             Option<String>,
             Option<String>,
+            Option<String>,
         ) = sqlx::query_as(
-            "SELECT code,name,cost_minor,version,lifecycle_status,placement,custodian_id \
+            "SELECT code,name,cost_minor,version,lifecycle_status,placement,custodian_id,finance_asset_id \
              FROM operational_assets WHERE id=$1 AND company_id='company'",
         )
         .bind(&id)
@@ -324,13 +361,14 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         assert_eq!(
             row,
             (
-                "LIVE-1".into(),
+                code.clone(),
                 "Live Asset".into(),
                 1000,
                 2,
                 "in_service".into(),
                 Some("Live desk".into()),
                 Some("fixture-a".into()),
+                Some(finance_id.clone()),
             )
         );
         let events: Vec<(String, i64)> = sqlx::query_as(
@@ -353,10 +391,12 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         assert_eq!(snapshots, 1);
         let retained: (i64, i64, i64) = sqlx::query_as(
             "SELECT \
-             (SELECT count(*) FROM command_receipts WHERE command_id IN ('assets-live-create-1','assets-live-place-1')),\
-             (SELECT count(*) FROM audit_events WHERE command_id IN ('assets-live-create-1','assets-live-place-1')),\
-             (SELECT count(*) FROM outbox_events WHERE command_id IN ('assets-live-create-1','assets-live-place-1'))",
+             (SELECT count(*) FROM command_receipts WHERE command_id IN ($1,$2)),\
+             (SELECT count(*) FROM audit_events WHERE command_id IN ($1,$2)),\
+             (SELECT count(*) FROM outbox_events WHERE command_id IN ($1,$2))",
         )
+        .bind(&create_key)
+        .bind(&place_key)
         .fetch_one(pool)
         .await
         .unwrap();
@@ -375,7 +415,9 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         )
         .await;
 
-        let mut dh = hdrs(&p, "5", Some("assets-live-denied-create"));
+        let denied_create_key = format!("assets-live-denied-create-{run}");
+        let denied_place_key = format!("assets-live-denied-place-{run}");
+        let mut dh = hdrs(&p, "5", Some(&denied_create_key));
         dh.push((
             "content-type".to_owned(),
             "application/json".to_owned(),
@@ -389,7 +431,7 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
                 serde_json::json!({
                     "branchId": "branch",
                     "departmentId": "department",
-                    "code": "LIVE-2",
+                    "code": format!("LIVE-DENIED-{run}"),
                     "name": "Denied Asset",
                     "category": "equipment",
                     "currency": "THB",
@@ -402,7 +444,7 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 403, "{denied}");
 
-        let mut dah = hdrs(&p, "5", Some("assets-live-denied-place"));
+        let mut dah = hdrs(&p, "5", Some(&denied_place_key));
         dah.push((
             "content-type".to_owned(),
             "application/json".to_owned(),
@@ -416,7 +458,7 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
                 serde_json::json!({
                     "id": id,
                     "action": "place",
-                    "expectedVersion": 2,
+                    "expectedVersion": placed_version,
                     "placement": "Denied desk",
                     "custodianId": "fixture-a",
                     "reason": "Denied placement"
@@ -432,10 +474,12 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
              (SELECT count(*)::bigint FROM operational_assets WHERE company_id='company'),\
              (SELECT version::bigint FROM operational_assets WHERE id=$1),\
              (SELECT count(*)::bigint FROM operational_asset_events WHERE asset_id=$1),\
-             (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ('assets-live-denied-create','assets-live-denied-place')),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ($2,$3)),\
              (SELECT count(*)::bigint FROM money_transaction_snapshots WHERE source_type='operational_asset' AND source_id=$1)",
         )
         .bind(&id)
+        .bind(&denied_create_key)
+        .bind(&denied_place_key)
         .fetch_one(pool)
         .await
         .unwrap();

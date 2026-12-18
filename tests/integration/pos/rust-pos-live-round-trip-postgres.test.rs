@@ -239,20 +239,63 @@ async fn pos_live_sale_round_trip_and_denied_role() {
             "content-type".to_owned(),
             "application/json".to_owned(),
         ));
+        let create_body =
+            r#"{"shiftId":"shift","tableId":null,"guests":1,"partyId":null,"serviceMode":"retail","currency":"THB"}"#
+                .to_owned();
         let (status, created) = call(
             addr,
             "POST",
             "/api/v1/holdings/acme/pos/commands/sale.create",
-            ch,
-            Some(
-                r#"{"shiftId":"shift","tableId":null,"guests":1,"partyId":null,"serviceMode":"retail","currency":"THB"}"#
-                    .to_owned(),
-            ),
+            ch.clone(),
+            Some(create_body.clone()),
         )
         .await;
         assert_eq!(status, 200, "{created}");
         let id = created["data"]["id"].as_str().expect("sale id").to_owned();
-        assert_eq!(created["data"]["version"], 1, "{created}");
+        assert_eq!(created["context"]["companyId"], "company", "{created}");
+        assert_eq!(
+            created["context"]["assignmentId"], "finance-fixture-a",
+            "{created}"
+        );
+        assert_eq!(created["context"]["assignmentVersion"], 4, "{created}");
+        assert_eq!(created["context"]["revision"], 7, "{created}");
+
+        let (status, replayed) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/pos/commands/sale.create",
+            ch,
+            Some(create_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"]["id"], id, "{replayed}");
+        assert_eq!(replayed["context"]["assignmentVersion"], 4, "{replayed}");
+        assert_eq!(replayed["context"]["revision"], 7, "{replayed}");
+        let replay_count: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM pos_sales WHERE company_id='company'")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(replay_count, 1);
+
+        let (status, created_read) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/pos/backoffice-workspace?tab=reports&sale={id}"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{created_read}");
+        assert_eq!(created_read["data"]["sale"]["id"], id, "{created_read}");
+        assert_eq!(created_read["data"]["sale"]["state"], "open", "{created_read}");
+        assert_eq!(created_read["data"]["sale"]["version"], 1, "{created_read}");
+        assert_eq!(
+            created_read["data"]["lines"].as_array().unwrap().len(),
+            0,
+            "{created_read}"
+        );
 
         let mut ah = hdrs(&p, "4", Some("pos-live-sale-add-1"));
         ah.push((
@@ -274,6 +317,8 @@ async fn pos_live_sale_round_trip_and_denied_role() {
         assert_eq!(status, 200, "{added}");
         assert_eq!(added["data"]["id"], id, "{added}");
         assert_eq!(added["data"]["version"], 2, "{added}");
+        assert_eq!(added["context"]["assignmentVersion"], 4, "{added}");
+        assert_eq!(added["context"]["revision"], 7, "{added}");
 
         let (status, read) = call(
             addr,
@@ -285,6 +330,8 @@ async fn pos_live_sale_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 200, "{read}");
         assert_eq!(read["data"]["sale"]["id"], id, "{read}");
+        assert_eq!(read["data"]["sale"]["state"], "open", "{read}");
+        assert_eq!(read["data"]["sale"]["version"], 2, "{read}");
         assert_eq!(read["data"]["lines"].as_array().unwrap().len(), 1, "{read}");
 
         let totals: (String, i64, i64, i64, i64) = sqlx::query_as(
