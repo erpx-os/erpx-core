@@ -200,7 +200,7 @@ impl BillingRetryJobHttpState {
             .targets
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
-        if unique_header(headers, "origin")?.is_some_and(|value| value != target.origin) {
+        if unique_header(headers, "origin")?.is_none_or(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -487,9 +487,6 @@ mod tests {
             ]
         );
 
-        // House convention across the billing routers: absent Origin is
-        // served, present Origin must be exact; a charset parameter is
-        // still application/json.
         let mut absent_origin = headers(None, Some(KEY));
         absent_origin.insert(
             "content-type",
@@ -498,9 +495,9 @@ mod tests {
         let response = block_on(state.retry(&absent_origin, "acme", None, BODY));
         assert_secured(&response);
         let (status, text) = body_of(response);
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(text, SUCCESS);
-        assert_eq!(fake.seen.lock().unwrap().len(), 2);
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(text, exact_error(ORIGIN_FORBIDDEN.0, ORIGIN_FORBIDDEN.1));
+        assert_eq!(fake.seen.lock().unwrap().len(), 1);
     }
 
     #[test]

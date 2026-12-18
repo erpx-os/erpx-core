@@ -46,6 +46,14 @@ fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
 
+fn proof_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "NATIVE_LANE_38_BILLING_GATEWAY_PROOF_REQUIRED",
+        "Gateway-verified Billing context required.",
+    )
+}
+
 fn configuration_invalid() -> BusinessError {
     BusinessError::invalid(
         "NATIVE_LANE_38_BILLING_CONFIG_INVALID",
@@ -311,7 +319,8 @@ async fn watermarks(
         let holding = unique_header(request.headers(), CONTEXT_COMPANY)?
             .filter(|value| super::domain::valid_holding(value))
             .ok_or_else(invalid)?;
-        read_watermark_body(reader.as_ref(), holding).await
+        let _ = (reader, holding);
+        Err(proof_required())
     }
     .await;
     match result {
@@ -345,7 +354,8 @@ async fn commercial_subscriptions(
             .ok_or_else(invalid)?
             .to_owned();
         let input: CommercialSearchInput = parse_body(request).await?;
-        read_commercial_search(reader.as_ref(), &company, &input).await
+        let _ = (reader, &company, &input);
+        Err(proof_required())
     }
     .await;
     match result {
@@ -372,7 +382,8 @@ async fn commercial_subscription(
             .ok_or_else(invalid)?
             .to_owned();
         let input: CommercialPointInput = parse_body(request).await?;
-        read_commercial_point(reader.as_ref(), &company, &input).await
+        let _ = (reader, &company, &input);
+        Err(proof_required())
     }
     .await;
     match result {
@@ -399,7 +410,8 @@ async fn overdue_invoices(
             .ok_or_else(invalid)?
             .to_owned();
         let input: OverdueSearchInput = parse_body(request).await?;
-        read_overdue_search(reader.as_ref(), &company, &input).await
+        let _ = (reader, &company, &input);
+        Err(proof_required())
     }
     .await;
     match result {
@@ -426,7 +438,8 @@ async fn overdue_invoice(
             .ok_or_else(invalid)?
             .to_owned();
         let input: OverduePointInput = parse_body(request).await?;
-        read_overdue_point(reader.as_ref(), &company, &input).await
+        let _ = (reader, &company, &input);
+        Err(proof_required())
     }
     .await;
     match result {
@@ -453,7 +466,8 @@ async fn metric_projection(
             .ok_or_else(invalid)?
             .to_owned();
         let input: MetricProjectionInput = parse_body(request).await?;
-        read_metric_projection(reader.as_ref(), &company, &input).await
+        let _ = (reader, &company, &input);
+        Err(proof_required())
     }
     .await;
     match result {
@@ -620,9 +634,11 @@ mod tests {
         });
         let valid = r#"{"metricId":"active-subscriptions","breakdown":"status","fromMs":null,"toExclusiveMs":null,"now":1000}"#;
         let (status, body) = raw_http(addr, metric_request("acme.jesadakorn.com", valid)).await;
-        assert_eq!(status, 200);
-        assert_eq!(body["rows"][0]["label"], "active");
-        assert_eq!(body["rows"][0]["value"], "3");
+        assert_eq!(status, 503);
+        assert_eq!(
+            body["error"]["code"],
+            "NATIVE_LANE_38_BILLING_GATEWAY_PROOF_REQUIRED"
+        );
         let (status, body) = raw_http(addr, metric_request("other.jesadakorn.com", valid)).await;
         assert_eq!(status, 404);
         assert_eq!(body["error"]["code"], "NOT_FOUND");

@@ -152,6 +152,9 @@ impl BillingActor {
         if target.as_str() == "h003" {
             return Err(not_customer());
         }
+        if self.platform {
+            return Err(holding_owner_required());
+        }
         if self.role != "holding_owner"
             || self.holding_id.as_ref() != Some(target)
             || RecordId::new(target.as_str()).is_err()

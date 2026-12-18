@@ -264,7 +264,7 @@ impl BillingEvidenceTransferHttpState {
         let target = self.target(headers, holding_slug)?;
         // Retained TS checks Origin on upload only, never on download.
         if unique_header(headers, "origin")?
-            .is_some_and(|value| value != target.target.origin)
+            .is_none_or(|value| value != target.target.origin)
         {
             return Err(origin_forbidden());
         }
@@ -654,7 +654,7 @@ mod tests {
     fn upload_replay_status_200_passthrough() {
         let fake = Arc::new(Fake { upload_status: 200, upload_state: "available".into(), ..Fake::default() });
         let (state, _fake) = state_with(fake);
-        let h = headers(None, Some("billing:evidence:1"), "image/png");
+        let h = headers(Some("http://127.0.0.1:3102"), Some("billing:evidence:1"), "image/png");
         let response = block_on(state.upload(&h, "acme", None, &[1]));
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(body_json(response)["data"]["state"], json!("available"));
@@ -697,7 +697,7 @@ mod tests {
     #[test]
     fn upload_filename_parity_percent_utf16_and_duplicates() {
         let (state, fake) = state();
-        let mut h = headers(None, Some("billing:evidence:1"), "application/pdf");
+        let mut h = headers(Some("http://127.0.0.1:3102"), Some("billing:evidence:1"), "application/pdf");
 
         // Malformed percent-encoding: TS decodeURIComponent throws; native 422.
         h.insert("x-filename", "%ZZ".parse().unwrap());
@@ -714,7 +714,7 @@ mod tests {
             StatusCode::UNPROCESSABLE_ENTITY, "INVALID_FILE", "Use a PDF, PNG or JPEG up to 10 MiB.",
         );
         // Duplicate Idempotency-Key headers are rejected before the backend.
-        let mut dup = headers(None, Some("billing:evidence:1"), "application/pdf");
+        let mut dup = headers(Some("http://127.0.0.1:3102"), Some("billing:evidence:1"), "application/pdf");
         dup.append("idempotency-key", "billing:evidence:2".parse().unwrap());
         assert_error(
             block_on(state.upload(&dup, "acme", None, &[1])),
@@ -723,7 +723,7 @@ mod tests {
         assert!(fake.seen.lock().unwrap().is_empty());
 
         // Absent x-filename defaults to the retained TS name `evidence`.
-        let bare = headers(None, Some("billing:evidence:1"), "image/jpeg");
+        let bare = headers(Some("http://127.0.0.1:3102"), Some("billing:evidence:1"), "image/jpeg");
         let response = block_on(state.upload(&bare, "acme", None, &[1]));
         assert_eq!(response.status(), StatusCode::ACCEPTED);
         assert_eq!(
@@ -984,7 +984,7 @@ mod tests {
         }
 
         // Duplicate Idempotency-Key headers are rejected before the backend.
-        let dup = "POST /api/v1/holdings/acme/billing/evidence HTTP/1.1\r\nHost: holding.erpxbrowser.test:3102\r\nIdempotency-Key: billing:evidence:1\r\nIdempotency-Key: billing:evidence:2\r\nContent-Type: application/pdf\r\nContent-Length: 1\r\nConnection: close\r\n\r\n1";
+        let dup = "POST /api/v1/holdings/acme/billing/evidence HTTP/1.1\r\nHost: holding.erpxbrowser.test:3102\r\nOrigin: http://127.0.0.1:3102\r\nIdempotency-Key: billing:evidence:1\r\nIdempotency-Key: billing:evidence:2\r\nContent-Type: application/pdf\r\nContent-Length: 1\r\nConnection: close\r\n\r\n1";
         let (status, _head, body) = http_raw(addr, dup.as_bytes()).await;
         assert_eq!(status, 422);
         assert_eq!(

@@ -238,7 +238,7 @@ impl BillingAccessEventHttpState {
             .targets
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
-        if unique_header(headers, "origin")?.is_some_and(|value| value != target.origin) {
+        if unique_header(headers, "origin")?.is_none_or(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -1101,11 +1101,9 @@ mod tests {
                 .contains("cache-control: private, no-store")
         );
 
-        // House convention across the billing routers: absent Origin is
-        // served, present Origin must be exact.
         let (status, _, text) = http_raw(addr, raw_post(ACCESS_ROUTE, None, key, body)).await;
-        assert_eq!(status, 200);
-        assert_eq!(text, APPEND_OK);
+        assert_eq!(status, 403);
+        assert_eq!(text, exact_error(ORIGIN_FORBIDDEN.0, ORIGIN_FORBIDDEN.1));
 
         let (status, _, text) = http_raw(
             addr,
@@ -1164,7 +1162,6 @@ mod tests {
         assert_eq!(
             fake.seen.lock().unwrap().as_slice(),
             [
-                "holding.erpxbrowser.test:3102:acme:billing-access-1:denied",
                 "holding.erpxbrowser.test:3102:acme:billing-access-1:denied",
                 "holding.erpxbrowser.test:3102:acme:increment_account_version:billing:owner:1:[\"h001\"]",
             ]

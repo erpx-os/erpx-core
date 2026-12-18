@@ -244,7 +244,7 @@ impl BillingEnrollmentCommandHttpState {
             .targets
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
-        if unique_header(headers, "origin")?.is_some_and(|value| value != target.origin) {
+        if unique_header(headers, "origin")?.is_none_or(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -961,15 +961,13 @@ mod tests {
             );
         }
 
-        // House convention across the billing routers: absent Origin is
-        // served, present Origin must be exact.
         let (status, _, text) = http_raw(
             addr,
             raw_post(CHANGE_ROUTE, None, Some("billing:change:1"), change),
         )
         .await;
-        assert_eq!(status, 200);
-        assert_eq!(text, OK_BODY);
+        assert_eq!(status, 403);
+        assert_eq!(text, exact_error(ORIGIN_FORBIDDEN.0, ORIGIN_FORBIDDEN.1));
 
         let (status, _, text) = http_raw(
             addr,
@@ -1031,7 +1029,6 @@ mod tests {
                 "acme:change-plan:priority",
                 "acme:cancel-hosted",
                 "acme:withdraw",
-                "acme:change-plan:priority",
             ]
         );
     }

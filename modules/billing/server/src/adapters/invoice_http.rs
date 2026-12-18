@@ -266,7 +266,7 @@ impl BillingInvoiceHttpState {
             .targets
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
-        if unique_header(headers, "origin")?.is_some_and(|value| value != target.origin) {
+        if unique_header(headers, "origin")?.is_none_or(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -743,10 +743,20 @@ mod tests {
         }
 
         // No action, no finalize and version 0 are the exact accepted defaults;
-        // an absent Origin and a charset parameter are also accepted.
+        // a charset parameter is also accepted.
         {
             let (state, fake) = state();
-            let mut bounded = headers(None, Some("billing-invoice-key-0001"));
+            assert_error(
+                block_on(state.create(
+                    &headers(None, Some("billing-invoice-key-0001")),
+                    "acme",
+                    None,
+                    CREATE_DEFAULTS,
+                )),
+                StatusCode::FORBIDDEN,
+                ORIGIN_FORBIDDEN,
+            );
+            let mut bounded = default_headers();
             bounded.insert(
                 "content-type",
                 "application/json; charset=utf-8".parse().unwrap(),

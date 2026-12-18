@@ -204,7 +204,7 @@ impl BillingApproveTargetHttpState {
             .targets
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
-        if unique_header(headers, "origin")?.is_some_and(|value| value != target.origin) {
+        if unique_header(headers, "origin")?.is_none_or(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -486,9 +486,18 @@ mod tests {
             ["holding.erpxbrowser.test:3102:acme:2027-01:2:billing:approve-target:1"]
         );
 
-        // An absent Origin and a charset parameter are also accepted.
         let (state2, fake2) = state();
-        let mut bounded = headers(None, Some("billing:approve-target:1"));
+        assert_error(
+            block_on(state2.approve(
+                &headers(None, Some("billing:approve-target:1")),
+                "acme",
+                None,
+                BODY,
+            )),
+            StatusCode::FORBIDDEN,
+            ORIGIN_FORBIDDEN,
+        );
+        let mut bounded = default_headers();
         bounded.insert(
             "content-type",
             "application/json; charset=utf-8".parse().unwrap(),

@@ -179,7 +179,7 @@ impl BillingEvidenceScanHttpState {
             .targets
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
-        if unique_header(headers, "origin")?.is_some_and(|value| value != target.origin) {
+        if unique_header(headers, "origin")?.is_none_or(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -635,11 +635,10 @@ mod tests {
             assert_eq!(text, DRAIN_OK, "{body}");
         }
 
-        // House convention: absent Origin is served, present must be exact.
         let (status, _, text) =
             http_raw(addr, raw_post(DRAIN_ROUTE, ROUTER_HOST, None, json, "{}")).await;
-        assert_eq!(status, 200);
-        assert_eq!(text, DRAIN_OK);
+        assert_eq!(status, 403);
+        assert_eq!(text, exact_error(ORIGIN_FORBIDDEN.0, ORIGIN_FORBIDDEN.1));
 
         let (status, head, text) = http_raw(
             addr,
@@ -758,7 +757,6 @@ mod tests {
             format!("drain:acme:{DEFAULT_DRAIN_LIMIT}:false"),
             "drain:acme:5:false".into(),
             format!("drain:acme:{DEFAULT_DRAIN_LIMIT}:true"),
-            format!("drain:acme:{DEFAULT_DRAIN_LIMIT}:false"),
             format!("drain:acme:{DEFAULT_DRAIN_LIMIT}:false"),
         ];
         assert_eq!(fake.seen.lock().unwrap().as_slice(), expected.as_slice());

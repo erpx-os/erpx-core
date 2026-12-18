@@ -228,7 +228,7 @@ impl BillingTargetProviderHttpState {
             .targets
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
-        if unique_header(headers, "origin")?.is_some_and(|value| value != target.origin) {
+        if unique_header(headers, "origin")?.is_none_or(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -607,19 +607,20 @@ mod tests {
     }
 
     #[test]
-    fn forwards_without_origin_like_retained_ts_client() {
-        // native-billing.ts ownerCall rejects only a present mismatched
-        // Origin and always stamps the registered Holding origin itself.
+    fn rejects_without_origin() {
         let (state, fake) = state();
-        let response = block_on(state.execute(
-            &headers(None, Some(KEY)),
-            "acme",
-            None,
-            COST,
-            build_provider_cost,
-        ));
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(fake.seen.lock().unwrap().len(), 1);
+        assert_error(
+            block_on(state.execute(
+                &headers(None, Some(KEY)),
+                "acme",
+                None,
+                COST,
+                build_provider_cost,
+            )),
+            StatusCode::FORBIDDEN,
+            ORIGIN_FORBIDDEN,
+        );
+        assert!(fake.seen.lock().unwrap().is_empty());
     }
 
     #[test]

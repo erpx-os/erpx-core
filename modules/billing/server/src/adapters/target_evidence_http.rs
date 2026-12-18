@@ -234,7 +234,7 @@ impl BillingTargetEvidenceHttpState {
             .targets
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
-        if unique_header(headers, "origin")?.is_some_and(|value| value != target.origin) {
+        if unique_header(headers, "origin")?.is_none_or(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -775,14 +775,13 @@ mod tests {
             assert_eq!(text, EVIDENCE_OK, "{path}");
         }
 
-        // House convention: absent Origin is served, present must be exact.
         let (status, _, text) = http_raw(
             addr,
             raw_post(COST_ROUTE, ROUTER_HOST, None, json, key, cost),
         )
         .await;
-        assert_eq!(status, 200);
-        assert_eq!(text, EVIDENCE_OK);
+        assert_eq!(status, 403);
+        assert_eq!(text, exact_error(ORIGIN_FORBIDDEN.0, ORIGIN_FORBIDDEN.1));
 
         // A charset parameter keeps the media type application/json.
         let (status, _, text) = http_raw(
@@ -948,7 +947,6 @@ mod tests {
                 "acme.example.test:acme:record-operating-cost:2",
                 "acme.example.test:acme:review-target-capacity:2",
                 "acme.example.test:acme:approve-target-extra:2",
-                "acme.example.test:acme:record-operating-cost:2",
                 "acme.example.test:acme:record-operating-cost:2",
             ]
         );

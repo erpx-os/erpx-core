@@ -283,6 +283,7 @@ impl BillingHttpState {
         &'a self,
         headers: &'a HeaderMap,
         holding_slug: &str,
+        require_origin: bool,
     ) -> Result<ParsedTarget<'a>, BusinessError> {
         let host = unique_header(headers, "host")?
             .filter(|value| !value.is_empty())
@@ -292,7 +293,9 @@ impl BillingHttpState {
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
         let origin = unique_header(headers, "origin")?;
-        if origin.is_some_and(|value| value != target.origin) {
+        if origin.is_some_and(|value| value != target.origin)
+            || (require_origin && origin.is_none())
+        {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -358,7 +361,7 @@ impl BillingHttpState {
             }
             Some(_) => return Err(request_invalid()),
         };
-        let target = self.target(headers, holding_slug)?;
+        let target = self.target(headers, holding_slug, false)?;
         let response = target
             .target
             .backend
@@ -439,7 +442,7 @@ impl BillingHttpState {
         if query.is_some() {
             return Err(request_invalid());
         }
-        let target = self.target(headers, holding_slug)?;
+        let target = self.target(headers, holding_slug, true)?;
         Self::content_type(headers)?;
         let key = Self::command_key(headers)?;
         if body.len() > BODY_LIMIT {
