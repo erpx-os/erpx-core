@@ -511,7 +511,8 @@ pub fn CustomerStandalone() -> Element {
                             id: id.clone(),
                             on_refresh: Callback::new(move |_: ()| {
                                 let mut epoch = dup_epoch;
-                                epoch.set(epoch.read().wrapping_add(1));
+                                let next = epoch.read().wrapping_add(1);
+                                epoch.set(next);
                             }),
                         }
                     }
@@ -908,7 +909,7 @@ fn route_ports(
         }
         PublicRoute::LegalPortal { .. } | PublicRoute::LegalContinue { .. } => {
             if let Some(legal) = port.legal_port() {
-                ports = ports.with_legal(legal);
+                ports = HomePorts::with_legal(legal);
             }
         }
         PublicRoute::PortalEnroll { .. } => {

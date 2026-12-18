@@ -340,7 +340,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    fn part(source: &str, start: &str, end: &str) -> &str {
+    fn part<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
         let from = source.find(start).expect(start);
         let to = source[from..].find(end).expect(end) + from;
         &source[from..to]

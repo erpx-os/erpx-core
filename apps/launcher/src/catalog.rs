@@ -1361,6 +1361,21 @@ mod tests {
                 body: self.body.clone(),
             })
         }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.seen
+                .borrow_mut()
+                .push((format!("{url}|{}", headers.len()), body.to_owned()));
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
     }
 
     fn manifest() -> &'static str {
