@@ -5,6 +5,8 @@ On every resume, apply [Dev Container first](../../../../GOAL.md#dev-container-f
 
 ## Wonder CLI takeover
 
+Historical only. Use [Ember native resume](#ember-native-resume) for current dispatch and recovery.
+
 ### Latest stop on 2026-12-17 after e4dd0209ee
 
 The owner requested immediate handoff before Docker cutover. All Codex-dispatched Ember processes have exited. No Wonder process was started. Use this checkout on this machine to retain untracked work. This checkpoint supersedes earlier instructions to finish Docker before takeover.
@@ -361,5 +363,41 @@ Two-tier integration checkpoint (2026-12-18, Wonder lead, HEAD d60c92a52f): oper
 - HEAD: c83a81c5e6. Receipts: 1826. Queue: 141 tasks, done 60, review 66 (52 tier-1 `integrated: true`), in_progress 7, weighted overall 35.89% (done-only formula; tier-2 acceptance sweep at the P08 gate flips review -> done).
 - Uncommitted WIP: 143 files across ~27 scopes (products apps/pms/account/support/recruit/admin/people/it/booking/assets/supply/service/sales/quality/pos/mfg/legal/legal-portal/learn/forms/finance/customer/crm/projects, modules finance/billing/sales, tests unit/integration billing, docs). Full list: .scratch/dev/managed-fleet/WIP-STOP-2026-12-19.txt (local). Nothing was discarded; the next lead must diff-review each scope before committing (one writer per scope; PMS had two cross-group writers F208/F214 — check products/pms first).
 - Pending lead actions at stop: (1) commit products/support when its writer state is reviewed, then mark P05-SUPPORT-02/03/05 integrated (evidence green: lib 67/0, rendered 25/0, screen 117/0, server 268/0); (2) FINANCE tier-1 waits on FIX-UI-FINANCE-97 (2 stale tab assertions); (3) VFY-P04-LOCAL-106 was dispatched, no receipt yet — P04-LOCAL tier-1 receipt pending; (4) FIX-SRV-WORKFLOW-105 (live breakage: register sales-price-list-active in workflow TS + Rust registries) and FIX-TEST-SALES-105/FIX-TEST-SALES2-105 were in flight, no receipts yet; (5) controller-backlog.json holds ~10 metered items (journey round 105 + EXIT-IMPL), metrics in metrics.jsonl, target 36 ADAPTIVE.
-- Resume: start supervisors per group (`python3 .scratch/dev/managed-fleet/supervisor.py --id FNNN --queue .scratch/dev/managed-fleet/queues/FNNN.json --max 4`), then `python3 .scratch/dev/managed-fleet/controller.py`. If container B restarted, re-run the Postgres loopback forwarder (python3 /tmp/pgfwd.py inside B; script may need recreation — see the 2026-12-18 late checkpoint) and re-check harness PG connections (leak cleanup: terminate idle backends older than 10 min on erpx-lead-live-pg).
+- Resume (historical — superseded by the Ember native resume below; do not restart supervisors): start supervisors per group (`python3 .scratch/dev/managed-fleet/supervisor.py --id FNNN --queue .scratch/dev/managed-fleet/queues/FNNN.json --max 4`), then `python3 .scratch/dev/managed-fleet/controller.py`. If container B restarted, re-run the Postgres loopback forwarder (python3 /tmp/pgfwd.py inside B; script may need recreation — see the 2026-12-18 late checkpoint) and re-check harness PG connections (leak cleanup: terminate idle backends older than 10 min on erpx-lead-live-pg).
 - Verified at stop: live Postgres PASS on current HEAD for 15+8 families (incl. CRM via RUN-CRM-LIVE-104, Phase-2 wave 102 all PASS in container B); composition compiles under default and private-field-api features.
+
+## Ember native resume
+
+2026-12-19, after stop commit `6687c2ac53`. [GOAL.md](../../../../GOAL.md#adaptive-native-parallelism) replaces the previous supervisor restart procedure. The owner stopped Wonder. Use a fresh Ember 1.1 lead with direct native Ember children only. Do not resume the old goal, run the F-series controllers, replay their queues or take a dormant TUI as evidence of a live writer. Confirm there is no competing writer before claiming. Keep the old receipts and WIP list as read-only recovery references.
+
+The pre-handoff inventory matched 143 local Git entries including 8 untracked files, before these coordination edits. Refresh it on every resume. The register recorded 60 done, 66 in review including 52 integrated, 7 in progress, 6 planned, 1 blocked and 1 waiver. Of 14 unintegrated reviews, six belonged to Support and Finance. Determine which require executable action now. Ember takeover update (2026-12-19): P05-FINANCE-02/03/05, P05-SUPPORT-02/03/05 and P04-LOCAL are tier-1 integrated (queue commit `9e9e2f61a3`, remote-verified), leaving 59 integrated and 7 unintegrated reviews: P03-RENDER, P04-SHELL, P04-READY, P06-RETRY, P07-MENU, P07-ENT, P08-NOTES. Do not re-dispatch the completed Support/Finance/P04-LOCAL grants below. The official P01–P08 baseline was 51/131, normalized weighted 31.96%. Never assign work to inflate that number.
+
+### Reuse the current workspace
+
+On the operator Mac, check the existing workspace before considering any provisioning. Use the standalone Compose binary when the plugin is missing. Run these checks from the checkout root.
+
+```sh
+export DOCKER_CONTEXT=colima-erpx-foundation
+export ERPX_FOUNDATION_KEY=checkout-arch-rust1.99.1
+docker-compose -f .devcontainer/foundation/compose.yaml ps
+docker-compose -f .devcontainer/foundation/compose.yaml exec -T workspace sh -ec 'pwd && git rev-parse HEAD && python3 scripts/docs/foundation-progress.py'
+```
+
+Expect the running A workspace, `/workspace/erpx`, the host checkout SHA and successful register checks. If these differ, inspect the mounts and active writers before proceeding. Do not start a second stack under a generated key. The owner requested the local transition edits in `AGENTS.md`, `GOAL.md` and this handoff. Preserve and review these separately from prior product WIP.
+
+### First eligible grants
+
+Validate task IDs against the register and attach each recovery slice to its existing owner. Start independently where gates permit. Review existing product WIP without starting new gated product work. Pick the first ready alternatives from P03, P04, P06, P07 or P08 if an owner is busy.
+
+| Priority scope | Role and first outcome |
+| --- | --- |
+| PMS | Independent read-only review of the two interrupted writers under `products/pms`. Identify overlaps before allowing another edit. |
+| Support | COMPLETED 2026-12-19: reviewed, §7 erratum appended, lead-verified lib 125/0 screen 117/0 rendered 25/0, committed `f7804c4334`, integrated at `9e9e2f61a3`. |
+| Finance | COMPLETED 2026-12-19: both tab asserts stale (10→22), lead-verified screen 110/0, committed `e0cde99585`, integrated at `9e9e2f61a3`. |
+| P04-LOCAL | COMPLETED 2026-12-19: receipt recovered (lib check exit 0 under private-field-api, 29 focused tests pass), integrated at `9e9e2f61a3`; tier-2 live legs remain at the P08 gate. |
+| Workflow | Locate both sales-price-list-active registries, inspect the interrupted diff and fix the owning implementation under exact path grants. Return shared changes to the lead. |
+| Sales | Review both interrupted Sales test changes together, keeping Workflow ownership separate. Recheck only affected tests after the dependency settles. |
+| P03-QUALITY | Reproduce the first remaining blocker and implement a scoped correction. Never waive the gate. |
+| P05-EXIT-NEXT-MAP | Reconcile one high-impact missing route family with current Rust behavior, excluding active writers. Preserve legacy consumers until replacement proof. |
+
+The lead reconciles Cargo.lock, shared composition, billing, remaining WIP and owner boundaries in parallel. Verify P04-READY before opening dependent product scope. Reuse the shared Dev Container and verify actual target and PostgreSQL identity before tests. A and B can reach different fixtures on loopback. B is reserved for the previously provisioned isolated live harness. Do not recreate discarded disposable databases or start a stack per grant. Preserve existing operator, local, tunnel and rollback resources. Continue the full delivery loop through P08 readiness.
