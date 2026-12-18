@@ -256,6 +256,17 @@ pub fn can_cancel_all(booking: &ManagedBooking) -> bool {
             .any(|room| room.state == "reserved")
 }
 
+pub fn can_change(booking: &ManagedBooking, selected: &[String]) -> bool {
+    if drafts_for(booking, selected, ChangeKind::Change).is_empty() {
+        return false;
+    }
+    if booking.purchases.new_work {
+        !booking.editable_rates.is_empty()
+    } else {
+        booking.purchases.settle_existing
+    }
+}
+
 pub fn polls(status: &PaymentStatus) -> bool {
     let pending_payment = matches!(status.state.as_str(), "payment_pending" | "expired");
     let pending_refund = (status.state == "refund_review" || status.refund_state.is_some())
@@ -941,7 +952,7 @@ struct CancelCall {
 fn drafts_for(
     booking: &ManagedBooking,
     selected: &[String],
-    kind: ChangeKind,
+    _kind: ChangeKind,
 ) -> Vec<EditDraft> {
     let mut drafts = Vec::new();
     for room in &booking.rooms {
@@ -949,25 +960,29 @@ fn drafts_for(
             continue;
         }
         let rate = booking.editable_rates.iter().find(|seen| seen.id == room.rate_id);
-        let (Some(rate_id), Some(type_id)) = (
-            rate.map(|seen| seen.id.clone()).or_else(|| {
-                (kind == ChangeKind::Cancel).then(|| room.rate_id.clone())
-            }),
-            rate.map(|seen| seen.type_id.clone()).or_else(|| {
-                (kind == ChangeKind::Cancel).then(|| room.type_id.clone())
-            }),
-        ) else {
-            continue;
-        };
         drafts.push(EditDraft {
             stay_id: room.id.clone(),
             arrival: room.arrival.clone(),
             departure: room.departure.clone(),
-            rate_id,
-            type_id,
+            rate_id: rate.map_or_else(|| room.rate_id.clone(), |seen| seen.id.clone()),
+            type_id: rate.map_or_else(|| room.type_id.clone(), |seen| seen.type_id.clone()),
         });
     }
     drafts
+}
+
+fn rate_for(booking: &ManagedBooking, draft: &EditDraft) -> ManageRate {
+    booking
+        .editable_rates
+        .iter()
+        .find(|seen| seen.id == draft.rate_id)
+        .cloned()
+        .unwrap_or_else(|| ManageRate {
+            id: draft.rate_id.clone(),
+            type_id: draft.type_id.clone(),
+            name: String::new(),
+            room_name: String::new(),
+        })
 }
 
 #[derive(Clone)]
@@ -1235,12 +1250,12 @@ fn ManageDetail(
                 continue;
             }
             let room = booking_for_review.rooms.iter().find(|seen| seen.id == draft.stay_id);
-            let rate = booking_for_review.editable_rates.iter().find(|seen| seen.id == draft.rate_id);
-            let (Some(room), Some(rate)) = (room, rate) else {
+            let Some(room) = room else {
                 local_error.set(Some("Choose a room and rate from the offers.".to_owned()));
                 return;
             };
-            match edit_of(room, rate, &draft.arrival, &draft.departure) {
+            let rate = rate_for(&booking_for_review, draft);
+            match edit_of(room, &rate, &draft.arrival, &draft.departure) {
                 Ok(edit) => {
                     match check_edit_bounds(
                         room,
@@ -1458,8 +1473,7 @@ fn ManageDetail(
     let selected_now = selected.read().clone();
     let drafts_now = drafts.read().clone();
     let error_now = local_error.read().clone();
-    let can_change = !booking.editable_rates.is_empty()
-        && (booking.purchases.new_work || booking.purchases.settle_existing);
+    let can_change_now = can_change(&booking, &selected_now);
     let can_cancel = booking.purchases.settle_existing;
     let cancel_all_now = can_cancel_all(&booking);
     let cancel_pending_now = cancel_pending.read().clone();
@@ -1702,7 +1716,7 @@ fn ManageDetail(
                 div { class: "bk-actions",
                     button {
                         class: "bk-btn",
-                        disabled: blocked || selected_now.is_empty() || !can_change,
+                        disabled: blocked || !can_change_now,
                         onclick: move |_| on_open_change.call(()),
                         "Change selected rooms"
                     }
@@ -1846,6 +1860,9 @@ fn ManageDetail(
                                                     local_error.set(None);
                                                 }
                                             },
+                                            if !booking.editable_rates.iter().any(|seen| seen.id == draft.rate_id) {
+                                                option { value: "{draft.rate_id}", selected: true, "{booking.rooms.iter().find(|seen| seen.id == draft.stay_id).map(|seen| seen.room_name.as_str()).unwrap_or(draft.stay_id.as_str())} · Current rate" }
+                                            }
                                             for rate in &booking.editable_rates {
                                                 option { value: "{rate.id}", selected: draft.rate_id == rate.id, "{rate.room_name} · {rate.name}" }
                                             }
@@ -4042,7 +4059,7 @@ mod tests {
     }
 
     #[test]
-    fn drafts_for_omits_room_without_editable_rate() {
+    fn drafts_for_keeps_own_rate_when_not_editable() {
         let room = |id: &str, rate_id: &str| ManagedRoom {
             id: id.to_owned(),
             type_id: "deluxe".to_owned(),
@@ -4095,10 +4112,13 @@ mod tests {
             &["room-1".to_owned(), "room-2".to_owned()],
             ChangeKind::Change,
         );
-        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts.len(), 2);
         assert_eq!(drafts[0].stay_id, "room-1");
         assert_eq!(drafts[0].rate_id, "flex");
         assert_eq!(drafts[0].type_id, "deluxe");
+        assert_eq!(drafts[1].stay_id, "room-2");
+        assert_eq!(drafts[1].rate_id, "gone");
+        assert_eq!(drafts[1].type_id, "deluxe");
         let cancel_drafts = drafts_for(
             &booking,
             &["room-1".to_owned(), "room-2".to_owned()],
@@ -4114,11 +4134,161 @@ mod tests {
             editable_rates: Vec::new(),
             ..booking
         };
-        assert!(drafts_for(&bare, &["room-1".to_owned()], ChangeKind::Change).is_empty());
+        let bare_drafts = drafts_for(&bare, &["room-1".to_owned()], ChangeKind::Change);
+        assert_eq!(bare_drafts.len(), 1);
+        assert_eq!(bare_drafts[0].rate_id, "flex");
+        assert_eq!(bare_drafts[0].type_id, "deluxe");
         assert_eq!(
             drafts_for(&bare, &["room-1".to_owned()], ChangeKind::Cancel).len(),
             1
         );
+    }
+
+    #[test]
+    fn rate_for_prefers_editable_then_draft_pair() {
+        let booking = ManagedBooking {
+            editable_rates: vec![ManageRate {
+                id: "flex".to_owned(),
+                type_id: "deluxe".to_owned(),
+                name: "Flexible".to_owned(),
+                room_name: "Deluxe".to_owned(),
+            }],
+            ..booking_with_pending(None)
+        };
+        let held = EditDraft {
+            stay_id: "room-2".to_owned(),
+            arrival: "2026-11-01".to_owned(),
+            departure: "2026-11-03".to_owned(),
+            rate_id: "gone".to_owned(),
+            type_id: "suite".to_owned(),
+        };
+        let own = rate_for(&booking, &held);
+        assert_eq!(own.id, "gone");
+        assert_eq!(own.type_id, "suite");
+        let picked = EditDraft {
+            rate_id: "flex".to_owned(),
+            type_id: "deluxe".to_owned(),
+            ..held
+        };
+        let editable = rate_for(&booking, &picked);
+        assert_eq!(editable.id, "flex");
+        assert_eq!(editable.name, "Flexible");
+        assert_eq!(editable.room_name, "Deluxe");
+    }
+
+    #[test]
+    fn own_rate_shorten_reaches_edit_and_extension_stays_denied() {
+        let room = ManagedRoom {
+            id: "room-2".to_owned(),
+            type_id: "suite".to_owned(),
+            rate_id: "gone".to_owned(),
+            room_name: "Suite".to_owned(),
+            arrival: "2026-11-01".to_owned(),
+            departure: "2026-11-05".to_owned(),
+            adults: 2,
+            child_ages: vec![7],
+            state: "reserved".to_owned(),
+            nights: Vec::new(),
+            policy_text: None,
+        };
+        let booking = ManagedBooking {
+            rooms: vec![room.clone()],
+            purchases: Purchases {
+                new_work: false,
+                settle_existing: true,
+                history: true,
+            },
+            ..booking_with_pending(None)
+        };
+        let drafts = drafts_for(&booking, &["room-2".to_owned()], ChangeKind::Change);
+        assert_eq!(drafts.len(), 1);
+        assert!(can_change(&booking, &["room-2".to_owned()]));
+        let rate = rate_for(&booking, &drafts[0]);
+        let shortened = edit_of(&room, &rate, "2026-11-01", "2026-11-03").expect("shorten");
+        let choice = shortened.room.as_ref().expect("change room");
+        assert_eq!(choice.rate_id, "gone");
+        assert_eq!(choice.type_id, "suite");
+        assert_eq!(choice.adults, 2);
+        assert_eq!(choice.child_ages, vec![7]);
+        assert!(check_edit_bounds(&room, &shortened, false).is_ok());
+        assert!(check_edit_bounds(&room, &shortened, true).is_ok());
+        let extended = edit_of(&room, &rate, "2026-11-01", "2026-11-07").expect("extend");
+        assert_eq!(
+            check_edit_bounds(&room, &extended, false),
+            Err(BookingError::Invalid(
+                "Existing bookings can only be shortened or cancelled. Contact the hotel for other changes."
+                    .to_owned()
+            ))
+        );
+        assert!(check_room(extended.room.as_ref().expect("change room")).is_ok());
+    }
+
+    #[test]
+    fn can_change_rules_hold() {
+        let room = ManagedRoom {
+            id: "room-1".to_owned(),
+            type_id: "deluxe".to_owned(),
+            rate_id: "gone".to_owned(),
+            room_name: "Deluxe".to_owned(),
+            arrival: "2026-11-01".to_owned(),
+            departure: "2026-11-05".to_owned(),
+            adults: 2,
+            child_ages: Vec::new(),
+            state: "reserved".to_owned(),
+            nights: Vec::new(),
+            policy_text: None,
+        };
+        let settle_bare = ManagedBooking {
+            rooms: vec![room.clone()],
+            purchases: Purchases {
+                new_work: false,
+                settle_existing: true,
+                history: true,
+            },
+            ..booking_with_pending(None)
+        };
+        assert!(can_change(&settle_bare, &["room-1".to_owned()]));
+        assert!(!can_change(&settle_bare, &[]));
+        assert!(!can_change(&settle_bare, &["missing".to_owned()]));
+        let offered = ManageRate {
+            id: "flex".to_owned(),
+            type_id: "deluxe".to_owned(),
+            name: "Flexible".to_owned(),
+            room_name: "Deluxe".to_owned(),
+        };
+        let history_only = ManagedBooking {
+            purchases: Purchases {
+                new_work: false,
+                settle_existing: false,
+                history: true,
+            },
+            editable_rates: vec![offered.clone()],
+            ..settle_bare.clone()
+        };
+        assert!(!can_change(&history_only, &["room-1".to_owned()]));
+        let new_bare = ManagedBooking {
+            purchases: Purchases {
+                new_work: true,
+                settle_existing: false,
+                history: true,
+            },
+            ..settle_bare.clone()
+        };
+        assert!(!can_change(&new_bare, &["room-1".to_owned()]));
+        let new_offered = ManagedBooking {
+            editable_rates: vec![offered],
+            ..new_bare.clone()
+        };
+        assert!(can_change(&new_offered, &["room-1".to_owned()]));
+        let settle_offered = ManagedBooking {
+            purchases: Purchases {
+                new_work: false,
+                settle_existing: true,
+                history: true,
+            },
+            ..new_offered.clone()
+        };
+        assert!(can_change(&settle_offered, &["room-1".to_owned()]));
     }
 
     #[test]

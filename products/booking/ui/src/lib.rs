@@ -13,7 +13,8 @@ pub use port::{
 };
 pub use screens::{
     DocumentRecord, HotelList, HotelRecord as HotelRecordScreen, ManageRecord, PaymentRecord,
-    Pick, RecoverRecord, Row, Sel, View, add_sel, auto_poll, can_cancel_all, cart_hotel_ok,
+    Pick, RecoverRecord, Row, Sel, View, add_sel, auto_poll, can_cancel_all, can_change,
+    cart_hotel_ok,
     check_edit_bounds, checkout_continuation,
     child_ages_of, content_line, doc_date, doc_filename, doc_href, doc_html, drop_sel, edit_of,
     entry_line, entry_row, error_line, find_hotel,
