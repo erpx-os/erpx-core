@@ -870,3 +870,13 @@ required-features = ["existing-business"]
 name = "pos_live_round_trip_postgres"
 path = "../../tests/integration/pos/rust-pos-live-round-trip-postgres.test.rs"
 required-features = ["existing-business"]
+
+[[test]]
+name = "learn_live_round_trip_postgres"
+path = "../../tests/integration/learning/rust-learn-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "assets_live_round_trip_postgres"
+path = "../../tests/integration/assets/rust-assets-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
