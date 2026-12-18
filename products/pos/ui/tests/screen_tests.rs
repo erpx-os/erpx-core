@@ -942,7 +942,7 @@ fn lookup_sale_id_requires_exact_match() {
     assert_eq!(lookup_sale_id(&subset, "S-1"), None);
 }
 
-const TICKET_WORKSPACE: &str = r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16","version":3},"lines":[{"id":"l1","fulfillment_state":"delivered","name":"Rice","quantity_milli":2000,"returned_milli":0,"price_minor":5000,"discount_minor":0,"subtotal_minor":10000}],"payments":[{"state":"succeeded","method":"cash","amount_minor":12345}],"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true,"pos.approve":true}},"context":{}}"#;
+const TICKET_WORKSPACE: &str = r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16","version":3},"lines":[{"id":"l1","fulfillment_state":"delivered","name":"Rice","quantity_milli":2000,"returned_milli":0,"price_minor":5000,"discount_minor":0,"subtotal_minor":10000}],"payments":[{"state":"succeeded","method":"cash","amount_minor":12345,"refunded_minor":0}],"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true,"pos.approve":true}},"context":{}}"#;
 
 const TICKET_REFUNDS: &str = r#"{"data":{"refunds":[{"id":"r1","sale_id":"s1","state":"requested","amount_minor":1000,"currency":"THB","reason":"Cold food","created_at":1766000000000,"version":1,"lines_json":"[{\"lineId\":\"l1\",\"quantityMilli\":1000,\"restock\":true}]"}]},"context":{}}"#;
 
@@ -1270,7 +1270,7 @@ fn http_get_ticket_parses_refunded_minor() {
         .expect("some ticket");
     assert_eq!(ticket.payments.len(), 1);
     assert_eq!(ticket.payments[0].refunded_minor, 2500);
-    assert_eq!(due_minor(&ticket), 2500);
+    assert_eq!(due_minor(&ticket), Some(2500));
 }
 
 #[test]
@@ -1282,10 +1282,10 @@ fn refunded_payment_reduces_paid_and_due() {
         amount_minor: 10000,
         refunded_minor: 2500,
     }];
-    assert_eq!(due_minor(&ticket), 2500);
+    assert_eq!(due_minor(&ticket), Some(2500));
     assert!(blockers(&ticket, false).contains(&"Payment is incomplete."));
     ticket.payments[0].refunded_minor = 0;
-    assert_eq!(due_minor(&ticket), 0);
+    assert_eq!(due_minor(&ticket), Some(0));
     assert!(!blockers(&ticket, false).contains(&"Payment is incomplete."));
 }
 
@@ -1772,9 +1772,9 @@ fn refund_review_landed_and_done_text() {
     ticket.refunds = vec![make_refund("completed", 2)];
     assert!(refund_review_landed(&ticket, &held));
     ticket.refunds = vec![make_refund("rejected", 2)];
-    assert!(refund_review_landed(&ticket, &held));
+    assert!(!refund_review_landed(&ticket, &held));
     ticket.refunds = Vec::new();
-    assert!(refund_review_landed(&ticket, &held));
+    assert!(!refund_review_landed(&ticket, &held));
     assert_eq!(refund_review_done_text(true), "Refund approved.");
     assert_eq!(refund_review_done_text(false), "Refund rejected.");
 }
@@ -3040,7 +3040,7 @@ fn http_prepare_day_validation_receipt_and_denied_fail_closed() {
     ));
     assert_eq!(
         run(closed.prepare_day("bkk", "2026-12-17")).expect_err("closed day must fail"),
-        PosError::Unavailable("This business day is already prepared.".to_owned())
+        PosError::Conflict("This business day is already prepared.".to_owned())
     );
     let malformed = cmd_http(CmdRec::new(
         422,
@@ -3145,7 +3145,7 @@ fn http_confirm_day_validation_receipt_and_denied_fail_closed() {
     ));
     assert_eq!(
         run(conflict.confirm_day("dc1", 1)).expect_err("stale confirm must fail"),
-        PosError::Unavailable("Reload the current close.".to_owned())
+        PosError::Conflict("Reload the current close.".to_owned())
     );
 }
 
