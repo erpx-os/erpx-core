@@ -35735,19 +35735,81 @@ pub fn finance_tab(id: &str) -> Option<FinanceTab> {
     FinanceTab::ALL.iter().copied().find(|tab| tab.id() == id)
 }
 
+const FIN_TAB_IDS: [&str; 22] = [
+    "fx-fin-tab-0", "fx-fin-tab-1", "fx-fin-tab-2", "fx-fin-tab-3", "fx-fin-tab-4",
+    "fx-fin-tab-5", "fx-fin-tab-6", "fx-fin-tab-7", "fx-fin-tab-8", "fx-fin-tab-9",
+    "fx-fin-tab-10", "fx-fin-tab-11", "fx-fin-tab-12", "fx-fin-tab-13", "fx-fin-tab-14",
+    "fx-fin-tab-15", "fx-fin-tab-16", "fx-fin-tab-17", "fx-fin-tab-18", "fx-fin-tab-19",
+    "fx-fin-tab-20", "fx-fin-tab-21",
+];
+
+fn trap_next(current: usize, count: usize, reverse: bool) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    if reverse {
+        if current == 0 || current >= count {
+            count - 1
+        } else {
+            current - 1
+        }
+    } else if current + 1 >= count {
+        0
+    } else {
+        current + 1
+    }
+}
+
+fn rove(current: usize, count: usize, key: &Key) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::ArrowDown | NamedKey::ArrowRight) => {
+            Some(trap_next(current, count, false))
+        }
+        Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft) => {
+            Some(trap_next(current, count, true))
+        }
+        Key::Named(NamedKey::Home) => Some(0),
+        Key::Named(NamedKey::End) => Some(count - 1),
+        _ => None,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn focus_id(id: &str) {
+    document::eval(&format!("document.getElementById({id:?})?.focus();"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn focus_id(_id: &str) {}
+
 #[allow(non_snake_case)]
 pub fn FinanceApp(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let mut tab = use_signal(|| FinanceTab::Home);
+    let mut tab_focus = use_signal(|| 0usize);
     let current = *tab.read();
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
             nav { class: "fin-tabs", aria_label: "Finance sections",
-                for item in FinanceTab::ALL {
+                onkeydown: move |evt| {
+                    let key = evt.key();
+                    let current = *tab_focus.read();
+                    if let Some(i) = rove(current, FIN_TAB_IDS.len(), &key) {
+                        evt.prevent_default();
+                        tab_focus.set(i);
+                        focus_id(FIN_TAB_IDS[i]);
+                    }
+                },
+                for (i, item) in FinanceTab::ALL.into_iter().enumerate() {
                     button {
                         key: "{item.id()}",
+                        id: FIN_TAB_IDS[i],
                         class: if item == current { "fin-tab fin-tab-active" } else { "fin-tab" },
                         aria_pressed: if item == current { "true" } else { "false" },
+                        onfocus: move |_| tab_focus.set(i),
                         onclick: move |_| tab.set(item),
                         "{item.label()}"
                     }
@@ -49911,6 +49973,115 @@ mod sales_billing_tests {
     fn sales_tab_round_trips() {
         assert_eq!(finance_tab("sales"), Some(FinanceTab::Sales));
         assert_eq!(FinanceTab::Sales.id(), "sales");
+    }
+
+    #[test]
+    fn rove_arrow_down_and_right_move_to_the_next_tab() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let right = Key::Named(NamedKey::ArrowRight);
+
+        assert_eq!(rove(0, 3, &down), Some(1));
+        assert_eq!(rove(1, 3, &down), Some(2));
+        assert_eq!(rove(0, 3, &right), Some(1));
+        assert_eq!(rove(1, 3, &right), Some(2));
+    }
+
+    #[test]
+    fn rove_arrow_down_and_right_wrap_from_the_last_tab_to_the_first() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let right = Key::Named(NamedKey::ArrowRight);
+
+        assert_eq!(rove(2, 3, &down), Some(0));
+        assert_eq!(rove(2, 3, &right), Some(0));
+    }
+
+    #[test]
+    fn rove_arrow_up_and_left_move_to_the_previous_tab() {
+        let up = Key::Named(NamedKey::ArrowUp);
+        let left = Key::Named(NamedKey::ArrowLeft);
+
+        assert_eq!(rove(2, 3, &up), Some(1));
+        assert_eq!(rove(1, 3, &left), Some(0));
+    }
+
+    #[test]
+    fn rove_arrow_up_and_left_wrap_from_the_first_tab_to_the_last() {
+        let up = Key::Named(NamedKey::ArrowUp);
+        let left = Key::Named(NamedKey::ArrowLeft);
+
+        assert_eq!(rove(0, 3, &up), Some(2));
+        assert_eq!(rove(0, 3, &left), Some(2));
+    }
+
+    #[test]
+    fn rove_home_and_end_move_to_the_first_and_last_tab() {
+        let home = Key::Named(NamedKey::Home);
+        let end = Key::Named(NamedKey::End);
+
+        assert_eq!(rove(1, 3, &home), Some(0));
+        assert_eq!(rove(1, 3, &end), Some(2));
+        assert_eq!(rove(0, 3, &home), Some(0));
+        assert_eq!(rove(2, 3, &end), Some(2));
+    }
+
+    #[test]
+    fn rove_ignores_keys_that_keep_their_existing_meaning() {
+        for key in [
+            Key::Named(NamedKey::Tab),
+            Key::Named(NamedKey::Escape),
+            Key::Named(NamedKey::Enter),
+        ] {
+            assert_eq!(rove(1, 3, &key), None);
+        }
+    }
+
+    #[test]
+    fn rove_on_empty_and_single_tab_groups() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let up = Key::Named(NamedKey::ArrowUp);
+        let home = Key::Named(NamedKey::Home);
+        let end = Key::Named(NamedKey::End);
+
+        assert_eq!(rove(0, 0, &down), None);
+        assert_eq!(rove(0, 0, &home), None);
+        assert_eq!(rove(0, 1, &down), Some(0));
+        assert_eq!(rove(0, 1, &up), Some(0));
+        assert_eq!(rove(0, 1, &end), Some(0));
+    }
+
+    #[test]
+    fn rove_with_a_stale_current_index_restarts_from_an_edge() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let up = Key::Named(NamedKey::ArrowUp);
+
+        assert_eq!(rove(9, 3, &down), Some(0));
+        assert_eq!(rove(9, 3, &up), Some(2));
+    }
+
+    #[test]
+    fn rove_walks_the_finance_tab_bar_and_back() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let up = Key::Named(NamedKey::ArrowUp);
+        let mut current = 0usize;
+
+        for expected in (1..FIN_TAB_IDS.len()).chain([0]) {
+            current = rove(current, FIN_TAB_IDS.len(), &down).unwrap();
+            assert_eq!(current, expected);
+        }
+        for expected in (0..FIN_TAB_IDS.len()).rev() {
+            current = rove(current, FIN_TAB_IDS.len(), &up).unwrap();
+            assert_eq!(current, expected);
+        }
+    }
+
+    #[test]
+    fn finance_tab_button_ids_are_unique_for_every_tab() {
+        assert_eq!(FIN_TAB_IDS.len(), FinanceTab::ALL.len());
+        let mut seen = std::collections::HashSet::new();
+        for id in FIN_TAB_IDS {
+            assert!(id.starts_with("fx-fin-"), "tab id {id} lacks fx-fin- prefix");
+            assert!(seen.insert(id), "duplicate finance tab id {id}");
+        }
     }
 }
 

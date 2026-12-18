@@ -9,8 +9,9 @@ use erpx_finance_product_ui::port::{
     RefundDetail, RefundInstruction, RefundPage,
 };
 use erpx_finance_product_ui::screens::{
-    BankReconciliation, FinanceApp, FinanceHome, InvoiceList, InvoiceRecord, JournalCreate,
-    JournalList, JournalRecord, PaymentList, PaymentRecord, RefundList, RefundRecord,
+    BankReconciliation, FinanceApp, FinanceHome, FinanceTab, InvoiceList, InvoiceRecord,
+    JournalCreate, JournalList, JournalRecord, PaymentList, PaymentRecord, RefundList,
+    RefundRecord,
 };
 
 #[derive(Clone)]
@@ -651,6 +652,14 @@ fn finance_app_renders_tabs_and_home() {
     assert_has(&rendered, "New journal");
     assert_has(&rendered, "Bank reconciliation");
     assert_has(&rendered, "Finance home");
+}
+
+#[test]
+fn finance_app_tab_buttons_carry_fx_fin_roving_ids() {
+    let rendered = render(app_root, props(Fake::sample(), ""));
+    for i in 0..FinanceTab::ALL.len() {
+        assert_has(&rendered, &format!("fx-fin-tab-{i}"));
+    }
 }
 
 #[test]
