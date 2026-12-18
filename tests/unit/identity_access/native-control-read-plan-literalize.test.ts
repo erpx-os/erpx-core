@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 
@@ -275,7 +275,6 @@ const CONSUMER_LITERALS_608 = [
   ['adapters/payroll-owner-facts.ts', "'pc_payroll_batch_review'"],
   ['adapters/beta-invitation-sources.ts', "'pc_beta_accepted_assignment'"],
   ['adapters/access-diagnosis.ts', "'pc_diagnosis_assignments'"],
-  ['adapters/iam-api.ts', "'pc_same_person_query'"],
   ['adapters/people-lifecycle-facts.ts', "'pc_same_person_query'"],
   ['adapters/iam-grant-transaction.ts', "'pc_same_person_query'"],
 ] as const;
@@ -312,7 +311,8 @@ describe('native-control-read-plan literalize-first cutover (lane 608)', () => {
         expect(src, `${rel}:${name}`).not.toMatch(new RegExp(`\\b${name}\\b`));
       }
     }
-    for (const rel of ['adapters/iam-api.ts', 'adapters/people-lifecycle-facts.ts', 'adapters/iam-grant-transaction.ts']) {
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-api.ts'))).toBe(false);
+    for (const rel of ['adapters/people-lifecycle-facts.ts', 'adapters/iam-grant-transaction.ts']) {
       expect(read(rel), rel).not.toMatch(/\bPC_SAME_PERSON_QUERY\b/);
     }
   });
@@ -652,7 +652,6 @@ const DELETED_661: Readonly<Record<string, string>> = {
 };
 
 const FILE_TARGETS_661 = [
-  ['adapters/iam-api.ts', ['PC_BETA_TEAM_INVITATION_ACTIVE', 'PC_MFA_ENABLED_PROBE', 'PC_SESSION_EXISTS', 'PC_POLICY_GRANT_REVIEW_PROBE', 'PC_PENDING_INVITATION_PROBE', 'PC_SESSION_IDS_BY_USER', 'PC_SUSPENDED_MEMBER_PROBE', 'PC_MEMBER_LOCK', 'PC_API_USER_ASSIGNMENT_COMPANY', 'PC_API_USER_ASSIGNMENT_PLATFORM', 'PC_API_USER_GRANT_LOCKS_COMPANY', 'PC_API_USER_GRANT_LOCKS_PLATFORM', 'PC_DIRECTORY_REVOKE_COMPANY', 'PC_DIRECTORY_REVOKE_PLATFORM']],
   ['adapters/people-lifecycle-facts.ts', ['PC_ASSIGNMENT_LIFECYCLE_CLEARANCE', 'PC_UM_GROUP_LIFECYCLE', 'PC_PROTECTED_PERSON_OWNER', 'PC_PROTECTED_PERSON_GUARD', 'PC_LIFECYCLE_PREVIEW_ASSIGNMENTS', 'PC_LIFECYCLE_WORK_REVIEWS', 'PC_LIFECYCLE_ROLE_REVISION', 'PC_LIFECYCLE_CONNECTION_PROBE', 'PC_LIFECYCLE_GPO_ACCOUNTS', 'PC_LIFECYCLE_GROUP_PROBE', 'PC_LIFECYCLE_REVIEW_CASE_PROBE', 'PC_LIFECYCLE_DIRECTORY_GUARD']],
   ['adapters/iam-grant-transaction.ts', ['PC_GRANT_SCOPE_NODE', 'PC_GRANT_PARENT_GRANTABLE', 'PC_GRANT_TARGET_MEMBER', 'PC_PUBLISHED_ROLE_GRANT', 'PC_GRANT_MODULE_PERMISSIONS', 'PC_GRANT_PARENT_LOCK_COMPANY', 'PC_GRANT_PARENT_LOCK_PLATFORM', 'PC_GRANT_REVIEWER_EXPIRY_COMPANY', 'PC_GRANT_REVIEWER_EXPIRY_PLATFORM']],
 ] as const;
@@ -667,8 +666,8 @@ describe('native-control-read-plan literalize-first cutover (lane 661)', () => {
   });
 
   test('the lane-661 consumers pass literals and reference no deleted const', () => {
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-api.ts'))).toBe(false);
     for (const [rel, literal] of [
-      ['adapters/iam-api.ts', "'pc_mfa_enabled_probe'"],
       ['adapters/people-lifecycle-facts.ts', "'pc_lifecycle_gpo_accounts'"],
       ['adapters/iam-grant-transaction.ts', "'pc_grant_scope_node'"],
     ] as const) {
