@@ -10,7 +10,10 @@ use crate::port::{
     RfqOfferLineInput, RfqPage, RfqSupplierOption, RfqTransitionInput, StockCount,
     StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountSaveAllocation,
     StockCountSaveInput, StockCountSaveLine, StockCountSaveSeed, StockCountTransitionInput,
-    SupplyError, SupplyPort, Transfer, TransferLotOption, TransferOptions, TransferPage,
+    SupplyError, SupplyPort, Transit, TransitActInput, TransitCancelInput, TransitDetail,
+    TransitDispatchInput, TransitEvent, TransitLine, TransitLossDecisionInput, TransitLossInput,
+    TransitLot, TransitLotAllocationInput, TransitPage, TransitReceiveInput,
+    TransitReceiveLineInput, Transfer, TransferLotOption, TransferOptions, TransferPage,
     TransferSaveAllocation, TransferSaveInput, TransferSaveLine, TransferStockOption,
     TransferTransitionInput,
 };
@@ -76,6 +79,9 @@ pub fn error_line(error: &SupplyError) -> String {
         SupplyError::NotFound => "That record was not found.".to_owned(),
         SupplyError::Unavailable(message) => message.clone(),
         SupplyError::Invalid(message) => message.clone(),
+        SupplyError::Conflict { message, .. } => format!(
+            "This record changed since you loaded it. Refresh and review it before trying again. {message}"
+        ),
     }
 }
 
@@ -1152,6 +1158,429 @@ pub fn transfer_save_input(
     }
 }
 
+pub fn transit_row(transit: &Transit) -> Row {
+    Row {
+        id: transit.id.clone(),
+        title: if transit.number.trim().is_empty() {
+            transit.id.clone()
+        } else {
+            transit.number.clone()
+        },
+        sub: join_bits(&[
+            &transit.source_name,
+            &transit.target_name,
+            &transit.status,
+        ]),
+        tag: transit.due_date.clone(),
+    }
+}
+
+pub fn transit_rows(page: &TransitPage) -> Vec<Row> {
+    page.items.iter().map(transit_row).collect()
+}
+
+pub fn transit_line_unresolved(line: &TransitLine) -> i64 {
+    line.quantity_milli
+        .saturating_sub(line.received_milli)
+        .saturating_sub(line.lost_milli)
+        .saturating_sub(line.pending_loss_milli)
+}
+
+pub fn transit_receivable_lines(detail: &TransitDetail) -> Vec<TransitLine> {
+    detail
+        .lines
+        .iter()
+        .filter(|line| transit_line_unresolved(line) > 0)
+        .cloned()
+        .collect()
+}
+
+pub fn transit_lot_available(lot: &TransitLot) -> i64 {
+    lot.quantity_milli
+        .saturating_sub(lot.received_milli)
+        .saturating_sub(lot.lost_milli)
+        .saturating_sub(lot.pending_loss_milli)
+}
+
+pub fn transit_lots_for(detail: &TransitDetail, line_id: &str) -> Vec<TransitLot> {
+    detail
+        .lots
+        .iter()
+        .filter(|lot| lot.transit_line_id == line_id && transit_lot_available(lot) > 0)
+        .cloned()
+        .collect()
+}
+
+pub fn transit_pending_losses(detail: &TransitDetail) -> Vec<TransitEvent> {
+    detail
+        .events
+        .iter()
+        .filter(|event| event.kind == "loss_requested" && event.resolution.is_none())
+        .cloned()
+        .collect()
+}
+
+pub fn transit_dispatch_ready(detail: &TransitDetail) -> bool {
+    detail.transit.version >= 1 && detail.transit.status == "awaiting_dispatch"
+}
+
+pub fn transit_receive_ready(detail: &TransitDetail) -> bool {
+    detail.transit.version >= 1
+        && detail.transit.status == "in_transit"
+        && !transit_receivable_lines(detail).is_empty()
+}
+
+pub fn transit_dispatch_input(
+    version: i64,
+    date: &str,
+    tracking_reference: &str,
+    evidence: &str,
+) -> TransitDispatchInput {
+    TransitDispatchInput {
+        expected_version: version,
+        date: date.trim().to_owned(),
+        tracking_reference: tracking_reference.trim().to_owned(),
+        evidence: evidence.trim().to_owned(),
+    }
+}
+
+pub fn transit_dispatch_problems(detail: &TransitDetail, input: &TransitDispatchInput) -> Vec<String> {
+    let mut problems = Vec::new();
+    if detail.transit.status != "awaiting_dispatch" {
+        problems.push("Dispatch an approved transport record once.".to_owned());
+    }
+    if detail.transit.version < 1 || input.expected_version != detail.transit.version {
+        problems.push("Refresh the transport record before continuing.".to_owned());
+    }
+    if !date_ok(&input.date) {
+        problems.push("Choose a valid dispatch date.".to_owned());
+    }
+    if !(3..=160).contains(&input.tracking_reference.trim().chars().count()) {
+        problems.push("Tracking reference needs between 3 and 160 characters.".to_owned());
+    }
+    if !(5..=2000).contains(&input.evidence.trim().chars().count()) {
+        problems.push("Evidence needs between 5 and 2000 characters.".to_owned());
+    }
+    problems
+}
+
+pub fn transit_cancel_input(version: i64, reason: &str) -> TransitCancelInput {
+    TransitCancelInput {
+        expected_version: version,
+        reason: reason.trim().to_owned(),
+    }
+}
+
+pub fn transit_cancel_problems(detail: &TransitDetail, input: &TransitCancelInput) -> Vec<String> {
+    let mut problems = Vec::new();
+    if detail.transit.status != "awaiting_dispatch" {
+        problems.push("Only a transport awaiting dispatch can be cancelled.".to_owned());
+    }
+    if detail.transit.version < 1 || input.expected_version != detail.transit.version {
+        problems.push("Refresh the transport record before continuing.".to_owned());
+    }
+    if !(5..=2000).contains(&input.reason.trim().chars().count()) {
+        problems.push("Cancellation reason needs between 5 and 2000 characters.".to_owned());
+    }
+    problems
+}
+
+fn transit_outcome_problems(
+    detail: &TransitDetail,
+    date: &str,
+    evidence: &str,
+    line_id: &str,
+    quantity: &str,
+    allocations: &[TransitLotAllocationInput],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if detail.transit.status != "in_transit" {
+        problems.push("Record outcomes only against goods in transit.".to_owned());
+    }
+    if detail.transit.version < 1 {
+        problems.push("Refresh the transport record before continuing.".to_owned());
+    }
+    if !date_ok(date) {
+        problems.push("Choose a valid business date.".to_owned());
+    } else if let Some(dispatched) = &detail.transit.dispatch_date {
+        if date < dispatched.as_str() {
+            problems.push("The date cannot precede dispatch.".to_owned());
+        }
+    }
+    if !(5..=2000).contains(&evidence.trim().chars().count()) {
+        problems.push("Evidence needs between 5 and 2000 characters.".to_owned());
+    }
+    let Some(line) = detail.lines.iter().find(|item| item.id == line_id.trim()) else {
+        problems.push("Choose a current transport line.".to_owned());
+        return problems;
+    };
+    let unresolved = transit_line_unresolved(line);
+    let parsed = parse_milli(quantity.trim());
+    match parsed {
+        Some(value) if value > 0 => {
+            if value > unresolved {
+                problems.push(
+                    "Quantity must be within the unresolved transport balance.".to_owned(),
+                );
+            }
+        }
+        _ => problems.push(
+            "Quantity must be a positive number with up to 3 decimal places.".to_owned(),
+        ),
+    }
+    let lots = transit_lots_for(detail, &line.id);
+    if lots.is_empty() {
+        if !allocations.is_empty() {
+            problems.push(
+                "Remove lot allocations — this product is not lot or serial tracked.".to_owned(),
+            );
+        }
+        return problems;
+    }
+    if allocations.is_empty() {
+        problems.push("Select the physical lot or serial quantities.".to_owned());
+        return problems;
+    }
+    let mut seen: Vec<String> = Vec::new();
+    let mut total: i64 = 0;
+    let mut totals_ok = parsed.is_some();
+    for allocation in allocations {
+        let lot_id = allocation.transit_lot_id.trim();
+        if seen.iter().any(|seen_id| seen_id == lot_id) {
+            problems.push("Use each lot or serial once.".to_owned());
+        }
+        seen.push(lot_id.to_owned());
+        let lot = lots.iter().find(|item| item.id == lot_id);
+        if lot.is_none() {
+            problems.push("Choose a lot or serial assigned to this transport line.".to_owned());
+        }
+        match parse_milli(allocation.quantity.trim()) {
+            Some(value) if value > 0 => {
+                total = total.saturating_add(value);
+                if let Some(lot) = lot {
+                    if value > transit_lot_available(lot) {
+                        problems.push(
+                            "Lot quantity must be within its undisputed transport balance."
+                                .to_owned(),
+                        );
+                    }
+                    if line.tracking_mode == "serial" && value != 1000 {
+                        problems.push("Each serial must be exactly one unit.".to_owned());
+                    }
+                }
+            }
+            _ => {
+                totals_ok = false;
+                problems.push(
+                    "Allocation quantity must be positive with up to 3 decimal places.".to_owned(),
+                );
+            }
+        }
+    }
+    if totals_ok && Some(total) != parsed {
+        problems.push("Lot quantities must equal the outcome quantity.".to_owned());
+    }
+    problems
+}
+
+fn transit_allocations_input(
+    allocations: &[(String, String)],
+) -> Vec<TransitLotAllocationInput> {
+    allocations
+        .iter()
+        .map(|(lot_id, quantity)| TransitLotAllocationInput {
+            transit_lot_id: lot_id.trim().to_owned(),
+            quantity: quantity.trim().to_owned(),
+        })
+        .collect()
+}
+
+pub fn transit_receive_input(
+    version: i64,
+    date: &str,
+    evidence: &str,
+    line_id: &str,
+    quantity: &str,
+    allocations: &[(String, String)],
+) -> TransitReceiveInput {
+    TransitReceiveInput {
+        expected_version: version,
+        date: date.trim().to_owned(),
+        evidence: evidence.trim().to_owned(),
+        lines: vec![TransitReceiveLineInput {
+            line_id: line_id.trim().to_owned(),
+            quantity: quantity.trim().to_owned(),
+            allocations: transit_allocations_input(allocations),
+        }],
+    }
+}
+
+pub fn transit_receive_problems(detail: &TransitDetail, input: &TransitReceiveInput) -> Vec<String> {
+    let mut problems = Vec::new();
+    if detail.transit.version < 1 || input.expected_version != detail.transit.version {
+        problems.push("Refresh the transport record before continuing.".to_owned());
+    }
+    if !(1..=20).contains(&input.lines.len()) {
+        problems.push("Receive between one and twenty transport lines.".to_owned());
+        return problems;
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for line in &input.lines {
+        if seen.iter().any(|seen_id| seen_id == line.line_id.trim()) {
+            problems.push("Receive each transport line once.".to_owned());
+        }
+        seen.push(line.line_id.trim().to_owned());
+        problems.extend(transit_outcome_problems(
+            detail,
+            &input.date,
+            &input.evidence,
+            &line.line_id,
+            &line.quantity,
+            &line.allocations,
+        ));
+    }
+    problems
+}
+
+pub fn transit_loss_input(
+    version: i64,
+    date: &str,
+    evidence: &str,
+    line_id: &str,
+    quantity: &str,
+    allocations: &[(String, String)],
+) -> TransitLossInput {
+    TransitLossInput {
+        expected_version: version,
+        date: date.trim().to_owned(),
+        line_id: line_id.trim().to_owned(),
+        quantity: quantity.trim().to_owned(),
+        allocations: transit_allocations_input(allocations),
+        evidence: evidence.trim().to_owned(),
+    }
+}
+
+pub fn transit_loss_problems(detail: &TransitDetail, input: &TransitLossInput) -> Vec<String> {
+    let mut problems = Vec::new();
+    if detail.transit.version < 1 || input.expected_version != detail.transit.version {
+        problems.push("Refresh the transport record before continuing.".to_owned());
+    }
+    problems.extend(transit_outcome_problems(
+        detail,
+        &input.date,
+        &input.evidence,
+        &input.line_id,
+        &input.quantity,
+        &input.allocations,
+    ));
+    problems
+}
+
+pub fn transit_decide_input(
+    version: i64,
+    date: &str,
+    proposal_id: &str,
+    decision: &str,
+    period_id: &str,
+    expense_account_id: &str,
+    evidence: &str,
+) -> TransitLossDecisionInput {
+    let period = period_id.trim();
+    let account = expense_account_id.trim();
+    TransitLossDecisionInput {
+        expected_version: version,
+        date: date.trim().to_owned(),
+        proposal_id: proposal_id.trim().to_owned(),
+        decision: decision.trim().to_owned(),
+        expense_account_id: if account.is_empty() {
+            None
+        } else {
+            Some(account.to_owned())
+        },
+        period_id: if period.is_empty() {
+            None
+        } else {
+            Some(period.to_owned())
+        },
+        evidence: evidence.trim().to_owned(),
+    }
+}
+
+pub fn transit_decide_problems(
+    detail: &TransitDetail,
+    input: &TransitLossDecisionInput,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if detail.transit.status != "in_transit" {
+        problems.push("Decide discrepancies only while goods are in transit.".to_owned());
+    }
+    if detail.transit.version < 1 || input.expected_version != detail.transit.version {
+        problems.push("Refresh the transport record before continuing.".to_owned());
+    }
+    if !date_ok(&input.date) {
+        problems.push("Choose a valid decision date.".to_owned());
+    } else if let Some(dispatched) = &detail.transit.dispatch_date {
+        if input.date.as_str() < dispatched.as_str() {
+            problems.push("The decision cannot precede dispatch.".to_owned());
+        }
+    }
+    let proposal = transit_pending_losses(detail)
+        .iter()
+        .find(|event| event.id == input.proposal_id.trim())
+        .cloned();
+    match &proposal {
+        Some(event) => {
+            if date_ok(&input.date) && input.date.as_str() < event.movement_date.as_str() {
+                problems.push("The decision cannot precede its proposal.".to_owned());
+            }
+        }
+        None => problems.push("Refresh the pending discrepancy before continuing.".to_owned()),
+    }
+    if !matches!(input.decision.as_str(), "approve" | "reject") {
+        problems.push("Choose approve or reject.".to_owned());
+    }
+    if input.decision == "approve" {
+        let period_ok = input
+            .period_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty() && value.trim().len() <= 200);
+        let account_ok = input
+            .expense_account_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty() && value.trim().len() <= 200);
+        if !period_ok || !account_ok {
+            problems.push("Select the open period and loss expense account.".to_owned());
+        }
+    }
+    if !(5..=2000).contains(&input.evidence.trim().chars().count()) {
+        problems.push("Evidence needs between 5 and 2000 characters.".to_owned());
+    }
+    problems
+}
+
+pub fn transit_lot_label(lot: &TransitLot) -> String {
+    let base = lot
+        .serial_number
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| lot.lot_code.as_deref().filter(|value| !value.trim().is_empty()))
+        .unwrap_or(lot.id.as_str())
+        .to_owned();
+    let mut text = format!("{base} · {} available", plain_milli(transit_lot_available(lot)));
+    if let Some(expiry) = &lot.expiry_date {
+        text.push_str(&format!(" · expires {expiry}"));
+    }
+    text
+}
+
+fn mint_transit_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-transit-{nonce}-{attempt}"))
+}
+
 pub fn promise_ready(detail: &PromiseDetail) -> bool {
     detail.can_record && detail.order.version >= 1
 }
@@ -2104,6 +2533,7 @@ pub fn SupplyHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
             }
             {StockMovementJourney(port.clone())}
             {TransferJourney(port.clone())}
+            {TransitJourney(port.clone())}
             {StockCountJourney(port.clone())}
             {SupplierPromiseJourney(port.clone())}
         }
@@ -4967,6 +5397,1043 @@ pub fn TransferTransitionJourney(
     }
 }
 
+fn transit_detail_view(transit: &Transit) -> Element {
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "Transport" } dd { "{transit.number}" } }
+            div { class: "sup-field", dt { "Status" } dd { "{transit.status}" } }
+            div { class: "sup-field", dt { "Route" } dd { "{transit.source_name} → {transit.target_name}" } }
+            div { class: "sup-field", dt { "Expected arrival" } dd { "{transit.due_date}" } }
+            div { class: "sup-field", dt { "Tracking" } dd {
+                if transit.tracking_reference.as_deref().is_some_and(|value| !value.trim().is_empty()) {
+                    "{transit.tracking_reference.clone().unwrap_or_default()}"
+                } else {
+                    "Awaiting dispatch reference"
+                }
+            } }
+            div { class: "sup-field", dt { "Pending discrepancies" } dd { "{transit.pending_losses}" } }
+            div { class: "sup-field", dt { "Version" } dd { "{transit.version}" } }
+        }
+    }
+}
+
+fn transit_lines_view(detail: &TransitDetail) -> Element {
+    if detail.lines.is_empty() {
+        rsx! {
+            p { class: "sup-muted", "No transport lines recorded." }
+        }
+    } else {
+        rsx! {
+        div { class: "sup-rows",
+            for line in detail.lines.clone() {
+                {
+                    let label = join_bits(&[&line.sku, &line.name]);
+                    let label = if label.is_empty() { line.product_id.clone() } else { label };
+                    let remaining = if detail.transit.status == "awaiting_dispatch" {
+                        "Not dispatched".to_owned()
+                    } else if detail.transit.status == "cancelled" {
+                        "Cancelled".to_owned()
+                    } else {
+                        money(
+                            line.value_minor.saturating_sub(line.settled_value_minor),
+                            &detail.transit.currency,
+                        )
+                    };
+                    let sub = format!(
+                        "{} approved · {} received · {} disputed",
+                        plain_milli(line.quantity_milli),
+                        plain_milli(line.received_milli),
+                        plain_milli(line.pending_loss_milli)
+                    );
+                    rsx! {
+                        div { class: "sup-row", key: "{line.id}",
+                            span {
+                                span { class: "sup-row-title", "{label}" }
+                                span { class: "sup-row-sub", "{sub}" }
+                            }
+                            span { class: "sup-row-tag", "{remaining}" }
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+fn transit_lots_view(detail: &TransitDetail) -> Element {
+    if detail.lots.is_empty() {
+        rsx! {
+            p { class: "sup-muted", "No lot or serial allocations on this transport." }
+        }
+    } else {
+        rsx! {
+        div { class: "sup-rows",
+            for lot in detail.lots.clone() {
+                {
+                    let sub = format!(
+                        "{} received · {} disputed",
+                        plain_milli(lot.received_milli),
+                        plain_milli(lot.pending_loss_milli)
+                    );
+                    rsx! {
+                        div { class: "sup-row", key: "{lot.id}",
+                            span {
+                                span { class: "sup-row-title", "{transit_lot_label(&lot)}" }
+                                span { class: "sup-row-sub", "{sub}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+fn transit_events_view(detail: &TransitDetail) -> Element {
+    if detail.events.is_empty() {
+        rsx! {
+            p { class: "sup-muted", "No transport events recorded." }
+        }
+    } else {
+        rsx! {
+        div { class: "sup-rows",
+            for event in detail.events.clone() {
+                {
+                    let sub = format!(
+                        "{} · {} · by {}",
+                        event.movement_date, event.kind, event.actor_id
+                    );
+                    rsx! {
+                        div { class: "sup-row", key: "{event.id}",
+                            span {
+                                span { class: "sup-row-title", "{plain_milli(event.quantity_milli)}" }
+                                span { class: "sup-row-sub", "{sub}" }
+                            }
+                            span { class: "sup-row-tag", "{event.resolution.clone().unwrap_or_default()}" }
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TransitDispatchJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: TransitDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, TransitActInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((transit_id, input, key)) => {
+                    p.act_transit(&transit_id, &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut date = use_signal(String::new);
+    let mut tracking = use_signal(String::new);
+    let mut evidence = use_signal(String::new);
+    let transit_now = detail.transit.clone();
+    let detail_now = detail.clone();
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_id = held_now.as_ref().map(|(held_id, _, _)| held_id.clone());
+    let held_here = held_id.as_deref() == Some(transit_now.id.as_str());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) => {
+            let held_matches = receipt.id == transit_now.id
+                && transit_now.version.checked_add(1) == Some(receipt.version)
+                && receipt.status.as_deref() == Some("in_transit")
+                && matches!(&held_now, Some((held_id, TransitActInput::Dispatch(_), _)) if *held_id == transit_now.id);
+            if held_matches {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let act_error = if held_here {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_here && (*got_made).is_none() && decided.is_none();
+    let replay_held = decide_replay_held(held_id.as_deref(), &transit_now.id, act_error.as_ref());
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}:{}", receipt.id, receipt.version, receipt.status.clone().unwrap_or_default());
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_acted.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let input = TransitActInput::Dispatch(transit_dispatch_input(
+            transit_now.version,
+            &date.read().clone(),
+            &tracking.read().clone(),
+            &evidence.read().clone(),
+        ));
+        let found = match &input {
+            TransitActInput::Dispatch(value) => transit_dispatch_problems(&detail_now, value),
+            _ => Vec::new(),
+        };
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        let held = draft.read().clone();
+        if let Some((held_id, held_input, _)) = &held {
+            if *held_id == transit_now.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_transit_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((transit_now.id.clone(), input, key)));
+    });
+    let date_now = date.read().clone();
+    let tracking_now = tracking.read().clone();
+    let evidence_now = evidence.read().clone();
+    let problems_now = problems.read().clone();
+    if !transit_dispatch_ready(&detail) {
+        return rsx! {};
+    }
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Record source dispatch" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Dispatch recorded — in transit (version {receipt.version})." }
+                }
+            } else {
+                p { class: "sup-muted", "Confirm the goods have left the source warehouse. An independent operator at the receiving warehouse records the physical outcome." }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-transit-dispatch-date", "Dispatch date" }
+                    input {
+                        id: "sup-transit-dispatch-date",
+                        class: "sup-search-input",
+                        r#type: "date",
+                        value: "{date_now}",
+                        disabled: saving,
+                        oninput: move |evt| date.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-transit-tracking", "Tracking / dispatch reference" }
+                    input {
+                        id: "sup-transit-tracking",
+                        class: "sup-search-input",
+                        r#type: "text",
+                        value: "{tracking_now}",
+                        disabled: saving,
+                        oninput: move |evt| tracking.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-transit-dispatch-evidence", "Physical evidence" }
+                    textarea {
+                        id: "sup-transit-dispatch-evidence",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{evidence_now}",
+                        disabled: saving,
+                        oninput: move |evt| evidence.set(evt.value()),
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Recording…" } else { "Confirm physical dispatch" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TransitCancelJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: TransitDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, TransitActInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((transit_id, input, key)) => {
+                    p.act_transit(&transit_id, &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut reason = use_signal(String::new);
+    let transit_now = detail.transit.clone();
+    let detail_now = detail.clone();
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_id = held_now.as_ref().map(|(held_id, _, _)| held_id.clone());
+    let held_here = held_id.as_deref() == Some(transit_now.id.as_str());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) => {
+            let held_matches = receipt.id == transit_now.id
+                && transit_now.version.checked_add(1) == Some(receipt.version)
+                && receipt.status.as_deref() == Some("cancelled")
+                && matches!(&held_now, Some((held_id, TransitActInput::Cancel(_), _)) if *held_id == transit_now.id);
+            if held_matches {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let act_error = if held_here {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_here && (*got_made).is_none() && decided.is_none();
+    let replay_held = decide_replay_held(held_id.as_deref(), &transit_now.id, act_error.as_ref());
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}:{}", receipt.id, receipt.version, receipt.status.clone().unwrap_or_default());
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_acted.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let input = TransitActInput::Cancel(transit_cancel_input(
+            transit_now.version,
+            &reason.read().clone(),
+        ));
+        let found = match &input {
+            TransitActInput::Cancel(value) => transit_cancel_problems(&detail_now, value),
+            _ => Vec::new(),
+        };
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        let held = draft.read().clone();
+        if let Some((held_id, held_input, _)) = &held {
+            if *held_id == transit_now.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_transit_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((transit_now.id.clone(), input, key)));
+    });
+    let reason_now = reason.read().clone();
+    let problems_now = problems.read().clone();
+    if !transit_dispatch_ready(&detail) {
+        return rsx! {};
+    }
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Cancel unshipped transport" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Transport cancelled (version {receipt.version})." }
+                }
+            } else {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-transit-cancel-reason", "Cancellation reason" }
+                    textarea {
+                        id: "sup-transit-cancel-reason",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{reason_now}",
+                        disabled: saving,
+                        oninput: move |evt| reason.set(evt.value()),
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Recording…" } else { "Cancel before dispatch" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TransitReceiveJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: TransitDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let receivable = transit_receivable_lines(&detail);
+    let first_line = receivable.first().map(|line| line.id.clone()).unwrap_or_default();
+    let mut draft = use_signal(|| None::<(String, TransitActInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((transit_id, input, key)) => {
+                    p.act_transit(&transit_id, &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut line_id = use_signal(|| first_line.clone());
+    let mut kind = use_signal(|| "receive".to_owned());
+    let mut quantity = use_signal(String::new);
+    let mut lot_quantities = use_signal(Vec::<(String, String)>::new);
+    let mut date = use_signal(String::new);
+    let mut evidence = use_signal(String::new);
+    let transit_now = detail.transit.clone();
+    let detail_now = detail.clone();
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_id = held_now.as_ref().map(|(held_id, _, _)| held_id.clone());
+    let held_here = held_id.as_deref() == Some(transit_now.id.as_str());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) => {
+            let held_matches = receipt.id == transit_now.id
+                && transit_now.version.checked_add(1) == Some(receipt.version)
+                && matches!(&held_now, Some((held_id, TransitActInput::Receive(_), _)) if *held_id == transit_now.id)
+                || receipt.id == transit_now.id
+                    && transit_now.version.checked_add(1) == Some(receipt.version)
+                    && receipt.proposal_id.is_some()
+                    && matches!(&held_now, Some((held_id, TransitActInput::Loss(_), _)) if *held_id == transit_now.id);
+            if held_matches {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let act_error = if held_here {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_here && (*got_made).is_none() && decided.is_none();
+    let replay_held = decide_replay_held(held_id.as_deref(), &transit_now.id, act_error.as_ref());
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!(
+                "{}:{}:{}",
+                receipt.id,
+                receipt.version,
+                receipt.proposal_id.clone().unwrap_or_default()
+            );
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_acted.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let receivable_now = transit_receivable_lines(&detail);
+    let raw_line = line_id.read().clone();
+    let effective_line = if receivable_now.iter().any(|line| line.id == raw_line) {
+        raw_line.clone()
+    } else {
+        receivable_now
+            .first()
+            .map(|line| line.id.clone())
+            .unwrap_or_default()
+    };
+    let lots_now = transit_lots_for(&detail, &effective_line);
+    let tracked = !lots_now.is_empty();
+    let lots_for_reset = lots_now.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let chosen_line = line_id.read().clone();
+        let effective = if detail_now
+            .lines
+            .iter()
+            .any(|line| line.id == chosen_line && transit_line_unresolved(line) > 0)
+        {
+            chosen_line
+        } else {
+            transit_receivable_lines(&detail_now)
+                .first()
+                .map(|line| line.id.clone())
+                .unwrap_or_default()
+        };
+        let lots = transit_lots_for(&detail_now, &effective);
+        let allocations: Vec<(String, String)> = if lots.is_empty() {
+            Vec::new()
+        } else {
+            let entered = lot_quantities.read().clone();
+            lots.iter()
+                .filter_map(|lot| {
+                    let entered_qty = entered
+                        .iter()
+                        .find(|(lot_id, _)| lot_id == &lot.id)
+                        .map(|(_, qty)| qty.clone())
+                        .unwrap_or_default();
+                    if entered_qty.trim().is_empty() {
+                        None
+                    } else {
+                        Some((lot.id.clone(), entered_qty))
+                    }
+                })
+                .collect()
+        };
+        let outcome_quantity = if allocations.is_empty() {
+            quantity.read().clone()
+        } else {
+            let mut total: Option<i64> = Some(0);
+            for (_, qty) in &allocations {
+                if qty.trim().is_empty() {
+                    continue;
+                }
+                total = match (total, parse_milli(qty.trim())) {
+                    (Some(current), Some(value)) => Some(current.saturating_add(value)),
+                    _ => None,
+                };
+            }
+            total
+                .filter(|value| *value > 0)
+                .map(plain_milli)
+                .unwrap_or_default()
+        };
+        let chosen_kind = kind.read().clone();
+        let input = if chosen_kind == "loss" {
+            TransitActInput::Loss(transit_loss_input(
+                transit_now.version,
+                &date.read().clone(),
+                &evidence.read().clone(),
+                &effective,
+                &outcome_quantity,
+                &allocations,
+            ))
+        } else {
+            TransitActInput::Receive(transit_receive_input(
+                transit_now.version,
+                &date.read().clone(),
+                &evidence.read().clone(),
+                &effective,
+                &outcome_quantity,
+                &allocations,
+            ))
+        };
+        let found = match &input {
+            TransitActInput::Receive(value) => transit_receive_problems(&detail_now, value),
+            TransitActInput::Loss(value) => transit_loss_problems(&detail_now, value),
+            _ => Vec::new(),
+        };
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        let held = draft.read().clone();
+        if let Some((held_id, held_input, _)) = &held {
+            if *held_id == transit_now.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_transit_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((transit_now.id.clone(), input, key)));
+    });
+    let kind_now = kind.read().clone();
+    let quantity_now = quantity.read().clone();
+    let lot_quantities_now = lot_quantities.read().clone();
+    let date_now = date.read().clone();
+    let evidence_now = evidence.read().clone();
+    let problems_now = problems.read().clone();
+    let detail_line_now = detail.clone();
+    if !transit_receive_ready(&detail) {
+        return rsx! {};
+    }
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Record receiving outcome" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    if let Some(proposal) = &receipt.proposal_id {
+                        p { "Discrepancy reported — pending Finance review (version {receipt.version}). Proposal {proposal}." }
+                    } else {
+                        p { "Receiving outcome recorded (version {receipt.version})." }
+                    }
+                }
+            } else {
+                p { class: "sup-muted", "Receive only quantities physically counted. A loss report reserves the disputed balance until independent Finance review." }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-transit-line", "Transport line" }
+                    select {
+                        id: "sup-transit-line",
+                        class: "sup-search-input",
+                        value: "{effective_line}",
+                        disabled: saving,
+                        onchange: move |evt| {
+                            let next = evt.value();
+                            line_id.set(next.clone());
+                            lot_quantities.set(
+                                transit_lots_for(&detail_line_now, &next)
+                                    .iter()
+                                    .map(|lot| (lot.id.clone(), String::new()))
+                                    .collect(),
+                            );
+                        },
+                        for line in receivable_now.clone() {
+                            {
+                                let label = join_bits(&[&line.sku, &line.name]);
+                                let label = if label.is_empty() { line.id.clone() } else { label };
+                                rsx! {
+                                    option {
+                                        key: "{line.id}",
+                                        value: "{line.id}",
+                                        "{label} · {plain_milli(transit_line_unresolved(&line))} unresolved"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-transit-outcome", "Outcome" }
+                    select {
+                        id: "sup-transit-outcome",
+                        class: "sup-search-input",
+                        value: "{kind_now}",
+                        disabled: saving,
+                        onchange: move |evt| kind.set(evt.value()),
+                        option { value: "receive", "Received into destination stock" }
+                        option { value: "loss", "Report missing / lost in transit" }
+                    }
+                }
+                if tracked {
+                    for lot in lots_for_reset.clone() {
+                        {
+                            let entered = lot_quantities_now
+                                .iter()
+                                .find(|(lot_id, _)| lot_id == &lot.id)
+                                .map(|(_, qty)| qty.clone())
+                                .unwrap_or_default();
+                            let label = transit_lot_label(&lot);
+                            rsx! {
+                                div { class: "sup-form-field", key: "{lot.id}",
+                                    label { class: "sup-search-label", "{label}" }
+                                    input {
+                                        class: "sup-search-input",
+                                        r#type: "text",
+                                        value: "{entered}",
+                                        disabled: saving,
+                                        placeholder: "0",
+                                        oninput: move |evt| {
+                                            let mut next = lot_quantities.read().clone();
+                                            if let Some(slot) = next.iter_mut().find(|(lot_id, _)| lot_id == &lot.id) {
+                                                slot.1 = evt.value();
+                                            } else {
+                                                next.push((lot.id.clone(), evt.value()));
+                                            }
+                                            lot_quantities.set(next);
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    div { class: "sup-form-field",
+                        label { class: "sup-search-label", r#for: "sup-transit-quantity", "Quantity" }
+                        input {
+                            id: "sup-transit-quantity",
+                            class: "sup-search-input",
+                            r#type: "text",
+                            value: "{quantity_now}",
+                            disabled: saving,
+                            oninput: move |evt| quantity.set(evt.value()),
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-transit-receive-date", "Business date" }
+                    input {
+                        id: "sup-transit-receive-date",
+                        class: "sup-search-input",
+                        r#type: "date",
+                        value: "{date_now}",
+                        disabled: saving,
+                        oninput: move |evt| date.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-transit-receive-evidence", "Physical evidence" }
+                    textarea {
+                        id: "sup-transit-receive-evidence",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{evidence_now}",
+                        disabled: saving,
+                        oninput: move |evt| evidence.set(evt.value()),
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Recording…" } else { "Record receiving outcome" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TransitLossDecideJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: TransitDetail,
+    event: TransitEvent,
+    on_acted: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, TransitActInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((transit_id, input, key)) => {
+                    p.act_transit(&transit_id, &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut decision = use_signal(|| "reject".to_owned());
+    let mut date = use_signal(String::new);
+    let mut evidence = use_signal(String::new);
+    let mut period_id = use_signal(String::new);
+    let mut account_id = use_signal(String::new);
+    let transit_now = detail.transit.clone();
+    let detail_now = detail.clone();
+    let event_now = event.clone();
+    let event_id_now = event.id.clone();
+    let event_tag_now = event.id.clone();
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_id = held_now.as_ref().map(|(held_id, _, _)| held_id.clone());
+    let held_here = held_id.as_deref() == Some(transit_now.id.as_str());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) => {
+            let held_matches = receipt.id == transit_now.id
+                && transit_now.version.checked_add(1) == Some(receipt.version)
+                && matches!(&held_now, Some((held_id, TransitActInput::DecideLoss(value), _)) if *held_id == transit_now.id && value.proposal_id == event_now.id);
+            if held_matches {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let act_error = if held_here {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_here && (*got_made).is_none() && decided.is_none();
+    let replay_held = decide_replay_held(held_id.as_deref(), &transit_now.id, act_error.as_ref());
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}:{}", receipt.id, receipt.version, event_tag_now.clone());
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_acted.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let input = TransitActInput::DecideLoss(transit_decide_input(
+            transit_now.version,
+            &date.read().clone(),
+            &event_id_now,
+            &decision.read().clone(),
+            &period_id.read().clone(),
+            &account_id.read().clone(),
+            &evidence.read().clone(),
+        ));
+        let found = match &input {
+            TransitActInput::DecideLoss(value) => transit_decide_problems(&detail_now, value),
+            _ => Vec::new(),
+        };
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        let held = draft.read().clone();
+        if let Some((held_id, held_input, _)) = &held {
+            if *held_id == transit_now.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_transit_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((transit_now.id.clone(), input, key)));
+    });
+    let decision_now = decision.read().clone();
+    let date_now = date.read().clone();
+    let evidence_now = evidence.read().clone();
+    let period_now = period_id.read().clone();
+    let account_now = account_id.read().clone();
+    let problems_now = problems.read().clone();
+    let approve = decision_now == "approve";
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Independent discrepancy review" }
+            p { class: "sup-muted", "{plain_milli(event.quantity_milli)} units · reported {event.movement_date} by {event.actor_id}" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Discrepancy decision recorded (version {receipt.version})." }
+                }
+            } else {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-transit-decision", "Decision" }
+                    select {
+                        id: "sup-transit-decision",
+                        class: "sup-search-input",
+                        value: "{decision_now}",
+                        disabled: saving,
+                        onchange: move |evt| decision.set(evt.value()),
+                        option { value: "reject", "Reject — return to receiving team" }
+                        option { value: "approve", "Approve loss and post accounting" }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-transit-decide-date", "Decision date" }
+                    input {
+                        id: "sup-transit-decide-date",
+                        class: "sup-search-input",
+                        r#type: "date",
+                        value: "{date_now}",
+                        disabled: saving,
+                        oninput: move |evt| date.set(evt.value()),
+                    }
+                }
+                if approve {
+                    div { class: "sup-form-field",
+                        label { class: "sup-search-label", r#for: "sup-transit-period", "Open Finance period id" }
+                        input {
+                            id: "sup-transit-period",
+                            class: "sup-search-input",
+                            r#type: "text",
+                            value: "{period_now}",
+                            disabled: saving,
+                            oninput: move |evt| period_id.set(evt.value()),
+                        }
+                    }
+                    div { class: "sup-form-field",
+                        label { class: "sup-search-label", r#for: "sup-transit-loss-account", "Loss expense account id" }
+                        input {
+                            id: "sup-transit-loss-account",
+                            class: "sup-search-input",
+                            r#type: "text",
+                            value: "{account_now}",
+                            disabled: saving,
+                            oninput: move |evt| account_id.set(evt.value()),
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-transit-decide-evidence", "Review evidence" }
+                    textarea {
+                        id: "sup-transit-decide-evidence",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{evidence_now}",
+                        disabled: saving,
+                        oninput: move |evt| evidence.set(evt.value()),
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Recording…" } else { "Record independent decision" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
 fn transfer_allocation_rows(
     index: usize,
     line: TransferSaveLineDraft,
@@ -6215,6 +7682,166 @@ pub fn TransferRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: Strin
                         {TransferTransitionJourney(port.clone(), transfer.clone(), on_transitioned)}
                     },
                     View::Ready(None) => not_found("Warehouse transfer not found"),
+                }
+            }
+        }
+    }
+}
+
+fn transit_record_sections(
+    port: Arc<dyn SupplyPort>,
+    detail: TransitDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let pending = transit_pending_losses(&detail);
+    rsx! {
+        {transit_detail_view(&detail.transit)}
+        h3 { class: "sup-h3", "Transport lines" }
+        {transit_lines_view(&detail)}
+        h3 { class: "sup-h3", "Lots and serials" }
+        {transit_lots_view(&detail)}
+        h3 { class: "sup-h3", "Events" }
+        {transit_events_view(&detail)}
+        {TransitDispatchJourney(port.clone(), detail.clone(), on_acted.clone())}
+        {TransitCancelJourney(port.clone(), detail.clone(), on_acted.clone())}
+        {TransitReceiveJourney(port.clone(), detail.clone(), on_acted.clone())}
+        for event in pending.clone() {
+            {TransitLossDecideJourney(port.clone(), detail.clone(), event.clone(), on_acted.clone())}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TransitJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_transits().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_transit_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let (rows, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (transit_rows(page), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_acted = Callback::new(move |_: String| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        section { class: "sup-card", aria_label: "Stock in transit",
+            h2 { class: "sup-h2", "Stock in transit" }
+            p { class: "sup-muted", "Approved transport, source dispatch, partial receiving and independently reviewed discrepancies. Goods remain in company inventory while in transit." }
+            if waiting {
+                p { class: "sup-muted", "Loading…" }
+            }
+            if let Some(error) = &list_error {
+                {fail_block(error, retry_list)}
+            }
+            if !waiting && list_error.is_none() && rows.is_empty() {
+                div { class: "sup-empty",
+                    p { class: "sup-empty-title", "No staged transport records yet" }
+                    p { class: "sup-muted", "Transport records will appear here as soon as a transit transfer is posted." }
+                }
+            }
+            div { class: "sup-rows",
+                for row in rows.clone() {
+                    button {
+                        key: "{row.id}",
+                        class: if want.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                        aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                        onclick: move |_| picked.set(Some(row.id.clone())),
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
+        if let Some(id) = &want {
+            section { class: "sup-card", aria_label: "Transport record",
+                h2 { class: "sup-h2", "Transport {id}" }
+                match view((*got_record).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_record),
+                    View::Ready(Some(detail)) => rsx! {
+                        {transit_record_sections(port.clone(), detail.clone(), on_acted)}
+                    },
+                    View::Ready(None) => not_found("Transport record not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TransitList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Stock in transit", &holding_slug)}
+            {TransitJourney(port)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TransitRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_transit_detail(&want).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_acted = Callback::new(move |_: String| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Transport", &holding_slug)}
+            section { class: "sup-card", aria_label: "Transport record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(detail)) => rsx! {
+                        {transit_record_sections(port.clone(), detail.clone(), on_acted)}
+                    },
+                    View::Ready(None) => not_found("Transport record not found"),
                 }
             }
         }

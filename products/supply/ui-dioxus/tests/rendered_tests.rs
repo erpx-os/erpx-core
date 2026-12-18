@@ -10,13 +10,15 @@ use erpx_supply_product_ui::port::{
     RfqDetail, RfqDetailLine, RfqPage, RfqReceipt, RfqSupplierOption, RfqSupplierOptions,
     StockCount, StockCountDetail, StockCountLine, StockCountOptions, StockCountPage,
     StockCountSaveInput, StockCountSaveReceipt, StockCountSaveSeed, StockCountSaveSeedLine,
-    StockCountTransitionInput, StockCountTransitionReceipt, SupplyError, SupplyPort, Transfer,
-    TransferLotOption, TransferOptions, TransferPage, TransferSaveInput, TransferSaveReceipt,
-    TransferStockOption, TransferTransitionInput, TransferTransitionReceipt,
+    StockCountTransitionInput, StockCountTransitionReceipt, SupplyError, SupplyPort, Transit,
+    TransitActInput, TransitActReceipt, TransitDetail, TransitEvent, TransitLine, TransitLot,
+    TransitPage, Transfer, TransferLotOption, TransferOptions, TransferPage, TransferSaveInput,
+    TransferSaveReceipt, TransferStockOption, TransferTransitionInput,
+    TransferTransitionReceipt,
 };
 use erpx_supply_product_ui::screens::{
     BillList, BillRecord, RfqList, RfqRecord, StockCountList, StockCountRecord,
-    StockMovementJourney, SupplyHome, TransferList, TransferRecord,
+    StockMovementJourney, SupplyHome, TransitList, TransitRecord, TransferList, TransferRecord,
 };
 
 #[derive(Clone)]
@@ -69,6 +71,14 @@ fn transfer_list_root(props: RootProps) -> Element {
 
 fn transfer_record_root(props: RootProps) -> Element {
     TransferRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn transit_list_root(props: RootProps) -> Element {
+    TransitList(props.port.0, props.holding_slug)
+}
+
+fn transit_record_root(props: RootProps) -> Element {
+    TransitRecord(props.port.0, props.holding_slug, props.id)
 }
 
 fn movement_root(props: RootProps) -> Element {
@@ -344,6 +354,65 @@ fn sample_transfers() -> Vec<Transfer> {
     }]
 }
 
+fn sample_transit() -> Transit {
+    Transit {
+        id: "transit1".to_owned(),
+        number: "TNT-1".to_owned(),
+        status: "in_transit".to_owned(),
+        version: 3,
+        transfer_id: "tr1".to_owned(),
+        source_name: "Main".to_owned(),
+        target_name: "Branch".to_owned(),
+        due_date: "2027-01-27".to_owned(),
+        currency: "THB".to_owned(),
+        dispatch_date: Some("2027-01-21".to_owned()),
+        tracking_reference: Some("TRK-1".to_owned()),
+        pending_losses: 1,
+        receivable_count: 1,
+    }
+}
+
+fn sample_transit_detail() -> TransitDetail {
+    TransitDetail {
+        transit: sample_transit(),
+        lines: vec![TransitLine {
+            id: "line1".to_owned(),
+            product_id: "prod1".to_owned(),
+            sku: "SKU-1".to_owned(),
+            name: "Widget".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            quantity_milli: 10_000,
+            received_milli: 0,
+            lost_milli: 0,
+            pending_loss_milli: 0,
+            value_minor: 50_000,
+            settled_value_minor: 0,
+        }],
+        lots: vec![TransitLot {
+            id: "tlot1".to_owned(),
+            transit_line_id: "line1".to_owned(),
+            lot_code: Some("LOT-1".to_owned()),
+            serial_number: None,
+            expiry_date: Some("2027-06-01".to_owned()),
+            quantity_milli: 10_000,
+            received_milli: 0,
+            lost_milli: 0,
+            pending_loss_milli: 0,
+        }],
+        events: vec![TransitEvent {
+            id: "evt1".to_owned(),
+            kind: "loss_requested".to_owned(),
+            line_id: Some("line1".to_owned()),
+            quantity_milli: 2_000,
+            movement_date: "2027-01-28".to_owned(),
+            evidence: "Seal broken on arrival.".to_owned(),
+            actor_id: "user3".to_owned(),
+            proposal_id: None,
+            resolution: None,
+        }],
+    }
+}
+
 fn sample_transfer_options() -> TransferOptions {
     TransferOptions {
         warehouses: vec![
@@ -423,6 +492,8 @@ struct Fake {
     movements: Vec<Movement>,
     counts: Vec<StockCount>,
     transfers: Vec<Transfer>,
+    transits: Vec<Transit>,
+    transit_detail: Option<TransitDetail>,
     promise: Option<PromiseDetail>,
     fail: Option<SupplyError>,
     pending: bool,
@@ -437,6 +508,8 @@ impl Fake {
             movements: sample_movements(),
             counts: sample_counts(),
             transfers: sample_transfers(),
+            transits: vec![sample_transit()],
+            transit_detail: Some(sample_transit_detail()),
             promise: Some(sample_promise_detail()),
             fail: None,
             pending: false,
@@ -457,6 +530,8 @@ impl Fake {
             movements: Vec::new(),
             counts: Vec::new(),
             transfers: Vec::new(),
+            transits: Vec::new(),
+            transit_detail: None,
             promise: None,
             fail: None,
             pending: false,
@@ -907,6 +982,64 @@ impl SupplyPort for Fake {
             }
         })
     }
+
+    fn list_transits<'a>(&'a self) -> Fut<'a, TransitPage> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let page = TransitPage {
+            items: self.transits.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_transit_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TransitDetail>> {
+        let found = self
+            .transit_detail
+            .clone()
+            .filter(|detail| detail.transit.id == id);
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn act_transit<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a TransitActInput,
+        _key: &'a str,
+    ) -> Fut<'a, TransitActReceipt> {
+        let id = id.to_owned();
+        let (status, proposal_id) = match input {
+            TransitActInput::Dispatch(_) => (Some("in_transit".to_owned()), None),
+            TransitActInput::Cancel(_) => (Some("cancelled".to_owned()), None),
+            TransitActInput::Loss(_) => (None, Some("loss-1".to_owned())),
+            _ => (None, None),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(TransitActReceipt {
+                    id,
+                    version: 4,
+                    status,
+                    proposal_id,
+                    journal_id: None,
+                }),
+            }
+        })
+    }
 }
 
 #[test]
@@ -1262,4 +1395,69 @@ fn transfer_record_unauthorized_shows_sign_in() {
     assert_has(&rendered, "Sign-in required");
     assert_has(&rendered, "session has expired");
     assert_lacks(&rendered, "TR-1");
+}
+
+#[test]
+fn transit_list_renders_rows() {
+    let rendered = render(transit_list_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Supply · acme");
+    assert_has(&rendered, "Stock in transit");
+    assert_has(&rendered, "TNT-1");
+    assert_has(&rendered, "Main · Branch · in_transit");
+    assert_has(&rendered, "2027-01-27");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn transit_list_empty_shows_empty_state() {
+    let rendered = render(transit_list_root, props(Fake::empty(), ""));
+    assert_has(&rendered, "No staged transport records yet");
+    assert_lacks(&rendered, "TNT-1");
+}
+
+#[test]
+fn transit_list_unauthorized_shows_sign_in() {
+    let rendered = render(
+        transit_list_root,
+        props(Fake::failing(SupplyError::Unauthorized), ""),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "TNT-1");
+}
+
+#[test]
+fn transit_record_renders_detail_and_outcome_forms() {
+    let rendered = render(transit_record_root, props(Fake::sample(), "transit1"));
+    assert_has(&rendered, "Supply · acme");
+    assert_has(&rendered, "Transport");
+    assert_has(&rendered, "TNT-1");
+    assert_has(&rendered, "in_transit");
+    assert_has(&rendered, "Main → Branch");
+    assert_has(&rendered, "TRK-1");
+    assert_has(&rendered, "SKU-1 · Widget");
+    assert_has(&rendered, "LOT-1");
+    assert_has(&rendered, "loss_requested");
+    assert_has(&rendered, "Record receiving outcome");
+    assert_has(&rendered, "Independent discrepancy review");
+    assert_lacks(&rendered, "Confirm physical dispatch");
+}
+
+#[test]
+fn transit_record_missing_shows_not_found() {
+    let rendered = render(transit_record_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Transport record not found");
+    assert_has(&rendered, "It may belong to another workspace");
+    assert_lacks(&rendered, "TNT-1");
+}
+
+#[test]
+fn transit_record_unauthorized_shows_sign_in() {
+    let rendered = render(
+        transit_record_root,
+        props(Fake::failing(SupplyError::Unauthorized), "transit1"),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "TNT-1");
 }

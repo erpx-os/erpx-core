@@ -541,6 +541,151 @@ pub struct TransferOptions {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transit {
+    pub id: String,
+    pub number: String,
+    pub status: String,
+    pub version: i64,
+    pub transfer_id: String,
+    pub source_name: String,
+    pub target_name: String,
+    pub due_date: String,
+    pub currency: String,
+    pub dispatch_date: Option<String>,
+    pub tracking_reference: Option<String>,
+    pub pending_losses: i64,
+    pub receivable_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitPage {
+    pub items: Vec<Transit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitLine {
+    pub id: String,
+    pub product_id: String,
+    pub sku: String,
+    pub name: String,
+    pub tracking_mode: String,
+    pub quantity_milli: i64,
+    pub received_milli: i64,
+    pub lost_milli: i64,
+    pub pending_loss_milli: i64,
+    pub value_minor: i64,
+    pub settled_value_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitLot {
+    pub id: String,
+    pub transit_line_id: String,
+    pub lot_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub expiry_date: Option<String>,
+    pub quantity_milli: i64,
+    pub received_milli: i64,
+    pub lost_milli: i64,
+    pub pending_loss_milli: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitEvent {
+    pub id: String,
+    pub kind: String,
+    pub line_id: Option<String>,
+    pub quantity_milli: i64,
+    pub movement_date: String,
+    pub evidence: String,
+    pub actor_id: String,
+    pub proposal_id: Option<String>,
+    pub resolution: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitDetail {
+    pub transit: Transit,
+    pub lines: Vec<TransitLine>,
+    pub lots: Vec<TransitLot>,
+    pub events: Vec<TransitEvent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitDispatchInput {
+    pub expected_version: i64,
+    pub date: String,
+    pub tracking_reference: String,
+    pub evidence: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitLotAllocationInput {
+    pub transit_lot_id: String,
+    pub quantity: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitReceiveLineInput {
+    pub line_id: String,
+    pub quantity: String,
+    pub allocations: Vec<TransitLotAllocationInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitReceiveInput {
+    pub expected_version: i64,
+    pub date: String,
+    pub evidence: String,
+    pub lines: Vec<TransitReceiveLineInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitLossInput {
+    pub expected_version: i64,
+    pub date: String,
+    pub line_id: String,
+    pub quantity: String,
+    pub allocations: Vec<TransitLotAllocationInput>,
+    pub evidence: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitLossDecisionInput {
+    pub expected_version: i64,
+    pub date: String,
+    pub proposal_id: String,
+    pub decision: String,
+    pub expense_account_id: Option<String>,
+    pub period_id: Option<String>,
+    pub evidence: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitCancelInput {
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransitActInput {
+    Dispatch(TransitDispatchInput),
+    Receive(TransitReceiveInput),
+    Loss(TransitLossInput),
+    DecideLoss(TransitLossDecisionInput),
+    Cancel(TransitCancelInput),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitActReceipt {
+    pub id: String,
+    pub version: i64,
+    pub status: Option<String>,
+    pub proposal_id: Option<String>,
+    pub journal_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromiseReceipt {
     pub id: String,
     pub promise_id: String,
@@ -554,6 +699,10 @@ pub enum SupplyError {
     NotFound,
     Unavailable(String),
     Invalid(String),
+    Conflict {
+        code: Option<String>,
+        message: String,
+    },
 }
 
 impl fmt::Display for SupplyError {
@@ -564,6 +713,7 @@ impl fmt::Display for SupplyError {
             SupplyError::NotFound => write!(f, "not found"),
             SupplyError::Unavailable(message) => write!(f, "unavailable: {message}"),
             SupplyError::Invalid(message) => write!(f, "invalid request: {message}"),
+            SupplyError::Conflict { message, .. } => write!(f, "conflict: {message}"),
         }
     }
 }
@@ -769,6 +919,32 @@ pub trait SupplyPort: Send + Sync {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
                 "preparing warehouse transfers is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_transits<'a>(&'a self) -> Fut<'a, TransitPage> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "stock in transit is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_transit_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TransitDetail>> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "stock in transit details are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn act_transit<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a TransitActInput,
+        _key: &'a str,
+    ) -> Fut<'a, TransitActReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "acting on stock in transit is not supported by this port".to_owned(),
             ))
         })
     }
@@ -985,12 +1161,15 @@ impl FetchError {
             FetchError::Transport(message) => SupplyError::Unavailable(message),
             FetchError::Invalid(message) => SupplyError::Invalid(message),
             FetchError::Http {
-                status, message, ..
+                status,
+                code,
+                message,
             } => match status {
                 401 => SupplyError::Unauthorized,
                 403 => SupplyError::Forbidden,
                 404 => SupplyError::NotFound,
-                400 | 409 | 422 => SupplyError::Invalid(message),
+                409 => SupplyError::Conflict { code, message },
+                400 | 422 => SupplyError::Invalid(message),
                 _ => SupplyError::Unavailable(message),
             },
         }
@@ -2327,6 +2506,445 @@ fn transfer_create_receipt_of(
     })
 }
 
+fn transit_of(row: &Value) -> Option<Transit> {
+    let id = req_text(row, "id")?;
+    let number = req_text(row, "number")?;
+    let status = req_text(row, "status")?;
+    if !valid_stock_id(&id)
+        || number.is_empty()
+        || number.chars().count() > 200
+        || !matches!(
+            status.as_str(),
+            "awaiting_dispatch" | "in_transit" | "completed" | "cancelled"
+        )
+    {
+        return None;
+    }
+    let version = req_minor(row, "version")?;
+    let due_date = req_text(row, "due_date")?;
+    let currency = req_text(row, "currency")?;
+    let transfer_id = req_text(row, "transfer_id")?;
+    let pending_losses = req_minor(row, "pending_losses")?;
+    let receivable_count = req_minor(row, "receivable_count")?;
+    let dispatch_date = opt_text(row, "dispatch_date")?;
+    let tracking_reference = opt_text(row, "tracking_reference")?;
+    if !(1..=MAX_SAFE).contains(&version)
+        || !valid_date(&due_date)
+        || currency.is_empty()
+        || currency.chars().count() > 32
+        || !valid_stock_id(&transfer_id)
+        || !bounded_at_least_zero(pending_losses)
+        || !bounded_at_least_zero(receivable_count)
+        || dispatch_date.as_ref().is_some_and(|value| !valid_date(value))
+        || tracking_reference
+            .as_ref()
+            .is_some_and(|value| value.is_empty() || value.chars().count() > 160)
+    {
+        return None;
+    }
+    Some(Transit {
+        id,
+        number,
+        status,
+        version,
+        transfer_id,
+        source_name: req_text(row, "source_name")?,
+        target_name: req_text(row, "target_name")?,
+        due_date,
+        currency,
+        dispatch_date,
+        tracking_reference,
+        pending_losses,
+        receivable_count,
+    })
+}
+
+fn transit_line_of(row: &Value) -> Option<TransitLine> {
+    let item = TransitLine {
+        id: req_text(row, "id")?,
+        product_id: req_text(row, "product_id")?,
+        sku: req_text(row, "sku")?,
+        name: req_text(row, "name")?,
+        tracking_mode: req_text(row, "tracking_mode")?,
+        quantity_milli: req_minor(row, "quantity_milli")?,
+        received_milli: req_minor(row, "received_milli")?,
+        lost_milli: req_minor(row, "lost_milli")?,
+        pending_loss_milli: req_minor(row, "pending_loss_milli")?,
+        value_minor: req_minor(row, "value_minor")?,
+        settled_value_minor: req_minor(row, "settled_value_minor")?,
+    };
+    if !valid_stock_id(&item.id)
+        || !valid_stock_id(&item.product_id)
+        || item.sku.len() > 200
+        || item.name.trim().is_empty()
+        || item.name.len() > 1000
+        || !matches!(item.tracking_mode.as_str(), "none" | "lot" | "serial")
+        || !(1..=MAX_SAFE).contains(&item.quantity_milli)
+        || !bounded_at_least_zero(item.received_milli)
+        || !bounded_at_least_zero(item.lost_milli)
+        || !bounded_at_least_zero(item.pending_loss_milli)
+        || item.received_milli > item.quantity_milli
+        || item.lost_milli > item.quantity_milli
+        || item.pending_loss_milli > item.quantity_milli
+        || item
+            .received_milli
+            .checked_add(item.lost_milli)
+            .and_then(|total| total.checked_add(item.pending_loss_milli))
+            .is_none_or(|total| total > item.quantity_milli)
+        || !bounded_at_least_zero(item.value_minor)
+        || !bounded_at_least_zero(item.settled_value_minor)
+        || item.settled_value_minor > item.value_minor
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn transit_lot_of(row: &Value) -> Option<TransitLot> {
+    let item = TransitLot {
+        id: req_text(row, "id")?,
+        transit_line_id: req_text(row, "transit_line_id")?,
+        lot_code: opt_text(row, "lot_code")?,
+        serial_number: opt_text(row, "serial_number")?,
+        expiry_date: opt_text(row, "expiry_date")?,
+        quantity_milli: req_minor(row, "quantity_milli")?,
+        received_milli: req_minor(row, "received_milli")?,
+        lost_milli: req_minor(row, "lost_milli")?,
+        pending_loss_milli: req_minor(row, "pending_loss_milli")?,
+    };
+    if !valid_stock_id(&item.id)
+        || !valid_stock_id(&item.transit_line_id)
+        || item
+            .lot_code
+            .as_ref()
+            .is_some_and(|value| value.trim().is_empty() || value.len() > 200)
+        || item
+            .serial_number
+            .as_ref()
+            .is_some_and(|value| value.trim().is_empty() || value.len() > 200)
+        || item
+            .expiry_date
+            .as_ref()
+            .is_some_and(|value| !valid_date(value))
+        || !(1..=MAX_SAFE).contains(&item.quantity_milli)
+        || !bounded_at_least_zero(item.received_milli)
+        || !bounded_at_least_zero(item.lost_milli)
+        || !bounded_at_least_zero(item.pending_loss_milli)
+        || item
+            .received_milli
+            .checked_add(item.lost_milli)
+            .and_then(|total| total.checked_add(item.pending_loss_milli))
+            .is_none_or(|total| total > item.quantity_milli)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn transit_event_of(row: &Value) -> Option<TransitEvent> {
+    let item = TransitEvent {
+        id: req_text(row, "id")?,
+        kind: req_text(row, "kind")?,
+        line_id: opt_text(row, "line_id")?,
+        quantity_milli: req_minor(row, "quantity_milli")?,
+        movement_date: req_text(row, "movement_date")?,
+        evidence: req_text(row, "evidence")?,
+        actor_id: req_text(row, "actor_id")?,
+        proposal_id: opt_text(row, "proposal_id")?,
+        resolution: opt_text(row, "resolution")?,
+    };
+    if !valid_stock_id(&item.id)
+        || !matches!(
+            item.kind.as_str(),
+            "dispatch" | "receipt" | "loss_requested" | "loss_approved" | "loss_rejected" | "cancel"
+        )
+        || item
+            .line_id
+            .as_ref()
+            .is_some_and(|value| !valid_stock_id(value))
+        || !bounded_at_least_zero(item.quantity_milli)
+        || !valid_date(&item.movement_date)
+        || item.evidence.chars().count() > 2000
+        || !valid_stock_id(&item.actor_id)
+        || item
+            .proposal_id
+            .as_ref()
+            .is_some_and(|value| !valid_stock_id(value))
+        || item
+            .resolution
+            .as_ref()
+            .is_some_and(|value| !matches!(value.as_str(), "loss_approved" | "loss_rejected"))
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn transit_bounded_text(value: &str, min: usize, max: usize) -> Option<String> {
+    let trimmed = value.trim();
+    if (min..=max).contains(&trimmed.chars().count()) {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn transit_version_ok(version: i64) -> bool {
+    (1..=MAX_SAFE).contains(&version)
+}
+
+fn transit_allocations_body(
+    allocations: &[TransitLotAllocationInput],
+) -> Result<Vec<Value>, SupplyError> {
+    if allocations.len() > 500 {
+        return Err(SupplyError::Invalid(
+            "Use at most 500 lot allocations.".to_owned(),
+        ));
+    }
+    let mut seen: Vec<&str> = Vec::with_capacity(allocations.len());
+    let mut out = Vec::with_capacity(allocations.len());
+    for allocation in allocations {
+        if !valid_stock_id(&allocation.transit_lot_id) {
+            return Err(SupplyError::Invalid(
+                "Choose a lot or serial for each allocation.".to_owned(),
+            ));
+        }
+        if seen.contains(&allocation.transit_lot_id.as_str()) {
+            return Err(SupplyError::Invalid(
+                "Use each lot or serial once.".to_owned(),
+            ));
+        }
+        seen.push(allocation.transit_lot_id.as_str());
+        let quantity = positive_quantity_text(&allocation.quantity).ok_or_else(|| {
+            SupplyError::Invalid(
+                "Allocation quantity must be positive with up to 3 decimal places.".to_owned(),
+            )
+        })?;
+        out.push(serde_json::json!({
+            "transitLotId": allocation.transit_lot_id,
+            "quantity": quantity,
+        }));
+    }
+    Ok(out)
+}
+
+fn transit_act_body(input: &TransitActInput, key: &str) -> Result<(String, String), SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    match input {
+        TransitActInput::Dispatch(value) => {
+            if !transit_version_ok(value.expected_version) {
+                return Err(invalid("Refresh the transport record before continuing."));
+            }
+            if !valid_date(&value.date) {
+                return Err(invalid("Choose a valid dispatch date."));
+            }
+            let tracking = transit_bounded_text(&value.tracking_reference, 3, 160)
+                .ok_or_else(|| invalid("Tracking reference needs between 3 and 160 characters."))?;
+            let evidence = transit_bounded_text(&value.evidence, 5, 2000)
+                .ok_or_else(|| invalid("Evidence needs between 5 and 2000 characters."))?;
+            let body = serde_json::json!({
+                "expectedVersion": value.expected_version,
+                "date": value.date,
+                "trackingReference": tracking,
+                "evidence": evidence,
+            });
+            Ok(("dispatch".to_owned(), body.to_string()))
+        }
+        TransitActInput::Receive(value) => {
+            if !transit_version_ok(value.expected_version) {
+                return Err(invalid("Refresh the transport record before continuing."));
+            }
+            if !valid_date(&value.date) {
+                return Err(invalid("Choose a valid receiving date."));
+            }
+            let evidence = transit_bounded_text(&value.evidence, 5, 2000)
+                .ok_or_else(|| invalid("Evidence needs between 5 and 2000 characters."))?;
+            if !(1..=20).contains(&value.lines.len()) {
+                return Err(invalid("Receive between one and twenty transport lines."));
+            }
+            let mut seen: Vec<&str> = Vec::with_capacity(value.lines.len());
+            let mut lines = Vec::with_capacity(value.lines.len());
+            for line in &value.lines {
+                if !valid_stock_id(&line.line_id) {
+                    return Err(invalid("Choose a transport line to receive."));
+                }
+                if seen.contains(&line.line_id.as_str()) {
+                    return Err(invalid("Receive each transport line once."));
+                }
+                seen.push(line.line_id.as_str());
+                let quantity = positive_quantity_text(&line.quantity).ok_or_else(|| {
+                    invalid("Quantity must be positive with up to 3 decimal places.")
+                })?;
+                lines.push(serde_json::json!({
+                    "lineId": line.line_id,
+                    "quantity": quantity,
+                    "allocations": transit_allocations_body(&line.allocations)?,
+                }));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": value.expected_version,
+                "date": value.date,
+                "evidence": evidence,
+                "lines": lines,
+            });
+            Ok(("receive".to_owned(), body.to_string()))
+        }
+        TransitActInput::Loss(value) => {
+            if !transit_version_ok(value.expected_version) {
+                return Err(invalid("Refresh the transport record before continuing."));
+            }
+            if !valid_date(&value.date) {
+                return Err(invalid("Choose a valid discrepancy date."));
+            }
+            let evidence = transit_bounded_text(&value.evidence, 5, 2000)
+                .ok_or_else(|| invalid("Evidence needs between 5 and 2000 characters."))?;
+            if !valid_stock_id(&value.line_id) {
+                return Err(invalid("Choose a transport line."));
+            }
+            let quantity = positive_quantity_text(&value.quantity)
+                .ok_or_else(|| invalid("Quantity must be positive with up to 3 decimal places."))?;
+            let body = serde_json::json!({
+                "expectedVersion": value.expected_version,
+                "date": value.date,
+                "lineId": value.line_id,
+                "quantity": quantity,
+                "allocations": transit_allocations_body(&value.allocations)?,
+                "evidence": evidence,
+            });
+            Ok(("loss".to_owned(), body.to_string()))
+        }
+        TransitActInput::DecideLoss(value) => {
+            if !transit_version_ok(value.expected_version) {
+                return Err(invalid("Refresh the transport record before continuing."));
+            }
+            if !valid_date(&value.date) {
+                return Err(invalid("Choose a valid decision date."));
+            }
+            if !valid_stock_id(&value.proposal_id) {
+                return Err(invalid("Refresh the pending discrepancy before continuing."));
+            }
+            if !matches!(value.decision.as_str(), "approve" | "reject") {
+                return Err(invalid("Choose approve or reject."));
+            }
+            let evidence = transit_bounded_text(&value.evidence, 5, 2000)
+                .ok_or_else(|| invalid("Evidence needs between 5 and 2000 characters."))?;
+            let mut body = serde_json::json!({
+                "expectedVersion": value.expected_version,
+                "date": value.date,
+                "proposalId": value.proposal_id,
+                "decision": value.decision,
+                "evidence": evidence,
+            });
+            if value.decision == "approve" {
+                let period = value
+                    .period_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|period| valid_stock_id(period))
+                    .ok_or_else(|| invalid("Select the open period and loss expense account."))?;
+                let account = value
+                    .expense_account_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|account| valid_stock_id(account))
+                    .ok_or_else(|| invalid("Select the open period and loss expense account."))?;
+                body["periodId"] = Value::String(period.to_owned());
+                body["expenseAccountId"] = Value::String(account.to_owned());
+            }
+            Ok(("decide-loss".to_owned(), body.to_string()))
+        }
+        TransitActInput::Cancel(value) => {
+            if !transit_version_ok(value.expected_version) {
+                return Err(invalid("Refresh the transport record before continuing."));
+            }
+            let reason = transit_bounded_text(&value.reason, 5, 2000)
+                .ok_or_else(|| invalid("Cancellation reason needs between 5 and 2000 characters."))?;
+            let body = serde_json::json!({
+                "expectedVersion": value.expected_version,
+                "reason": reason,
+            });
+            Ok(("cancel".to_owned(), body.to_string()))
+        }
+    }
+}
+
+fn transit_expected_version(input: &TransitActInput) -> i64 {
+    match input {
+        TransitActInput::Dispatch(value) => value.expected_version,
+        TransitActInput::Receive(value) => value.expected_version,
+        TransitActInput::Loss(value) => value.expected_version,
+        TransitActInput::DecideLoss(value) => value.expected_version,
+        TransitActInput::Cancel(value) => value.expected_version,
+    }
+}
+
+fn transit_receipt_of(
+    data: &Value,
+    id: &str,
+    input: &TransitActInput,
+) -> Result<TransitActReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed stock in transit receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    let want_version = transit_expected_version(input)
+        .checked_add(1)
+        .ok_or_else(bad)?;
+    if rid != id || version != want_version {
+        return Err(bad());
+    }
+    let mut receipt = TransitActReceipt {
+        id: rid,
+        version,
+        status: None,
+        proposal_id: None,
+        journal_id: None,
+    };
+    match input {
+        TransitActInput::Dispatch(_) => {
+            let status = req_text(data, "status").ok_or_else(bad)?;
+            if status != "in_transit" {
+                return Err(bad());
+            }
+            receipt.status = Some(status);
+        }
+        TransitActInput::Cancel(_) => {
+            let status = req_text(data, "status").ok_or_else(bad)?;
+            if status != "cancelled" {
+                return Err(bad());
+            }
+            receipt.status = Some(status);
+        }
+        TransitActInput::Receive(_) => {}
+        TransitActInput::Loss(_) => {
+            let proposal = req_text(data, "proposalId").ok_or_else(bad)?;
+            if !valid_stock_id(&proposal) {
+                return Err(bad());
+            }
+            receipt.proposal_id = Some(proposal);
+        }
+        TransitActInput::DecideLoss(value) => {
+            let journal = match data.get("journalId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(text)) if valid_stock_id(text) => Some(text.clone()),
+                _ => return Err(bad()),
+            };
+            let bound = match value.decision.as_str() {
+                "approve" => journal.is_some(),
+                "reject" => journal.is_none(),
+                _ => false,
+            };
+            if !bound {
+                return Err(bad());
+            }
+            receipt.journal_id = journal;
+        }
+    }
+    Ok(receipt)
+}
+
 fn opt_text(row: &Value, key: &str) -> Option<Option<String>> {
     match row.get(key) {
         None | Some(Value::Null) => Some(None),
@@ -3517,5 +4135,224 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let data = data_of(&reply.body)?;
             transfer_create_receipt_of(&data, &key)
         })
+    }
+
+    fn list_transits<'a>(&'a self) -> Fut<'a, TransitPage> {
+        Box::pin(async move {
+            let reply = self.get("/stock-transit")?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .as_array()
+                .ok_or_else(|| SupplyError::Unavailable("missing stock in transit".into()))?;
+            let mut items = Vec::with_capacity(rows.len());
+            for row in rows {
+                let item = transit_of(row).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed stock in transit row".into())
+                })?;
+                if items.iter().any(|seen: &Transit| seen.id == item.id) {
+                    return Err(SupplyError::Unavailable(
+                        "duplicate stock in transit row".into(),
+                    ));
+                }
+                items.push(item);
+            }
+            Ok(TransitPage { items })
+        })
+    }
+
+    fn get_transit_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TransitDetail>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Use a current transport record.".to_owned(),
+                ));
+            }
+            let suffix = format!("/stock-transit/{}", escape(&id));
+            let Some(reply) = self.get_opt(&suffix, &["TRANSIT_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let raw = data
+                .get("transit")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| SupplyError::Unavailable("missing transit".into()))?;
+            for key in ["lines", "lots", "events"] {
+                array_of(&data, key, key)?;
+            }
+            let transit = transit_of(raw)
+                .ok_or_else(|| SupplyError::Unavailable("malformed stock in transit row".into()))?;
+            if transit.id != id {
+                return Err(SupplyError::Unavailable("stock in transit id mismatch".into()));
+            }
+            let pick = |key: &str| {
+                data.get(key)
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| SupplyError::Unavailable("missing transit lines".into()))
+                    .map(|rows| rows.to_vec())
+            };
+            let mut lines = Vec::new();
+            for row in pick("lines")?.iter() {
+                let line = transit_line_of(row).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed stock in transit line row".into())
+                })?;
+                if lines.iter().any(|seen: &TransitLine| seen.id == line.id) {
+                    return Err(SupplyError::Unavailable(
+                        "duplicate stock in transit line row".into(),
+                    ));
+                }
+                lines.push(line);
+            }
+            let mut lots = Vec::new();
+            for row in pick("lots")?.iter() {
+                let lot = transit_lot_of(row).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed stock in transit lot row".into())
+                })?;
+                if lots.iter().any(|seen: &TransitLot| seen.id == lot.id) {
+                    return Err(SupplyError::Unavailable(
+                        "duplicate stock in transit lot row".into(),
+                    ));
+                }
+                lots.push(lot);
+            }
+            let mut events = Vec::new();
+            for row in pick("events")?.iter() {
+                let event = transit_event_of(row).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed stock in transit event row".into())
+                })?;
+                if events.iter().any(|seen: &TransitEvent| seen.id == event.id) {
+                    return Err(SupplyError::Unavailable(
+                        "duplicate stock in transit event row".into(),
+                    ));
+                }
+                events.push(event);
+            }
+            Ok(Some(TransitDetail {
+                transit,
+                lines,
+                lots,
+                events,
+            }))
+        })
+    }
+
+    fn act_transit<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a TransitActInput,
+        key: &'a str,
+    ) -> Fut<'a, TransitActReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the transport record before continuing.".to_owned(),
+                ));
+            }
+            let (action, body) = transit_act_body(&input, &key)?;
+            let suffix = format!("/stock-transit/{}/{}", escape(&id), action);
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            transit_receipt_of(&data, &id, &input)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn loss_input(decision: &str) -> TransitActInput {
+        TransitActInput::DecideLoss(TransitLossDecisionInput {
+            expected_version: 3,
+            date: "2026-12-18".to_owned(),
+            proposal_id: "proposal-1".to_owned(),
+            decision: decision.to_owned(),
+            expense_account_id: None,
+            period_id: None,
+            evidence: "Carrier confirmed the shortage.".to_owned(),
+        })
+    }
+
+    #[test]
+    fn http_409_maps_to_conflict_preserving_code() {
+        let error = FetchError::Http {
+            status: 409,
+            code: Some("RFQ_LOCKED".to_owned()),
+            message: "Return the award to collection first.".to_owned(),
+        }
+        .into_error();
+        assert_eq!(
+            error,
+            SupplyError::Conflict {
+                code: Some("RFQ_LOCKED".to_owned()),
+                message: "Return the award to collection first.".to_owned(),
+            }
+        );
+        assert!(!crate::screens::retryable(&error));
+    }
+
+    #[test]
+    fn http_409_without_code_maps_to_conflict() {
+        let error = FetchError::Http {
+            status: 409,
+            code: None,
+            message: "http 409".to_owned(),
+        }
+        .into_error();
+        assert_eq!(
+            error,
+            SupplyError::Conflict {
+                code: None,
+                message: "http 409".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn http_400_and_422_stay_invalid() {
+        for status in [400, 422] {
+            let error = FetchError::Http {
+                status,
+                code: Some("BAD".to_owned()),
+                message: "bad request".to_owned(),
+            }
+            .into_error();
+            assert_eq!(error, SupplyError::Invalid("bad request".to_owned()));
+        }
+    }
+
+    #[test]
+    fn loss_approve_requires_journal() {
+        let input = loss_input("approve");
+        let with_journal =
+            serde_json::json!({ "id": "transit-1", "version": 4, "journalId": "journal-1" });
+        let receipt =
+            transit_receipt_of(&with_journal, "transit-1", &input).expect("approve with journal");
+        assert_eq!(receipt.journal_id.as_deref(), Some("journal-1"));
+        let null = serde_json::json!({ "id": "transit-1", "version": 4, "journalId": null });
+        assert!(transit_receipt_of(&null, "transit-1", &input).is_err());
+        let absent = serde_json::json!({ "id": "transit-1", "version": 4 });
+        assert!(transit_receipt_of(&absent, "transit-1", &input).is_err());
+        let empty = serde_json::json!({ "id": "transit-1", "version": 4, "journalId": "" });
+        assert!(transit_receipt_of(&empty, "transit-1", &input).is_err());
+    }
+
+    #[test]
+    fn loss_reject_requires_absent_or_null_journal() {
+        let input = loss_input("reject");
+        let null = serde_json::json!({ "id": "transit-1", "version": 4, "journalId": null });
+        let receipt = transit_receipt_of(&null, "transit-1", &input)
+            .expect("reject with null journal");
+        assert_eq!(receipt.journal_id, None);
+        let absent = serde_json::json!({ "id": "transit-1", "version": 4 });
+        let receipt = transit_receipt_of(&absent, "transit-1", &input)
+            .expect("reject with absent journal");
+        assert_eq!(receipt.journal_id, None);
+        let with_journal =
+            serde_json::json!({ "id": "transit-1", "version": 4, "journalId": "journal-1" });
+        assert!(transit_receipt_of(&with_journal, "transit-1", &input).is_err());
     }
 }

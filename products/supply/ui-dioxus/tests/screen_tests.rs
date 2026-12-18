@@ -10,8 +10,10 @@ use erpx_supply_product_ui::port::{
     PromiseOrder, PromiseRecordInput, Rfq, RfqActInput, RfqCreateInput, RfqCreateLine,
     RfqCurrentOffer, RfqDetail, RfqDetailLine, RfqOfferInput, RfqOfferLineInput, RfqPage,
     RfqSupplierOption, RfqTransitionInput, StockCount, StockCountDetail, StockCountOptions,
-    StockCountSaveInput, SupplyError, SupplyPort, Transfer, TransferLotOption, TransferOptions,
-    TransferSaveAllocation,
+    StockCountSaveInput, SupplyError, SupplyPort, Transit, TransitActInput, TransitCancelInput,
+    TransitDetail, TransitDispatchInput, TransitEvent, TransitLine, TransitLossDecisionInput,
+    TransitLossInput, TransitLot, TransitLotAllocationInput, TransitPage, TransitReceiveInput,
+    TransitReceiveLineInput, Transfer, TransferLotOption, TransferOptions, TransferSaveAllocation,
     TransferSaveInput, TransferSaveLine, TransferStockOption, TransferTransitionInput,
 };
 use erpx_supply_product_ui::screens::{
@@ -25,7 +27,11 @@ use erpx_supply_product_ui::screens::{
     stock_row, supplier_options, tax_bps_of, transfer_actions, transfer_input, transfer_lot_options,
     transfer_problems, transfer_product_options, transfer_ready, transfer_rows, transfer_save_input,
     transfer_save_problems, transfer_source_options, transfer_warehouse_options,
-    TransferSaveAllocationDraft, TransferSaveLineDraft,
+    transit_cancel_input, transit_cancel_problems, transit_decide_input, transit_decide_problems,
+    transit_dispatch_input, transit_dispatch_problems, transit_dispatch_ready, transit_lot_available,
+    transit_loss_input, transit_loss_problems, transit_lots_for, transit_pending_losses,
+    transit_receive_input, transit_receive_problems, transit_receive_ready,
+    transit_receivable_lines, transit_rows, TransferSaveAllocationDraft, TransferSaveLineDraft,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1966,8 +1972,11 @@ fn http_act_rfq_denied_conflict_and_transport_stay_errors() {
         r#"{"error":{"code":"RFQ_LOCKED","message":"Return the award to collection first."}}"#,
     ));
     assert_eq!(
-        run(port.act_rfq("rfq1", &input, key)).expect_err("conflict stays invalid"),
-        SupplyError::Invalid("Return the award to collection first.".to_owned())
+        run(port.act_rfq("rfq1", &input, key)).expect_err("conflict is definite"),
+        SupplyError::Conflict {
+            code: Some("RFQ_LOCKED".to_owned()),
+            message: "Return the award to collection first.".to_owned(),
+        }
     );
     let port = http(Rec::down("connection refused"));
     assert_eq!(
@@ -4360,4 +4369,560 @@ fn http_capture_bill_forbidden_and_result_unknown_lock_replay() {
         );
         assert!(capture_replay_held(true, Some(&err)), "{body}");
     }
+}
+
+fn transit_json(status: &str, version: i64) -> String {
+    format!(
+        r#"{{"id":"transit1","transfer_id":"tr1","company_id":"co1","source_warehouse_id":"wh1","target_warehouse_id":"wh2","source_branch_id":"b1","target_branch_id":"b2","status":"{status}","due_date":"2027-01-27","currency":"THB","chart_id":"ch1","inventory_account_id":"inv1","created_by":"user1","approved_by":"user2","dispatched_by":null,"dispatch_date":null,"tracking_reference":null,"version":{version},"created_at":1,"updated_at":2,"dispatch_candidates":1,"receipt_candidates":1,"loss_candidates":0,"receivable_count":1,"number":"TR-1","source_name":"Main","target_name":"Branch","pending_losses":0,"pending_loss_authors":"[]"}}"#
+    )
+}
+
+fn transit_line_json(tracking: &str) -> String {
+    format!(
+        r#"{{"id":"line1","transit_id":"transit1","source_line_id":"sline1","product_id":"prod1","quantity_milli":10000,"value_minor":50000,"received_milli":0,"lost_milli":0,"settled_value_minor":0,"sku":"SKU-1","name":"Widget","tracking_mode":"{tracking}","pending_loss_milli":0}}"#
+    )
+}
+
+fn transit_lot_json() -> String {
+    r#"{"id":"tlot1","transit_line_id":"line1","lot_id":"lot1","quantity_milli":10000,"value_minor":50000,"received_milli":0,"lost_milli":0,"settled_value_minor":0,"lot_code":"LOT-1","serial_number":null,"expiry_date":"2027-06-01","pending_loss_milli":0}"#.to_owned()
+}
+
+fn transit_loss_event_json() -> String {
+    r#"{"id":"evt1","transit_id":"transit1","line_id":"line1","kind":"loss_requested","quantity_milli":2000,"value_minor":10000,"movement_date":"2027-01-28","evidence":"Seal broken on arrival.","actor_id":"user3","reviewed_version":3,"proposal_id":null,"journal_id":null,"created_at":5,"resolution":null}"#.to_owned()
+}
+
+fn sample_transit() -> Transit {
+    Transit {
+        id: "transit1".to_owned(),
+        number: "TR-1".to_owned(),
+        status: "awaiting_dispatch".to_owned(),
+        version: 2,
+        transfer_id: "tr1".to_owned(),
+        source_name: "Main".to_owned(),
+        target_name: "Branch".to_owned(),
+        due_date: "2027-01-27".to_owned(),
+        currency: "THB".to_owned(),
+        dispatch_date: None,
+        tracking_reference: None,
+        pending_losses: 0,
+        receivable_count: 1,
+    }
+}
+
+#[test]
+fn http_list_transits_parse_and_shape() {
+    let body = format!(r#"{{"data":[{}]}}"#, transit_json("awaiting_dispatch", 2));
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let page = run(port.list_transits()).expect("transit page");
+    let item = &page.items[0];
+    assert_eq!(item.id, "transit1");
+    assert_eq!(item.number, "TR-1");
+    assert_eq!(item.status, "awaiting_dispatch");
+    assert_eq!(item.version, 2);
+    assert_eq!(item.transfer_id, "tr1");
+    assert_eq!(item.source_name, "Main");
+    let rows = transit_rows(&page);
+    assert_eq!(rows[0].title, "TR-1");
+    assert_eq!(rows[0].sub, "Main · Branch · awaiting_dispatch");
+    assert_eq!(rows[0].tag, "2027-01-27");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-transit"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+}
+
+#[test]
+fn http_get_transit_detail_parse_and_url() {
+    let body = format!(
+        r#"{{"data":{{"transit":{},"lines":[{}],"lots":[{}],"events":[{}]}}}}"#,
+        transit_json("in_transit", 2),
+        transit_line_json("lot"),
+        transit_lot_json(),
+        transit_loss_event_json()
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let detail = run(port.get_transit_detail("transit1"))
+        .expect("transit detail")
+        .expect("some detail");
+    assert_eq!(detail.transit.status, "in_transit");
+    assert_eq!(detail.lines[0].sku, "SKU-1");
+    assert_eq!(detail.lines[0].tracking_mode, "lot");
+    assert_eq!(detail.lots[0].lot_code.as_deref(), Some("LOT-1"));
+    assert_eq!(detail.events[0].kind, "loss_requested");
+    assert_eq!(detail.events[0].resolution, None);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-transit/transit1"
+    );
+    let other = body.replace("\"transit1\"", "\"transit9\"");
+    let port = http(Rec::new(200, &other));
+    assert!(matches!(
+        run(port.get_transit_detail("transit1")).expect_err("id mismatch must fail"),
+        SupplyError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_transit_reads_not_found_and_denied_stay_distinct() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"TRANSIT_NOT_FOUND","message":"Transport record not found in this scope."}}"#,
+    ));
+    assert_eq!(run(port.get_transit_detail("transit9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_transit_detail("transit9")).expect_err("generic 404 stays an error"),
+        SupplyError::NotFound
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Denied."}}"#,
+    ));
+    assert_eq!(
+        run(port.list_transits()).expect_err("forbidden must surface"),
+        SupplyError::Forbidden
+    );
+    let port = http(Rec::new(200, &transit_json("awaiting_dispatch", 2)));
+    assert!(matches!(
+        run(port.get_transit_detail("bad id")).expect_err("bad id must fail"),
+        SupplyError::Invalid(_)
+    ));
+}
+
+#[test]
+fn http_transit_malformed_rows_fail_closed() {
+    let bad_status = format!(r#"{{"data":[{}]}}"#, transit_json("shipped", 2));
+    let port = http(Rec::new(200, &bad_status));
+    assert!(matches!(
+        run(port.list_transits()).expect_err("bad status must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let dup = format!(
+        r#"{{"data":[{0},{0}]}}"#,
+        transit_json("awaiting_dispatch", 2)
+    );
+    let port = http(Rec::new(200, &dup));
+    assert!(matches!(
+        run(port.list_transits()).expect_err("duplicate ids must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let port = http(Rec::new(
+        200,
+        &format!(
+            r#"{{"data":{{"transit":{},"lines":[{{}}]}}}}"#,
+            transit_json("in_transit", 2)
+        ),
+    ));
+    assert!(matches!(
+        run(port.get_transit_detail("transit1")).expect_err("missing lots/events must fail"),
+        SupplyError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_act_transit_dispatch_success_shape_and_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"transit1","status":"in_transit","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    let input = TransitActInput::Dispatch(TransitDispatchInput {
+        expected_version: 2,
+        date: "2027-01-21".to_owned(),
+        tracking_reference: "TRK-1".to_owned(),
+        evidence: "Carrier seal verified.".to_owned(),
+    });
+    let receipt = run(port.act_transit("transit1", &input, "supply-transit-test-1"))
+        .expect("dispatch receipt");
+    assert_eq!(receipt.id, "transit1");
+    assert_eq!(receipt.status.as_deref(), Some("in_transit"));
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-transit/transit1/dispatch"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("supply-transit-test-1")
+    );
+    let sent = posted_body(&calls[0]);
+    assert_eq!(sent["expectedVersion"], 2);
+    assert_eq!(sent["date"], "2027-01-21");
+    assert_eq!(sent["trackingReference"], "TRK-1");
+    assert_eq!(sent["evidence"], "Carrier seal verified.");
+}
+
+#[test]
+fn http_act_transit_receive_and_loss_success() {
+    let rec = Rec::new(200, r#"{"data":{"id":"transit1","version":3}}"#);
+    let port = http(rec.clone());
+    let input = TransitActInput::Receive(TransitReceiveInput {
+        expected_version: 2,
+        date: "2027-01-28".to_owned(),
+        evidence: "Counted at receiving bay.".to_owned(),
+        lines: vec![TransitReceiveLineInput {
+            line_id: "line1".to_owned(),
+            quantity: "4".to_owned(),
+            allocations: vec![TransitLotAllocationInput {
+                transit_lot_id: "tlot1".to_owned(),
+                quantity: "4".to_owned(),
+            }],
+        }],
+    });
+    let receipt = run(port.act_transit("transit1", &input, "supply-transit-test-2"))
+        .expect("receive receipt");
+    assert_eq!(receipt.version, 3);
+    assert_eq!(receipt.proposal_id, None);
+    let calls = rec.calls();
+    assert!(calls[0].1.ends_with("/stock-transit/transit1/receive"));
+    let sent = posted_body(&calls[0]);
+    assert_eq!(sent["lines"][0]["lineId"], "line1");
+    assert_eq!(sent["lines"][0]["quantity"], "4");
+    assert_eq!(sent["lines"][0]["allocations"][0]["transitLotId"], "tlot1");
+    assert_eq!(sent["lines"][0]["allocations"][0]["quantity"], "4");
+
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"transit1","proposalId":"loss-1","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    let input = TransitActInput::Loss(TransitLossInput {
+        expected_version: 2,
+        date: "2027-01-28".to_owned(),
+        line_id: "line1".to_owned(),
+        quantity: "2".to_owned(),
+        allocations: vec![TransitLotAllocationInput {
+            transit_lot_id: "tlot1".to_owned(),
+            quantity: "2".to_owned(),
+        }],
+        evidence: "Two units missing on arrival.".to_owned(),
+    });
+    let receipt = run(port.act_transit("transit1", &input, "supply-transit-test-3"))
+        .expect("loss receipt");
+    assert_eq!(receipt.proposal_id.as_deref(), Some("loss-1"));
+    let calls = rec.calls();
+    assert!(calls[0].1.ends_with("/stock-transit/transit1/loss"));
+    let sent = posted_body(&calls[0]);
+    assert_eq!(sent["lineId"], "line1");
+    assert_eq!(sent["quantity"], "2");
+}
+
+#[test]
+fn http_act_transit_decide_loss_and_cancel_success() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"transit1","version":4,"journalId":"journal-1"}}"#,
+    );
+    let port = http(rec.clone());
+    let input = TransitActInput::DecideLoss(TransitLossDecisionInput {
+        expected_version: 3,
+        date: "2027-01-29".to_owned(),
+        proposal_id: "evt1".to_owned(),
+        decision: "approve".to_owned(),
+        expense_account_id: Some("acct-loss".to_owned()),
+        period_id: Some("period-1".to_owned()),
+        evidence: "Carrier accepted the loss.".to_owned(),
+    });
+    let receipt = run(port.act_transit("transit1", &input, "supply-transit-test-4"))
+        .expect("decide receipt");
+    assert_eq!(receipt.journal_id.as_deref(), Some("journal-1"));
+    let calls = rec.calls();
+    assert!(calls[0].1.ends_with("/stock-transit/transit1/decide-loss"));
+    let sent = posted_body(&calls[0]);
+    assert_eq!(sent["proposalId"], "evt1");
+    assert_eq!(sent["decision"], "approve");
+    assert_eq!(sent["periodId"], "period-1");
+    assert_eq!(sent["expenseAccountId"], "acct-loss");
+
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"transit1","version":4,"journalId":null}}"#,
+    );
+    let port = http(rec.clone());
+    let input = TransitActInput::DecideLoss(TransitLossDecisionInput {
+        expected_version: 3,
+        date: "2027-01-29".to_owned(),
+        proposal_id: "evt1".to_owned(),
+        decision: "reject".to_owned(),
+        expense_account_id: None,
+        period_id: None,
+        evidence: "Units found in second carton.".to_owned(),
+    });
+    let receipt = run(port.act_transit("transit1", &input, "supply-transit-test-5"))
+        .expect("reject receipt");
+    assert_eq!(receipt.journal_id, None);
+    let sent = posted_body(&rec.calls()[0]);
+    assert!(sent.get("periodId").is_none());
+    assert!(sent.get("expenseAccountId").is_none());
+
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"transit1","status":"cancelled","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    let input = TransitActInput::Cancel(TransitCancelInput {
+        expected_version: 2,
+        reason: "Source stock changed, reprepare.".to_owned(),
+    });
+    let receipt = run(port.act_transit("transit1", &input, "supply-transit-test-6"))
+        .expect("cancel receipt");
+    assert_eq!(receipt.status.as_deref(), Some("cancelled"));
+    assert!(rec.calls()[0].1.ends_with("/stock-transit/transit1/cancel"));
+}
+
+#[test]
+fn http_act_transit_validation_and_bad_receipts_stay_local() {
+    let port = http(Rec::new(200, r#"{"data":{"id":"transit1","version":3}}"#));
+    let short_evidence = TransitActInput::Dispatch(TransitDispatchInput {
+        expected_version: 2,
+        date: "2027-01-21".to_owned(),
+        tracking_reference: "TRK-1".to_owned(),
+        evidence: "ok".to_owned(),
+    });
+    assert!(matches!(
+        run(port.act_transit("transit1", &short_evidence, "supply-transit-test-7"))
+            .expect_err("evidence too short"),
+        SupplyError::Invalid(_)
+    ));
+    let approve_without_period = TransitActInput::DecideLoss(TransitLossDecisionInput {
+        expected_version: 2,
+        date: "2027-01-29".to_owned(),
+        proposal_id: "evt1".to_owned(),
+        decision: "approve".to_owned(),
+        expense_account_id: Some("acct-loss".to_owned()),
+        period_id: None,
+        evidence: "Carrier accepted the loss.".to_owned(),
+    });
+    assert!(matches!(
+        run(port.act_transit("transit1", &approve_without_period, "supply-transit-test-8"))
+            .expect_err("approve needs a period"),
+        SupplyError::Invalid(_)
+    ));
+    let stale = TransitActInput::Cancel(TransitCancelInput {
+        expected_version: 0,
+        reason: "Source stock changed, reprepare.".to_owned(),
+    });
+    assert!(matches!(
+        run(port.act_transit("transit1", &stale, "supply-transit-test-9"))
+            .expect_err("version must be positive"),
+        SupplyError::Invalid(_)
+    ));
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"transit1","status":"awaiting_dispatch","version":3}}"#,
+    ));
+    let dispatch = TransitActInput::Dispatch(TransitDispatchInput {
+        expected_version: 2,
+        date: "2027-01-21".to_owned(),
+        tracking_reference: "TRK-1".to_owned(),
+        evidence: "Carrier seal verified.".to_owned(),
+    });
+    assert!(matches!(
+        run(port.act_transit("transit1", &dispatch, "supply-transit-test-10"))
+            .expect_err("receipt status must be in_transit"),
+        SupplyError::Unavailable(_)
+    ));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"INDEPENDENT_RECEIVER_REQUIRED","message":"Denied."}}"#,
+    ));
+    let receive = TransitActInput::Receive(TransitReceiveInput {
+        expected_version: 2,
+        date: "2027-01-28".to_owned(),
+        evidence: "Counted at receiving bay.".to_owned(),
+        lines: vec![TransitReceiveLineInput {
+            line_id: "line1".to_owned(),
+            quantity: "4".to_owned(),
+            allocations: Vec::new(),
+        }],
+    });
+    assert_eq!(
+        run(port.act_transit("transit1", &receive, "supply-transit-test-11"))
+            .expect_err("forbidden must surface"),
+        SupplyError::Forbidden
+    );
+}
+
+#[test]
+fn transit_screen_helpers_mirror_server_rules() {
+    let awaiting = TransitDetail {
+        transit: sample_transit(),
+        lines: vec![TransitLine {
+            id: "line1".to_owned(),
+            product_id: "prod1".to_owned(),
+            sku: "SKU-1".to_owned(),
+            name: "Widget".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            quantity_milli: 10_000,
+            received_milli: 0,
+            lost_milli: 0,
+            pending_loss_milli: 0,
+            value_minor: 50_000,
+            settled_value_minor: 0,
+        }],
+        lots: vec![TransitLot {
+            id: "tlot1".to_owned(),
+            transit_line_id: "line1".to_owned(),
+            lot_code: Some("LOT-1".to_owned()),
+            serial_number: None,
+            expiry_date: None,
+            quantity_milli: 10_000,
+            received_milli: 0,
+            lost_milli: 0,
+            pending_loss_milli: 0,
+        }],
+        events: Vec::new(),
+    };
+    assert!(transit_dispatch_ready(&awaiting));
+    assert!(!transit_receive_ready(&awaiting));
+    let dispatch = transit_dispatch_input(2, "2027-01-21", "TRK-1", "Carrier seal verified.");
+    assert!(transit_dispatch_problems(&awaiting, &dispatch).is_empty());
+    let early = transit_dispatch_input(2, "2027-01-21", "x", "Carrier seal verified.");
+    assert!(!transit_dispatch_problems(&awaiting, &early).is_empty());
+    let cancel = transit_cancel_input(2, "Source stock changed, reprepare.");
+    assert!(transit_cancel_problems(&awaiting, &cancel).is_empty());
+
+    let mut in_transit = awaiting.clone();
+    in_transit.transit.status = "in_transit".to_owned();
+    in_transit.transit.dispatch_date = Some("2027-01-21".to_owned());
+    in_transit.events = vec![TransitEvent {
+        id: "evt1".to_owned(),
+        kind: "loss_requested".to_owned(),
+        line_id: Some("line1".to_owned()),
+        quantity_milli: 2_000,
+        movement_date: "2027-01-28".to_owned(),
+        evidence: "Seal broken on arrival.".to_owned(),
+        actor_id: "user3".to_owned(),
+        proposal_id: None,
+        resolution: None,
+    }];
+    assert!(!transit_dispatch_ready(&in_transit));
+    assert!(transit_receive_ready(&in_transit));
+    assert_eq!(transit_receivable_lines(&in_transit).len(), 1);
+    assert_eq!(transit_lots_for(&in_transit, "line1").len(), 1);
+    assert_eq!(transit_lot_available(&in_transit.lots[0]), 10_000);
+    assert_eq!(transit_pending_losses(&in_transit).len(), 1);
+
+    let good_receive = transit_receive_input(
+        2,
+        "2027-01-29",
+        "Counted at receiving bay.",
+        "line1",
+        "4",
+        &[("tlot1".to_owned(), "4".to_owned())],
+    );
+    assert!(transit_receive_problems(&in_transit, &good_receive).is_empty());
+    let no_lots = transit_receive_input(
+        2,
+        "2027-01-29",
+        "Counted at receiving bay.",
+        "line1",
+        "4",
+        &[],
+    );
+    assert!(!transit_receive_problems(&in_transit, &no_lots).is_empty());
+    let wrong_total = transit_receive_input(
+        2,
+        "2027-01-29",
+        "Counted at receiving bay.",
+        "line1",
+        "5",
+        &[("tlot1".to_owned(), "4".to_owned())],
+    );
+    assert!(!transit_receive_problems(&in_transit, &wrong_total).is_empty());
+    let before_dispatch = transit_receive_input(
+        2,
+        "2027-01-20",
+        "Counted at receiving bay.",
+        "line1",
+        "4",
+        &[("tlot1".to_owned(), "4".to_owned())],
+    );
+    assert!(!transit_receive_problems(&in_transit, &before_dispatch).is_empty());
+
+    let loss = transit_loss_input(
+        2,
+        "2027-01-29",
+        "Two units missing on arrival.",
+        "line1",
+        "2",
+        &[("tlot1".to_owned(), "2".to_owned())],
+    );
+    assert!(transit_loss_problems(&in_transit, &loss).is_empty());
+
+    let reject = transit_decide_input(
+        2,
+        "2027-01-29",
+        "evt1",
+        "reject",
+        "",
+        "",
+        "Units found in second carton.",
+    );
+    assert!(transit_decide_problems(&in_transit, &reject).is_empty());
+    let approve = transit_decide_input(
+        2,
+        "2027-01-29",
+        "evt1",
+        "approve",
+        "",
+        "",
+        "Carrier accepted the loss.",
+    );
+    assert!(!transit_decide_problems(&in_transit, &approve).is_empty());
+    let approve_ready = transit_decide_input(
+        2,
+        "2027-01-29",
+        "evt1",
+        "approve",
+        "period-1",
+        "acct-loss",
+        "Carrier accepted the loss.",
+    );
+    assert!(transit_decide_problems(&in_transit, &approve_ready).is_empty());
+    let before_proposal = transit_decide_input(
+        2,
+        "2027-01-27",
+        "evt1",
+        "reject",
+        "",
+        "",
+        "Units found in second carton.",
+    );
+    assert!(!transit_decide_problems(&in_transit, &before_proposal).is_empty());
+    let stale_proposal = transit_decide_input(
+        2,
+        "2027-01-29",
+        "evt-other",
+        "reject",
+        "",
+        "",
+        "Units found in second carton.",
+    );
+    assert!(!transit_decide_problems(&in_transit, &stale_proposal).is_empty());
+
+    let mut serial = in_transit.clone();
+    serial.lines[0].tracking_mode = "serial".to_owned();
+    let bad_serial = transit_receive_input(
+        2,
+        "2027-01-29",
+        "Counted at receiving bay.",
+        "line1",
+        "2",
+        &[("tlot1".to_owned(), "2".to_owned())],
+    );
+    assert!(!transit_receive_problems(&serial, &bad_serial).is_empty());
 }
