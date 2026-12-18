@@ -58,7 +58,7 @@ describe('native Assets read-plan transport', () => {
       return ok({ data: { kind: ASSETS_RD_FS_ASSET_ATTACHMENT_IMAGE, caller: 'field_service.attachment-source', statement } });
     }));
     const planned = await nativeAssetsPlan(ASSETS_RD_FS_ASSET_ATTACHMENT_IMAGE, {
-      assetId: 'asset-1', companyId: 'company-1',
+      assetId: 'asset-1',
     });
     expect(planned.sql).toBe(statement.sql);
     expect(planned.values).toEqual(['asset-1', 'company-1']);
@@ -68,7 +68,7 @@ describe('native Assets read-plan transport', () => {
     expect((init?.headers as Headers).get('origin')).toBe('https://acme.example.com');
     expect(JSON.parse(String(init?.body))).toEqual({
       kind: ASSETS_RD_FS_ASSET_ATTACHMENT_IMAGE,
-      scope: { assetId: 'asset-1', companyId: 'company-1' },
+      scope: { assetId: 'asset-1' },
     });
   });
 
@@ -91,7 +91,7 @@ describe('native Assets read-plan transport', () => {
       data: { kind: ASSETS_RD_OBLIGATIONS_BASE, caller: 'assets.package-obligations', statement: cteStatement },
     })));
     const result = await nativeAssetsReadAll<{ id: string }>(ASSETS_RD_OBLIGATIONS_BASE, {
-      companyId: 'company-1', isBase: true,
+      isBase: true,
     }, db);
     expect(result.results).toEqual([{ id: 'asset-1' }]);
     expect(prepares).toEqual([cteStatement.sql]);
@@ -102,7 +102,7 @@ describe('native Assets read-plan transport', () => {
     vi.stubGlobal('fetch', vi.fn(async () => ok({
       data: { kind: ASSETS_RD_OBLIGATIONS_BASE, caller: 'assets.package-obligations', statement: cteStatement },
     })));
-    const planned = await nativeAssetsPlan(ASSETS_RD_OBLIGATIONS_BASE, { companyId: 'company-1', isBase: true });
+    const planned = await nativeAssetsPlan(ASSETS_RD_OBLIGATIONS_BASE, { isBase: true });
     expect(planned.sql).toBe(cteStatement.sql);
     expect(planned.values).toEqual(['company-1', 'true']);
   });
@@ -146,7 +146,7 @@ describe('native Assets read-plan transport', () => {
       return ok({ data: { kind, caller: 'assets.test', statement: kind === ASSETS_GD_OWNER_SOURCE ? guard : lock } });
     }));
     const guardPlan = await nativeAssetsGuard(ASSETS_GD_OWNER_SOURCE, {
-      targetId: 'asset-1', companyId: 'company-1', branchId: null, departmentId: 'department-1', witness: 'w',
+      targetId: 'asset-1', witness: 'w',
     });
     expect(guardPlan.sql).toBe(guard.sql);
     expect(guardPlan.values).toEqual(guard.values);
@@ -387,11 +387,11 @@ describe('Assets read-tail r16 native retirement',()=>{
     vi.stubGlobal('fetch',vi.fn(async()=>ok({data:{kind:ASSETS_RD_RECORD_ASSET_SOURCE,caller:'records.asset-record-source',statement:{sql,values:['target','company',null,null,null,null,'assignment','user','role']}}})));
     const {db,prepares,binds}=recordedDb();
     try{
-      expect(await nativeAssetsReadFirst(ASSETS_RD_RECORD_ASSET_SOURCE,{targetId:'target',companyId:'company',branchId:null,departmentId:null,assignmentId:'assignment',userId:'user',role:'role'},db))
+      expect(await nativeAssetsReadFirst(ASSETS_RD_RECORD_ASSET_SOURCE,{targetId:'target'},db))
         .toEqual({id:'target'});
       const [url,init]=(vi.mocked(globalThis.fetch).mock.calls[0]??[]) as unknown as [URL,RequestInit];
       expect(String(url)).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/assets/read-plan');
-      expect(JSON.parse(String(init.body))).toEqual({kind:ASSETS_RD_RECORD_ASSET_SOURCE,scope:{targetId:'target',companyId:'company',branchId:null,departmentId:null,assignmentId:'assignment',userId:'user',role:'role'}});
+      expect(JSON.parse(String(init.body))).toEqual({kind:ASSETS_RD_RECORD_ASSET_SOURCE,scope:{targetId:'target'}});
       expect(prepares).toEqual([sql]);
       expect(binds).toEqual([['target','company',null,null,null,null,'assignment','user','role']]);
     }finally{
@@ -455,7 +455,7 @@ describe('Assets read-tail r18 Work/Plan purchase owner source',()=>{
         expect(await assetOwnerSourceImage(db,actor,target,file)).toBe('owner-image');
         const seen=bodies[bodies.length-1]!;
         expect(seen.kind).toBe(kind);
-        expect(seen.scope).toEqual({targetId:target.id,companyId:'company',branchId:'branch',departmentId:'department'});
+        expect(seen.scope).toEqual({targetId:target.id});
       }
       expect(urls.every(url=>url.endsWith('/assets/read-plan'))).toBe(true);
       expect(prepares.length).toBeGreaterThan(0);

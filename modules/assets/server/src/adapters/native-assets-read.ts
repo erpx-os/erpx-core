@@ -212,10 +212,6 @@ function planScopeValid(scope: NativeAssetsReadScope): boolean {
   for (const field of SCOPE_FIELDS) {
     const value = scope[field];
     if (value === undefined) continue;
-    if (field === 'branchId' || field === 'departmentId') {
-      if (value !== null && (typeof value !== 'string' || value.length === 0 || value.length > 200)) return false;
-      continue;
-    }
     if (typeof value !== 'string' || value.length === 0 || value.length > 200) return false;
   }
   return true;

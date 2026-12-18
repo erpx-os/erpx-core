@@ -54,7 +54,7 @@ async function exposed<T>(action: () => Promise<T>) {
         throw error;
     }
 }
-function application(db: SqlDatabase,purchase:Awaited<ReturnType<typeof workSocialReadScope>>={prefix:'',where:'TRUE',args:[]},audienceProjects?:Awaited<ReturnType<typeof socialProjectAudienceOptions>>,cookie?:string|null) {
+function application(db: SqlDatabase,purchase:Awaited<ReturnType<typeof workSocialReadScope>>={prefix:'',where:'TRUE',args:[],prefixKey:'pa:open:0',whereKey:'ws:open'},audienceProjects?:Awaited<ReturnType<typeof socialProjectAudienceOptions>>,cookie?:string|null) {
     const repository: SocialHomeRepository<SqlStatement> = { async teams(companyId: string, userId: string) {
             return nativeOwnerReadAll<{ id: string; name: string }>(db, companyId, 'social_home_teams', [companyId, userId]);
         }, guardTeamAudience(key: string, value: "audience-team", id: string, companyId: string, userId: string) {
