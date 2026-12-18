@@ -879,10 +879,71 @@ const CONFLICT_BODY: &str =
 
 fn manage_access() -> Access {
     Access {
-        read: true,
-        manage: true,
+        ai_read: true,
+        iam_read: true,
+        ai_manage: true,
+        iam_manage: true,
         role: Some("holding_owner".to_owned()),
     }
+}
+
+#[test]
+fn access_manage_gates_split_ai_and_iam() {
+    let iam_only = Access {
+        ai_read: false,
+        iam_read: true,
+        ai_manage: false,
+        iam_manage: true,
+        role: Some("it_admin".to_owned()),
+    };
+    let ai_only = Access {
+        ai_read: true,
+        iam_read: false,
+        ai_manage: true,
+        iam_manage: false,
+        role: Some("holding_owner".to_owned()),
+    };
+    assert_eq!(
+        session_action_note(&iam_only, &sample_session(), SessionAction::Hold).as_deref(),
+        Some(
+            "Your role can view sessions but cannot change them. Session changes need the ai.manage permission."
+        )
+    );
+    assert_eq!(
+        pool_action_note(&iam_only, &sample_pool(), PoolAction::Retire).as_deref(),
+        Some(
+            "Your role can view agent pools but cannot change them. Pool changes need the ai.manage permission."
+        )
+    );
+    assert_eq!(
+        assignment_action_note(&iam_only, &sample_assignment()).as_deref(),
+        Some(
+            "Your role can view agent assignments but cannot change them. Assignment changes need the ai.manage permission."
+        )
+    );
+    assert_eq!(
+        version_action_note(&iam_only, &sample_version(), VersionAction::Approve).as_deref(),
+        Some(
+            "Your role can view agent versions but cannot change them. Version changes need the ai.manage permission."
+        )
+    );
+    assert_eq!(
+        agent_action_note(&iam_only, &sample_agent(), AgentAction::Approve).as_deref(),
+        Some(
+            "Your role can view agents but cannot change them. Agent changes need the ai.manage permission."
+        )
+    );
+    assert_eq!(
+        session_action_note(&ai_only, &sample_session(), SessionAction::Hold),
+        None
+    );
+    assert_eq!(
+        iam_revoke_note(&ai_only, &sample_iam_assignment()).as_deref(),
+        Some(
+            "Your role can view IAM assignments but cannot revoke them. Revoking an assignment needs the iam.manage permission."
+        )
+    );
+    assert_eq!(iam_revoke_note(&iam_only, &sample_iam_assignment()), None);
 }
 
 #[test]
@@ -1184,7 +1245,16 @@ fn http_access_is_captured_from_the_context_envelope() {
     assert_ne!(managed, SESSION_BODY);
     let port = http(Rec::new(200, &managed));
     let _ = run(port.get_session("s-1")).expect("session read");
-    assert_eq!(run(port.access()).expect("access"), manage_access());
+    assert_eq!(
+        run(port.access()).expect("access"),
+        Access {
+            ai_read: true,
+            iam_read: false,
+            ai_manage: true,
+            iam_manage: false,
+            role: Some("holding_owner".to_owned()),
+        }
+    );
     let viewer = SESSION_BODY.replace(
         r#""context":{}"#,
         r#""context":{"permissions":["records.read"],"role":"viewer"}"#,
@@ -1194,11 +1264,20 @@ fn http_access_is_captured_from_the_context_envelope() {
     assert_eq!(
         run(port.access()).expect("access"),
         Access {
-            read: true,
-            manage: false,
+            ai_read: true,
+            iam_read: false,
+            ai_manage: false,
+            iam_manage: false,
             role: Some("viewer".to_owned()),
         }
     );
+}
+
+#[test]
+fn http_billing_response_does_not_capture_access() {
+    let port = http(Rec::new(200, &billing_workspace_body(BILLING_ADMIN_CONTEXT)));
+    let _ = run(port.get_billing_workspace()).expect("billing read");
+    assert_eq!(run(port.access()).expect("access"), Access::none());
 }
 
 #[test]
@@ -1234,8 +1313,10 @@ fn session_action_notes_gate_by_role_and_state() {
         assert_eq!(
             session_action_note(
                 &Access {
-                    read: true,
-                    manage: false,
+                    ai_read: true,
+                    iam_read: false,
+                    ai_manage: false,
+                    iam_manage: false,
                     role: Some("viewer".to_owned()),
                 },
                 &active,
@@ -2948,8 +3029,10 @@ fn http_get_iam_workspace_reads_assignments_and_roles() {
     assert_eq!(
         run(port.access()).expect("access"),
         Access {
-            read: true,
-            manage: true,
+            ai_read: false,
+            iam_read: true,
+            ai_manage: false,
+            iam_manage: true,
             role: Some("it_admin".to_owned()),
         }
     );
@@ -3261,8 +3344,10 @@ fn iam_helpers_gate_by_role_and_state_and_key_is_deterministic() {
     assert_eq!(
         iam_revoke_note(
             &Access {
-                read: true,
-                manage: false,
+                ai_read: false,
+                iam_read: true,
+                ai_manage: false,
+                iam_manage: false,
                 role: Some("viewer".to_owned()),
             },
             &active,
@@ -4656,5 +4741,79 @@ fn mock_billing_port_fails_closed() {
         AdminError::Unavailable(
             "billing cost review complete is not available in this workspace.".into()
         )
+    );
+}
+
+#[test]
+fn workspaces_reject_company_mismatch_and_mixed_rows() {
+    let evidence_err =
+        AdminError::Unavailable("company mismatch in agent evidence workspace".into());
+    let mixed_session = ws_session("s-1").replace(r#""company_id":"co1""#, r#""company_id":"co2""#);
+    let mixed = ws_body(1730002000000, &[ws_invocation("ai-1")], &[mixed_session]);
+    let port = http(Rec::new(200, &mixed));
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect_err("mixed evidence companies must fail"),
+        evidence_err.clone()
+    );
+    let foreign = ws_body(
+        1730002000000,
+        &[ws_invocation("ai-1").replace(r#""company_id":"co1""#, r#""company_id":"co2""#)],
+        &[ws_session("s-1").replace(r#""company_id":"co1""#, r#""company_id":"co2""#)],
+    );
+    let port = http(Rec::new(200, &foreign)).with_context(ctx());
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect_err("foreign evidence company must fail"),
+        evidence_err
+    );
+    let governance_err =
+        AdminError::Unavailable("company mismatch in agent governance workspace".into());
+    let mixed_pool = POOL_JSON.replace(r#""company_id":"co1""#, r#""company_id":"co2""#);
+    let mixed = gov_body_with_agents(
+        &[AGENT_JSON],
+        &[mixed_pool.as_str()],
+        &[ASSIGNMENT_JSON],
+        &[VERSION_JSON],
+    );
+    let port = http(Rec::new(200, &mixed));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("mixed governance companies must fail"),
+        governance_err.clone()
+    );
+    let foreign = gov_body_with_agents(&[AGENT_JSON], &[POOL_JSON], &[ASSIGNMENT_JSON], &[VERSION_JSON])
+        .replace("co1", "co2");
+    let port = http(Rec::new(200, &foreign)).with_context(ctx());
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("foreign governance company must fail"),
+        governance_err
+    );
+    let iam_err = AdminError::Unavailable("company mismatch in iam assignment workspace".into());
+    let mixed_role =
+        iam_workspace_body().replace(r#""companyId":"co1""#, r#""companyId":"co2""#);
+    let port = http(Rec::new(200, &mixed_role));
+    assert_eq!(
+        run(port.get_iam_workspace()).expect_err("mixed iam companies must fail"),
+        iam_err.clone()
+    );
+    let foreign = iam_workspace_body().replace("co1", "co2");
+    let port = http(Rec::new(200, &foreign)).with_context(ctx());
+    assert_eq!(
+        run(port.get_iam_workspace()).expect_err("foreign iam company must fail"),
+        iam_err
+    );
+    let brand_err = AdminError::Unavailable("company mismatch in brand identity workspace".into());
+    let mixed_draft =
+        brand_draft_text("bd-1", "draft", 2, 3, "u2", "u3", "Acme New")
+            .replace(r#""company_id":"co1""#, r#""company_id":"co2""#);
+    let mixed = brand_workspace_body(&[mixed_draft], &[], "null");
+    let port = http(Rec::new(200, &mixed));
+    assert_eq!(
+        run(port.get_brand_workspace()).expect_err("mixed brand companies must fail"),
+        brand_err.clone()
+    );
+    let foreign = brand_body().replace("co1", "co2");
+    let port = http(Rec::new(200, &foreign)).with_context(ctx());
+    assert_eq!(
+        run(port.get_brand_workspace()).expect_err("foreign brand company must fail"),
+        brand_err
     );
 }

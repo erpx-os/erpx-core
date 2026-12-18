@@ -48,8 +48,10 @@ pub const SESSION_LIMIT: usize = 100;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Access {
-    pub read: bool,
-    pub manage: bool,
+    pub ai_read: bool,
+    pub iam_read: bool,
+    pub ai_manage: bool,
+    pub iam_manage: bool,
     pub role: Option<String>,
 }
 
@@ -58,8 +60,12 @@ impl Access {
         Self::default()
     }
 
-    pub fn can_manage(&self) -> bool {
-        self.manage
+    pub fn can_ai_manage(&self) -> bool {
+        self.ai_manage
+    }
+
+    pub fn can_iam_manage(&self) -> bool {
+        self.iam_manage
     }
 
     pub fn is_holding_owner(&self) -> bool {
@@ -1331,7 +1337,7 @@ impl<T: Transport> HttpAdminPort<T> {
             .get(url, &self.send_headers())
             .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
-            self.capture_access(&reply.body);
+            self.capture_access(url, &reply.body);
             return Ok(reply);
         }
         let status = reply.status;
@@ -1358,12 +1364,27 @@ impl<T: Transport> HttpAdminPort<T> {
         }
     }
 
-    fn capture_access(&self, body: &str) {
+    fn capture_access(&self, url: &str, body: &str) {
+        let agents = self.url("");
+        let iam = self.iam_url("");
+        let agents_prefix = format!("{agents}/");
+        let iam_prefix = format!("{iam}/");
+        if !(url == agents
+            || url.starts_with(&agents_prefix)
+            || url == iam
+            || url.starts_with(&iam_prefix))
+        {
+            return;
+        }
         if let Some(access) = access_of_body(body) {
             if let Ok(mut slot) = self.seen.lock() {
                 *slot = Some(access);
             }
         }
+    }
+
+    fn expected_company(&self) -> Option<&str> {
+        self.context.as_ref().map(|context| context.company())
     }
 
     fn check_record(&self, id: &str, missing: &str) -> Result<(), AdminError> {
@@ -1385,7 +1406,7 @@ impl<T: Transport> HttpAdminPort<T> {
             Err(error) => return Err(error.into_error()),
         };
         let data = data_of(&reply.body)?;
-        governance_of(&data)
+        governance_of(&data, self.expected_company())
     }
 
     fn iam_workspace(&self) -> Result<IamWorkspace, AdminError> {
@@ -1397,7 +1418,7 @@ impl<T: Transport> HttpAdminPort<T> {
             Err(error) => return Err(error.into_error()),
         };
         let data = data_of(&reply.body)?;
-        iam_workspace_of(&data)
+        iam_workspace_of(&data, self.expected_company())
     }
 
     fn brand_workspace(&self) -> Result<BrandWorkspace, AdminError> {
@@ -1409,7 +1430,7 @@ impl<T: Transport> HttpAdminPort<T> {
             Err(error) => return Err(error.into_error()),
         };
         let data = data_of(&reply.body)?;
-        brand_workspace_of(&data)
+        brand_workspace_of(&data, self.expected_company())
     }
 
     fn billing_workspace(&self) -> Result<BillingWorkspace, AdminError> {
@@ -1469,7 +1490,7 @@ impl<T: Transport> HttpAdminPort<T> {
             }
             .into_error());
         }
-        self.capture_access(&reply.body);
+        self.capture_access(url, &reply.body);
         data_of(&reply.body)
     }
 }
@@ -1534,7 +1555,11 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                         .into_iter()
                         .find(|row| row.id == id)
                         .map(RecordDetail::Version),
-                    _ => unreachable!(),
+                    _ => {
+                        return Err(AdminError::Unavailable(
+                            "record kind mismatch in Agent governance response".into(),
+                        ));
+                    }
                 });
             }
             if kind.brand_kind() {
@@ -1551,7 +1576,11 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                         .into_iter()
                         .find(|row| row.id == id)
                         .map(RecordDetail::BrandVersion),
-                    _ => unreachable!(),
+                    _ => {
+                        return Err(AdminError::Unavailable(
+                            "record kind mismatch in Brand identity response".into(),
+                        ));
+                    }
                 });
             }
             if kind.billing_kind() {
@@ -1568,7 +1597,11 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                         .into_iter()
                         .find(|row| row.id == id)
                         .map(RecordDetail::BillingStatement),
-                    _ => unreachable!(),
+                    _ => {
+                        return Err(AdminError::Unavailable(
+                            "record kind mismatch in Billing response".into(),
+                        ));
+                    }
                 });
             }
             let Some(evidence) = kind.evidence_kind() else {
@@ -1631,7 +1664,7 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                 Err(error) => return Err(error.into_error()),
             };
             let data = data_of(&reply.body)?;
-            workspace_of(&data)
+            workspace_of(&data, self.expected_company())
         })
     }
 
@@ -1708,7 +1741,7 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                 }
                 .into_error());
             }
-            self.capture_access(&reply.body);
+            self.capture_access(&url, &reply.body);
             let data = data_of(&reply.body)?;
             session_change_of(&data, id, action, expected_version)
         })
@@ -2310,21 +2343,14 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
 fn access_of_body(body: &str) -> Option<Access> {
     let root: Value = serde_json::from_str(body).ok()?;
     let context = root.get("context")?;
-    if let Some(permissions) = context.get("permissions").and_then(Value::as_array) {
-        let has = |name: &str| permissions.iter().any(|item| item.as_str() == Some(name));
-        return Some(Access {
-            read: has("records.read") || has("iam.read"),
-            manage: has("ai.manage") || has("iam.manage"),
-            role: req_text(context, "role", 200).filter(|value| !value.is_empty()),
-        });
-    }
-    let platform = context.get("platform")?.as_bool()?;
-    let role = req_text(context, "role", 200).filter(|value| !value.is_empty())?;
+    let permissions = context.get("permissions")?.as_array()?;
+    let has = |name: &str| permissions.iter().any(|item| item.as_str() == Some(name));
     Some(Access {
-        read: (platform && matches!(role.as_str(), "platform_admin" | "platform_auditor"))
-            || role == "holding_owner",
-        manage: platform && role == "platform_admin",
-        role: Some(role),
+        ai_read: has("records.read"),
+        iam_read: has("iam.read"),
+        ai_manage: has("ai.manage"),
+        iam_manage: has("iam.manage"),
+        role: req_text(context, "role", 200).filter(|value| !value.is_empty()),
     })
 }
 
@@ -2497,7 +2523,30 @@ fn session_of(row: &Value) -> Option<Session> {
     })
 }
 
-fn workspace_of(data: &Value) -> Result<EvidenceWorkspace, AdminError> {
+fn company_check<'a>(
+    expected: Option<&str>,
+    companies: impl Iterator<Item = &'a str>,
+    message: &str,
+) -> Result<(), AdminError> {
+    let mut seen: Option<&str> = None;
+    for company in companies {
+        if let Some(want) = expected {
+            if company != want {
+                return Err(AdminError::Unavailable(message.into()));
+            }
+        }
+        match seen {
+            None => seen = Some(company),
+            Some(prev) if prev != company => {
+                return Err(AdminError::Unavailable(message.into()));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn workspace_of(data: &Value, expected: Option<&str>) -> Result<EvidenceWorkspace, AdminError> {
     let malformed = || AdminError::Unavailable("malformed agent evidence workspace".into());
     let now = data
         .get("now")
@@ -2539,6 +2588,14 @@ fn workspace_of(data: &Value) -> Result<EvidenceWorkspace, AdminError> {
     if !sessions.iter().all(|row| seen.insert(row.id.as_str())) {
         return Err(malformed());
     }
+    company_check(
+        expected,
+        invocations
+            .iter()
+            .map(|row| row.company_id.as_str())
+            .chain(sessions.iter().map(|row| row.company_id.as_str())),
+        "company mismatch in agent evidence workspace",
+    )?;
     Ok(EvidenceWorkspace {
         now,
         invocations,
@@ -2639,7 +2696,10 @@ fn agent_of(row: &Value) -> Option<Agent> {
     })
 }
 
-fn governance_of(data: &Value) -> Result<GovernanceWorkspace, AdminError> {
+fn governance_of(
+    data: &Value,
+    expected: Option<&str>,
+) -> Result<GovernanceWorkspace, AdminError> {
     let malformed = || AdminError::Unavailable("malformed agent governance workspace".into());
     let raw_agents = data
         .get("agents")
@@ -2705,6 +2765,15 @@ fn governance_of(data: &Value) -> Result<GovernanceWorkspace, AdminError> {
     if !agents.iter().all(|row| seen.insert(row.id.as_str())) {
         return Err(malformed());
     }
+    company_check(
+        expected,
+        agents
+            .iter()
+            .map(|row| row.company_id.as_str())
+            .chain(pools.iter().map(|row| row.company_id.as_str()))
+            .chain(assignments.iter().map(|row| row.company_id.as_str())),
+        "company mismatch in agent governance workspace",
+    )?;
     Ok(GovernanceWorkspace {
         agents,
         pools,
@@ -2914,12 +2983,12 @@ fn iam_assignment_of(row: &Value) -> Option<IamAssignment> {
     })
 }
 
-fn iam_role_of(row: &Value) -> Option<IamRole> {
+fn iam_role_of(row: &Value) -> Option<(IamRole, String)> {
     let status = req_text(row, "status", 16)?;
     if !matches!(status.as_str(), "active" | "archived") {
         return None;
     }
-    req_text(row, "companyId", 200)?;
+    let company_id = req_text(row, "companyId", 200)?;
     row.get("builtIn")?.as_bool()?;
     for key in ["permissions", "grantablePermissions", "scopes"] {
         let values = row.get(key)?.as_array()?;
@@ -2932,15 +3001,21 @@ fn iam_role_of(row: &Value) -> Option<IamRole> {
             }
         }
     }
-    Some(IamRole {
-        id: req_text(row, "id", 200)?,
-        name: req_text(row, "name", 300)?,
-        status,
-        revision: req_int(row, "revision", 1)?,
-    })
+    Some((
+        IamRole {
+            id: req_text(row, "id", 200)?,
+            name: req_text(row, "name", 300)?,
+            status,
+            revision: req_int(row, "revision", 1)?,
+        },
+        company_id,
+    ))
 }
 
-fn iam_workspace_of(data: &Value) -> Result<IamWorkspace, AdminError> {
+fn iam_workspace_of(
+    data: &Value,
+    expected: Option<&str>,
+) -> Result<IamWorkspace, AdminError> {
     let malformed = || AdminError::Unavailable("malformed iam assignment workspace".into());
     let evaluated_at = data
         .get("evaluatedAt")
@@ -2970,11 +3045,12 @@ fn iam_workspace_of(data: &Value) -> Result<IamWorkspace, AdminError> {
         );
     }
     let mut roles = Vec::with_capacity(raw_roles.len());
+    let mut role_companies = Vec::with_capacity(raw_roles.len());
     for row in raw_roles {
-        roles.push(
-            iam_role_of(row)
-                .ok_or_else(|| AdminError::Unavailable("malformed iam role row".into()))?,
-        );
+        let (role, company_id) = iam_role_of(row)
+            .ok_or_else(|| AdminError::Unavailable("malformed iam role row".into()))?;
+        roles.push(role);
+        role_companies.push(company_id);
     }
     let mut seen = std::collections::HashSet::new();
     if !assignments.iter().all(|row| seen.insert(row.id.as_str())) {
@@ -2984,6 +3060,14 @@ fn iam_workspace_of(data: &Value) -> Result<IamWorkspace, AdminError> {
     if !roles.iter().all(|row| seen.insert(row.id.as_str())) {
         return Err(malformed());
     }
+    company_check(
+        expected,
+        assignments
+            .iter()
+            .map(|row| row.company_id.as_str())
+            .chain(role_companies.iter().map(|company| company.as_str())),
+        "company mismatch in iam assignment workspace",
+    )?;
     Ok(IamWorkspace {
         assignments,
         roles,
@@ -3379,7 +3463,10 @@ fn brand_media_of(row: &Value) -> Option<BrandMedia> {
     })
 }
 
-fn brand_workspace_of(data: &Value) -> Result<BrandWorkspace, AdminError> {
+fn brand_workspace_of(
+    data: &Value,
+    expected: Option<&str>,
+) -> Result<BrandWorkspace, AdminError> {
     let malformed = || AdminError::Unavailable("malformed brand identity workspace".into());
     let raw_drafts = data
         .get("drafts")
@@ -3473,6 +3560,17 @@ fn brand_workspace_of(data: &Value) -> Result<BrandWorkspace, AdminError> {
     {
         return Err(malformed());
     }
+    company_check(
+        expected,
+        drafts
+            .iter()
+            .map(|row| row.company_id.as_str())
+            .chain(versions.iter().map(|row| row.company_id.as_str()))
+            .chain(locks.iter().map(|row| row.company_id.as_str()))
+            .chain(history.iter().map(|row| row.company_id.as_str()))
+            .chain(active.iter().map(|row| row.company_id.as_str())),
+        "company mismatch in brand identity workspace",
+    )?;
     Ok(BrandWorkspace {
         drafts,
         versions,

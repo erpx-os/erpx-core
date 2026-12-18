@@ -567,8 +567,10 @@ impl Fake {
             brand: Some(sample_brand_workspace()),
             billing: Some(sample_billing_workspace()),
             access: Access {
-                read: true,
-                manage: true,
+                ai_read: true,
+                iam_read: true,
+                ai_manage: true,
+                iam_manage: true,
                 role: Some("admin".to_owned()),
             },
             fail: None,
@@ -579,8 +581,10 @@ impl Fake {
     fn view_only() -> Self {
         let mut fake = Self::sample();
         fake.access = Access {
-            read: true,
-            manage: false,
+            ai_read: true,
+            iam_read: true,
+            ai_manage: false,
+            iam_manage: false,
             role: Some("viewer".to_owned()),
         };
         fake
@@ -640,8 +644,10 @@ impl Fake {
                 can_manage: true,
             }),
             access: Access {
-                read: true,
-                manage: true,
+                ai_read: true,
+                iam_read: true,
+                ai_manage: true,
+                iam_manage: true,
                 role: Some("admin".to_owned()),
             },
             fail: None,

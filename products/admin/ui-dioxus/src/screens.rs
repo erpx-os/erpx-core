@@ -130,7 +130,7 @@ pub fn session_action_note(
     row: &Session,
     action: SessionAction,
 ) -> Option<String> {
-    if !access.can_manage() {
+    if !access.can_ai_manage() {
         return Some(
             "Your role can view sessions but cannot change them. Session changes need the ai.manage permission."
                 .to_owned(),
@@ -236,7 +236,7 @@ pub fn governance_rows(
 }
 
 pub fn pool_action_note(access: &Access, row: &Pool, action: PoolAction) -> Option<String> {
-    if !access.can_manage() {
+    if !access.can_ai_manage() {
         return Some(
             "Your role can view agent pools but cannot change them. Pool changes need the ai.manage permission."
                 .to_owned(),
@@ -254,7 +254,7 @@ pub fn pool_action_note(access: &Access, row: &Pool, action: PoolAction) -> Opti
 }
 
 pub fn assignment_action_note(access: &Access, row: &Assignment) -> Option<String> {
-    if !access.can_manage() {
+    if !access.can_ai_manage() {
         return Some(
             "Your role can view agent assignments but cannot change them. Assignment changes need the ai.manage permission."
                 .to_owned(),
@@ -314,7 +314,7 @@ pub fn version_action_note(
     row: &AgentVersion,
     action: VersionAction,
 ) -> Option<String> {
-    if !access.can_manage() {
+    if !access.can_ai_manage() {
         return Some(
             "Your role can view agent versions but cannot change them. Version changes need the ai.manage permission."
                 .to_owned(),
@@ -356,7 +356,7 @@ pub fn agent_action_note(
     row: &Agent,
     action: AgentAction,
 ) -> Option<String> {
-    if !access.can_manage() {
+    if !access.can_ai_manage() {
         return Some(
             "Your role can view agents but cannot change them. Agent changes need the ai.manage permission."
                 .to_owned(),
@@ -454,7 +454,7 @@ pub fn iam_rows(workspace: &IamWorkspace) -> (Vec<Row>, Vec<Row>) {
 }
 
 pub fn iam_revoke_note(access: &Access, row: &IamAssignment) -> Option<String> {
-    if !access.can_manage() {
+    if !access.can_iam_manage() {
         return Some(
             "Your role can view IAM assignments but cannot revoke them. Revoking an assignment needs the iam.manage permission."
                 .to_owned(),
@@ -2560,7 +2560,7 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
             let held = {
                 let got = workspace.read();
                 match (*got).as_ref() {
-                    Some(Ok((_, access))) if access.can_manage() => Some(()),
+                    Some(Ok((_, access))) if access.can_ai_manage() => Some(()),
                     _ => None,
                 }
             };
@@ -2632,12 +2632,12 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
                                         value.set(event.value());
                                     },
                                 }
-                                if !access.can_manage() {
+                                if !access.can_ai_manage() {
                                     p { class: "ad-muted", "Your role can view agents but cannot create them. Agent creation needs the ai.manage permission." }
                                 }
                                 button {
                                     class: "ad-btn",
-                                    disabled: busy || !ready || !access.can_manage(),
+                                    disabled: busy || !ready || !access.can_ai_manage(),
                                     onclick: on_create,
                                     "Create agent"
                                 }
@@ -4382,14 +4382,14 @@ pub fn BillingWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) ->
     let record_reason = use_signal(String::new);
     let complete_reason = use_signal(String::new);
     let seeded = use_signal(|| false);
-    let mut record_draft = use_signal(|| None::<BillingRecordDraft>);
-    let mut complete_draft = use_signal(|| None::<BillingCompleteDraft>);
-    let mut record_receipt = use_signal(|| None::<BillingChange>);
-    let mut complete_receipt = use_signal(|| None::<BillingChange>);
-    let mut failed_record = use_signal(|| None::<AdminError>);
-    let mut failed_complete = use_signal(|| None::<AdminError>);
-    let mut applied_record = use_signal(|| None::<String>);
-    let mut applied_complete = use_signal(|| None::<String>);
+    let record_draft = use_signal(|| None::<BillingRecordDraft>);
+    let complete_draft = use_signal(|| None::<BillingCompleteDraft>);
+    let record_receipt = use_signal(|| None::<BillingChange>);
+    let complete_receipt = use_signal(|| None::<BillingChange>);
+    let failed_record = use_signal(|| None::<AdminError>);
+    let failed_complete = use_signal(|| None::<AdminError>);
+    let applied_record = use_signal(|| None::<String>);
+    let applied_complete = use_signal(|| None::<String>);
     use_effect(move || {
         let mut period_id = period_id;
         let mut complete_period = complete_period;
@@ -4520,9 +4520,9 @@ pub fn BillingWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) ->
         }
     });
     let on_record = {
-        let mut record_draft = record_draft;
-        let mut record_receipt = record_receipt;
-        let mut failed_record = failed_record;
+        let record_draft = record_draft;
+        let record_receipt = record_receipt;
+        let failed_record = failed_record;
         let complete_draft = complete_draft;
         let workspace = workspace;
         Callback::new(move |_: MouseEvent| {
@@ -4604,9 +4604,9 @@ pub fn BillingWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) ->
         })
     };
     let on_complete = {
-        let mut complete_draft = complete_draft;
-        let mut complete_receipt = complete_receipt;
-        let mut failed_complete = failed_complete;
+        let complete_draft = complete_draft;
+        let complete_receipt = complete_receipt;
+        let failed_complete = failed_complete;
         let record_draft = record_draft;
         let workspace = workspace;
         Callback::new(move |_: MouseEvent| {
@@ -4957,10 +4957,10 @@ pub fn BillingCostRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Str
         }
     });
     let reason = use_signal(String::new);
-    let mut draft = use_signal(|| None::<BillingDeleteDraft>);
-    let mut receipt = use_signal(|| None::<BillingChange>);
-    let mut failed = use_signal(|| None::<AdminError>);
-    let mut applied = use_signal(|| None::<String>);
+    let draft = use_signal(|| None::<BillingDeleteDraft>);
+    let receipt = use_signal(|| None::<BillingChange>);
+    let failed = use_signal(|| None::<AdminError>);
+    let applied = use_signal(|| None::<String>);
     let second = port.clone();
     let write = use_resource(move || {
         let p = second.clone();
@@ -5015,9 +5015,9 @@ pub fn BillingCostRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Str
         }
     });
     let on_delete = {
-        let mut draft = draft;
-        let mut receipt = receipt;
-        let mut failed = failed;
+        let draft = draft;
+        let receipt = receipt;
+        let failed = failed;
         let reason = reason;
         let record = record;
         Callback::new(move |_: MouseEvent| {
