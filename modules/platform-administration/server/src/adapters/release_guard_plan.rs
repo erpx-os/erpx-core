@@ -7,10 +7,10 @@
 //! bridge imports the same file, selects one allow-listed kind and packages
 //! it through the unchanged Workflow assertion writer, so binds, lock order
 //! and transaction scope stay unchanged. The two PMS reviewers templates
-//! carry one `{softwareVersion}` token: the bridge substitutes the compiled
-//! artifact literal (or the `FALSE` unbuilt arm) exactly as the retired
-//! generator did. Unknown kinds fail closed and no caller-supplied SQL is
-//! accepted.
+//! bind `software_version` canonically: callers pass the company bind and
+//! the payload appends the compiled artifact version (or the `FALSE`
+//! unbuilt arm with zero binds). Unknown kinds fail closed and no
+//! caller-supplied SQL is accepted.
 use crate::adapters::native_lock_plan::{bind_placeholder_count, bind_values, positional_sql};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -42,13 +42,13 @@ pub const PL_GUARD_RELEASE_CURRENCY: &str = "pl_guard_release_currency";
 pub const PL_GUARD_PMS_FEATURE_RELEASE: &str = "pl_guard_pms_feature_release";
 /// PMS legal feature-release guard at `(id, company_id, version, scope, software)`.
 pub const PL_GUARD_PMS_LEGAL_FEATURE_RELEASE: &str = "pl_guard_pms_legal_feature_release";
-/// PMS feature-reviewers guard template at `(company_id)`.
+/// PMS feature-reviewers guard at `(company_id, software_version)` built, `FALSE` unbuilt.
 pub const PL_GUARD_PMS_FEATURE_REVIEWERS: &str = "pl_guard_pms_feature_reviewers";
-/// PMS legal feature-reviewers guard template at `(company_id)`.
+/// PMS legal feature-reviewers guard at `(company_id, software_version)` built, `FALSE` unbuilt.
 pub const PL_GUARD_PMS_LEGAL_FEATURE_REVIEWERS: &str = "pl_guard_pms_legal_feature_reviewers";
 
-/// Token the TypeScript bridge substitutes with the quoted compiled-artifact
-/// literal in the two reviewers templates.
+/// Legacy reviewers-template token. The contract now binds
+/// `software_version` canonically, so no template carries this token.
 pub const SOFTWARE_VERSION_TOKEN: &str = "{softwareVersion}";
 
 static GUARDS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
@@ -95,17 +95,10 @@ fn is_reviewers_kind(kind: &str) -> bool {
 
 pub fn filled_guard_sql(kind: &str, artifact_version: &str) -> Result<String, BusinessError> {
     let condition = release_guard_plan_sql(kind).ok_or_else(release_guard_plan_invalid)?;
-    if !is_reviewers_kind(kind) {
-        return Ok(condition.to_owned());
-    }
-    if artifact_version == "unbuilt" {
+    if is_reviewers_kind(kind) && artifact_version == "unbuilt" {
         return Ok("FALSE".to_owned());
     }
-    if !condition.contains(SOFTWARE_VERSION_TOKEN) {
-        return Err(release_guard_plan_invalid());
-    }
-    let literal = format!("'{}'", artifact_version.replace('\'', "''"));
-    Ok(condition.replace(SOFTWARE_VERSION_TOKEN, &literal))
+    Ok(condition.to_owned())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +114,28 @@ pub fn guard_plan_payload(
     artifact_version: &str,
 ) -> Result<GuardPlanPayload, BusinessError> {
     let template = release_guard_plan_sql(kind).ok_or_else(release_guard_plan_invalid)?;
+    if is_reviewers_kind(kind) {
+        if values.len() != 1 {
+            return Err(release_guard_plan_invalid());
+        }
+        if artifact_version == "unbuilt" {
+            return Ok(GuardPlanPayload {
+                kind: kind.to_owned(),
+                sql: "FALSE".to_owned(),
+                values: Vec::new(),
+            });
+        }
+        if bind_placeholder_count(template) != 2 {
+            return Err(release_guard_plan_invalid());
+        }
+        let mut bound = values.to_vec();
+        bound.push(Value::String(artifact_version.to_owned()));
+        return Ok(GuardPlanPayload {
+            kind: kind.to_owned(),
+            sql: template.to_owned(),
+            values: bound,
+        });
+    }
     if bind_placeholder_count(template) != values.len() {
         return Err(release_guard_plan_invalid());
     }
@@ -201,8 +216,8 @@ mod tests {
             (PL_GUARD_RELEASE_CURRENCY, "", 1496, "9b9e3737571b7393fc4a01d4f097705ce78de5a2f5146d17a338657de9422847"),
             (PL_GUARD_PMS_FEATURE_RELEASE, "", 293, "bf2a2264a95eb59c775a451be84c2bbde17033f0604151e359e3af38bb80dd31"),
             (PL_GUARD_PMS_LEGAL_FEATURE_RELEASE, "", 299, "a16b9c39fa37f3e8286d7671258041ac6390e8d840859ed5bcfbc8267c8a8bbb"),
-            (PL_GUARD_PMS_FEATURE_REVIEWERS, "", 4177, "b16ce1f0e216ad19aab323c93d1191768d7e2e9371df185deaaffc3ae838519e"),
-            (PL_GUARD_PMS_LEGAL_FEATURE_REVIEWERS, "", 2140, "eb3190d5479e9e46f81c4be712354861cd870424c1cf9214ebba059c25d428df"),
+            (PL_GUARD_PMS_FEATURE_REVIEWERS, "", 4161, "4ce5952f6b906cf94733a5745a9951d6084a89fa628046b1f04fc6cc3f0df9a1"),
+            (PL_GUARD_PMS_LEGAL_FEATURE_REVIEWERS, "", 2124, "90b60a30b1192ddab178b6ef40583753a0bb0b01f9fd2171b75770c55455b02c"),
         ] {
             let condition = sql(kind);
             if !expected.is_empty() {
@@ -228,8 +243,8 @@ mod tests {
             (PL_GUARD_RELEASE_CURRENCY, 1),
             (PL_GUARD_PMS_FEATURE_RELEASE, 5),
             (PL_GUARD_PMS_LEGAL_FEATURE_RELEASE, 5),
-            (PL_GUARD_PMS_FEATURE_REVIEWERS, 1),
-            (PL_GUARD_PMS_LEGAL_FEATURE_REVIEWERS, 1),
+            (PL_GUARD_PMS_FEATURE_REVIEWERS, 2),
+            (PL_GUARD_PMS_LEGAL_FEATURE_REVIEWERS, 2),
         ] {
             assert_eq!(sql(kind).matches('?').count(), binds, "{kind}");
         }
@@ -242,10 +257,13 @@ mod tests {
             (PL_GUARD_PMS_LEGAL_FEATURE_REVIEWERS, ReleaseScopeVersion::Legal),
         ] {
             let template = sql(kind);
-            assert_eq!(template.matches(SOFTWARE_VERSION_TOKEN).count(), 1, "{kind}");
+            assert_eq!(template.matches("release.software_version=?").count(), 1, "{kind}");
+            assert_eq!(template.matches('?').count(), 2, "{kind}");
             for artifact in ["release-x", "release-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "o'brien"] {
-                let filled = template.replace(SOFTWARE_VERSION_TOKEN, &format!("'{}'", artifact.replace('\'', "''")));
-                assert_eq!(filled, accepted_release_predicate_with_artifact("?", scope, artifact), "{kind} {artifact}");
+                let literal = format!("'{}'", artifact.replace('\'', "''"));
+                let canonical = accepted_release_predicate_with_artifact("?", scope, artifact)
+                    .replace(&literal, "?");
+                assert_eq!(*template, canonical, "{kind} {artifact}");
             }
         }
     }
@@ -261,8 +279,8 @@ mod tests {
             "FALSE"
         );
         let filled = filled_guard_sql(PL_GUARD_PMS_FEATURE_REVIEWERS, "o'brien").unwrap();
-        assert!(filled.contains("'o''brien'"), "{filled}");
-        assert!(!filled.contains(SOFTWARE_VERSION_TOKEN), "{filled}");
+        assert_eq!(filled, sql(PL_GUARD_PMS_FEATURE_REVIEWERS));
+        assert!(filled.contains("release.software_version=?"), "{filled}");
         assert_eq!(
             filled_guard_sql(PL_GUARD_RELEASE_VERSION, "unbuilt").unwrap(),
             sql(PL_GUARD_RELEASE_VERSION)
@@ -297,7 +315,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(reviewers.sql, "FALSE");
-        assert_eq!(reviewers.values, vec![serde_json::json!("company-1")]);
+        assert_eq!(reviewers.values, Vec::<serde_json::Value>::new());
         assert!(
             guard_plan_payload(PL_GUARD_PMS_FEATURE_REVIEWERS, &[], "unbuilt").is_err()
         );
@@ -315,6 +333,11 @@ mod tests {
             "release-x",
         )
         .unwrap();
+        assert_eq!(built.sql, sql(PL_GUARD_PMS_FEATURE_REVIEWERS));
+        assert_eq!(
+            built.values,
+            vec![serde_json::json!("company-1"), serde_json::json!("release-x")]
+        );
         assert_eq!(
             built.sql,
             accepted_release_predicate_with_artifact(
@@ -322,6 +345,7 @@ mod tests {
                 ReleaseScopeVersion::Production,
                 "release-x",
             )
+            .replace("'release-x'", "?")
         );
     }
 
@@ -329,7 +353,7 @@ mod tests {
     fn contract_is_pinned_and_contains_only_guards() {
         assert_eq!(
             sha(RELEASE_GUARD_PLAN_SOURCES_JSON),
-            "9d8bb3d34c6c19c66aa71ebb3d03f2c9f840e9f451c73f86c0ff19953696f206"
+            "f45fd94ab3521579249143f139db6d899f8d2aeb34916a20d245be03362f5353"
         );
         for condition in guards().values() {
             assert!(!condition.contains(';'), "{condition}");
