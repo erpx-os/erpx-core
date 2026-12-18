@@ -4,16 +4,32 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_projects_product_ui::port::{
-    CostAllocation, CostSource, CostSourcePage, CreateCost, CreateCostReceipt, CreateMilestone,
-    DecideCost, DecideWorkLog, Fut, HttpProjectsPort, Milestone, MilestonePage, Project,
-    ProjectPage, ProjectsError, ProjectsPort, ReviseMilestone, SaveProject, SaveWorkLog,
-    TransitionMilestone, Wbs, save_command_key,
+    AssignTask, AttachmentLink, AttachmentSet, AttachmentSetPage, BindAttachment, BindReceipt,
+    BytesTransport, CompleteAttachmentUpload, CompleteReceipt, CostAllocation, CostAllocationPage,
+    CostSource, CostSourcePage, CreateAttachmentSet, CreateCost, CreateCostReceipt,
+    CreateMilestone, DecideCost, DecideHandoff, DecideWorkLog, Fut, GraphActual, GraphEdge,
+    GraphPackage, GraphTask, GraphTotals, HandoffPage, HandoffReceipt, HandoffView,
+    HttpProjectsPort, LinkActual, Milestone, MilestonePage, PrepareHandoff, Project, ProjectGraph,
+    ProjectPage, ProjectsError, ProjectsPort, ReserveAttachmentFile, ReserveReceipt,
+    ReviseMilestone, SaveProject, SaveWorkLog, StructureReceipt, TransitionMilestone,
+    UnassignTask, UploadStatus, Wbs, WorkLog, WorkLogPage, filter_projects, handoff_next_state,
+    save_command_key,
 };
 use erpx_projects_product_ui::screens::{
-    Pick, cost_source_rows, create_cost_draft, create_cost_key, day_text, error_line,
-    find_cost_source, find_milestone, find_project, first_project_id, milestone_rows,
-    pick_cost_source, pick_milestone, pick_project, project_rows, retryable, revise_cost_draft,
-    revise_cost_key,
+    ActualOption, Opened, Pick, UploadFile, actual_label, actual_options, assign_task_draft,
+    assign_task_key, attachment_set_rows, bind_attachment_draft, bind_attachment_key,
+    complete_upload_draft, cost_source_rows, create_cost_draft, create_cost_key, create_set_draft,
+    create_set_key, day_text, decide_handoff_draft, decide_handoff_key, error_line, find_actual,
+    find_attachment_set, find_cost_source, find_handoff, find_milestone, find_project,
+    find_graph_package, first_project_id, graph_actual_row, graph_cost_line, graph_edge_label,
+    graph_edge_rows, graph_package_rows, graph_task_row, graph_totals_line, graph_visible_actuals,
+    handoff_actions, handoff_label, handoff_rows, link_actual_draft, link_actual_key,
+    milestone_rows, open_project, pick_attachment_set, pick_cost_source, pick_graph_package,
+    pick_handoff, pick_milestone, pick_project, prepare_handoff_draft, prepare_handoff_key,
+    project_href, project_link, project_link_of, project_rows, reserve_file_draft,
+    reserve_file_key, retryable, revise_cost_draft, revise_cost_key, set_bindable,
+    unassign_task_draft, unassign_task_key, upload_file_ok, upload_media_type, upload_status_row,
+    wbs_milestone_sub,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -179,10 +195,198 @@ fn sample_source() -> CostSource {
     }
 }
 
+fn sample_handoff(id: &str, status: &str) -> HandoffView {
+    HandoffView {
+        id: id.to_owned(),
+        project_id: "project-1".to_owned(),
+        source_project_version: 5,
+        recipient_id: "user-2".to_owned(),
+        status: status.to_owned(),
+        version: 1,
+        snapshot_sha256: "a".repeat(64),
+        evidence: "All fictional work is ready for acceptance.".to_owned(),
+        prepared_by: "user-1".to_owned(),
+        prepared_at: 1_768_435_200_000,
+        decided_by: String::new(),
+        decided_at: None,
+        decision_reason: String::new(),
+        approved_minutes: 125,
+        can_read_costs: true,
+        is_project_owner: true,
+    }
+}
+
+
+fn sample_attachment_link(id: &str, state: &str) -> AttachmentLink {
+    AttachmentLink {
+        id: id.to_owned(),
+        source_id: Some("source-1".to_owned()),
+        filename: "site-photo.pdf".to_owned(),
+        media_type: "application/pdf".to_owned(),
+        bytes: Some(1234),
+        source_state: Some("available".to_owned()),
+        link_state: state.to_owned(),
+        caption: None,
+        preview_available: true,
+        created_at: 1_768_435_200_000,
+        expires_at: 1_769_299_200_000,
+        bound_at: None,
+    }
+}
+
+fn sample_attachment_set(id: &str, state: &str, expected: i64) -> AttachmentSet {
+    let mut links = vec![
+        sample_attachment_link("link-1", "draft"),
+        sample_attachment_link("link-2", "draft"),
+    ];
+    links[1].source_id = None;
+    links[1].filename = "scan.png".to_owned();
+    AttachmentSet {
+        id: id.to_owned(),
+        target_type: "project".to_owned(),
+        target_id: "project-1".to_owned(),
+        component_kind: "record".to_owned(),
+        component_ref: None,
+        purpose_key: "handoff".to_owned(),
+        expected_target_version: expected,
+        policy_version: 3,
+        classification: "internal".to_owned(),
+        required_count: 1,
+        max_files: 10,
+        state: state.to_owned(),
+        created_at: 1_768_435_200_000,
+        updated_at: 1_768_435_200_000,
+        links,
+    }
+}
+
+fn sample_log(id: &str, state: &str, version: i64) -> WorkLog {
+    WorkLog {
+        id: id.to_owned(),
+        project_id: "project-1".to_owned(),
+        user_id: "user-2".to_owned(),
+        work_date: "2026-01-14".to_owned(),
+        minutes: 480,
+        state: state.to_owned(),
+        version,
+        reviewed_by: "user-1".to_owned(),
+        rejection_reason: String::new(),
+        created_at: 1_768_435_200_000,
+        updated_at: 1_768_435_200_000,
+        is_actor: false,
+        can_review: true,
+    }
+}
+
+fn sample_alloc(id: &str, state: &str, version: i64) -> CostAllocation {
+    CostAllocation {
+        id: id.to_owned(),
+        project_id: "project-1".to_owned(),
+        journal_line_id: "line-1".to_owned(),
+        amount: "150.00".to_owned(),
+        currency: "THB".to_owned(),
+        state: state.to_owned(),
+        version,
+        created_by: "user-2".to_owned(),
+        approved_by: "user-1".to_owned(),
+        rejection_reason: String::new(),
+        entry_date: "2026-01-10".to_owned(),
+        journal_number: "JV-7".to_owned(),
+        account_code: "5100".to_owned(),
+        account_name: "Site costs".to_owned(),
+        can_review: true,
+        is_creator: false,
+    }
+}
+
+fn sample_graph_task(id: &str, title: &str, milestone_id: Option<&str>) -> GraphTask {
+    GraphTask {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        state: "ready".to_owned(),
+        version: 2,
+        assignee_user_id: "user-1".to_owned(),
+        milestone_id: milestone_id.map(str::to_owned),
+        binding_version: milestone_id.map(|_| 3),
+    }
+}
+
+fn sample_graph(project: Project) -> ProjectGraph {
+    let bound = sample_graph_task("task-1", "Pour slab", Some("ms-1"));
+    let unbound = sample_graph_task("task-2", "Order steel", None);
+    ProjectGraph {
+        packages: vec![GraphPackage {
+            milestone: sample_milestone("ms-1", "Foundation"),
+            wbs: "1".to_owned(),
+            depth: 0,
+            tasks: vec![bound.clone()],
+            approved_minutes: 125,
+            cost_by_currency: vec![("THB".to_owned(), 7501)],
+        }],
+        tasks: vec![bound, unbound.clone()],
+        actuals: vec![
+            GraphActual {
+                id: "ga-1".to_owned(),
+                milestone_id: "ms-1".to_owned(),
+                source_kind: "work_log".to_owned(),
+                source_id: "log-1".to_owned(),
+                source_version: 2,
+                minutes: Some(125),
+                amount_minor: None,
+                currency: None,
+                user_id: Some("user-1".to_owned()),
+                current_source_version: 2,
+                source_state: "approved".to_owned(),
+                journal_status: None,
+                journal_id: None,
+            },
+            GraphActual {
+                id: "ga-2".to_owned(),
+                milestone_id: "ms-1".to_owned(),
+                source_kind: "cost_allocation".to_owned(),
+                source_id: "alloc-1".to_owned(),
+                source_version: 3,
+                minutes: None,
+                amount_minor: Some(7501),
+                currency: Some("THB".to_owned()),
+                user_id: Some("user-2".to_owned()),
+                current_source_version: 3,
+                source_state: "approved".to_owned(),
+                journal_status: Some("posted".to_owned()),
+                journal_id: Some("journal-1".to_owned()),
+            },
+        ],
+        edges: vec![
+            GraphEdge {
+                from: "ms-1".to_owned(),
+                to: "task-1".to_owned(),
+                kind: "task".to_owned(),
+            },
+            GraphEdge {
+                from: "ms-0".to_owned(),
+                to: "ms-1".to_owned(),
+                kind: "requires".to_owned(),
+            },
+        ],
+        unassigned_tasks: vec![unbound],
+        can_read_costs: true,
+        is_project_owner: true,
+        totals: GraphTotals {
+            approved_minutes: 125,
+            cost_by_currency: vec![("THB".to_owned(), 7501)],
+        },
+        project,
+    }
+}
+
 struct Mock {
     projects: Vec<Project>,
     milestones: Vec<Milestone>,
     sources: Vec<CostSource>,
+    handoffs: Vec<HandoffView>,
+    logs: Vec<WorkLog>,
+    allocs: Vec<CostAllocation>,
+    sets: Vec<AttachmentSet>,
     fail: Option<ProjectsError>,
 }
 
@@ -195,6 +399,16 @@ impl Mock {
             ],
             milestones: vec![sample_milestone("ms-1", "Foundation")],
             sources: vec![sample_source()],
+            handoffs: vec![sample_handoff("handoff-1", "pending")],
+            logs: vec![
+                sample_log("log-1", "approved", 2),
+                sample_log("log-2", "submitted", 1),
+            ],
+            allocs: vec![
+                sample_alloc("alloc-1", "approved", 3),
+                sample_alloc("alloc-2", "draft", 1),
+            ],
+            sets: vec![sample_attachment_set("set-1", "draft", 4)],
             fail: None,
         }
     }
@@ -282,6 +496,286 @@ impl ProjectsPort for Mock {
         })
     }
 
+    fn list_handoffs<'a>(&'a self, project_id: &'a str) -> Fut<'a, HandoffPage> {
+        let items = if project_id == "project-1" {
+            self.handoffs.clone()
+        } else {
+            Vec::new()
+        };
+        let page = HandoffPage { items };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn prepare_handoff<'a>(&'a self, input: &'a PrepareHandoff) -> Fut<'a, HandoffReceipt> {
+        let receipt = HandoffReceipt {
+            id: input.project_id.clone(),
+            version: input.expected_version + 1,
+            state: "handoff_pending".to_owned(),
+            handoff_id: format!("project-handoff-{}", input.key),
+            snapshot_sha256: "a".repeat(64),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    fn decide_handoff<'a>(&'a self, input: &'a DecideHandoff) -> Fut<'a, HandoffReceipt> {
+        let receipt = HandoffReceipt {
+            id: input.project_id.clone(),
+            version: input.expected_version + 1,
+            state: handoff_next_state(&input.action)
+                .unwrap_or_default()
+                .to_owned(),
+            handoff_id: input.handoff_id.clone(),
+            snapshot_sha256: "a".repeat(64),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+
+    fn list_attachment_sets<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> Fut<'a, AttachmentSetPage> {
+        let items = if project_id == "project-1" {
+            self.sets.clone()
+        } else {
+            Vec::new()
+        };
+        let page = AttachmentSetPage { items };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn bind_attachment<'a>(&'a self, input: &'a BindAttachment) -> Fut<'a, BindReceipt> {
+        let receipt = BindReceipt {
+            id: "source-1".to_owned(),
+            version: input.expected_target_version + 1,
+            status: "bound".to_owned(),
+            owner_version: input.expected_target_version + 1,
+            attachment_set_id: input.set_id.clone(),
+            attachment_link_id: "link-1".to_owned(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    fn create_attachment_set<'a>(
+        &'a self,
+        input: &'a CreateAttachmentSet,
+    ) -> Fut<'a, AttachmentSet> {
+        let set = AttachmentSet {
+            id: "set-new".to_owned(),
+            target_type: input.target_type.clone(),
+            target_id: input.target_id.clone(),
+            component_kind: input.component_kind.clone(),
+            component_ref: input.component_ref.clone(),
+            purpose_key: input.purpose_key.clone(),
+            expected_target_version: input.expected_target_version,
+            policy_version: 3,
+            classification: "internal".to_owned(),
+            required_count: 1,
+            max_files: 10,
+            state: "draft".to_owned(),
+            created_at: 1_768_435_200_000,
+            updated_at: 1_768_435_200_000,
+            links: Vec::new(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(set),
+            }
+        })
+    }
+
+    fn reserve_attachment_file<'a>(
+        &'a self,
+        input: &'a ReserveAttachmentFile,
+    ) -> Fut<'a, ReserveReceipt> {
+        let upload_id = format!("upload-{}", input.key);
+        let receipt = ReserveReceipt {
+            upload_url: format!(
+                "/api/v1/holdings/acme/project-attachments/uploads/{upload_id}/content"
+            ),
+            upload_id,
+            link_id: "link-new".to_owned(),
+            expires_at: 1_769_299_200_000,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    fn complete_attachment_upload<'a>(
+        &'a self,
+        input: &'a CompleteAttachmentUpload,
+    ) -> Fut<'a, CompleteReceipt> {
+        let receipt = CompleteReceipt {
+            upload_id: input.upload_id.clone(),
+            link_id: "link-new".to_owned(),
+            set_id: "set-1".to_owned(),
+            source_id: "source-new".to_owned(),
+            state: "quarantined".to_owned(),
+            status: "scan_pending".to_owned(),
+            scan_attempts: 1,
+            replay: false,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    fn get_attachment_upload_status<'a>(
+        &'a self,
+        upload_id: &'a str,
+    ) -> Fut<'a, UploadStatus> {
+        let status = UploadStatus {
+            upload_id: upload_id.to_owned(),
+            link_id: "link-new".to_owned(),
+            set_id: "set-1".to_owned(),
+            source_id: Some("source-new".to_owned()),
+            source_state: Some("available".to_owned()),
+            link_state: "draft".to_owned(),
+            status: "available".to_owned(),
+            scan_attempts: 2,
+            bindable: true,
+            scanned_at: Some(1_768_435_200_000),
+            expires_at: 1_769_299_200_000,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(status),
+            }
+        })
+    }
+
+    fn list_work_logs<'a>(&'a self, project_id: &'a str) -> Fut<'a, WorkLogPage> {
+        let items = if project_id == "project-1" {
+            self.logs.clone()
+        } else {
+            Vec::new()
+        };
+        let page = WorkLogPage { items };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn list_cost_allocations<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> Fut<'a, CostAllocationPage> {
+        let items = if project_id == "project-1" {
+            self.allocs.clone()
+        } else {
+            Vec::new()
+        };
+        let page = CostAllocationPage { items };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn assign_task<'a>(&'a self, input: &'a AssignTask) -> Fut<'a, StructureReceipt> {
+        let receipt = StructureReceipt {
+            id: input.project_id.clone(),
+            version: input.expected_version + 1,
+            status: "active".to_owned(),
+            task_id: Some(input.task_id.clone()),
+            binding_version: Some(input.binding_version + 1),
+            actual_id: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    fn unassign_task<'a>(&'a self, input: &'a UnassignTask) -> Fut<'a, StructureReceipt> {
+        let receipt = StructureReceipt {
+            id: input.project_id.clone(),
+            version: input.expected_version + 1,
+            status: "active".to_owned(),
+            task_id: Some(input.task_id.clone()),
+            binding_version: Some(0),
+            actual_id: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    fn link_actual<'a>(&'a self, input: &'a LinkActual) -> Fut<'a, StructureReceipt> {
+        let receipt = StructureReceipt {
+            id: input.project_id.clone(),
+            version: input.expected_version + 1,
+            status: "active".to_owned(),
+            task_id: None,
+            binding_version: None,
+            actual_id: Some(format!("project-package-actual-{}", input.key)),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
+        })
+    }
+
     fn get_wbs<'a>(&'a self, project_id: &'a str) -> Fut<'a, Option<Wbs>> {
         let found = self
             .projects
@@ -291,6 +785,21 @@ impl ProjectsPort for Mock {
                 project: project.clone(),
                 milestones: self.milestones.clone(),
             });
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn get_project_graph<'a>(&'a self, project_id: &'a str) -> Fut<'a, Option<ProjectGraph>> {
+        let found = self
+            .projects
+            .iter()
+            .find(|pro| pro.id == project_id)
+            .map(|project| sample_graph(project.clone()));
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
@@ -378,6 +887,154 @@ fn error_lines_and_retry_flags() {
     );
     assert!(retryable(&ProjectsError::Unavailable("down".to_owned())));
     assert!(!retryable(&ProjectsError::Invalid("bad".to_owned())));
+}
+
+#[test]
+fn mock_search_filter_matches_port_page() {
+    let mock = Mock::sample();
+    let page = run(mock.search_projects("alp")).expect("search page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].title, "Alpha");
+    let page = run(mock.search_projects("  BETA ")).expect("search page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "project-2");
+    let page = run(mock.search_projects("site build")).expect("search page");
+    assert_eq!(page.items.len(), 2);
+    let page = run(mock.search_projects("user-1")).expect("search page");
+    assert_eq!(page.items.len(), 2);
+    let page = run(mock.search_projects("")).expect("search page");
+    assert_eq!(page.items.len(), 2);
+    let err = run(mock.search_projects("a\nb")).expect_err("control search must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Review the project search.".to_owned())
+    );
+    let all = run(mock.list_projects()).expect("list page");
+    assert_eq!(filter_projects(&all.items, "alp").len(), 1);
+    assert!(filter_projects(&all.items, "zzz").is_empty());
+}
+
+#[test]
+fn mock_search_filter_no_match_is_empty_page() {
+    let mock = Mock::sample();
+    let page = run(mock.search_projects("zzz")).expect("search page");
+    assert!(page.items.is_empty());
+}
+
+#[test]
+fn mock_search_filter_denied_never_empty_page() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(ProjectsError::Forbidden("No access".to_owned()));
+    let err = run(mock.search_projects("alp")).expect_err("denied search must fail");
+    assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
+    mock.fail = Some(ProjectsError::Unauthorized);
+    let err = run(mock.search_projects("alp")).expect_err("unauthorized search must fail");
+    assert_eq!(err, ProjectsError::Unauthorized);
+}
+
+#[test]
+fn mock_open_project_link_found_missing_denied() {
+    let mock = Mock::sample();
+    let link = project_link("acme", "project-2").expect("link");
+    match run(open_project(&mock, &link)) {
+        Opened::Show(project) => assert_eq!(project.title, "Beta"),
+        other => panic!("expected show, got {other:?}"),
+    }
+    let gone = project_link("acme", "gone").expect("link");
+    assert_eq!(
+        run(open_project(&mock, &gone)),
+        Opened::Missing("gone".to_owned())
+    );
+    let mut denied = Mock::sample();
+    denied.fail = Some(ProjectsError::Forbidden("No access".to_owned()));
+    assert_eq!(
+        run(open_project(&denied, &link)),
+        Opened::Denied(ProjectsError::Forbidden("No access".to_owned()))
+    );
+    assert_eq!(project_link("acme", ""), None);
+    assert_eq!(project_link("", "project-1"), None);
+    assert_eq!(project_link("ac/me", "project-1"), None);
+}
+
+#[test]
+fn project_link_href_round_trip_and_rejects_junk() {
+    let link = project_link("acme", "project-1").expect("link");
+    let href = project_href(&link);
+    assert_eq!(href, "/holdings/acme/projects-routines/projects/project-1");
+    assert_eq!(project_link_of(&href), Some(link));
+    let escaped = project_link("acme", "a/b").expect("link");
+    let href = project_href(&escaped);
+    assert_eq!(href, "/holdings/acme/projects-routines/projects/a%2Fb");
+    assert_eq!(project_link_of(&href), Some(escaped));
+    for bad in [
+        "/holdings/acme/projects-routines/projects/project-1?view=all",
+        "/holdings/acme/projects-routines/projects/project-1/",
+        "/holdings/acme/projects-routines/projects/",
+        "/holdings/acme/projects-routines/projects/project-1/extra",
+        "/holdings/acme/projects/project-1",
+        "holdings/acme/projects-routines/projects/project-1",
+        "/holdings/acme/projects-routines/projects/%zz",
+        "/holdings//projects-routines/projects/project-1",
+    ] {
+        assert_eq!(project_link_of(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn http_search_projects_uses_plain_list_url_and_filters() {
+    let beta = PROJ
+        .replace("\"project-1\"", "\"project-2\"")
+        .replace("\"Alpha\"", "\"Beta\"");
+    let body = format!(r#"{{"data":[{PROJ},{beta}]}}"#);
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let page = run(port.search_projects("alp")).expect("search page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].title, "Alpha");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects"
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PACKAGE_REQUIRED","message":"No access"}}"#,
+    ));
+    let err = run(port.search_projects("alp")).expect_err("denied search must fail");
+    assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.search_projects("alp")).expect_err("unauthorized search must fail");
+    assert_eq!(err, ProjectsError::Unauthorized);
+}
+
+#[test]
+fn http_open_project_link_denied_is_never_missing() {
+    let link = project_link("acme", "project-1").expect("link");
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PACKAGE_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(open_project(&port, &link)),
+        Opened::Denied(ProjectsError::Forbidden("No access".to_owned()))
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Project not found."}}"#,
+    ));
+    assert_eq!(
+        run(open_project(&port, &link)),
+        Opened::Missing("project-1".to_owned())
+    );
+    let port = http(Rec::new(200, &format!(r#"{{"data":{PROJ}}}"#)));
+    match run(open_project(&port, &link)) {
+        Opened::Show(project) => assert_eq!(project.title, "Alpha"),
+        other => panic!("expected show, got {other:?}"),
+    }
 }
 
 #[test]
@@ -2408,4 +3065,1878 @@ fn http_create_cost_result_unknown_retries_with_same_key() {
             "malformed cost allocation create row in projects response".to_owned()
         )
     );
+}
+
+fn prepare_w() -> PrepareHandoff {
+    PrepareHandoff {
+        project_id: "project-1".to_owned(),
+        expected_version: 5,
+        recipient_id: "user-2".to_owned(),
+        evidence: "All fictional work is ready for acceptance.".to_owned(),
+        reason: "Send for independent acceptance.".to_owned(),
+        key: "proj-handoff-key-1".to_owned(),
+    }
+}
+
+fn decide_w() -> DecideHandoff {
+    DecideHandoff {
+        project_id: "project-1".to_owned(),
+        handoff_id: "handoff-1".to_owned(),
+        handoff_version: 1,
+        expected_version: 6,
+        action: "accept-handoff".to_owned(),
+        reason: "Snapshot reviewed and accepted.".to_owned(),
+        key: "proj-handoff-decide-key-1".to_owned(),
+    }
+}
+
+fn handoff_body(want_handoff: &str, state: &str, version: i64) -> String {
+    format!(
+        r#"{{"data":{{"id":"project-1","version":{version},"status":"{state}","handoffId":"{want_handoff}","snapshotSha256":"{}"}}}}"#,
+        "a".repeat(64)
+    )
+}
+
+#[test]
+fn mock_handoff_list_pick_actions_and_prepare_decide() {
+    let mock = Mock::sample();
+    let page = run(mock.list_handoffs("project-1")).expect("handoff page");
+    let rows = handoff_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "pending");
+    assert_eq!(pick_handoff(&page, "handoff-1"), Pick::Show("handoff-1".to_owned()));
+    assert_eq!(pick_handoff(&page, "gone"), Pick::Missing("gone".to_owned()));
+    assert!(find_handoff(&page, "handoff-1").is_some());
+    let view = find_handoff(&page, "handoff-1").expect("view");
+    assert_eq!(
+        handoff_actions(view),
+        vec!["accept-handoff", "reject-handoff", "cancel-handoff"]
+    );
+    assert_eq!(handoff_label("accept-handoff"), "Accept");
+    let accepted = sample_handoff("handoff-2", "accepted");
+    assert_eq!(handoff_actions(&accepted), vec!["reopen"]);
+    assert!(handoff_actions(&sample_handoff("handoff-3", "cancelled")).is_empty());
+    let receipt = run(mock.prepare_handoff(&prepare_w())).expect("prepare receipt");
+    assert_eq!(receipt.handoff_id, "project-handoff-proj-handoff-key-1");
+    assert_eq!(receipt.state, "handoff_pending");
+    assert_eq!(receipt.version, 6);
+    let decided = run(mock.decide_handoff(&decide_w())).expect("decide receipt");
+    assert_eq!(decided.state, "completed");
+    assert_eq!(decided.version, 7);
+}
+
+#[test]
+fn handoff_drafts_build_and_reject_locally() {
+    let pending = sample_handoff("handoff-1", "pending");
+    let pkey = prepare_handoff_key("0123456789abcdef0123456789abcdef");
+    assert_eq!(pkey, "proj-handoff-0123456789abcdef0123456789abcdef");
+    let draft = prepare_handoff_draft(
+        "project-1",
+        5,
+        "user-2",
+        "All fictional work is ready.",
+        "Send for acceptance",
+        &pkey,
+    )
+    .expect("prepare draft");
+    assert_eq!(draft.expected_version, 5);
+    assert_eq!(draft.recipient_id, "user-2");
+    assert_eq!(
+        prepare_handoff_draft("project-1", 5, "", "Evidence retained", "Send now", &pkey)
+            .expect_err("missing recipient"),
+        "Choose a recipient from the project members."
+    );
+    assert_eq!(
+        prepare_handoff_draft("project-1", 5, "user-2", " x ", "Send now", &pkey)
+            .expect_err("short evidence"),
+        "Enter evidence of 3 to 10000 characters."
+    );
+    assert_eq!(
+        prepare_handoff_draft("project-1", 0, "user-2", "Evidence retained", "Send now", &pkey)
+            .expect_err("bad version"),
+        "Reload the project and try again."
+    );
+    let dkey = decide_handoff_key("0123456789abcdef0123456789abcdef", 1);
+    assert_eq!(dkey, "proj-handoff-decide-0123456789abcdef0123456789abcdef-v1");
+    let decide = decide_handoff_draft(
+        "project-1",
+        6,
+        &pending,
+        "accept-handoff",
+        "Snapshot reviewed",
+        &dkey,
+    )
+    .expect("decide draft");
+    assert_eq!(decide.handoff_id, "handoff-1");
+    assert_eq!(decide.handoff_version, 1);
+    assert_eq!(decide.expected_version, 6);
+    assert_eq!(
+        decide_handoff_draft("project-1", 6, &pending, "reopen", "Snapshot reviewed", &dkey)
+            .expect_err("reopen pending must fail"),
+        "Choose an action available for this handoff."
+    );
+    let accepted = sample_handoff("handoff-1", "accepted");
+    assert_eq!(
+        decide_handoff_draft(
+            "project-1",
+            6,
+            &accepted,
+            "accept-handoff",
+            "Snapshot reviewed",
+            &dkey
+        )
+        .expect_err("accept accepted must fail"),
+        "Choose an action available for this handoff."
+    );
+    assert_eq!(
+        decide_handoff_draft("project-1", 6, &pending, "accept-handoff", " x ", &dkey)
+            .expect_err("short reason"),
+        "Enter a reason of 3 to 2000 characters."
+    );
+}
+
+#[test]
+fn http_list_handoffs_parse_page_and_context() {
+    let sha = "a".repeat(64);
+    let body = format!(
+        r#"{{"data":[{{"id":"handoff-1","company_id":"co1","project_id":"project-1","source_project_version":5,"recipient_id":"user-2","status":"pending","version":1,"snapshot_sha256":"{sha}","evidence":"All fictional work is ready for acceptance.","prepared_by":"user-1","prepared_at":1768435200000,"decided_by":null,"decided_at":null,"decision_reason":null,"snapshot":{{"project":{{"id":"project-1"}},"packages":[{{"id":"m-root"}}],"actuals":[],"canReadCosts":true,"isProjectOwner":true,"totals":{{"approvedMinutes":125,"costByCurrency":{{"THB":"7501"}}}}}}}}]}}"#
+    );
+    let rec = Rec::new(200, &body);
+    let page = run(http(rec.clone()).list_handoffs("project-1")).expect("handoff page");
+    assert_eq!(page.items.len(), 1);
+    let view = &page.items[0];
+    assert_eq!(view.status, "pending");
+    assert_eq!(view.version, 1);
+    assert_eq!(view.approved_minutes, 125);
+    assert_eq!(view.decided_at, None);
+    assert!(view.can_read_costs && view.is_project_owner);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/handoffs"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("user-1"));
+}
+
+#[test]
+fn http_list_handoffs_malformed_and_forbidden_never_empty() {
+    let bad = r#"{"data":[{"id":"handoff-1","company_id":"co1","project_id":"project-1","source_project_version":5,"recipient_id":"user-2","status":"pending","version":1,"snapshot_sha256":"short","evidence":"Evidence retained here.","prepared_by":"user-1","prepared_at":1768435200000,"decided_by":null,"decided_at":null,"decision_reason":null,"snapshot":{"packages":[],"actuals":[],"canReadCosts":true,"isProjectOwner":true,"totals":{"approvedMinutes":125,"costByCurrency":{}}}}]}"#;
+    let err = run(http(Rec::new(200, bad)).list_handoffs("project-1"))
+        .expect_err("bad sha must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("malformed handoff row in projects response".to_owned())
+    );
+    let err = run(http(Rec::new(
+        403,
+        r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"This project is not open to you."}}"#,
+    ))
+    .list_handoffs("project-1"))
+    .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden("This project is not open to you.".to_owned())
+    );
+    let err = run(http(Rec::down("connection refused")).list_handoffs("project-1"))
+        .expect_err("down must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_prepare_handoff_posts_and_reads_receipt() {
+    let input = prepare_w();
+    let body = handoff_body("project-handoff-proj-handoff-key-1", "handoff_pending", 6);
+    let rec = Rec::posting(200, "{}", 200, &body);
+    let receipt = run(http(rec.clone()).prepare_handoff(&input)).expect("prepare receipt");
+    assert_eq!(receipt.id, "project-1");
+    assert_eq!(receipt.version, 6);
+    assert_eq!(receipt.state, "handoff_pending");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""action":"prepare-handoff""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":5"#));
+    assert!(calls[0].0.contains(r#""recipientId":"user-2""#));
+    assert!(calls[0].0.contains("evidence"));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/structure"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+}
+
+#[test]
+fn http_prepare_handoff_validates_before_any_request() {
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = prepare_w();
+    bad.evidence = " x ".to_owned();
+    let err = run(port.prepare_handoff(&bad)).expect_err("short evidence must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Enter evidence of 3 to 10000 characters.".to_owned())
+    );
+    let mut bad = prepare_w();
+    bad.recipient_id = String::new();
+    let err = run(port.prepare_handoff(&bad)).expect_err("missing recipient must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Choose a recipient from the project members.".to_owned())
+    );
+    let mut bad = prepare_w();
+    bad.expected_version = 0;
+    let err = run(port.prepare_handoff(&bad)).expect_err("bad version must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Reload the project and try again.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_prepare_handoff_forbidden_conflict_and_replay_same_key() {
+    let input = prepare_w();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"PROJECT_HANDOFF_OWNER_REQUIRED","message":"Only the project owner can prepare a handoff."}}"#,
+    );
+    let err = run(http(rec.clone()).prepare_handoff(&input)).expect_err("denied must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden("Only the project owner can prepare a handoff.".to_owned())
+    );
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        409,
+        r#"{"error":{"code":"PROJECT_STRUCTURE_CHANGED","message":"This project changed. Reload and try again."}}"#,
+    ))
+    .prepare_handoff(&input))
+    .expect_err("conflict must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Conflict("This project changed. Reload and try again.".to_owned())
+    );
+    let rec = Rec::post_down("connection dropped mid-write");
+    let err = run(http(rec.clone()).prepare_handoff(&input)).expect_err("lost reply must fail");
+    assert!(retryable(&err));
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let body = handoff_body("project-handoff-proj-handoff-key-1", "handoff_pending", 6);
+    let rec = Rec::posting(200, "{}", 200, &body);
+    let receipt = run(http(rec.clone()).prepare_handoff(&input)).expect("retry receipt");
+    assert_eq!(receipt.handoff_id, "project-handoff-proj-handoff-key-1");
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+}
+
+#[test]
+fn http_decide_handoff_posts_and_reads_receipt() {
+    let input = decide_w();
+    let body = handoff_body("handoff-1", "completed", 7);
+    let rec = Rec::posting(200, "{}", 200, &body);
+    let receipt = run(http(rec.clone()).decide_handoff(&input)).expect("decide receipt");
+    assert_eq!(receipt.state, "completed");
+    assert_eq!(receipt.version, 7);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"accept-handoff""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":6"#));
+    assert!(calls[0].0.contains(r#""handoffId":"handoff-1""#));
+    assert!(calls[0].0.contains(r#""handoffVersion":1"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/structure"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+}
+
+#[test]
+fn http_decide_handoff_validates_before_any_request() {
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = decide_w();
+    bad.action = "approve".to_owned();
+    let err = run(port.decide_handoff(&bad)).expect_err("bad action must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Choose an action available for this handoff.".to_owned())
+    );
+    let mut bad = decide_w();
+    bad.action = "prepare-handoff".to_owned();
+    let err = run(port.decide_handoff(&bad)).expect_err("prepare via decide must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Choose an action available for this handoff.".to_owned())
+    );
+    let mut bad = decide_w();
+    bad.reason = " no ".to_owned();
+    let err = run(port.decide_handoff(&bad)).expect_err("short reason must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Enter a reason of 3 to 2000 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_decide_handoff_forbidden_conflict_and_replay_same_key() {
+    let input = decide_w();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"PROJECT_HANDOFF_RECIPIENT_REQUIRED","message":"Only the named recipient can decide this handoff."}}"#,
+    );
+    let err = run(http(rec.clone()).decide_handoff(&input)).expect_err("denied must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden(
+            "Only the named recipient can decide this handoff.".to_owned()
+        )
+    );
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        409,
+        r#"{"error":{"code":"PROJECT_HANDOFF_CHANGED","message":"This handoff changed. Reload and try again."}}"#,
+    ))
+    .decide_handoff(&input))
+    .expect_err("conflict must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Conflict("This handoff changed. Reload and try again.".to_owned())
+    );
+    let rec = Rec::post_down("connection dropped mid-write");
+    let err = run(http(rec.clone()).decide_handoff(&input)).expect_err("lost reply must fail");
+    assert!(retryable(&err));
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let body = handoff_body("handoff-1", "completed", 7);
+    let rec = Rec::posting(200, "{}", 200, &body);
+    let receipt = run(http(rec.clone()).decide_handoff(&input)).expect("retry receipt");
+    assert_eq!(receipt.state, "completed");
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let bad = handoff_body("handoff-1", "active", 7);
+    let err = run(http(Rec::posting(200, "{}", 200, &bad)).decide_handoff(&input))
+        .expect_err("wrong receipt state must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("malformed handoff row in projects response".to_owned())
+    );
+}
+
+fn assign_w() -> AssignTask {
+    AssignTask {
+        project_id: "project-1".to_owned(),
+        expected_version: 5,
+        task_id: "task-1".to_owned(),
+        task_version: 2,
+        milestone_id: "ms-1".to_owned(),
+        milestone_version: 1,
+        binding_version: 0,
+        reason: "Assign the prepared task.".to_owned(),
+        key: "proj-structure-assign-key-1".to_owned(),
+    }
+}
+
+fn unassign_w() -> UnassignTask {
+    UnassignTask {
+        project_id: "project-1".to_owned(),
+        expected_version: 6,
+        task_id: "task-1".to_owned(),
+        task_version: 2,
+        binding_version: 1,
+        reason: "Remove the finished task.".to_owned(),
+        key: "proj-structure-unassign-key-1".to_owned(),
+    }
+}
+
+fn link_w() -> LinkActual {
+    LinkActual {
+        project_id: "project-1".to_owned(),
+        expected_version: 7,
+        milestone_id: "ms-1".to_owned(),
+        milestone_version: 1,
+        source_kind: "work_log".to_owned(),
+        source_id: "log-1".to_owned(),
+        source_version: 2,
+        reason: "Link the approved time.".to_owned(),
+        key: "proj-structure-link-key-1".to_owned(),
+    }
+}
+
+fn structure_keys_once(headers: &[(String, String)], key: &str) {
+    let found: Vec<&(String, String)> = headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+        .collect();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].1, key);
+}
+
+#[test]
+fn mock_structure_assign_unassign_link_and_sources() {
+    let mock = Mock::sample();
+    let logs = run(mock.list_work_logs("project-1")).expect("work log page");
+    let allocs = run(mock.list_cost_allocations("project-1")).expect("cost page");
+    let options = actual_options(&logs, &allocs);
+    assert_eq!(
+        options,
+        vec![
+            ActualOption {
+                kind: "work_log",
+                id: "log-1".to_owned(),
+                version: 2,
+            },
+            ActualOption {
+                kind: "cost_allocation",
+                id: "alloc-1".to_owned(),
+                version: 3,
+            },
+        ]
+    );
+    assert!(find_actual(&options, "work_log", "log-1").is_some());
+    assert!(find_actual(&options, "work_log", "log-2").is_none());
+    assert!(find_actual(&options, "cost_allocation", "alloc-2").is_none());
+    assert_eq!(actual_label("work_log"), "Work log");
+    assert_eq!(actual_label("cost_allocation"), "Cost allocation");
+    let assigned = run(mock.assign_task(&assign_w())).expect("assign receipt");
+    assert_eq!(assigned.id, "project-1");
+    assert_eq!(assigned.version, 6);
+    assert_eq!(assigned.status, "active");
+    assert_eq!(assigned.task_id.as_deref(), Some("task-1"));
+    assert_eq!(assigned.binding_version, Some(1));
+    assert_eq!(assigned.actual_id, None);
+    let removed = run(mock.unassign_task(&unassign_w())).expect("unassign receipt");
+    assert_eq!(removed.version, 7);
+    assert_eq!(removed.binding_version, Some(0));
+    let linked = run(mock.link_actual(&link_w())).expect("link receipt");
+    assert_eq!(linked.version, 8);
+    assert_eq!(
+        linked.actual_id.as_deref(),
+        Some("project-package-actual-proj-structure-link-key-1")
+    );
+    assert_eq!(linked.task_id, None);
+    let denied = Mock {
+        fail: Some(ProjectsError::Forbidden(
+            "The project owner manages work structure and handoff.".to_owned(),
+        )),
+        ..Mock::sample()
+    };
+    assert_eq!(
+        run(denied.assign_task(&assign_w())).expect_err("denied assign must fail"),
+        ProjectsError::Forbidden(
+            "The project owner manages work structure and handoff.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn structure_drafts_build_and_reject_locally() {
+    let milestone = sample_milestone("ms-1", "Foundation");
+    let akey = assign_task_key("0123456789abcdef0123456789abcdef");
+    assert_eq!(
+        akey,
+        "proj-structure-assign-0123456789abcdef0123456789abcdef"
+    );
+    let assign = assign_task_draft(
+        "project-1",
+        5,
+        &milestone,
+        "task-1",
+        "2",
+        "0",
+        "Assign the prepared task.",
+        &akey,
+    )
+    .expect("assign draft");
+    assert_eq!(assign.milestone_id, "ms-1");
+    assert_eq!(assign.milestone_version, 1);
+    assert_eq!(assign.task_version, 2);
+    assert_eq!(assign.binding_version, 0);
+    assert_eq!(
+        assign_task_draft(
+            "project-1",
+            5,
+            &milestone,
+            "",
+            "2",
+            "0",
+            "Assign the prepared task.",
+            &akey
+        )
+        .expect_err("missing task"),
+        "Choose a task to assign."
+    );
+    assert_eq!(
+        assign_task_draft(
+            "project-1",
+            5,
+            &milestone,
+            "task-1",
+            "0",
+            "0",
+            "Assign the prepared task.",
+            &akey
+        )
+        .expect_err("bad task version"),
+        "Enter a task version of 1 or more."
+    );
+    assert_eq!(
+        assign_task_draft(
+            "project-1",
+            5,
+            &milestone,
+            "task-1",
+            "2",
+            "-1",
+            "Assign the prepared task.",
+            &akey
+        )
+        .expect_err("bad binding version"),
+        "Enter a binding version of 0 or more."
+    );
+    assert_eq!(
+        assign_task_draft(
+            "project-1",
+            0,
+            &milestone,
+            "task-1",
+            "2",
+            "0",
+            "Assign the prepared task.",
+            &akey
+        )
+        .expect_err("bad project version"),
+        "Reload the work breakdown and try again."
+    );
+    let ukey = unassign_task_key("0123456789abcdef0123456789abcdef");
+    assert_eq!(
+        ukey,
+        "proj-structure-unassign-0123456789abcdef0123456789abcdef"
+    );
+    let unassign = unassign_task_draft(
+        "project-1",
+        6,
+        "task-1",
+        "2",
+        "1",
+        "Remove the finished task.",
+        &ukey,
+    )
+    .expect("unassign draft");
+    assert_eq!(unassign.binding_version, 1);
+    assert_eq!(
+        unassign_task_draft(
+            "project-1",
+            6,
+            "task-1",
+            "2",
+            "0",
+            "Remove the finished task.",
+            &ukey
+        )
+        .expect_err("zero binding must fail"),
+        "Enter a binding version of 1 or more."
+    );
+    let source = ActualOption {
+        kind: "work_log",
+        id: "log-1".to_owned(),
+        version: 2,
+    };
+    let lkey = link_actual_key("0123456789abcdef0123456789abcdef");
+    assert_eq!(
+        lkey,
+        "proj-structure-link-0123456789abcdef0123456789abcdef"
+    );
+    let link = link_actual_draft(
+        "project-1",
+        7,
+        &milestone,
+        &source,
+        "Link the approved time.",
+        &lkey,
+    )
+    .expect("link draft");
+    assert_eq!(link.source_kind, "work_log");
+    assert_eq!(link.source_id, "log-1");
+    assert_eq!(link.source_version, 2);
+    assert_eq!(
+        link_actual_draft(
+            "project-1",
+            7,
+            &milestone,
+            &ActualOption {
+                kind: "journal",
+                id: "line-1".to_owned(),
+                version: 1,
+            },
+            "Link the approved time.",
+            &lkey
+        )
+        .expect_err("bad kind must fail"),
+        "Choose an approved project time or cost source."
+    );
+    assert_eq!(
+        link_actual_draft(
+            "project-1",
+            7,
+            &milestone,
+            &source,
+            " no ",
+            &lkey
+        )
+        .expect_err("short reason must fail"),
+        "Enter a reason of 3 to 2000 characters."
+    );
+}
+
+fn bind_w() -> BindAttachment {
+    BindAttachment {
+        set_id: "set-1".to_owned(),
+        expected_target_version: 4,
+        key: "proj-attach-bind-key-1".to_owned(),
+    }
+}
+
+fn attach_page_body() -> String {
+    r#"{"data":[{"id":"set-1","targetType":"project","targetId":"project-1","componentKind":"record","componentRef":null,"purposeKey":"handoff","expectedTargetVersion":4,"policyVersion":3,"classification":"internal","requiredCount":1,"maxFiles":10,"state":"draft","createdAt":1768435200000,"updatedAt":1768435200000,"links":[{"id":"link-1","sourceId":"source-1","filename":"site-photo.pdf","mediaType":"application/pdf","bytes":1234,"sourceState":"available","linkState":"draft","caption":null,"previewAvailable":true,"createdAt":1768435200000,"expiresAt":1769299200000,"boundAt":null},{"id":"link-2","sourceId":null,"filename":"scan.png","mediaType":"image/png","bytes":null,"sourceState":null,"linkState":"draft","caption":"Front scan","previewAvailable":false,"createdAt":1768435200000,"expiresAt":1769299200000,"boundAt":null}]}]}"#.to_owned()
+}
+
+fn bind_body(version: i64, status: &str) -> String {
+    format!(
+        r#"{{"data":{{"id":"source-1","version":{version},"status":"{status}","ownerVersion":{version},"attachmentSetId":"set-1","attachmentLinkId":"link-1","setId":"set-1","manifest":[{{"linkId":"link-1","sourceId":"source-1","purposeKey":"handoff","checksumSha256":"{}","mediaType":"application/pdf","bytes":1234}}]}}}}"#,
+        "b".repeat(64)
+    )
+}
+
+#[test]
+fn mock_attachment_sets_pick_bindable_and_bind() {
+    let mock = Mock::sample();
+    let page = run(mock.list_attachment_sets("project-1")).expect("attachment page");
+    let rows = attachment_set_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "draft");
+    assert_eq!(
+        pick_attachment_set(&page, "set-1"),
+        Pick::Show("set-1".to_owned())
+    );
+    assert_eq!(
+        pick_attachment_set(&page, "gone"),
+        Pick::Missing("gone".to_owned())
+    );
+    let set = find_attachment_set(&page, "set-1").expect("set view");
+    assert_eq!(set.links.len(), 2);
+    assert_eq!(set.links[0].source_id.as_deref(), Some("source-1"));
+    assert_eq!(set.links[1].source_id, None);
+    assert!(set_bindable(set));
+    let bound = sample_attachment_set("set-2", "bound", 5);
+    assert!(!set_bindable(&bound));
+    let receipt = run(mock.bind_attachment(&bind_w())).expect("bind receipt");
+    assert_eq!(receipt.status, "bound");
+    assert_eq!(receipt.version, 5);
+    assert_eq!(receipt.attachment_set_id, "set-1");
+    assert_eq!(receipt.attachment_link_id, "link-1");
+    let empty = run(mock.list_attachment_sets("project-9")).expect("empty page");
+    assert!(empty.items.is_empty());
+    let mut denied = Mock::sample();
+    denied.fail = Some(ProjectsError::Forbidden("No file access.".to_owned()));
+    assert_eq!(
+        run(denied.list_attachment_sets("project-1")).expect_err("denied list must fail"),
+        ProjectsError::Forbidden("No file access.".to_owned())
+    );
+}
+
+#[test]
+fn bind_attachment_draft_builds_and_rejects_locally() {
+    let draft_set = sample_attachment_set("set-1", "draft", 4);
+    let key = bind_attachment_key("0123456789abcdef0123456789abcdef");
+    assert_eq!(key, "proj-attach-bind-0123456789abcdef0123456789abcdef");
+    let draft = bind_attachment_draft(&draft_set, &key).expect("bind draft");
+    assert_eq!(draft.set_id, "set-1");
+    assert_eq!(draft.expected_target_version, 4);
+    assert_eq!(draft.key, key);
+    let bound = sample_attachment_set("set-2", "bound", 5);
+    assert_eq!(
+        bind_attachment_draft(&bound, &key).expect_err("bound set must fail"),
+        "Reload the attachment sets and try again."
+    );
+    assert_eq!(
+        bind_attachment_draft(&draft_set, "short").expect_err("short key must fail"),
+        "Reload the attachment sets and try again."
+    );
+}
+
+#[test]
+fn http_list_attachment_sets_parse_page_and_context() {
+    let rec = Rec::new(200, &attach_page_body());
+    let page = run(http(rec.clone()).list_attachment_sets("project-1"))
+        .expect("attachment page");
+    assert_eq!(page.items.len(), 1);
+    let set = &page.items[0];
+    assert_eq!(set.state, "draft");
+    assert_eq!(set.expected_target_version, 4);
+    assert_eq!(set.purpose_key, "handoff");
+    assert_eq!(set.links.len(), 2);
+    assert_eq!(set.links[0].filename, "site-photo.pdf");
+    assert_eq!(set.links[0].bytes, Some(1234));
+    assert_eq!(set.links[1].bytes, None);
+    assert_eq!(set.links[1].caption.as_deref(), Some("Front scan"));
+    assert!(!set.links[1].preview_available);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/attachment-sets"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    let empty = run(http(Rec::new(200, r#"{"data":[]}"#)).list_attachment_sets("project-1"))
+        .expect("empty page");
+    assert!(empty.items.is_empty());
+}
+
+#[test]
+fn http_list_attachment_sets_malformed_and_forbidden_never_empty() {
+    let bad_state = attach_page_body().replace(r#""state":"draft""#, r#""state":"lost""#);
+    let err = run(http(Rec::new(200, &bad_state)).list_attachment_sets("project-1"))
+        .expect_err("bad state must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable(
+            "malformed attachment set row in projects response".to_owned()
+        )
+    );
+    let wrong_target = attach_page_body().replace("project-1", "project-9");
+    let err = run(http(Rec::new(200, &wrong_target)).list_attachment_sets("project-1"))
+        .expect_err("wrong target must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable(
+            "malformed attachment set row in projects response".to_owned()
+        )
+    );
+    let err = run(http(Rec::new(
+        403,
+        r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"This project is not open to you."}}"#,
+    ))
+    .list_attachment_sets("project-1"))
+    .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden("This project is not open to you.".to_owned())
+    );
+    let err = run(http(Rec::down("connection refused")).list_attachment_sets("project-1"))
+        .expect_err("down must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_bind_attachment_posts_and_reads_receipt() {
+    let input = bind_w();
+    let rec = Rec::posting(200, "{}", 200, &bind_body(5, "bound"));
+    let receipt = run(http(rec.clone()).bind_attachment(&input)).expect("bind receipt");
+    assert_eq!(receipt.id, "source-1");
+    assert_eq!(receipt.version, 5);
+    assert_eq!(receipt.owner_version, 5);
+    assert_eq!(receipt.status, "bound");
+    assert_eq!(receipt.attachment_set_id, "set-1");
+    assert_eq!(receipt.attachment_link_id, "link-1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""expectedTargetVersion":4"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/project-attachments/set-1/bind"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+}
+
+#[test]
+fn http_bind_attachment_validates_before_any_request() {
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = bind_w();
+    bad.set_id = String::new();
+    let err = run(port.bind_attachment(&bad)).expect_err("missing set must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Reload the attachment sets and try again.".to_owned())
+    );
+    let mut bad = bind_w();
+    bad.expected_target_version = 0;
+    let err = run(port.bind_attachment(&bad)).expect_err("bad version must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Reload the attachment sets and try again.".to_owned())
+    );
+    let mut bad = bind_w();
+    bad.key = "short".to_owned();
+    let err = run(port.bind_attachment(&bad)).expect_err("short key must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Reload the attachment sets and try again.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_bind_attachment_forbidden_conflict_and_replay_same_key() {
+    let input = bind_w();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"Only a project member with file access can bind this set."}}"#,
+    );
+    let err = run(http(rec.clone()).bind_attachment(&input)).expect_err("denied must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden(
+            "Only a project member with file access can bind this set.".to_owned()
+        )
+    );
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        409,
+        r#"{"error":{"code":"ATTACHMENT_SET_CHANGED","message":"The original file binding changed. Refresh before retrying."}}"#,
+    ))
+    .bind_attachment(&input))
+    .expect_err("conflict must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Conflict(
+            "The original file binding changed. Refresh before retrying.".to_owned()
+        )
+    );
+    let rec = Rec::post_down("connection dropped mid-write");
+    let err = run(http(rec.clone()).bind_attachment(&input)).expect_err("lost reply must fail");
+    assert!(retryable(&err));
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let rec = Rec::posting(200, "{}", 200, &bind_body(5, "bound"));
+    let receipt = run(http(rec.clone()).bind_attachment(&input)).expect("retry receipt");
+    assert_eq!(receipt.status, "bound");
+    assert_eq!(receipt.version, 5);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    let err = run(http(Rec::posting(200, "{}", 200, &bind_body(9, "bound")))
+        .bind_attachment(&input))
+    .expect_err("wrong receipt version must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable(
+            "malformed attachment bind row in projects response".to_owned()
+        )
+    );
+    let err = run(http(Rec::posting(200, "{}", 200, &bind_body(5, "draft")))
+        .bind_attachment(&input))
+    .expect_err("wrong receipt status must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable(
+            "malformed attachment bind row in projects response".to_owned()
+        )
+    );
+}
+
+#[derive(Clone)]
+struct BytesRec {
+    log: Arc<Mutex<Vec<(String, Vec<(String, String)>, Vec<u8>)>>>,
+    reply: Arc<(u16, String)>,
+}
+
+impl BytesRec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new((status, body.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, Vec<(String, String)>, Vec<u8>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl BytesTransport for BytesRec {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_vec(),
+        ));
+        let (status, reply) = self.reply.as_ref();
+        Ok(TransportResponse {
+            status: *status,
+            body: reply.clone(),
+        })
+    }
+}
+
+fn sample_upload_file() -> UploadFile {
+    UploadFile {
+        name: "site-photo.pdf".to_owned(),
+        media_type: "application/pdf".to_owned(),
+        bytes: Arc::new(vec![1, 2, 3, 4]),
+    }
+}
+
+fn stage_set_w() -> CreateAttachmentSet {
+    CreateAttachmentSet {
+        target_type: "project".to_owned(),
+        target_id: "project-1".to_owned(),
+        component_kind: "record".to_owned(),
+        component_ref: None,
+        purpose_key: "handoff".to_owned(),
+        expected_target_version: 2,
+        key: "proj-attach-create-key-1".to_owned(),
+    }
+}
+
+fn stage_set_body() -> String {
+    r#"{"data":{"id":"set-new","targetType":"project","targetId":"project-1","componentKind":"record","componentRef":null,"purposeKey":"handoff","expectedTargetVersion":2,"policyVersion":3,"classification":"internal","requiredCount":1,"maxFiles":10,"state":"draft","createdAt":1768435200000,"updatedAt":1768435200000,"links":[]}}"#.to_owned()
+}
+
+fn stage_reserve_body() -> String {
+    r#"{"data":{"uploadIntentId":"upload-9","attachmentLinkId":"link-9","uploadUrl":"/api/v1/holdings/acme/project-attachments/uploads/upload-9/content","expiresAt":1769299200000}}"#.to_owned()
+}
+
+fn stage_complete_body(replay: bool) -> String {
+    format!(
+        r#"{{"data":{{"uploadIntentId":"upload-9","attachmentLinkId":"link-9","attachmentSetId":"set-1","sourceId":"source-9","state":"quarantined","status":"scan_pending","scan":{{"attempts":1,"lastResult":null,"lastError":null,"signature":null,"definitionUpdatedAt":null,"scannedAt":null}},"replay":{replay}}}}}"#
+    )
+}
+
+fn stage_status_body() -> String {
+    r#"{"data":{"uploadIntentId":"upload-9","attachmentLinkId":"link-9","attachmentSetId":"set-1","sourceId":"source-9","sourceState":"available","linkState":"draft","status":"available","scan":{"attempts":2,"lastResult":"OK","lastError":null,"signature":"sig-1","definitionUpdatedAt":1768435200000,"scannedAt":1768435200000},"bindable":true,"scannedAt":1768435200000,"expiresAt":1769299200000}}"#.to_owned()
+}
+
+#[test]
+fn mock_stage_flow_create_reserve_complete_status() {
+    let mock = Mock::sample();
+    let project = sample_project("project-1", "Alpha");
+    let create_key = create_set_key("0123456789abcdef0123456789abcdef");
+    assert_eq!(
+        create_key,
+        "proj-attach-create-0123456789abcdef0123456789abcdef"
+    );
+    let create = create_set_draft(&project, "handoff", " tender ", &create_key)
+        .expect("create draft");
+    assert_eq!(create.target_type, "project");
+    assert_eq!(create.target_id, "project-1");
+    assert_eq!(create.component_kind, "record");
+    assert_eq!(create.component_ref.as_deref(), Some("tender"));
+    assert_eq!(create.expected_target_version, 2);
+    let set = run(mock.create_attachment_set(&create)).expect("created set");
+    assert_eq!(set.id, "set-new");
+    assert_eq!(set.state, "draft");
+    assert_eq!(set.purpose_key, "handoff");
+    assert!(set_bindable(&set));
+    let existing = sample_attachment_set("set-1", "draft", 4);
+    let file = sample_upload_file();
+    let reserve_key = reserve_file_key("0123456789abcdef0123456789abcdef");
+    let reserve = reserve_file_draft(&existing, &file, " Front scan ", &reserve_key)
+        .expect("reserve draft");
+    assert_eq!(reserve.set_id, "set-1");
+    assert_eq!(reserve.filename, "site-photo.pdf");
+    assert_eq!(reserve.bytes, 4);
+    assert_eq!(reserve.caption.as_deref(), Some("Front scan"));
+    let reservation = run(mock.reserve_attachment_file(&reserve)).expect("reserve receipt");
+    assert_eq!(reservation.link_id, "link-new");
+    assert!(reservation.upload_id.starts_with("upload-proj-attach-reserve-"));
+    let complete = complete_upload_draft(&reservation, &file).expect("complete draft");
+    assert_eq!(complete.upload_id, reservation.upload_id);
+    assert_eq!(complete.bytes, vec![1, 2, 3, 4]);
+    let done = run(mock.complete_attachment_upload(&complete)).expect("complete receipt");
+    assert_eq!(done.status, "scan_pending");
+    assert!(!done.replay);
+    let status = run(mock.get_attachment_upload_status(&done.upload_id)).expect("status");
+    assert!(status.bindable);
+    let row = upload_status_row(&status);
+    assert_eq!(row.title, "available");
+    assert!(row.sub.contains("Ready to bind"));
+    let mut denied = Mock::sample();
+    denied.fail = Some(ProjectsError::Forbidden("No file access.".to_owned()));
+    assert_eq!(
+        run(denied.create_attachment_set(&create)).expect_err("denied create must fail"),
+        ProjectsError::Forbidden("No file access.".to_owned())
+    );
+    assert_eq!(
+        run(denied.reserve_attachment_file(&reserve)).expect_err("denied reserve must fail"),
+        ProjectsError::Forbidden("No file access.".to_owned())
+    );
+}
+
+#[test]
+fn stage_drafts_reject_locally() {
+    let project = sample_project("project-1", "Alpha");
+    let key = create_set_key("0123456789abcdef0123456789abcdef");
+    assert_eq!(
+        create_set_draft(&project, "everything", "", &key).expect_err("bad purpose must fail"),
+        "Choose a file purpose."
+    );
+    let mut stale = sample_project("project-1", "Alpha");
+    stale.version = 0;
+    assert_eq!(
+        create_set_draft(&stale, "handoff", "", &key).expect_err("bad version must fail"),
+        "Reload the project and try again."
+    );
+    assert_eq!(
+        create_set_draft(&project, "handoff", &"x".repeat(181), &key)
+            .expect_err("long context must fail"),
+        "Review the file context."
+    );
+    let draft_set = sample_attachment_set("set-1", "draft", 4);
+    let bound = sample_attachment_set("set-2", "bound", 5);
+    let rkey = reserve_file_key("0123456789abcdef0123456789abcdef");
+    let file = sample_upload_file();
+    assert_eq!(
+        reserve_file_draft(&bound, &file, "", &rkey).expect_err("bound set must fail"),
+        "Reload the attachment sets and try again."
+    );
+    let mut wrong_media = sample_upload_file();
+    wrong_media.media_type = "application/octet-stream".to_owned();
+    assert!(!upload_file_ok(&wrong_media));
+    assert_eq!(
+        reserve_file_draft(&draft_set, &wrong_media, "", &rkey)
+            .expect_err("wrong media must fail"),
+        "Select a PDF, image, or document between 1 byte and 10 MB."
+    );
+    let empty = UploadFile {
+        bytes: Arc::new(Vec::new()),
+        ..sample_upload_file()
+    };
+    assert!(!upload_file_ok(&empty));
+    let reservation = ReserveReceipt {
+        upload_id: String::new(),
+        link_id: "link-9".to_owned(),
+        upload_url: String::new(),
+        expires_at: 1,
+    };
+    assert_eq!(
+        complete_upload_draft(&reservation, &file).expect_err("missing upload must fail"),
+        "Reload the upload and try again."
+    );
+}
+
+#[test]
+fn upload_media_type_and_file_rules() {
+    assert_eq!(
+        upload_media_type("photo.JPG", None).as_deref(),
+        Some("image/jpeg")
+    );
+    assert_eq!(
+        upload_media_type("notes.bin", Some("application/pdf")).as_deref(),
+        Some("application/pdf")
+    );
+    assert_eq!(upload_media_type("archive.rar", None), None);
+    assert_eq!(
+        upload_media_type("sheet.xlsx", None).as_deref(),
+        Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    );
+    assert!(upload_file_ok(&sample_upload_file()));
+    let mut renamed = sample_upload_file();
+    renamed.name = "photo.png".to_owned();
+    renamed.media_type = "application/octet-stream".to_owned();
+    assert!(!upload_file_ok(&renamed));
+}
+
+#[test]
+fn http_create_attachment_set_posts_and_reads_receipt() {
+    let input = stage_set_w();
+    let rec = Rec::posting(200, "{}", 201, &stage_set_body());
+    let set = run(http(rec.clone()).create_attachment_set(&input)).expect("created set");
+    assert_eq!(set.id, "set-new");
+    assert_eq!(set.state, "draft");
+    assert_eq!(set.expected_target_version, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""targetType":"project""#));
+    assert!(calls[0].0.contains(r#""expectedTargetVersion":2"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/project-attachments/attachment-sets"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+}
+
+#[test]
+fn http_create_attachment_set_validates_before_any_request() {
+    let rec = Rec::posting(200, "{}", 201, "{}");
+    let port = http(rec.clone());
+    let mut bad = stage_set_w();
+    bad.purpose_key = "everything".to_owned();
+    let err = run(port.create_attachment_set(&bad)).expect_err("bad purpose must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Reload the project and try again.".to_owned())
+    );
+    let mut bad = stage_set_w();
+    bad.component_kind = "folder".to_owned();
+    let err = run(port.create_attachment_set(&bad)).expect_err("bad kind must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Reload the project and try again.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_create_attachment_set_forbidden_and_malformed_never_succeed() {
+    let input = stage_set_w();
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"Only a project member with file access can create file sets."}}"#,
+    ))
+    .create_attachment_set(&input))
+    .expect_err("denied must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden(
+            "Only a project member with file access can create file sets.".to_owned()
+        )
+    );
+    let wrong = stage_set_body().replace("project-1", "project-9");
+    let err = run(http(Rec::posting(200, "{}", 201, &wrong)).create_attachment_set(&input))
+        .expect_err("wrong target must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable(
+            "malformed attachment set row in projects response".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_reserve_attachment_file_posts_and_replay_same_key() {
+    let file = sample_upload_file();
+    let set = sample_attachment_set("set-1", "draft", 4);
+    let input = reserve_file_draft(
+        &set,
+        &file,
+        "",
+        &reserve_file_key("0123456789abcdef0123456789abcdef"),
+    )
+    .expect("reserve draft");
+    let rec = Rec::posting(200, "{}", 201, &stage_reserve_body());
+    let first = run(http(rec.clone()).reserve_attachment_file(&input)).expect("reserve receipt");
+    assert_eq!(first.upload_id, "upload-9");
+    assert_eq!(first.link_id, "link-9");
+    assert_eq!(first.expires_at, 1_769_299_200_000);
+    let second = run(http(rec.clone()).reserve_attachment_file(&input)).expect("replay receipt");
+    assert_eq!(second, first);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/project-attachments/attachment-sets/set-1/files"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+    assert_eq!(
+        header(&calls[1].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
+}
+
+#[test]
+fn http_reserve_attachment_file_validates_and_forbidden() {
+    let set = sample_attachment_set("set-1", "draft", 4);
+    let rec = Rec::posting(200, "{}", 201, "{}");
+    let port = http(rec.clone());
+    let mut bad = reserve_file_draft(&set, &sample_upload_file(), "", "proj-attach-reserve-key-1")
+        .expect("reserve draft");
+    bad.bytes = 0;
+    let err = run(port.reserve_attachment_file(&bad)).expect_err("empty file must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Reload the file set and try again.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let good = reserve_file_draft(&set, &sample_upload_file(), "", "proj-attach-reserve-key-1")
+        .expect("reserve draft");
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"Only the file set creator can stage files."}}"#,
+    ))
+    .reserve_attachment_file(&good))
+    .expect_err("denied must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden(
+            "Only the file set creator can stage files.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_complete_attachment_upload_puts_bytes_and_replay() {
+    let input = CompleteAttachmentUpload {
+        upload_id: "upload-9".to_owned(),
+        media_type: "application/pdf".to_owned(),
+        bytes: vec![1, 2, 3, 4],
+    };
+    let bytes = BytesRec::new(202, &stage_complete_body(false));
+    let port = http(Rec::new(200, "{}")).with_upload_transport(Arc::new(bytes.clone()));
+    let receipt = run(port.complete_attachment_upload(&input)).expect("complete receipt");
+    assert_eq!(receipt.upload_id, "upload-9");
+    assert_eq!(receipt.link_id, "link-9");
+    assert_eq!(receipt.set_id, "set-1");
+    assert_eq!(receipt.source_id, "source-9");
+    assert_eq!(receipt.status, "scan_pending");
+    assert!(!receipt.replay);
+    let calls = bytes.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].0,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/project-attachments/uploads/upload-9/content"
+    );
+    assert_eq!(calls[0].2, vec![1, 2, 3, 4]);
+    assert_eq!(
+        header(&calls[0].1, "content-type"),
+        Some("application/pdf")
+    );
+    assert_ctx(&calls[0].1, "co1", Some("bkk"));
+    let replay_bytes = BytesRec::new(202, &stage_complete_body(true));
+    let replay_port = http(Rec::new(200, "{}")).with_upload_transport(Arc::new(replay_bytes));
+    let replayed = run(replay_port.complete_attachment_upload(&input)).expect("replay receipt");
+    assert!(replayed.replay);
+    assert_eq!(replayed.source_id, "source-9");
+}
+
+#[test]
+fn http_complete_attachment_upload_no_transport_fails_closed() {
+    let input = CompleteAttachmentUpload {
+        upload_id: "upload-9".to_owned(),
+        media_type: "application/pdf".to_owned(),
+        bytes: vec![1, 2, 3, 4],
+    };
+    let rec = Rec::new(202, &stage_complete_body(false));
+    let err = run(http(rec.clone()).complete_attachment_upload(&input))
+        .expect_err("missing transport must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("attachment upload is unavailable".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let bytes = BytesRec::new(202, &stage_complete_body(false));
+    let port = http(Rec::new(200, "{}")).with_upload_transport(Arc::new(bytes.clone()));
+    let empty = CompleteAttachmentUpload {
+        bytes: Vec::new(),
+        ..input
+    };
+    let err = run(port.complete_attachment_upload(&empty)).expect_err("empty bytes must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Reload the upload and try again.".to_owned())
+    );
+    assert!(bytes.calls().is_empty());
+}
+
+#[test]
+fn http_attachment_upload_status_reads_and_denied() {
+    let rec = Rec::new(200, &stage_status_body());
+    let status = run(http(rec.clone()).get_attachment_upload_status("upload-9"))
+        .expect("upload status");
+    assert_eq!(status.upload_id, "upload-9");
+    assert_eq!(status.set_id, "set-1");
+    assert_eq!(status.source_id.as_deref(), Some("source-9"));
+    assert_eq!(status.status, "available");
+    assert!(status.bindable);
+    assert_eq!(status.link_state, "draft");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/project-attachments/uploads/upload-9/status"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    let err = run(http(Rec::new(
+        403,
+        r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"This upload is not open to you."}}"#,
+    ))
+    .get_attachment_upload_status("upload-9"))
+    .expect_err("denied must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden("This upload is not open to you.".to_owned())
+    );
+    let bad = stage_status_body().replace(r#""bindable":true"#, r#""bindable":"yes""#);
+    let err = run(http(Rec::new(200, &bad)).get_attachment_upload_status("upload-9"))
+        .expect_err("malformed bindable must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable(
+            "malformed attachment upload status row in projects response".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_assign_task_posts_and_reads_receipt() {
+    let input = assign_w();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"project-1","version":6,"status":"active","taskId":"task-1","bindingVersion":1},"context":{}}"#,
+    );
+    let receipt = run(http(rec.clone()).assign_task(&input)).expect("assign receipt");
+    assert_eq!(receipt.id, "project-1");
+    assert_eq!(receipt.version, 6);
+    assert_eq!(receipt.status, "active");
+    assert_eq!(receipt.task_id.as_deref(), Some("task-1"));
+    assert_eq!(receipt.binding_version, Some(1));
+    assert_eq!(receipt.actual_id, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""action":"assign-task""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":5"#));
+    assert!(calls[0].0.contains(r#""taskId":"task-1""#));
+    assert!(calls[0].0.contains(r#""taskVersion":2"#));
+    assert!(calls[0].0.contains(r#""milestoneId":"ms-1""#));
+    assert!(calls[0].0.contains(r#""milestoneVersion":1"#));
+    assert!(calls[0].0.contains(r#""bindingVersion":0"#));
+    assert!(calls[0].0.contains(r#""reason":"Assign the prepared task.""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/structure"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    structure_keys_once(&calls[0].2, &input.key);
+}
+
+#[test]
+fn http_assign_task_validates_before_any_request() {
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = assign_w();
+    bad.task_version = 0;
+    let err = run(port.assign_task(&bad)).expect_err("bad task version must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid(
+            "Review the selected task, work package, source and versions.".to_owned()
+        )
+    );
+    let mut bad = assign_w();
+    bad.binding_version = -1;
+    let err = run(port.assign_task(&bad)).expect_err("bad binding must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid(
+            "Review the selected task, work package, source and versions.".to_owned()
+        )
+    );
+    let mut bad = assign_w();
+    bad.task_id = String::new();
+    let err = run(port.assign_task(&bad)).expect_err("missing task must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid(
+            "Review the selected task, work package, source and versions.".to_owned()
+        )
+    );
+    let mut bad = assign_w();
+    bad.reason = " no ".to_owned();
+    let err = run(port.assign_task(&bad)).expect_err("short reason must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Enter a reason of 3 to 2000 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_assign_task_forbidden_conflict_and_replay_same_key() {
+    let input = assign_w();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"PROJECT_OWNER_REQUIRED","message":"The project owner manages work structure and handoff."}}"#,
+    );
+    let err = run(http(rec.clone()).assign_task(&input)).expect_err("denied must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden(
+            "The project owner manages work structure and handoff.".to_owned()
+        )
+    );
+    structure_keys_once(&rec.calls()[0].2, &input.key);
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        409,
+        r#"{"error":{"code":"CONFLICT","message":"The project changed. Reload its current structure before continuing."}}"#,
+    ))
+    .assign_task(&input))
+    .expect_err("conflict must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Conflict(
+            "The project changed. Reload its current structure before continuing.".to_owned()
+        )
+    );
+    let rec = Rec::post_down("connection dropped mid-write");
+    let err = run(http(rec.clone()).assign_task(&input)).expect_err("lost reply must fail");
+    assert!(retryable(&err));
+    structure_keys_once(&rec.calls()[0].2, &input.key);
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"project-1","version":6,"status":"active","taskId":"task-1","bindingVersion":1},"context":{}}"#,
+    );
+    let receipt = run(http(rec.clone()).assign_task(&input)).expect("replay receipt");
+    assert_eq!(receipt.binding_version, Some(1));
+    structure_keys_once(&rec.calls()[0].2, &input.key);
+    let bad = r#"{"data":{"id":"project-1","version":6,"status":"active","taskId":"task-1","bindingVersion":2},"context":{}}"#;
+    let err = run(http(Rec::posting(200, "{}", 200, bad)).assign_task(&input))
+        .expect_err("wrong binding receipt must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("malformed structure row in projects response".to_owned())
+    );
+}
+
+#[test]
+fn http_unassign_task_posts_and_reads_receipt() {
+    let input = unassign_w();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"project-1","version":7,"status":"active","taskId":"task-1","bindingVersion":0},"context":{}}"#,
+    );
+    let receipt = run(http(rec.clone()).unassign_task(&input)).expect("unassign receipt");
+    assert_eq!(receipt.version, 7);
+    assert_eq!(receipt.task_id.as_deref(), Some("task-1"));
+    assert_eq!(receipt.binding_version, Some(0));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"unassign-task""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":6"#));
+    assert!(calls[0].0.contains(r#""taskId":"task-1""#));
+    assert!(calls[0].0.contains(r#""bindingVersion":1"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/structure"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    structure_keys_once(&calls[0].2, &input.key);
+}
+
+#[test]
+fn http_unassign_task_validates_before_any_request() {
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = unassign_w();
+    bad.binding_version = 0;
+    let err = run(port.unassign_task(&bad)).expect_err("zero binding must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid(
+            "Review the selected task, work package, source and versions.".to_owned()
+        )
+    );
+    let mut bad = unassign_w();
+    bad.expected_version = 0;
+    let err = run(port.unassign_task(&bad)).expect_err("bad version must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid(
+            "Review the selected task, work package, source and versions.".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_unassign_task_forbidden_conflict_and_replay_same_key() {
+    let input = unassign_w();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"PROJECT_OWNER_REQUIRED","message":"The project owner manages work structure and handoff."}}"#,
+    );
+    let err = run(http(rec.clone()).unassign_task(&input)).expect_err("denied must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden(
+            "The project owner manages work structure and handoff.".to_owned()
+        )
+    );
+    structure_keys_once(&rec.calls()[0].2, &input.key);
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        409,
+        r#"{"error":{"code":"CONFLICT","message":"The project changed. Reload its current structure before continuing."}}"#,
+    ))
+    .unassign_task(&input))
+    .expect_err("conflict must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Conflict(
+            "The project changed. Reload its current structure before continuing.".to_owned()
+        )
+    );
+    let rec = Rec::post_down("connection dropped mid-write");
+    let err = run(http(rec.clone()).unassign_task(&input)).expect_err("lost reply must fail");
+    assert!(retryable(&err));
+    structure_keys_once(&rec.calls()[0].2, &input.key);
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"project-1","version":7,"status":"active","taskId":"task-1","bindingVersion":0},"context":{}}"#,
+    );
+    let receipt = run(http(rec.clone()).unassign_task(&input)).expect("replay receipt");
+    assert_eq!(receipt.binding_version, Some(0));
+    structure_keys_once(&rec.calls()[0].2, &input.key);
+    let bad = r#"{"data":{"id":"project-1","version":7,"status":"handoff_pending","taskId":"task-1","bindingVersion":0},"context":{}}"#;
+    let err = run(http(Rec::posting(200, "{}", 200, bad)).unassign_task(&input))
+        .expect_err("wrong receipt status must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("malformed structure row in projects response".to_owned())
+    );
+}
+
+#[test]
+fn http_link_actual_posts_and_reads_receipt() {
+    let input = link_w();
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"project-1","version":8,"status":"active","actualId":"project-package-actual-proj-structure-link-key-1"},"context":{}}"#,
+    );
+    let receipt = run(http(rec.clone()).link_actual(&input)).expect("link receipt");
+    assert_eq!(receipt.version, 8);
+    assert_eq!(receipt.status, "active");
+    assert_eq!(
+        receipt.actual_id.as_deref(),
+        Some("project-package-actual-proj-structure-link-key-1")
+    );
+    assert_eq!(receipt.task_id, None);
+    assert_eq!(receipt.binding_version, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"link-actual""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":7"#));
+    assert!(calls[0].0.contains(r#""milestoneId":"ms-1""#));
+    assert!(calls[0].0.contains(r#""milestoneVersion":1"#));
+    assert!(calls[0].0.contains(r#""sourceKind":"work_log""#));
+    assert!(calls[0].0.contains(r#""sourceId":"log-1""#));
+    assert!(calls[0].0.contains(r#""sourceVersion":2"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/structure"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    structure_keys_once(&calls[0].2, &input.key);
+}
+
+#[test]
+fn http_link_actual_validates_before_any_request() {
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = link_w();
+    bad.source_kind = "journal".to_owned();
+    let err = run(port.link_actual(&bad)).expect_err("bad kind must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid(
+            "Choose an approved project time or cost source.".to_owned()
+        )
+    );
+    let mut bad = link_w();
+    bad.source_version = 0;
+    let err = run(port.link_actual(&bad)).expect_err("bad source version must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid(
+            "Review the selected task, work package, source and versions.".to_owned()
+        )
+    );
+    let mut bad = link_w();
+    bad.source_id = String::new();
+    let err = run(port.link_actual(&bad)).expect_err("missing source must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid(
+            "Review the selected task, work package, source and versions.".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_link_actual_forbidden_conflict_and_replay_same_key() {
+    let mut input = link_w();
+    input.source_kind = "cost_allocation".to_owned();
+    input.source_id = "alloc-1".to_owned();
+    input.source_version = 3;
+    let rec = Rec::posting(
+        200,
+        "{}",
+        403,
+        r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"The finance.write permission is required for project cost actuals."}}"#,
+    );
+    let err = run(http(rec.clone()).link_actual(&input)).expect_err("denied must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden(
+            "The finance.write permission is required for project cost actuals.".to_owned()
+        )
+    );
+    structure_keys_once(&rec.calls()[0].2, &input.key);
+    let err = run(http(Rec::posting(
+        200,
+        "{}",
+        409,
+        r#"{"error":{"code":"PROJECT_TIME_SOURCE_CHANGED","message":"Choose the current independently approved project time."}}"#,
+    ))
+    .link_actual(&link_w()))
+    .expect_err("conflict must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Conflict(
+            "Choose the current independently approved project time.".to_owned()
+        )
+    );
+    let rec = Rec::post_down("connection dropped mid-write");
+    let err = run(http(rec.clone()).link_actual(&link_w())).expect_err("lost reply must fail");
+    assert!(retryable(&err));
+    structure_keys_once(&rec.calls()[0].2, &link_w().key);
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"project-1","version":8,"status":"active","actualId":"project-package-actual-proj-structure-link-key-1"},"context":{}}"#,
+    );
+    let receipt = run(http(rec.clone()).link_actual(&link_w())).expect("replay receipt");
+    assert_eq!(
+        receipt.actual_id.as_deref(),
+        Some("project-package-actual-proj-structure-link-key-1")
+    );
+    structure_keys_once(&rec.calls()[0].2, &link_w().key);
+    let bad = r#"{"data":{"id":"project-1","version":8,"status":"active","actualId":"project-package-actual-other"},"context":{}}"#;
+    let err = run(http(Rec::posting(200, "{}", 200, bad)).link_actual(&link_w()))
+        .expect_err("wrong actual receipt must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("malformed structure row in projects response".to_owned())
+    );
+}
+
+fn graph_body() -> String {
+    let task1 = r#"{"id":"task-1","title":"Pour slab","state":"ready","version":2,"assignee_user_id":"user-1","milestone_id":"ms-1","binding_version":3}"#;
+    let task2 = r#"{"id":"task-2","title":"Order steel","state":"draft","version":1,"assignee_user_id":"user-2","milestone_id":null,"binding_version":null}"#;
+    format!(
+        r#"{{"data":{{"project":{{"id":"project-1","company_id":"co1","branch_id":null,"department_id":null,"title":"Alpha","description":"Site build","owner_user_id":"user-1","lifecycle_status":"active","version":2,"updated_at":1768435200000}},"packages":[{{"id":"ms-1","company_id":"co1","project_id":"project-1","parent_milestone_id":null,"ordinal_position":1,"title":"Foundation","description":"Pour slab","due_at":1768435200000,"owner_user_id":"user-1","owner_name":"Ada","state":"planned","is_overdue":true,"version":1,"created_by":"user-1","completed_at":null,"created_at":1768435200000,"updated_at":1768435200000,"depends_on_ids":["ms-0"],"depends_on_titles":["Site prep"],"blocked_by_titles":[],"blocked_by_count":0,"wbs":"1","depth":0,"tasks":[{task1}],"approvedMinutes":125,"costByCurrency":{{"THB":"7501"}}}}],"tasks":[{task1},{task2}],"actuals":[{{"id":"ga-1","milestone_id":"ms-1","source_kind":"work_log","source_id":"log-1","source_version":2,"minutes":125,"amount_minor":null,"currency":null,"user_id":"user-1","current_source_version":2,"source_state":"approved","journal_status":null,"journal_id":null}},{{"id":"ga-2","milestone_id":"ms-1","source_kind":"cost_allocation","source_id":"alloc-1","source_version":3,"minutes":null,"amount_minor":7501,"currency":"THB","user_id":"user-2","current_source_version":3,"source_state":"approved","journal_status":"posted","journal_id":"journal-1"}}],"edges":[{{"from":"ms-1","to":"task-1","kind":"task"}}],"unassignedTasks":[{task2}],"canReadCosts":true,"isProjectOwner":true,"totals":{{"approvedMinutes":125,"costByCurrency":{{"THB":"7501"}}}}}},"context":{{}}}}"#
+    )
+}
+
+#[test]
+fn mock_graph_populated_rows_totals_and_cost_gate() {
+    let mock = Mock::sample();
+    let graph = run(mock.get_project_graph("project-1"))
+        .expect("graph read")
+        .expect("some graph");
+    let rows = graph_package_rows(&graph);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "1 Foundation");
+    assert_eq!(rows[0].sub, "planned · Ada · 2026-01-15 · 1 tasks");
+    assert_eq!(
+        pick_graph_package(&graph, "ms-1"),
+        Pick::Show("ms-1".to_owned())
+    );
+    assert_eq!(pick_graph_package(&graph, "gone"), Pick::Missing("gone".to_owned()));
+    assert!(find_graph_package(&graph, "ms-1").is_some());
+    assert_eq!(graph_task_row(&graph.tasks[1]).title, "Order steel");
+    assert_eq!(graph.unassigned_tasks[0].id, "task-2");
+    assert_eq!(graph_totals_line(&graph), "125 approved minutes · THB 7501");
+    assert_eq!(graph_cost_line(&graph.totals.cost_by_currency), "THB 7501");
+    assert_eq!(graph_visible_actuals(&graph).len(), 2);
+    assert_eq!(graph_actual_row(&graph.actuals[0]).sub, "125 minutes · approved");
+    assert_eq!(graph_actual_row(&graph.actuals[1]).sub, "THB · 7501 · approved");
+    let edges = graph_edge_rows(&graph);
+    assert_eq!(edges[0].title, "Foundation includes task Pour slab");
+    assert_eq!(edges[0].sub, "task");
+    assert_eq!(graph_edge_label("requires"), "requires");
+    assert_eq!(wbs_milestone_sub(&graph.packages[0].milestone), "planned · Ada · 2026-01-15");
+    let absent = run(mock.get_project_graph("gone")).expect("missing graph");
+    assert_eq!(absent, None);
+    let mut denied = graph.clone();
+    denied.can_read_costs = false;
+    assert_eq!(graph_totals_line(&denied), "125 approved minutes");
+    let visible = graph_visible_actuals(&denied);
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].source_kind, "work_log");
+}
+
+#[test]
+fn mock_graph_denied_never_empty_or_missing() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(ProjectsError::Forbidden("No access".to_owned()));
+    let err = run(mock.get_project_graph("project-1")).expect_err("denied graph must fail");
+    assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
+}
+
+#[test]
+fn http_get_project_graph_parse_and_context() {
+    let rec = Rec::new(200, &graph_body());
+    let port = http(rec.clone());
+    let graph = run(port.get_project_graph("project-1"))
+        .expect("graph")
+        .expect("some graph");
+    assert_eq!(graph.project.title, "Alpha");
+    assert_eq!(graph.packages[0].milestone.depends_on, vec!["Site prep".to_owned()]);
+    assert!(graph.packages[0].milestone.overdue);
+    assert_eq!(graph.tasks.len(), 2);
+    assert_eq!(graph.actuals[1].currency.as_deref(), Some("THB"));
+    assert_eq!(graph.totals.cost_by_currency, vec![("THB".to_owned(), 7501)]);
+    assert!(graph.is_project_owner);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/graph"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(calls[0].0, "GET");
+}
+
+#[test]
+fn http_get_project_graph_validation_never_yields_graph() {
+    let bad_totals = graph_body().replace(
+        r#""totals":{"approvedMinutes":125"#,
+        r#""totals":{"approvedMinutes":999"#,
+    );
+    let err = run(http(Rec::new(200, &bad_totals)).get_project_graph("project-1"))
+        .expect_err("totals mismatch must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("malformed project graph row in projects response".to_owned())
+    );
+    let bad_edge = graph_body().replace(r#""kind":"task""#, r#""kind":"blocks""#);
+    let err = run(http(Rec::new(200, &bad_edge)).get_project_graph("project-1"))
+        .expect_err("unknown edge kind must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("malformed project graph row in projects response".to_owned())
+    );
+    let bad_cost = graph_body().replace(r#""THB":"7501""#, r#""thb":"7501""#);
+    let err = run(http(Rec::new(200, &bad_cost)).get_project_graph("project-1"))
+        .expect_err("lowercase currency must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("malformed project graph row in projects response".to_owned())
+    );
+    let rec = Rec::new(200, &graph_body());
+    let err = run(http(rec.clone()).get_project_graph("")).expect_err("empty id must fail");
+    assert_eq!(err, ProjectsError::Invalid("project id is required".to_owned()));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_get_project_graph_forbidden_and_missing_never_empty() {
+    let err = run(http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ))
+    .get_project_graph("project-1"))
+    .expect_err("forbidden must fail");
+    assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
+    let missing = run(http(Rec::new(
+        404,
+        r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Project not found."}}"#,
+    ))
+    .get_project_graph("gone"))
+    .expect("specific missing read");
+    assert_eq!(missing, None);
+    let err = run(http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ))
+    .get_project_graph("gone"))
+    .expect_err("generic 404 must fail");
+    assert_eq!(err, ProjectsError::Unavailable("Not found.".to_owned()));
+    let err = run(http(Rec::down("connection refused")).get_project_graph("project-1"))
+        .expect_err("transport down must fail");
+    assert_eq!(err, ProjectsError::Unavailable("connection refused".to_owned()));
 }

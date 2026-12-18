@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -57,6 +58,70 @@ pub struct MemberPage {
 pub struct Wbs {
     pub project: Project,
     pub milestones: Vec<Milestone>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphTask {
+    pub id: String,
+    pub title: String,
+    pub state: String,
+    pub version: i64,
+    pub assignee_user_id: String,
+    pub milestone_id: Option<String>,
+    pub binding_version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphActual {
+    pub id: String,
+    pub milestone_id: String,
+    pub source_kind: String,
+    pub source_id: String,
+    pub source_version: i64,
+    pub minutes: Option<i64>,
+    pub amount_minor: Option<i64>,
+    pub currency: Option<String>,
+    pub user_id: Option<String>,
+    pub current_source_version: i64,
+    pub source_state: String,
+    pub journal_status: Option<String>,
+    pub journal_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphPackage {
+    pub milestone: Milestone,
+    pub wbs: String,
+    pub depth: i64,
+    pub tasks: Vec<GraphTask>,
+    pub approved_minutes: i64,
+    pub cost_by_currency: Vec<(String, i64)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphEdge {
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphTotals {
+    pub approved_minutes: i64,
+    pub cost_by_currency: Vec<(String, i64)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectGraph {
+    pub project: Project,
+    pub packages: Vec<GraphPackage>,
+    pub tasks: Vec<GraphTask>,
+    pub actuals: Vec<GraphActual>,
+    pub edges: Vec<GraphEdge>,
+    pub unassigned_tasks: Vec<GraphTask>,
+    pub can_read_costs: bool,
+    pub is_project_owner: bool,
+    pub totals: GraphTotals,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -265,6 +330,229 @@ pub struct CreateCostReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffView {
+    pub id: String,
+    pub project_id: String,
+    pub source_project_version: i64,
+    pub recipient_id: String,
+    pub status: String,
+    pub version: i64,
+    pub snapshot_sha256: String,
+    pub evidence: String,
+    pub prepared_by: String,
+    pub prepared_at: i64,
+    pub decided_by: String,
+    pub decided_at: Option<i64>,
+    pub decision_reason: String,
+    pub approved_minutes: i64,
+    pub can_read_costs: bool,
+    pub is_project_owner: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffPage {
+    pub items: Vec<HandoffView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepareHandoff {
+    pub project_id: String,
+    pub expected_version: i64,
+    pub recipient_id: String,
+    pub evidence: String,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecideHandoff {
+    pub project_id: String,
+    pub handoff_id: String,
+    pub handoff_version: i64,
+    pub expected_version: i64,
+    pub action: String,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+    pub handoff_id: String,
+    pub snapshot_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssignTask {
+    pub project_id: String,
+    pub expected_version: i64,
+    pub task_id: String,
+    pub task_version: i64,
+    pub milestone_id: String,
+    pub milestone_version: i64,
+    pub binding_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnassignTask {
+    pub project_id: String,
+    pub expected_version: i64,
+    pub task_id: String,
+    pub task_version: i64,
+    pub binding_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkActual {
+    pub project_id: String,
+    pub expected_version: i64,
+    pub milestone_id: String,
+    pub milestone_version: i64,
+    pub source_kind: String,
+    pub source_id: String,
+    pub source_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StructureReceipt {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+    pub task_id: Option<String>,
+    pub binding_version: Option<i64>,
+    pub actual_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentLink {
+    pub id: String,
+    pub source_id: Option<String>,
+    pub filename: String,
+    pub media_type: String,
+    pub bytes: Option<i64>,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub caption: Option<String>,
+    pub preview_available: bool,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub bound_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentSet {
+    pub id: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub component_kind: String,
+    pub component_ref: Option<String>,
+    pub purpose_key: String,
+    pub expected_target_version: i64,
+    pub policy_version: i64,
+    pub classification: String,
+    pub required_count: i64,
+    pub max_files: i64,
+    pub state: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub links: Vec<AttachmentLink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentSetPage {
+    pub items: Vec<AttachmentSet>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BindAttachment {
+    pub set_id: String,
+    pub expected_target_version: i64,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BindReceipt {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+    pub owner_version: i64,
+    pub attachment_set_id: String,
+    pub attachment_link_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateAttachmentSet {
+    pub target_type: String,
+    pub target_id: String,
+    pub component_kind: String,
+    pub component_ref: Option<String>,
+    pub purpose_key: String,
+    pub expected_target_version: i64,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReserveAttachmentFile {
+    pub set_id: String,
+    pub filename: String,
+    pub media_type: String,
+    pub bytes: i64,
+    pub caption: Option<String>,
+    pub supersedes_link_id: Option<String>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReserveReceipt {
+    pub upload_id: String,
+    pub link_id: String,
+    pub upload_url: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompleteAttachmentUpload {
+    pub upload_id: String,
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompleteReceipt {
+    pub upload_id: String,
+    pub link_id: String,
+    pub set_id: String,
+    pub source_id: String,
+    pub state: String,
+    pub status: String,
+    pub scan_attempts: i64,
+    pub replay: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadStatus {
+    pub upload_id: String,
+    pub link_id: String,
+    pub set_id: String,
+    pub source_id: Option<String>,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub status: String,
+    pub scan_attempts: i64,
+    pub bindable: bool,
+    pub scanned_at: Option<i64>,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectsError {
     Unauthorized,
     Forbidden(String),
@@ -291,11 +579,63 @@ impl std::error::Error for ProjectsError {}
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, ProjectsError>> + Send + 'a>>;
 
+pub trait BytesTransport: Send + Sync {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String>;
+}
+
+pub fn filter_projects(items: &[Project], query: &str) -> Vec<Project> {
+    let want = js_trim(query).to_lowercase();
+    if want.is_empty() {
+        return items.to_vec();
+    }
+    items
+        .iter()
+        .filter(|project| {
+            [
+                project.id.as_str(),
+                project.title.as_str(),
+                project.description.as_str(),
+                project.owner.as_str(),
+                project.state.as_str(),
+            ]
+            .iter()
+            .any(|value| value.to_lowercase().contains(&want))
+        })
+        .cloned()
+        .collect()
+}
+
 pub trait ProjectsPort: Send + Sync {
     fn list_projects<'a>(&'a self) -> Fut<'a, ProjectPage>;
+    fn search_projects<'a>(&'a self, query: &'a str) -> Fut<'a, ProjectPage> {
+        Box::pin(async move {
+            let want = js_trim(query);
+            if want.chars().count() > 200 || want.chars().any(char::is_control) {
+                return Err(ProjectsError::Invalid(
+                    "Review the project search.".to_owned(),
+                ));
+            }
+            let page = self.list_projects().await?;
+            Ok(ProjectPage {
+                items: filter_projects(&page.items, want),
+            })
+        })
+    }
     fn get_project<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Project>>;
     fn list_milestones<'a>(&'a self, project_id: &'a str) -> Fut<'a, MilestonePage>;
     fn get_wbs<'a>(&'a self, project_id: &'a str) -> Fut<'a, Option<Wbs>>;
+    fn get_project_graph<'a>(&'a self, _project_id: &'a str) -> Fut<'a, Option<ProjectGraph>> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "project graph is unavailable".to_owned(),
+            ))
+        })
+    }
     fn list_members<'a>(&'a self, _project_id: &'a str) -> Fut<'a, MemberPage> {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
@@ -398,6 +738,105 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
+    fn list_handoffs<'a>(&'a self, _project_id: &'a str) -> Fut<'a, HandoffPage> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "handoff list is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn prepare_handoff<'a>(&'a self, _input: &'a PrepareHandoff) -> Fut<'a, HandoffReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "handoff prepare is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn decide_handoff<'a>(&'a self, _input: &'a DecideHandoff) -> Fut<'a, HandoffReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "handoff decision is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn assign_task<'a>(&'a self, _input: &'a AssignTask) -> Fut<'a, StructureReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "task assignment is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn unassign_task<'a>(&'a self, _input: &'a UnassignTask) -> Fut<'a, StructureReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "task unassignment is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn link_actual<'a>(&'a self, _input: &'a LinkActual) -> Fut<'a, StructureReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "actual link is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn list_attachment_sets<'a>(
+        &'a self,
+        _project_id: &'a str,
+    ) -> Fut<'a, AttachmentSetPage> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "attachment set list is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn bind_attachment<'a>(&'a self, _input: &'a BindAttachment) -> Fut<'a, BindReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "attachment bind is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn create_attachment_set<'a>(
+        &'a self,
+        _input: &'a CreateAttachmentSet,
+    ) -> Fut<'a, AttachmentSet> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "attachment set create is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn reserve_attachment_file<'a>(
+        &'a self,
+        _input: &'a ReserveAttachmentFile,
+    ) -> Fut<'a, ReserveReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "attachment file reserve is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn complete_attachment_upload<'a>(
+        &'a self,
+        _input: &'a CompleteAttachmentUpload,
+    ) -> Fut<'a, CompleteReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "attachment upload is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn get_attachment_upload_status<'a>(
+        &'a self,
+        _upload_id: &'a str,
+    ) -> Fut<'a, UploadStatus> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "attachment upload status is unavailable".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -415,6 +854,7 @@ pub struct HttpProjectsPort<T: Transport> {
     headers: Vec<(String, String)>,
     context: Option<Context>,
     transport: T,
+    upload_transport: Option<std::sync::Arc<dyn BytesTransport>>,
 }
 
 impl<T: Transport> HttpProjectsPort<T> {
@@ -430,7 +870,16 @@ impl<T: Transport> HttpProjectsPort<T> {
             headers,
             context: None,
             transport,
+            upload_transport: None,
         }
+    }
+
+    pub fn with_upload_transport(
+        mut self,
+        transport: std::sync::Arc<dyn BytesTransport>,
+    ) -> Self {
+        self.upload_transport = Some(transport);
+        self
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
@@ -513,6 +962,59 @@ impl<T: Transport> HttpProjectsPort<T> {
         body: &str,
         key: &str,
     ) -> Result<TransportResponse, ProjectsError> {
+        let url = self.url(suffix);
+        self.post_at(&url, body, key)
+    }
+
+    fn bind_url(&self, set_id: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/project-attachments/{}/bind",
+            self.base,
+            escape(&self.slug),
+            escape(set_id)
+        )
+    }
+
+    fn intake_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/project-attachments{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn put_at(
+        &self,
+        url: &str,
+        media_type: &str,
+        body: &[u8],
+    ) -> Result<TransportResponse, ProjectsError> {
+        if self.slug.is_empty() {
+            return Err(ProjectsError::Invalid("holding slug is required".into()));
+        }
+        let transport = self.upload_transport.as_ref().ok_or_else(|| {
+            ProjectsError::Unavailable("attachment upload is unavailable".to_owned())
+        })?;
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("idempotency-key"));
+        headers.push(("content-type".to_owned(), media_type.to_owned()));
+        let reply = transport
+            .put_bytes(url, &headers, body)
+            .map_err(ProjectsError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+
+    fn post_at(
+        &self,
+        url: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<TransportResponse, ProjectsError> {
         if self.slug.is_empty() {
             return Err(ProjectsError::Invalid("holding slug is required".into()));
         }
@@ -523,7 +1025,7 @@ impl<T: Transport> HttpProjectsPort<T> {
         headers.push(("idempotency-key".to_owned(), key.to_owned()));
         let reply = self
             .transport
-            .post(&self.url(suffix), &headers, body)
+            .post(url, &headers, body)
             .map_err(ProjectsError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -778,6 +1280,187 @@ fn cost_source_of(row: &Value) -> Result<CostSource, ProjectsError> {
     })
 }
 
+fn sha256_of(row: &Value, key: &str, kind: &str) -> Result<String, ProjectsError> {
+    let found = req_nonempty(row, key, kind)?;
+    if found.len() != 64 || !found.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(malformed(kind));
+    }
+    Ok(found)
+}
+
+fn decided_at_of(row: &Value) -> Result<Option<i64>, ProjectsError> {
+    match row.get("decided_at") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::Number(found)) => found
+            .as_i64()
+            .filter(|value| *value >= 0)
+            .map(Some)
+            .ok_or_else(|| malformed("handoff")),
+        _ => Err(malformed("handoff")),
+    }
+}
+
+fn opt_num(row: &Value, key: &str, kind: &str) -> Result<Option<i64>, ProjectsError> {
+    match row.get(key) {
+        Some(Value::Null) => Ok(None),
+        Some(Value::Number(found)) => found
+            .as_i64()
+            .filter(|value| *value >= 0)
+            .map(Some)
+            .ok_or_else(|| malformed(kind)),
+        _ => Err(malformed(kind)),
+    }
+}
+
+fn attachment_link_of(row: &Value) -> Result<AttachmentLink, ProjectsError> {
+    let created_at = req_num(row, "createdAt", "attachment link")?;
+    let expires_at = req_num(row, "expiresAt", "attachment link")?;
+    if created_at < 0 || expires_at < 0 {
+        return Err(malformed("attachment link"));
+    }
+    Ok(AttachmentLink {
+        id: req_nonempty(row, "id", "attachment link")?,
+        source_id: opt_nonempty(row, "sourceId", "attachment link")?,
+        filename: req_text(row, "filename", "attachment link")?,
+        media_type: req_text(row, "mediaType", "attachment link")?,
+        bytes: opt_num(row, "bytes", "attachment link")?,
+        source_state: opt_nonempty(row, "sourceState", "attachment link")?,
+        link_state: req_nonempty(row, "linkState", "attachment link")?,
+        caption: opt_nonempty(row, "caption", "attachment link")?,
+        preview_available: req_bool(row, "previewAvailable", "attachment link")?,
+        created_at,
+        expires_at,
+        bound_at: opt_num(row, "boundAt", "attachment link")?,
+    })
+}
+
+fn attachment_set_of(row: &Value) -> Result<AttachmentSet, ProjectsError> {
+    let state = req_text(row, "state", "attachment set")?;
+    if !matches!(state.as_str(), "draft" | "bound") {
+        return Err(malformed("attachment set"));
+    }
+    let expected = req_num(row, "expectedTargetVersion", "attachment set")?;
+    let policy = req_num(row, "policyVersion", "attachment set")?;
+    let required = req_num(row, "requiredCount", "attachment set")?;
+    let max_files = req_num(row, "maxFiles", "attachment set")?;
+    let created_at = req_num(row, "createdAt", "attachment set")?;
+    let updated_at = req_num(row, "updatedAt", "attachment set")?;
+    if expected < 1
+        || policy < 1
+        || required < 0
+        || max_files < 0
+        || created_at < 0
+        || updated_at < 0
+    {
+        return Err(malformed("attachment set"));
+    }
+    let links = row
+        .get("links")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed("attachment set"))?
+        .iter()
+        .map(attachment_link_of)
+        .collect::<Result<Vec<AttachmentLink>, ProjectsError>>()?;
+    let mut seen = std::collections::BTreeSet::new();
+    if links.iter().any(|link| !seen.insert(link.id.clone())) {
+        return Err(malformed("attachment link"));
+    }
+    Ok(AttachmentSet {
+        id: req_nonempty(row, "id", "attachment set")?,
+        target_type: req_nonempty(row, "targetType", "attachment set")?,
+        target_id: req_nonempty(row, "targetId", "attachment set")?,
+        component_kind: req_nonempty(row, "componentKind", "attachment set")?,
+        component_ref: opt_nonempty(row, "componentRef", "attachment set")?,
+        purpose_key: req_nonempty(row, "purposeKey", "attachment set")?,
+        expected_target_version: expected,
+        policy_version: policy,
+        classification: req_text(row, "classification", "attachment set")?,
+        required_count: required,
+        max_files,
+        state,
+        created_at,
+        updated_at,
+        links,
+    })
+}
+
+fn handoff_of(row: &Value) -> Result<HandoffView, ProjectsError> {
+    let status = req_text(row, "status", "handoff")?;
+    if !matches!(status.as_str(), "pending" | "accepted" | "rejected" | "cancelled") {
+        return Err(malformed("handoff"));
+    }
+    let version = req_num(row, "version", "handoff")?;
+    let source_version = req_num(row, "source_project_version", "handoff")?;
+    let prepared_at = req_num(row, "prepared_at", "handoff")?;
+    if version < 1 || source_version < 1 || prepared_at < 0 {
+        return Err(malformed("handoff"));
+    }
+    let snapshot = row
+        .get("snapshot")
+        .and_then(Value::as_object)
+        .ok_or_else(|| malformed("handoff"))?;
+    let totals = snapshot
+        .get("totals")
+        .and_then(Value::as_object)
+        .ok_or_else(|| malformed("handoff"))?;
+    let approved_minutes = totals
+        .get("approvedMinutes")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| malformed("handoff"))?;
+    let costs = totals
+        .get("costByCurrency")
+        .and_then(Value::as_object)
+        .ok_or_else(|| malformed("handoff"))?;
+    if approved_minutes < 0
+        || costs.values().any(|value| {
+            value.as_str().is_none_or(|minor| {
+                minor.is_empty()
+                    || !minor.bytes().all(|byte| byte.is_ascii_digit())
+                    || minor.parse::<i64>().is_err()
+            })
+        })
+    {
+        return Err(malformed("handoff"));
+    }
+    if snapshot
+        .get("packages")
+        .and_then(Value::as_array)
+        .is_none()
+        || snapshot
+            .get("actuals")
+            .and_then(Value::as_array)
+            .is_none()
+    {
+        return Err(malformed("handoff"));
+    }
+    let can_read_costs = snapshot
+        .get("canReadCosts")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| malformed("handoff"))?;
+    let is_project_owner = snapshot
+        .get("isProjectOwner")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| malformed("handoff"))?;
+    Ok(HandoffView {
+        id: req_nonempty(row, "id", "handoff")?,
+        project_id: req_nonempty(row, "project_id", "handoff")?,
+        source_project_version: source_version,
+        recipient_id: req_nonempty(row, "recipient_id", "handoff")?,
+        status,
+        version,
+        snapshot_sha256: sha256_of(row, "snapshot_sha256", "handoff")?,
+        evidence: req_nonempty(row, "evidence", "handoff")?,
+        prepared_by: req_nonempty(row, "prepared_by", "handoff")?,
+        prepared_at,
+        decided_by: opt_text(row, "decided_by", "handoff")?,
+        decided_at: decided_at_of(row)?,
+        decision_reason: opt_text(row, "decision_reason", "handoff")?,
+        approved_minutes,
+        can_read_costs,
+        is_project_owner,
+    })
+}
+
 fn project_of(row: &Value) -> Result<Project, ProjectsError> {
     let state = req_text(row, "lifecycle_status", "project")?;
     if !matches!(
@@ -832,6 +1515,318 @@ fn milestone_of(row: &Value) -> Result<Milestone, ProjectsError> {
         overdue: req_bool(row, "is_overdue", "milestone")?,
         depends_on: req_list(row, "depends_on_titles", "milestone")?,
         blocked_by: req_list(row, "blocked_by_titles", "milestone")?,
+    })
+}
+
+fn graph_task_of(row: &Value) -> Result<GraphTask, ProjectsError> {
+    let kind = "graph task";
+    let state = req_text(row, "state", kind)?;
+    if !matches!(
+        state.as_str(),
+        "draft"
+            | "start_approval"
+            | "ready"
+            | "in_progress"
+            | "completion_approval"
+            | "rework"
+            | "completed"
+            | "cancelled"
+    ) {
+        return Err(malformed(kind));
+    }
+    let version = req_num(row, "version", kind)?;
+    if version < 1 {
+        return Err(malformed(kind));
+    }
+    let milestone_id = opt_nonempty(row, "milestone_id", kind)?;
+    let binding_version = opt_num(row, "binding_version", kind)?;
+    let binding_ok = match (&milestone_id, binding_version) {
+        (Some(_), Some(found)) => found >= 1,
+        (None, None) => true,
+        _ => false,
+    };
+    if !binding_ok {
+        return Err(malformed(kind));
+    }
+    Ok(GraphTask {
+        id: req_nonempty(row, "id", kind)?,
+        title: req_nonempty(row, "title", kind)?,
+        state,
+        version,
+        assignee_user_id: req_nonempty(row, "assignee_user_id", kind)?,
+        milestone_id,
+        binding_version,
+    })
+}
+
+fn graph_actual_of(row: &Value) -> Result<GraphActual, ProjectsError> {
+    let kind = "graph actual";
+    let source_kind = req_text(row, "source_kind", kind)?;
+    let source_state = req_text(row, "source_state", kind)?;
+    let minutes = opt_num(row, "minutes", kind)?;
+    let amount_minor = opt_num(row, "amount_minor", kind)?;
+    let currency = opt_nonempty(row, "currency", kind)?;
+    let user_id = opt_nonempty(row, "user_id", kind)?;
+    let journal_status = opt_nonempty(row, "journal_status", kind)?;
+    let journal_id = opt_nonempty(row, "journal_id", kind)?;
+    let valid = match source_kind.as_str() {
+        "work_log" => {
+            matches!(source_state.as_str(), "submitted" | "approved" | "rejected")
+                && minutes.is_some_and(|found| (1..=1_440).contains(&found))
+                && amount_minor.is_none()
+                && currency.is_none()
+                && journal_status.is_none()
+                && journal_id.is_none()
+        }
+        "cost_allocation" => {
+            matches!(source_state.as_str(), "draft" | "approved" | "rejected")
+                && minutes.is_none()
+                && amount_minor.is_some_and(|found| found > 0)
+                && currency.as_ref().is_some_and(|found| {
+                    found.chars().count() == 3
+                        && found.bytes().all(|byte| byte.is_ascii_uppercase())
+                })
+                && journal_id.is_some()
+                && journal_status.as_deref().is_some_and(|found| {
+                    matches!(found, "draft" | "in_review" | "posted" | "reversed")
+                })
+        }
+        _ => false,
+    };
+    let source_version = req_num(row, "source_version", kind)?;
+    let current_source_version = req_num(row, "current_source_version", kind)?;
+    if !valid || source_version < 1 || current_source_version < 1 {
+        return Err(malformed(kind));
+    }
+    Ok(GraphActual {
+        id: req_nonempty(row, "id", kind)?,
+        milestone_id: req_nonempty(row, "milestone_id", kind)?,
+        source_kind,
+        source_id: req_nonempty(row, "source_id", kind)?,
+        source_version,
+        minutes,
+        amount_minor,
+        currency,
+        user_id,
+        current_source_version,
+        source_state,
+        journal_status,
+        journal_id,
+    })
+}
+
+fn graph_costs_of(row: &Value, key: &str) -> Result<Vec<(String, i64)>, ProjectsError> {
+    let kind = "project graph";
+    let object = row
+        .get(key)
+        .and_then(Value::as_object)
+        .ok_or_else(|| malformed(kind))?;
+    let mut costs = Vec::with_capacity(object.len());
+    for (currency, value) in object {
+        let text = value.as_str().ok_or_else(|| malformed(kind))?;
+        if currency.chars().count() != 3
+            || !currency.bytes().all(|byte| byte.is_ascii_uppercase())
+            || text.is_empty()
+            || !text.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Err(malformed(kind));
+        }
+        let amount = text.parse::<i64>().map_err(|_| malformed(kind))?;
+        costs.push((currency.clone(), amount));
+    }
+    costs.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(costs)
+}
+
+fn graph_totals_of(row: &Value) -> Result<GraphTotals, ProjectsError> {
+    let approved_minutes = req_num(row, "approvedMinutes", "project graph")?;
+    if approved_minutes < 0 {
+        return Err(malformed("project graph"));
+    }
+    Ok(GraphTotals {
+        approved_minutes,
+        cost_by_currency: graph_costs_of(row, "costByCurrency")?,
+    })
+}
+
+fn project_graph_of(data: &Value, project_id: &str) -> Result<ProjectGraph, ProjectsError> {
+    let kind = "project graph";
+    let project = project_of(data.get("project").ok_or_else(|| malformed(kind))?)?;
+    if project.id != project_id {
+        return Err(malformed("project"));
+    }
+    let package_rows = data
+        .get("packages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed(kind))?;
+    let mut packages = Vec::with_capacity(package_rows.len());
+    let mut package_ids: BTreeSet<String> = BTreeSet::new();
+    let mut wbs_codes: BTreeSet<String> = BTreeSet::new();
+    for row in package_rows {
+        let milestone = milestone_of(row)?;
+        if milestone.project_id != project_id || !package_ids.insert(milestone.id.clone()) {
+            return Err(malformed(kind));
+        }
+        let wbs = req_nonempty(row, "wbs", kind)?;
+        if !wbs_codes.insert(wbs.clone()) {
+            return Err(malformed(kind));
+        }
+        let depth = req_num(row, "depth", kind)?;
+        let approved_minutes = req_num(row, "approvedMinutes", kind)?;
+        if !(0..=30).contains(&depth) || approved_minutes < 0 {
+            return Err(malformed(kind));
+        }
+        let task_rows = row
+            .get("tasks")
+            .and_then(Value::as_array)
+            .ok_or_else(|| malformed(kind))?;
+        let tasks = task_rows
+            .iter()
+            .map(graph_task_of)
+            .collect::<Result<Vec<GraphTask>, ProjectsError>>()?;
+        if tasks
+            .iter()
+            .any(|task| task.milestone_id.as_deref() != Some(milestone.id.as_str()))
+        {
+            return Err(malformed(kind));
+        }
+        packages.push(GraphPackage {
+            milestone,
+            wbs,
+            depth,
+            tasks,
+            approved_minutes,
+            cost_by_currency: graph_costs_of(row, "costByCurrency")?,
+        });
+    }
+    let task_rows = data
+        .get("tasks")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed(kind))?;
+    let tasks = task_rows
+        .iter()
+        .map(graph_task_of)
+        .collect::<Result<Vec<GraphTask>, ProjectsError>>()?;
+    let mut task_ids: BTreeSet<String> = BTreeSet::new();
+    for task in &tasks {
+        let bound = match &task.milestone_id {
+            Some(milestone_id) => package_ids.contains(milestone_id),
+            None => true,
+        };
+        if !bound || !task_ids.insert(task.id.clone()) {
+            return Err(malformed(kind));
+        }
+    }
+    for package in &packages {
+        let mut bound: Vec<&str> = tasks
+            .iter()
+            .filter(|task| task.milestone_id.as_deref() == Some(package.milestone.id.as_str()))
+            .map(|task| task.id.as_str())
+            .collect();
+        let mut nested: Vec<&str> = package
+            .tasks
+            .iter()
+            .map(|task| task.id.as_str())
+            .collect();
+        bound.sort_unstable();
+        nested.sort_unstable();
+        if bound != nested {
+            return Err(malformed(kind));
+        }
+    }
+    let unassigned_rows = data
+        .get("unassignedTasks")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed(kind))?;
+    let unassigned_tasks = unassigned_rows
+        .iter()
+        .map(graph_task_of)
+        .collect::<Result<Vec<GraphTask>, ProjectsError>>()?;
+    let unbound: Vec<&str> = tasks
+        .iter()
+        .filter(|task| task.milestone_id.is_none())
+        .map(|task| task.id.as_str())
+        .collect();
+    let listed: Vec<&str> = unassigned_tasks
+        .iter()
+        .map(|task| task.id.as_str())
+        .collect();
+    if unbound != listed
+        || unassigned_tasks
+            .iter()
+            .any(|task| task.milestone_id.is_some())
+    {
+        return Err(malformed(kind));
+    }
+    let actual_rows = data
+        .get("actuals")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed(kind))?;
+    let actuals = actual_rows
+        .iter()
+        .map(graph_actual_of)
+        .collect::<Result<Vec<GraphActual>, ProjectsError>>()?;
+    let mut actual_ids: BTreeSet<String> = BTreeSet::new();
+    let mut actual_sources: BTreeSet<(String, String)> = BTreeSet::new();
+    for actual in &actuals {
+        if !package_ids.contains(&actual.milestone_id)
+            || !actual_ids.insert(actual.id.clone())
+            || !actual_sources.insert((actual.source_kind.clone(), actual.source_id.clone()))
+        {
+            return Err(malformed(kind));
+        }
+    }
+    let edge_rows = data
+        .get("edges")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed(kind))?;
+    let mut edges = Vec::with_capacity(edge_rows.len());
+    let mut edge_keys: BTreeSet<(String, String, String)> = BTreeSet::new();
+    for row in edge_rows {
+        let edge_kind = req_text(row, "kind", kind)?;
+        if !matches!(edge_kind.as_str(), "contains" | "requires" | "task") {
+            return Err(malformed(kind));
+        }
+        let edge = GraphEdge {
+            from: req_nonempty(row, "from", kind)?,
+            to: req_nonempty(row, "to", kind)?,
+            kind: edge_kind,
+        };
+        let known = |id: &str| package_ids.contains(id) || task_ids.contains(id);
+        if !known(&edge.from)
+            || !known(&edge.to)
+            || !edge_keys.insert((edge.from.clone(), edge.to.clone(), edge.kind.clone()))
+        {
+            return Err(malformed(kind));
+        }
+        edges.push(edge);
+    }
+    let totals = graph_totals_of(data.get("totals").ok_or_else(|| malformed(kind))?)?;
+    let mut minutes = 0_i64;
+    let mut costs: BTreeMap<String, i64> = BTreeMap::new();
+    for package in &packages {
+        minutes = minutes
+            .checked_add(package.approved_minutes)
+            .ok_or_else(|| malformed(kind))?;
+        for (currency, amount) in &package.cost_by_currency {
+            let entry = costs.entry(currency.clone()).or_insert(0);
+            *entry = entry.checked_add(*amount).ok_or_else(|| malformed(kind))?;
+        }
+    }
+    let summed: Vec<(String, i64)> = costs.into_iter().collect();
+    if totals.approved_minutes != minutes || totals.cost_by_currency != summed {
+        return Err(malformed(kind));
+    }
+    Ok(ProjectGraph {
+        project,
+        packages,
+        tasks,
+        actuals,
+        edges,
+        unassigned_tasks,
+        can_read_costs: req_bool(data, "canReadCosts", kind)?,
+        is_project_owner: req_bool(data, "isProjectOwner", kind)?,
+        totals,
     })
 }
 
@@ -1525,6 +2520,592 @@ fn create_cost_receipt_of(
     Ok(CreateCostReceipt { id, version, state })
 }
 
+pub fn handoff_next_state(action: &str) -> Option<&'static str> {
+    match action {
+        "prepare-handoff" => Some("handoff_pending"),
+        "accept-handoff" => Some("completed"),
+        "reject-handoff" | "cancel-handoff" | "reopen" => Some("active"),
+        _ => None,
+    }
+}
+
+pub fn validate_prepare_handoff(input: &PrepareHandoff) -> Result<(), ProjectsError> {
+    if !bare_id(&input.project_id) || !bare_id(&input.recipient_id) {
+        return Err(ProjectsError::Invalid(
+            "Choose a recipient from the project members.".to_owned(),
+        ));
+    }
+    if input.expected_version < 1 {
+        return Err(ProjectsError::Invalid(
+            "Reload the project and try again.".to_owned(),
+        ));
+    }
+    let evidence_len = js_trim(&input.evidence).chars().count();
+    if !(3..=10_000).contains(&evidence_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter evidence of 3 to 10000 characters.".to_owned(),
+        ));
+    }
+    let reason_len = js_trim(&input.reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a reason of 3 to 2000 characters.".to_owned(),
+        ));
+    }
+    if !key_ok(&input.key) {
+        return Err(ProjectsError::Invalid(
+            "Reload the handoffs and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn prepare_handoff_body(input: &PrepareHandoff) -> String {
+    serde_json::json!({
+        "action": "prepare-handoff",
+        "expectedVersion": input.expected_version,
+        "recipientId": input.recipient_id,
+        "evidence": js_trim(&input.evidence),
+        "reason": js_trim(&input.reason),
+    })
+    .to_string()
+}
+
+pub fn validate_decide_handoff(input: &DecideHandoff) -> Result<(), ProjectsError> {
+    if !bare_id(&input.project_id) || !bare_id(&input.handoff_id) {
+        return Err(ProjectsError::Invalid(
+            "Reload the handoff and try again.".to_owned(),
+        ));
+    }
+    if handoff_next_state(&input.action).is_none() || input.action == "prepare-handoff" {
+        return Err(ProjectsError::Invalid(
+            "Choose an action available for this handoff.".to_owned(),
+        ));
+    }
+    if input.expected_version < 1 || input.handoff_version < 1 {
+        return Err(ProjectsError::Invalid(
+            "Reload the handoffs and try again.".to_owned(),
+        ));
+    }
+    let reason_len = js_trim(&input.reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a reason of 3 to 2000 characters.".to_owned(),
+        ));
+    }
+    if !key_ok(&input.key) {
+        return Err(ProjectsError::Invalid(
+            "Reload the handoffs and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn decide_handoff_body(input: &DecideHandoff) -> String {
+    serde_json::json!({
+        "action": input.action,
+        "expectedVersion": input.expected_version,
+        "handoffId": input.handoff_id,
+        "handoffVersion": input.handoff_version,
+        "reason": js_trim(&input.reason),
+    })
+    .to_string()
+}
+
+fn handoff_receipt_of(
+    data: &Value,
+    project_id: &str,
+    want_handoff_id: &str,
+    want_state: &str,
+    expected_version: i64,
+) -> Result<HandoffReceipt, ProjectsError> {
+    let id = req_nonempty(data, "id", "handoff")?;
+    let version = req_num(data, "version", "handoff")?;
+    let state = req_text(data, "status", "handoff")?;
+    let handoff_id = req_nonempty(data, "handoffId", "handoff")?;
+    let snapshot_sha256 = sha256_of(data, "snapshotSha256", "handoff")?;
+    let want_version = expected_version.checked_add(1).unwrap_or(-1);
+    if id != project_id || version != want_version || state != want_state || handoff_id != want_handoff_id {
+        return Err(malformed("handoff"));
+    }
+    Ok(HandoffReceipt {
+        id,
+        version,
+        state,
+        handoff_id,
+        snapshot_sha256,
+    })
+}
+
+fn structure_shape(
+    project_id: &str,
+    second_id: &str,
+    milestone_id: &str,
+) -> Result<(), ProjectsError> {
+    if !bare_id(project_id) || !bare_id(second_id) || !bare_id(milestone_id) {
+        return Err(ProjectsError::Invalid(
+            "Review the selected task, work package, source and versions.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn structure_reason(reason: &str) -> Result<(), ProjectsError> {
+    let reason_len = js_trim(reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a reason of 3 to 2000 characters.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn structure_key(key: &str) -> Result<(), ProjectsError> {
+    if !key_ok(key) {
+        return Err(ProjectsError::Invalid(
+            "Reload the work breakdown and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_assign_task(input: &AssignTask) -> Result<(), ProjectsError> {
+    structure_shape(&input.project_id, &input.task_id, &input.milestone_id)?;
+    if input.expected_version < 1
+        || input.task_version < 1
+        || input.milestone_version < 1
+        || input.binding_version < 0
+    {
+        return Err(ProjectsError::Invalid(
+            "Review the selected task, work package, source and versions.".to_owned(),
+        ));
+    }
+    structure_reason(&input.reason)?;
+    structure_key(&input.key)
+}
+
+fn assign_task_body(input: &AssignTask) -> String {
+    serde_json::json!({
+        "action": "assign-task",
+        "expectedVersion": input.expected_version,
+        "taskId": input.task_id,
+        "taskVersion": input.task_version,
+        "milestoneId": input.milestone_id,
+        "milestoneVersion": input.milestone_version,
+        "bindingVersion": input.binding_version,
+        "reason": js_trim(&input.reason),
+    })
+    .to_string()
+}
+
+pub fn validate_unassign_task(input: &UnassignTask) -> Result<(), ProjectsError> {
+    structure_shape(&input.project_id, &input.task_id, "milestone")?;
+    if input.expected_version < 1 || input.task_version < 1 || input.binding_version < 1 {
+        return Err(ProjectsError::Invalid(
+            "Review the selected task, work package, source and versions.".to_owned(),
+        ));
+    }
+    structure_reason(&input.reason)?;
+    structure_key(&input.key)
+}
+
+fn unassign_task_body(input: &UnassignTask) -> String {
+    serde_json::json!({
+        "action": "unassign-task",
+        "expectedVersion": input.expected_version,
+        "taskId": input.task_id,
+        "taskVersion": input.task_version,
+        "bindingVersion": input.binding_version,
+        "reason": js_trim(&input.reason),
+    })
+    .to_string()
+}
+
+pub fn validate_link_actual(input: &LinkActual) -> Result<(), ProjectsError> {
+    structure_shape(&input.project_id, &input.source_id, &input.milestone_id)?;
+    if !matches!(input.source_kind.as_str(), "work_log" | "cost_allocation") {
+        return Err(ProjectsError::Invalid(
+            "Choose an approved project time or cost source.".to_owned(),
+        ));
+    }
+    if input.expected_version < 1 || input.milestone_version < 1 || input.source_version < 1 {
+        return Err(ProjectsError::Invalid(
+            "Review the selected task, work package, source and versions.".to_owned(),
+        ));
+    }
+    structure_reason(&input.reason)?;
+    structure_key(&input.key)
+}
+
+fn link_actual_body(input: &LinkActual) -> String {
+    serde_json::json!({
+        "action": "link-actual",
+        "expectedVersion": input.expected_version,
+        "milestoneId": input.milestone_id,
+        "milestoneVersion": input.milestone_version,
+        "sourceKind": input.source_kind,
+        "sourceId": input.source_id,
+        "sourceVersion": input.source_version,
+        "reason": js_trim(&input.reason),
+    })
+    .to_string()
+}
+
+fn opt_nonempty(data: &Value, key: &str, kind: &str) -> Result<Option<String>, ProjectsError> {
+    match data.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(found)) if !found.is_empty() => Ok(Some(found.clone())),
+        _ => Err(malformed(kind)),
+    }
+}
+
+fn structure_receipt_of(
+    data: &Value,
+    project_id: &str,
+    expected_version: i64,
+    want: &StructureReceipt,
+) -> Result<StructureReceipt, ProjectsError> {
+    let id = req_nonempty(data, "id", "structure")?;
+    let version = req_num(data, "version", "structure")?;
+    let status = req_text(data, "status", "structure")?;
+    let task_id = opt_nonempty(data, "taskId", "structure")?;
+    let binding_version = match data.get("bindingVersion") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(found)) => found
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| malformed("structure"))?,
+        _ => return Err(malformed("structure")),
+    };
+    let actual_id = opt_nonempty(data, "actualId", "structure")?;
+    let want_version = expected_version.checked_add(1).unwrap_or(-1);
+    if id != project_id
+        || version != want_version
+        || status != "active"
+        || task_id != want.task_id
+        || binding_version != want.binding_version
+        || actual_id != want.actual_id
+    {
+        return Err(malformed("structure"));
+    }
+    Ok(StructureReceipt {
+        id,
+        version,
+        status,
+        task_id,
+        binding_version,
+        actual_id,
+    })
+}
+
+pub fn validate_bind_attachment(input: &BindAttachment) -> Result<(), ProjectsError> {
+    if !bare_id(&input.set_id) || input.expected_target_version < 1 || !key_ok(&input.key) {
+        return Err(ProjectsError::Invalid(
+            "Reload the attachment sets and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn bind_attachment_body(input: &BindAttachment) -> String {
+    serde_json::json!({
+        "expectedTargetVersion": input.expected_target_version,
+    })
+    .to_string()
+}
+
+fn bind_receipt_of(
+    data: &Value,
+    set_id: &str,
+    expected_target_version: i64,
+) -> Result<BindReceipt, ProjectsError> {
+    let id = req_nonempty(data, "id", "attachment bind")?;
+    let version = req_num(data, "version", "attachment bind")?;
+    let status = req_text(data, "status", "attachment bind")?;
+    let owner_version = req_num(data, "ownerVersion", "attachment bind")?;
+    let attachment_set_id = req_nonempty(data, "attachmentSetId", "attachment bind")?;
+    let attachment_link_id = req_nonempty(data, "attachmentLinkId", "attachment bind")?;
+    let echoed_set_id = req_nonempty(data, "setId", "attachment bind")?;
+    let manifest = data
+        .get("manifest")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed("attachment bind"))?;
+    if manifest.is_empty() {
+        return Err(malformed("attachment bind"));
+    }
+    for item in manifest {
+        let bytes = req_num(item, "bytes", "attachment bind")?;
+        if bytes < 1 {
+            return Err(malformed("attachment bind"));
+        }
+        req_nonempty(item, "linkId", "attachment bind")?;
+        req_nonempty(item, "sourceId", "attachment bind")?;
+        req_nonempty(item, "purposeKey", "attachment bind")?;
+        req_nonempty(item, "mediaType", "attachment bind")?;
+        sha256_of(item, "checksumSha256", "attachment bind")?;
+    }
+    let first = &manifest[0];
+    let first_link = req_nonempty(first, "linkId", "attachment bind")?;
+    let first_source = req_nonempty(first, "sourceId", "attachment bind")?;
+    let want_version = expected_target_version.checked_add(1).unwrap_or(-1);
+    if version != want_version
+        || owner_version != want_version
+        || status != "bound"
+        || attachment_set_id != set_id
+        || echoed_set_id != set_id
+        || first_link != attachment_link_id
+        || first_source != id
+    {
+        return Err(malformed("attachment bind"));
+    }
+    Ok(BindReceipt {
+        id,
+        version,
+        status,
+        owner_version,
+        attachment_set_id,
+        attachment_link_id,
+    })
+}
+
+const ATTACHMENT_PURPOSES: [&str; 3] = ["project_document", "deliverable", "handoff"];
+const UPLOAD_MAX_BYTES: i64 = 10 * 1024 * 1024;
+
+fn media_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 100
+        && !value.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+}
+
+pub fn validate_create_attachment_set(
+    input: &CreateAttachmentSet,
+) -> Result<(), ProjectsError> {
+    let reload = || {
+        ProjectsError::Invalid("Reload the project and try again.".to_owned())
+    };
+    if input.target_type != "project"
+        || !bare_id(&input.target_id)
+        || input.component_kind != "record"
+        || !ATTACHMENT_PURPOSES.contains(&input.purpose_key.as_str())
+        || input.expected_target_version < 1
+        || !key_ok(&input.key)
+    {
+        return Err(reload());
+    }
+    if let Some(component_ref) = &input.component_ref {
+        let trimmed = js_trim(component_ref);
+        if trimmed.is_empty()
+            || trimmed.encode_utf16().count() > 180
+            || trimmed.chars().any(char::is_control)
+        {
+            return Err(reload());
+        }
+    }
+    Ok(())
+}
+
+fn create_set_body(input: &CreateAttachmentSet) -> String {
+    let mut body = serde_json::json!({
+        "targetType": input.target_type,
+        "targetId": input.target_id,
+        "componentKind": input.component_kind,
+        "purposeKey": input.purpose_key,
+        "expectedTargetVersion": input.expected_target_version,
+    });
+    if let Some(component_ref) = &input.component_ref {
+        body["componentRef"] = Value::String(js_trim(component_ref).to_owned());
+    }
+    body.to_string()
+}
+
+fn create_set_of(
+    data: &Value,
+    input: &CreateAttachmentSet,
+) -> Result<AttachmentSet, ProjectsError> {
+    let set = attachment_set_of(data)?;
+    let want_ref = input
+        .component_ref
+        .as_deref()
+        .map(js_trim)
+        .filter(|value| !value.is_empty());
+    if set.target_type != "project"
+        || set.target_id != input.target_id
+        || set.component_kind != "record"
+        || set.purpose_key != input.purpose_key
+        || set.expected_target_version != input.expected_target_version
+        || set.component_ref.as_deref() != want_ref
+        || set.state != "draft"
+    {
+        return Err(malformed("attachment set"));
+    }
+    Ok(set)
+}
+
+pub fn validate_reserve_attachment_file(
+    input: &ReserveAttachmentFile,
+) -> Result<(), ProjectsError> {
+    let reload = || {
+        ProjectsError::Invalid("Reload the file set and try again.".to_owned())
+    };
+    let filename = js_trim(&input.filename);
+    if !bare_id(&input.set_id)
+        || filename.is_empty()
+        || filename.encode_utf16().count() > 255
+        || filename.chars().any(char::is_control)
+        || !media_ok(&input.media_type)
+        || !(1..=UPLOAD_MAX_BYTES).contains(&input.bytes)
+        || !key_ok(&input.key)
+    {
+        return Err(reload());
+    }
+    if let Some(caption) = &input.caption {
+        if js_trim(caption).encode_utf16().count() > 1000 {
+            return Err(reload());
+        }
+    }
+    if let Some(supersedes) = &input.supersedes_link_id {
+        if !bare_id(supersedes) {
+            return Err(reload());
+        }
+    }
+    Ok(())
+}
+
+fn reserve_file_body(input: &ReserveAttachmentFile) -> String {
+    let mut body = serde_json::json!({
+        "filename": input.filename,
+        "mediaType": input.media_type,
+        "bytes": input.bytes,
+    });
+    if let Some(caption) = &input.caption {
+        body["caption"] = Value::String(caption.clone());
+    }
+    if let Some(supersedes) = &input.supersedes_link_id {
+        body["supersedesLinkId"] = Value::String(supersedes.clone());
+    }
+    body.to_string()
+}
+
+fn reserve_receipt_of(
+    data: &Value,
+    slug: &str,
+    base: &str,
+) -> Result<ReserveReceipt, ProjectsError> {
+    let upload_id = req_nonempty(data, "uploadIntentId", "attachment reserve")?;
+    let link_id = req_nonempty(data, "attachmentLinkId", "attachment reserve")?;
+    let upload_url = req_nonempty(data, "uploadUrl", "attachment reserve")?;
+    let expires_at = req_num(data, "expiresAt", "attachment reserve")?;
+    let path = format!(
+        "/api/v1/holdings/{}/project-attachments/uploads/{}/content",
+        escape(slug),
+        escape(&upload_id)
+    );
+    let url_ok = upload_url == path
+        || upload_url == format!("{base}{path}");
+    if expires_at < 0 || !url_ok {
+        return Err(malformed("attachment reserve"));
+    }
+    Ok(ReserveReceipt {
+        upload_id,
+        link_id,
+        upload_url,
+        expires_at,
+    })
+}
+
+pub fn validate_complete_attachment_upload(
+    input: &CompleteAttachmentUpload,
+) -> Result<(), ProjectsError> {
+    if !bare_id(&input.upload_id)
+        || !media_ok(&input.media_type)
+        || input.bytes.is_empty()
+        || input.bytes.len() as i64 > UPLOAD_MAX_BYTES
+    {
+        return Err(ProjectsError::Invalid(
+            "Reload the upload and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn scan_attempts_of(row: &Value, kind: &str) -> Result<i64, ProjectsError> {
+    let scan = row
+        .get("scan")
+        .and_then(Value::as_object)
+        .ok_or_else(|| malformed(kind))?;
+    let attempts = scan
+        .get("attempts")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| malformed(kind))?;
+    if attempts < 0 {
+        return Err(malformed(kind));
+    }
+    Ok(attempts)
+}
+
+fn complete_receipt_of(
+    data: &Value,
+    upload_id: &str,
+) -> Result<CompleteReceipt, ProjectsError> {
+    let kind = "attachment upload";
+    let found_id = req_nonempty(data, "uploadIntentId", kind)?;
+    let link_id = req_nonempty(data, "attachmentLinkId", kind)?;
+    let set_id = req_nonempty(data, "attachmentSetId", kind)?;
+    let source_id = req_nonempty(data, "sourceId", kind)?;
+    let state = req_nonempty(data, "state", kind)?;
+    let status = req_text(data, "status", kind)?;
+    let replay = req_bool(data, "replay", kind)?;
+    let scan_attempts = scan_attempts_of(data, kind)?;
+    if found_id != upload_id
+        || !matches!(
+            status.as_str(),
+            "scan_pending" | "available" | "scan_receipt_invalid" | "malware_rejected"
+                | "scan_error" | "destroyed"
+        )
+    {
+        return Err(malformed(kind));
+    }
+    Ok(CompleteReceipt {
+        upload_id: found_id,
+        link_id,
+        set_id,
+        source_id,
+        state,
+        status,
+        scan_attempts,
+        replay,
+    })
+}
+
+fn upload_status_of(data: &Value, upload_id: &str) -> Result<UploadStatus, ProjectsError> {
+    let kind = "attachment upload status";
+    let found_id = req_nonempty(data, "uploadIntentId", kind)?;
+    let link_id = req_nonempty(data, "attachmentLinkId", kind)?;
+    let set_id = req_nonempty(data, "attachmentSetId", kind)?;
+    let link_state = req_nonempty(data, "linkState", kind)?;
+    let status = req_nonempty(data, "status", kind)?;
+    let bindable = req_bool(data, "bindable", kind)?;
+    let expires_at = req_num(data, "expiresAt", kind)?;
+    let scan_attempts = scan_attempts_of(data, kind)?;
+    let scanned_at = opt_num(data, "scannedAt", kind)?;
+    if found_id != upload_id || expires_at < 0 || scanned_at.is_some_and(|value| value < 0) {
+        return Err(malformed(kind));
+    }
+    Ok(UploadStatus {
+        upload_id: found_id,
+        link_id,
+        set_id,
+        source_id: opt_nonempty(data, "sourceId", kind)?,
+        source_state: opt_nonempty(data, "sourceState", kind)?,
+        link_state,
+        status,
+        scan_attempts,
+        bindable,
+        scanned_at,
+        expires_at,
+    })
+}
+
 impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
     fn list_projects<'a>(&'a self) -> Fut<'a, ProjectPage> {
         Box::pin(async move {
@@ -1802,6 +3383,219 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
         })
     }
 
+    fn list_handoffs<'a>(&'a self, project_id: &'a str) -> Fut<'a, HandoffPage> {
+        Box::pin(async move {
+            if project_id.is_empty() {
+                return Err(ProjectsError::Invalid("project id is required".into()));
+            }
+            let suffix = format!("/{}/handoffs", escape(project_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let items = rows_of(&data, "handoff")?
+                .iter()
+                .map(handoff_of)
+                .collect::<Result<Vec<HandoffView>, ProjectsError>>()?;
+            let mut seen = std::collections::BTreeSet::new();
+            if items.iter().any(|found| {
+                found.project_id != project_id || !seen.insert(found.id.clone())
+            }) {
+                return Err(malformed("handoff"));
+            }
+            Ok(HandoffPage { items })
+        })
+    }
+
+    fn prepare_handoff<'a>(&'a self, input: &'a PrepareHandoff) -> Fut<'a, HandoffReceipt> {
+        Box::pin(async move {
+            validate_prepare_handoff(input)?;
+            let suffix = format!("/{}/structure", escape(&input.project_id));
+            let reply = self.post(&suffix, &prepare_handoff_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            let want_handoff = format!("project-handoff-{}", input.key);
+            handoff_receipt_of(
+                &data,
+                &input.project_id,
+                &want_handoff,
+                "handoff_pending",
+                input.expected_version,
+            )
+        })
+    }
+
+    fn decide_handoff<'a>(&'a self, input: &'a DecideHandoff) -> Fut<'a, HandoffReceipt> {
+        Box::pin(async move {
+            validate_decide_handoff(input)?;
+            let suffix = format!("/{}/structure", escape(&input.project_id));
+            let reply = self.post(&suffix, &decide_handoff_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            let want_state = handoff_next_state(&input.action).unwrap_or_default();
+            handoff_receipt_of(
+                &data,
+                &input.project_id,
+                &input.handoff_id,
+                want_state,
+                input.expected_version,
+            )
+        })
+    }
+
+    fn assign_task<'a>(&'a self, input: &'a AssignTask) -> Fut<'a, StructureReceipt> {
+        Box::pin(async move {
+            validate_assign_task(input)?;
+            let suffix = format!("/{}/structure", escape(&input.project_id));
+            let reply = self.post(&suffix, &assign_task_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            let want = StructureReceipt {
+                id: input.project_id.clone(),
+                version: input.expected_version + 1,
+                status: "active".to_owned(),
+                task_id: Some(input.task_id.clone()),
+                binding_version: Some(input.binding_version + 1),
+                actual_id: None,
+            };
+            structure_receipt_of(&data, &input.project_id, input.expected_version, &want)
+        })
+    }
+
+    fn unassign_task<'a>(&'a self, input: &'a UnassignTask) -> Fut<'a, StructureReceipt> {
+        Box::pin(async move {
+            validate_unassign_task(input)?;
+            let suffix = format!("/{}/structure", escape(&input.project_id));
+            let reply = self.post(&suffix, &unassign_task_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            let want = StructureReceipt {
+                id: input.project_id.clone(),
+                version: input.expected_version + 1,
+                status: "active".to_owned(),
+                task_id: Some(input.task_id.clone()),
+                binding_version: Some(0),
+                actual_id: None,
+            };
+            structure_receipt_of(&data, &input.project_id, input.expected_version, &want)
+        })
+    }
+
+    fn link_actual<'a>(&'a self, input: &'a LinkActual) -> Fut<'a, StructureReceipt> {
+        Box::pin(async move {
+            validate_link_actual(input)?;
+            let suffix = format!("/{}/structure", escape(&input.project_id));
+            let reply = self.post(&suffix, &link_actual_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            let want = StructureReceipt {
+                id: input.project_id.clone(),
+                version: input.expected_version + 1,
+                status: "active".to_owned(),
+                task_id: None,
+                binding_version: None,
+                actual_id: Some(format!("project-package-actual-{}", input.key)),
+            };
+            structure_receipt_of(&data, &input.project_id, input.expected_version, &want)
+        })
+    }
+
+    fn list_attachment_sets<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> Fut<'a, AttachmentSetPage> {
+        Box::pin(async move {
+            if project_id.is_empty() {
+                return Err(ProjectsError::Invalid("project id is required".into()));
+            }
+            let suffix = format!("/{}/attachment-sets", escape(project_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let items = rows_of(&data, "attachment set")?
+                .iter()
+                .map(attachment_set_of)
+                .collect::<Result<Vec<AttachmentSet>, ProjectsError>>()?;
+            let mut seen = std::collections::BTreeSet::new();
+            if items.iter().any(|found| {
+                found.target_type != "project"
+                    || found.target_id != project_id
+                    || !seen.insert(found.id.clone())
+            }) {
+                return Err(malformed("attachment set"));
+            }
+            Ok(AttachmentSetPage { items })
+        })
+    }
+
+    fn bind_attachment<'a>(&'a self, input: &'a BindAttachment) -> Fut<'a, BindReceipt> {
+        Box::pin(async move {
+            validate_bind_attachment(input)?;
+            let url = self.bind_url(&input.set_id);
+            let reply = self.post_at(&url, &bind_attachment_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            bind_receipt_of(&data, &input.set_id, input.expected_target_version)
+        })
+    }
+
+    fn create_attachment_set<'a>(
+        &'a self,
+        input: &'a CreateAttachmentSet,
+    ) -> Fut<'a, AttachmentSet> {
+        Box::pin(async move {
+            validate_create_attachment_set(input)?;
+            let url = self.intake_url("/attachment-sets");
+            let reply = self.post_at(&url, &create_set_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            create_set_of(&data, input)
+        })
+    }
+
+    fn reserve_attachment_file<'a>(
+        &'a self,
+        input: &'a ReserveAttachmentFile,
+    ) -> Fut<'a, ReserveReceipt> {
+        Box::pin(async move {
+            validate_reserve_attachment_file(input)?;
+            let suffix = format!("/attachment-sets/{}/files", escape(&input.set_id));
+            let url = self.intake_url(&suffix);
+            let reply = self.post_at(&url, &reserve_file_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            reserve_receipt_of(&data, &self.slug, &self.base)
+        })
+    }
+
+    fn complete_attachment_upload<'a>(
+        &'a self,
+        input: &'a CompleteAttachmentUpload,
+    ) -> Fut<'a, CompleteReceipt> {
+        Box::pin(async move {
+            validate_complete_attachment_upload(input)?;
+            let suffix = format!("/uploads/{}/content", escape(&input.upload_id));
+            let url = self.intake_url(&suffix);
+            let reply = self.put_at(&url, &input.media_type, &input.bytes)?;
+            let data = data_of(&reply.body)?;
+            complete_receipt_of(&data, &input.upload_id)
+        })
+    }
+
+    fn get_attachment_upload_status<'a>(
+        &'a self,
+        upload_id: &'a str,
+    ) -> Fut<'a, UploadStatus> {
+        Box::pin(async move {
+            if upload_id.is_empty() {
+                return Err(ProjectsError::Invalid("upload id is required".into()));
+            }
+            let suffix = format!("/uploads/{}/status", escape(upload_id));
+            let url = self.intake_url(&suffix);
+            if self.slug.is_empty() {
+                return Err(ProjectsError::Invalid("holding slug is required".into()));
+            }
+            let reply = self
+                .transport
+                .get(&url, &self.send_headers())
+                .map_err(ProjectsError::Unavailable)?;
+            if !(200..300).contains(&reply.status) {
+                return Err(map_status(reply.status, &reply.body));
+            }
+            let data = data_of(&reply.body)?;
+            upload_status_of(&data, upload_id)
+        })
+    }
+
     fn get_wbs<'a>(&'a self, project_id: &'a str) -> Fut<'a, Option<Wbs>> {
         Box::pin(async move {
             if project_id.is_empty() {
@@ -1834,6 +3628,20 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             }))
         })
     }
+
+    fn get_project_graph<'a>(&'a self, project_id: &'a str) -> Fut<'a, Option<ProjectGraph>> {
+        Box::pin(async move {
+            if project_id.is_empty() {
+                return Err(ProjectsError::Invalid("project id is required".into()));
+            }
+            let suffix = format!("/{}/graph", escape(project_id));
+            let Some(reply) = self.get_opt(&suffix)? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            Ok(Some(project_graph_of(&data, project_id)?))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1855,10 +3663,36 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
     struct Rec {
         log: Arc<Mutex<Vec<String>>>,
         status: u16,
         body: String,
+    }
+
+    struct BytesRec {
+        log: Arc<Mutex<Vec<(String, Vec<(String, String)>, Vec<u8>)>>>,
+        status: u16,
+        body: String,
+    }
+
+    impl BytesTransport for BytesRec {
+        fn put_bytes(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &[u8],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_vec(),
+            ));
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
     }
 
     impl Transport for Rec {
@@ -1992,6 +3826,465 @@ mod tests {
         .list_members("project-1"))
         .expect_err("denied must fail");
         assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
+    }
+
+    fn attachment_page_json() -> String {
+        r#"{"data":[{"id":"set-1","targetType":"project","targetId":"project-1","componentKind":"record","componentRef":null,"purposeKey":"handoff","expectedTargetVersion":4,"policyVersion":3,"classification":"internal","requiredCount":1,"maxFiles":10,"state":"draft","createdAt":1768435200000,"updatedAt":1768435200000,"links":[{"id":"link-1","sourceId":"source-1","filename":"site-photo.pdf","mediaType":"application/pdf","bytes":1234,"sourceState":"available","linkState":"draft","caption":null,"previewAvailable":true,"createdAt":1768435200000,"expiresAt":1769299200000,"boundAt":null}]}]}"#.to_owned()
+    }
+
+    fn sample_bind() -> BindAttachment {
+        BindAttachment {
+            set_id: "set-1".to_owned(),
+            expected_target_version: 4,
+            key: "proj-attach-bind-key-1".to_owned(),
+        }
+    }
+
+    fn bind_receipt_json() -> String {
+        format!(
+            r#"{{"data":{{"id":"source-1","version":5,"status":"bound","ownerVersion":5,"attachmentSetId":"set-1","attachmentLinkId":"link-1","setId":"set-1","manifest":[{{"linkId":"link-1","sourceId":"source-1","purposeKey":"handoff","checksumSha256":"{}","mediaType":"application/pdf","bytes":1234}}]}}}}"#,
+            "b".repeat(64)
+        )
+    }
+
+    #[test]
+    fn attachment_sets_reads_in_wire_order() {
+        let page = run(http(rec(200, &attachment_page_json())).list_attachment_sets("project-1"))
+            .expect("attachment page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "set-1");
+        assert_eq!(page.items[0].links[0].id, "link-1");
+        assert_eq!(page.items[0].expected_target_version, 4);
+    }
+
+    #[test]
+    fn attachment_sets_rejects_malformed_and_duplicate_rows() {
+        let bad = attachment_page_json().replace(r#""state":"draft""#, r#""state":"lost""#);
+        let err = run(http(rec(200, &bad)).list_attachment_sets("project-1"))
+            .expect_err("bad state must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed attachment set row in projects response".to_owned()
+            )
+        );
+        let dup = r#"{"data":[{"id":"set-1","targetType":"project","targetId":"project-1","componentKind":"record","componentRef":null,"purposeKey":"handoff","expectedTargetVersion":4,"policyVersion":3,"classification":"internal","requiredCount":1,"maxFiles":10,"state":"draft","createdAt":1,"updatedAt":1,"links":[]},{"id":"set-1","targetType":"project","targetId":"project-1","componentKind":"record","componentRef":null,"purposeKey":"handoff","expectedTargetVersion":4,"policyVersion":3,"classification":"internal","requiredCount":1,"maxFiles":10,"state":"draft","createdAt":1,"updatedAt":1,"links":[]}]}"#.to_owned();
+        let err = run(http(rec(200, &dup)).list_attachment_sets("project-1"))
+            .expect_err("duplicate set must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed attachment set row in projects response".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn attachment_sets_denied_never_empty() {
+        let err = run(http(rec(
+            403,
+            r#"{"error":{"code":"PACKAGE_REQUIRED","message":"No access"}}"#,
+        ))
+        .list_attachment_sets("project-1"))
+        .expect_err("denied must fail");
+        assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
+    }
+
+    #[test]
+    fn bind_attachment_posts_and_reads_receipt() {
+        let rec = rec(200, &bind_receipt_json());
+        let log = rec.log.clone();
+        let receipt = run(http(rec).bind_attachment(&sample_bind())).expect("bind receipt");
+        assert_eq!(receipt.attachment_set_id, "set-1");
+        assert_eq!(receipt.version, 5);
+        let calls = log.lock().expect("log lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("/project-attachments/set-1/bind"));
+        assert!(calls[0].contains(r#""expectedTargetVersion":4"#));
+        assert!(calls[0].contains("idempotency-key:proj-attach-bind-key-1"));
+    }
+
+    #[test]
+    fn bind_attachment_validates_before_any_request() {
+        let rec = rec(200, "{}");
+        let log = rec.log.clone();
+        let mut bad = sample_bind();
+        bad.expected_target_version = 0;
+        let err = run(http(rec).bind_attachment(&bad)).expect_err("bad version must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Reload the attachment sets and try again.".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    #[test]
+    fn bind_attachment_denied_conflict_and_malformed_never_succeed() {
+        let err = run(http(rec(
+            403,
+            r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"No file access"}}"#,
+        ))
+        .bind_attachment(&sample_bind()))
+        .expect_err("denied must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Forbidden("No file access".to_owned())
+        );
+        let err = run(http(rec(
+            409,
+            r#"{"error":{"code":"ATTACHMENT_SET_CHANGED","message":"Changed"}}"#,
+        ))
+        .bind_attachment(&sample_bind()))
+        .expect_err("conflict must fail");
+        assert_eq!(err, ProjectsError::Conflict("Changed".to_owned()));
+        let stale = bind_receipt_json().replace(r#""version":5"#, r#""version":9"#);
+        let err = run(http(rec(200, &stale)).bind_attachment(&sample_bind()))
+            .expect_err("stale receipt must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed attachment bind row in projects response".to_owned()
+            )
+        );
+    }
+
+    fn sample_create_set() -> CreateAttachmentSet {
+        CreateAttachmentSet {
+            target_type: "project".to_owned(),
+            target_id: "project-1".to_owned(),
+            component_kind: "record".to_owned(),
+            component_ref: None,
+            purpose_key: "handoff".to_owned(),
+            expected_target_version: 4,
+            key: "proj-attach-create-key-1".to_owned(),
+        }
+    }
+
+    fn create_set_json() -> String {
+        r#"{"data":{"id":"set-new","targetType":"project","targetId":"project-1","componentKind":"record","componentRef":null,"purposeKey":"handoff","expectedTargetVersion":4,"policyVersion":3,"classification":"internal","requiredCount":1,"maxFiles":10,"state":"draft","createdAt":1768435200000,"updatedAt":1768435200000,"links":[]}}"#.to_owned()
+    }
+
+    fn sample_reserve() -> ReserveAttachmentFile {
+        ReserveAttachmentFile {
+            set_id: "set-1".to_owned(),
+            filename: "site-photo.pdf".to_owned(),
+            media_type: "application/pdf".to_owned(),
+            bytes: 1234,
+            caption: None,
+            supersedes_link_id: None,
+            key: "proj-attach-reserve-key-1".to_owned(),
+        }
+    }
+
+    fn reserve_json() -> String {
+        r#"{"data":{"uploadIntentId":"upload-1","attachmentLinkId":"link-9","uploadUrl":"/api/v1/holdings/acme/project-attachments/uploads/upload-1/content","expiresAt":1769299200000}}"#.to_owned()
+    }
+
+    fn sample_complete() -> CompleteAttachmentUpload {
+        CompleteAttachmentUpload {
+            upload_id: "upload-1".to_owned(),
+            media_type: "application/pdf".to_owned(),
+            bytes: vec![1, 2, 3],
+        }
+    }
+
+    fn complete_json(replay: bool) -> String {
+        format!(
+            r#"{{"data":{{"uploadIntentId":"upload-1","attachmentLinkId":"link-9","attachmentSetId":"set-1","sourceId":"source-9","state":"quarantined","status":"scan_pending","scan":{{"attempts":1,"lastResult":null,"lastError":null,"signature":null,"definitionUpdatedAt":null,"scannedAt":null}},"replay":{replay}}}}}"#
+        )
+    }
+
+    fn status_json() -> String {
+        r#"{"data":{"uploadIntentId":"upload-1","attachmentLinkId":"link-9","attachmentSetId":"set-1","sourceId":"source-9","sourceState":"available","linkState":"draft","status":"available","scan":{"attempts":2,"lastResult":"OK","lastError":null,"signature":"sig-1","definitionUpdatedAt":1768435200000,"scannedAt":1768435200000},"bindable":true,"scannedAt":1768435200000,"expiresAt":1769299200000}}"#.to_owned()
+    }
+
+    fn bytes_http(rec: Rec, bytes: BytesRec) -> HttpProjectsPort<Rec> {
+        http(rec).with_upload_transport(Arc::new(bytes))
+    }
+
+    #[test]
+    fn create_attachment_set_posts_and_reads_set() {
+        let rec = rec(201, &create_set_json());
+        let log = rec.log.clone();
+        let set = run(http(rec).create_attachment_set(&sample_create_set()))
+            .expect("created set");
+        assert_eq!(set.id, "set-new");
+        assert_eq!(set.state, "draft");
+        assert_eq!(set.purpose_key, "handoff");
+        assert_eq!(set.expected_target_version, 4);
+        let calls = log.lock().expect("log lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("/project-attachments/attachment-sets"));
+        assert!(calls[0].contains(r#""targetType":"project""#));
+        assert!(calls[0].contains(r#""purposeKey":"handoff""#));
+        assert!(calls[0].contains(r#""expectedTargetVersion":4"#));
+        assert!(calls[0].contains("idempotency-key:proj-attach-create-key-1"));
+    }
+
+    #[test]
+    fn create_attachment_set_validates_before_any_request() {
+        let rec = rec(201, "{}");
+        let log = rec.log.clone();
+        let mut bad = sample_create_set();
+        bad.purpose_key = "everything".to_owned();
+        let err = run(http(rec.clone()).create_attachment_set(&bad))
+            .expect_err("bad purpose must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Reload the project and try again.".to_owned())
+        );
+        let mut bad = sample_create_set();
+        bad.expected_target_version = 0;
+        let err = run(http(rec.clone()).create_attachment_set(&bad))
+            .expect_err("bad version must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Reload the project and try again.".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    #[test]
+    fn create_attachment_set_denied_and_malformed_never_succeed() {
+        let err = run(http(rec(
+            403,
+            r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"No file access"}}"#,
+        ))
+        .create_attachment_set(&sample_create_set()))
+        .expect_err("denied must fail");
+        assert_eq!(err, ProjectsError::Forbidden("No file access".to_owned()));
+        let wrong = create_set_json().replace("project-1", "project-9");
+        let err = run(http(rec(201, &wrong)).create_attachment_set(&sample_create_set()))
+            .expect_err("wrong target must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed attachment set row in projects response".to_owned()
+            )
+        );
+        let bound = create_set_json().replace(r#""state":"draft""#, r#""state":"bound""#);
+        let err = run(http(rec(201, &bound)).create_attachment_set(&sample_create_set()))
+            .expect_err("bound set must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed attachment set row in projects response".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn reserve_attachment_file_posts_and_reads_receipt() {
+        let rec = rec(201, &reserve_json());
+        let log = rec.log.clone();
+        let receipt = run(http(rec).reserve_attachment_file(&sample_reserve()))
+            .expect("reserve receipt");
+        assert_eq!(receipt.upload_id, "upload-1");
+        assert_eq!(receipt.link_id, "link-9");
+        assert_eq!(receipt.expires_at, 1_769_299_200_000);
+        let calls = log.lock().expect("log lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("/project-attachments/attachment-sets/set-1/files"));
+        assert!(calls[0].contains(r#""filename":"site-photo.pdf""#));
+        assert!(calls[0].contains(r#""bytes":1234"#));
+        assert!(calls[0].contains("idempotency-key:proj-attach-reserve-key-1"));
+    }
+
+    #[test]
+    fn reserve_attachment_file_validates_before_any_request() {
+        let rec = rec(201, "{}");
+        let log = rec.log.clone();
+        let mut bad = sample_reserve();
+        bad.bytes = 0;
+        let err = run(http(rec.clone()).reserve_attachment_file(&bad))
+            .expect_err("empty file must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Reload the file set and try again.".to_owned())
+        );
+        let mut bad = sample_reserve();
+        bad.bytes = 10 * 1024 * 1024 + 1;
+        let err = run(http(rec.clone()).reserve_attachment_file(&bad))
+            .expect_err("oversize must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Reload the file set and try again.".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    #[test]
+    fn reserve_attachment_file_denied_and_malformed_never_succeed() {
+        let err = run(http(rec(
+            403,
+            r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"No file access"}}"#,
+        ))
+        .reserve_attachment_file(&sample_reserve()))
+        .expect_err("denied must fail");
+        assert_eq!(err, ProjectsError::Forbidden("No file access".to_owned()));
+        let wrong = reserve_json().replace("uploads/upload-1", "uploads/upload-9");
+        let err = run(http(rec(201, &wrong)).reserve_attachment_file(&sample_reserve()))
+            .expect_err("wrong upload url must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed attachment reserve row in projects response".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn complete_attachment_upload_puts_bytes_and_reads_receipt() {
+        let bytes = BytesRec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 202,
+            body: complete_json(false),
+        };
+        let log = bytes.log.clone();
+        let receipt = run(
+            bytes_http(rec(200, "{}"), bytes).complete_attachment_upload(&sample_complete()),
+        )
+        .expect("complete receipt");
+        assert_eq!(receipt.upload_id, "upload-1");
+        assert_eq!(receipt.link_id, "link-9");
+        assert_eq!(receipt.set_id, "set-1");
+        assert_eq!(receipt.source_id, "source-9");
+        assert_eq!(receipt.status, "scan_pending");
+        assert!(!receipt.replay);
+        let calls = log.lock().expect("log lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/project-attachments/uploads/upload-1/content"));
+        assert!(calls[0].1.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("content-type") && value == "application/pdf"
+        }));
+        assert_eq!(calls[0].2, vec![1, 2, 3]);
+        let replayed = run(
+            bytes_http(
+                rec(200, "{}"),
+                BytesRec {
+                    log: Arc::new(Mutex::new(Vec::new())),
+                    status: 202,
+                    body: complete_json(true),
+                },
+            )
+            .complete_attachment_upload(&sample_complete()),
+        )
+        .expect("replay receipt");
+        assert!(replayed.replay);
+    }
+
+    #[test]
+    fn complete_attachment_upload_without_transport_fails_closed() {
+        let rec = rec(202, &complete_json(false));
+        let log = rec.log.clone();
+        let err = run(http(rec).complete_attachment_upload(&sample_complete()))
+            .expect_err("missing transport must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable("attachment upload is unavailable".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    #[test]
+    fn complete_attachment_upload_validates_and_denied_never_succeed() {
+        let bytes = BytesRec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 202,
+            body: complete_json(false),
+        };
+        let log = bytes.log.clone();
+        let mut bad = sample_complete();
+        bad.bytes = Vec::new();
+        let err = run(
+            bytes_http(rec(200, "{}"), bytes).complete_attachment_upload(&bad),
+        )
+        .expect_err("empty bytes must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Reload the upload and try again.".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+        let denied = run(
+            bytes_http(
+                rec(200, "{}"),
+                BytesRec {
+                    log: Arc::new(Mutex::new(Vec::new())),
+                    status: 403,
+                    body: r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"No file access"}}"#
+                        .to_owned(),
+                },
+            )
+            .complete_attachment_upload(&sample_complete()),
+        )
+        .expect_err("denied must fail");
+        assert_eq!(denied, ProjectsError::Forbidden("No file access".to_owned()));
+        let wrong = complete_json(false).replace("upload-1", "upload-9");
+        let err = run(
+            bytes_http(
+                rec(200, "{}"),
+                BytesRec {
+                    log: Arc::new(Mutex::new(Vec::new())),
+                    status: 202,
+                    body: wrong,
+                },
+            )
+            .complete_attachment_upload(&sample_complete()),
+        )
+        .expect_err("wrong upload id must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed attachment upload row in projects response".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn attachment_upload_status_reads_scan_state() {
+        let rec = rec(200, &status_json());
+        let log = rec.log.clone();
+        let status = run(http(rec).get_attachment_upload_status("upload-1"))
+            .expect("upload status");
+        assert_eq!(status.upload_id, "upload-1");
+        assert_eq!(status.link_id, "link-9");
+        assert_eq!(status.set_id, "set-1");
+        assert_eq!(status.source_id.as_deref(), Some("source-9"));
+        assert_eq!(status.status, "available");
+        assert!(status.bindable);
+        assert_eq!(status.scan_attempts, 2);
+        assert_eq!(status.scanned_at, Some(1_768_435_200_000));
+        let calls = log.lock().expect("log lock");
+        assert_eq!(
+            calls.as_slice(),
+            ["http://127.0.0.1:4100/api/v1/holdings/acme/project-attachments/uploads/upload-1/status"]
+        );
+    }
+
+    #[test]
+    fn attachment_upload_status_denied_and_malformed_never_empty() {
+        let err = run(http(rec(
+            403,
+            r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"No file access"}}"#,
+        ))
+        .get_attachment_upload_status("upload-1"))
+        .expect_err("denied must fail");
+        assert_eq!(err, ProjectsError::Forbidden("No file access".to_owned()));
+        let bad = status_json().replace(r#""bindable":true"#, r#""bindable":"yes""#);
+        let err = run(http(rec(200, &bad)).get_attachment_upload_status("upload-1"))
+            .expect_err("malformed bindable must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed attachment upload status row in projects response".to_owned()
+            )
+        );
+        let err = run(http(rec(200, &status_json())).get_attachment_upload_status(""))
+            .expect_err("missing upload must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("upload id is required".to_owned())
+        );
     }
 
     fn sample_save() -> SaveProject {
@@ -3338,5 +5631,81 @@ mod tests {
         bad.key = "short".to_owned();
         check(&bad, "Reload the cost allocations and try again.");
         assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    fn graph_json() -> String {
+        let task1 = r#"{"id":"task-1","title":"Pour slab","state":"ready","version":2,"assignee_user_id":"user-1","milestone_id":"ms-1","binding_version":3}"#;
+        let task2 = r#"{"id":"task-2","title":"Order steel","state":"draft","version":1,"assignee_user_id":"user-2","milestone_id":null,"binding_version":null}"#;
+        format!(
+            r#"{{"data":{{"project":{{"id":"project-1","company_id":"co1","branch_id":null,"department_id":null,"title":"Alpha","description":"Site build","owner_user_id":"user-1","lifecycle_status":"active","version":2,"updated_at":1768435200000}},"packages":[{{"id":"ms-1","company_id":"co1","project_id":"project-1","parent_milestone_id":null,"ordinal_position":1,"title":"Foundation","description":"Pour slab","due_at":1768435200000,"owner_user_id":"user-1","owner_name":"Ada","state":"planned","is_overdue":false,"version":1,"created_by":"user-1","completed_at":null,"created_at":1768435200000,"updated_at":1768435200000,"depends_on_ids":[],"depends_on_titles":[],"blocked_by_titles":[],"blocked_by_count":0,"wbs":"1","depth":0,"tasks":[{task1}],"approvedMinutes":125,"costByCurrency":{{"THB":"7501"}}}}],"tasks":[{task1},{task2}],"actuals":[{{"id":"ga-1","milestone_id":"ms-1","source_kind":"work_log","source_id":"log-1","source_version":2,"minutes":125,"amount_minor":null,"currency":null,"user_id":"user-1","current_source_version":2,"source_state":"approved","journal_status":null,"journal_id":null}},{{"id":"ga-2","milestone_id":"ms-1","source_kind":"cost_allocation","source_id":"alloc-1","source_version":3,"minutes":null,"amount_minor":7501,"currency":"THB","user_id":"user-2","current_source_version":3,"source_state":"approved","journal_status":"posted","journal_id":"journal-1"}}],"edges":[{{"from":"ms-1","to":"task-1","kind":"task"}}],"unassignedTasks":[{task2}],"canReadCosts":true,"isProjectOwner":true,"totals":{{"approvedMinutes":125,"costByCurrency":{{"THB":"7501"}}}}}},"context":{{}}}}"#
+        )
+    }
+
+    #[test]
+    fn project_graph_reads_strict_detail() {
+        let got = run(http(rec(200, &graph_json())).get_project_graph("project-1"))
+            .expect("graph")
+            .expect("some graph");
+        assert_eq!(got.project.title, "Alpha");
+        assert_eq!(got.packages.len(), 1);
+        assert_eq!(got.packages[0].wbs, "1");
+        assert_eq!(got.packages[0].tasks.len(), 1);
+        assert_eq!(got.packages[0].cost_by_currency, vec![("THB".to_owned(), 7501)]);
+        assert_eq!(got.tasks.len(), 2);
+        assert_eq!(got.unassigned_tasks[0].id, "task-2");
+        assert_eq!(got.actuals.len(), 2);
+        assert_eq!(got.totals.approved_minutes, 125);
+        assert!(got.can_read_costs);
+        assert!(got.is_project_owner);
+    }
+
+    #[test]
+    fn project_graph_rejects_malformed_totals_and_edges() {
+        let bad = graph_json().replace(
+            r#""totals":{"approvedMinutes":125"#,
+            r#""totals":{"approvedMinutes":124"#,
+        );
+        let err = run(http(rec(200, &bad)).get_project_graph("project-1"))
+            .expect_err("totals mismatch must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed project graph row in projects response".to_owned()
+            )
+        );
+        let bad = graph_json().replace(r#""kind":"task""#, r#""kind":"blocks""#);
+        let err = run(http(rec(200, &bad)).get_project_graph("project-1"))
+            .expect_err("unknown edge kind must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed project graph row in projects response".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn project_graph_denied_and_missing_never_empty() {
+        let err = run(http(rec(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+        ))
+        .get_project_graph("project-1"))
+        .expect_err("forbidden must fail");
+        assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
+        assert_eq!(
+            run(http(rec(
+                404,
+                r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Project not found."}}"#,
+            ))
+            .get_project_graph("gone"))
+            .expect("specific missing"),
+            None
+        );
+        let err = run(http(rec(200, &graph_json())).get_project_graph("")).expect_err("empty id");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("project id is required".to_owned())
+        );
     }
 }

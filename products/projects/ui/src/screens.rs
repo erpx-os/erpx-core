@@ -3,10 +3,14 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    CostAllocation, CostAllocationPage, CostSource, CostSourcePage, CreateCost, CreateMilestone,
-    DecideCost, DecideWorkLog, MemberPage, Milestone, MilestonePage, Project, ProjectMember,
-    ProjectPage, ProjectsError, ProjectsPort, ReviseMilestone, SaveProject, SaveWorkLog,
-    TransitionMilestone, Wbs, WorkLog, WorkLogPage, amount_minor_of, js_trim,
+    AssignTask, AttachmentLink, AttachmentSet, AttachmentSetPage, BindAttachment,
+    CompleteAttachmentUpload, CostAllocation, CostAllocationPage, CostSource, CostSourcePage,
+    CreateAttachmentSet, CreateCost, CreateMilestone, DecideCost, DecideHandoff, DecideWorkLog,
+    GraphActual, GraphPackage, GraphTask, HandoffPage, HandoffView, LinkActual, MemberPage,
+    Milestone, MilestonePage, PrepareHandoff, Project, ProjectGraph, ProjectMember, ProjectPage,
+    ProjectsError, ProjectsPort, ReserveAttachmentFile, ReserveReceipt, ReviseMilestone,
+    SaveProject, SaveWorkLog, TransitionMilestone, UnassignTask, UploadStatus, Wbs, WorkLog,
+    WorkLogPage, amount_minor_of, js_trim,
 };
 
 const CSS: &str = include_str!("projects.css");
@@ -168,6 +172,90 @@ pub fn pick_member(page: &MemberPage, id: &str) -> Pick {
     match find_member(page, id) {
         Some(member) => Pick::Show(member.user_id.clone()),
         None => Pick::Missing(id.to_owned()),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectLink {
+    pub slug: String,
+    pub id: String,
+}
+
+pub fn project_link(slug: &str, id: &str) -> Option<ProjectLink> {
+    if slug.is_empty() || slug.contains('/') || slug.chars().any(char::is_control) {
+        return None;
+    }
+    if id.is_empty() || id.chars().any(char::is_control) {
+        return None;
+    }
+    Some(ProjectLink {
+        slug: slug.to_owned(),
+        id: id.to_owned(),
+    })
+}
+
+pub fn project_href(link: &ProjectLink) -> String {
+    format!(
+        "/holdings/{}/projects-routines/projects/{}",
+        erpx_client::wire::escape(&link.slug),
+        erpx_client::wire::escape(&link.id)
+    )
+}
+
+fn unescape(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let digit = |byte: u8| -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hi = digit(*bytes.get(index + 1)?)?;
+            let lo = digit(*bytes.get(index + 2)?)?;
+            out.push(hi * 16 + lo);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+pub fn project_link_of(href: &str) -> Option<ProjectLink> {
+    if href.contains('?') || href.contains('#') {
+        return None;
+    }
+    let parts: Vec<&str> = href.split('/').collect();
+    if parts.len() != 6
+        || parts[0] != ""
+        || parts[1] != "holdings"
+        || parts[3] != "projects-routines"
+        || parts[4] != "projects"
+    {
+        return None;
+    }
+    project_link(&unescape(parts[2])?, &unescape(parts[5])?)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Opened {
+    Show(Project),
+    Missing(String),
+    Denied(ProjectsError),
+}
+
+pub async fn open_project(port: &dyn ProjectsPort, link: &ProjectLink) -> Opened {
+    match port.get_project(&link.id).await {
+        Ok(Some(project)) => Opened::Show(project),
+        Ok(None) => Opened::Missing(link.id.clone()),
+        Err(error) => Opened::Denied(error),
     }
 }
 
@@ -528,6 +616,575 @@ pub fn revise_cost_draft(
         amount: js_trim(amount_text).to_owned(),
         expected_version: Some(alloc.version),
         expected_id: Some(alloc.id.clone()),
+        key: key.to_owned(),
+    })
+}
+
+pub fn handoff_row(handoff: &HandoffView) -> Row {
+    Row {
+        id: handoff.id.clone(),
+        title: handoff.status.clone(),
+        sub: join_bits(&[
+            &handoff.recipient_id,
+            &handoff.prepared_by,
+            &day_text(handoff.prepared_at),
+        ]),
+    }
+}
+
+pub fn handoff_rows(page: &HandoffPage) -> Vec<Row> {
+    page.items.iter().map(handoff_row).collect()
+}
+
+pub fn find_handoff<'a>(page: &'a HandoffPage, id: &str) -> Option<&'a HandoffView> {
+    page.items.iter().find(|handoff| handoff.id == id)
+}
+
+pub fn pick_handoff(page: &HandoffPage, id: &str) -> Pick {
+    match find_handoff(page, id) {
+        Some(handoff) => Pick::Show(handoff.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn handoff_actions(handoff: &HandoffView) -> Vec<&'static str> {
+    match handoff.status.as_str() {
+        "pending" => vec!["accept-handoff", "reject-handoff", "cancel-handoff"],
+        "accepted" => vec!["reopen"],
+        _ => Vec::new(),
+    }
+}
+
+pub fn handoff_label(action: &str) -> &'static str {
+    match action {
+        "accept-handoff" => "Accept",
+        "reject-handoff" => "Reject",
+        "cancel-handoff" => "Cancel",
+        "reopen" => "Reopen",
+        "prepare-handoff" => "Prepare",
+        _ => "Decide",
+    }
+}
+
+pub fn prepare_handoff_key(nonce: &str) -> String {
+    format!("proj-handoff-{nonce}")
+}
+
+pub fn decide_handoff_key(nonce: &str, handoff_version: i64) -> String {
+    format!("proj-handoff-decide-{nonce}-v{handoff_version}")
+}
+
+fn handoff_key_ok(key: &str) -> bool {
+    (8..=180).contains(&key.chars().count())
+        && !key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+}
+
+pub fn prepare_handoff_draft(
+    project_id: &str,
+    expected_version: i64,
+    recipient_id: &str,
+    evidence: &str,
+    reason: &str,
+    key: &str,
+) -> Result<PrepareHandoff, String> {
+    if project_id.is_empty() || expected_version < 1 {
+        return Err("Reload the project and try again.".to_owned());
+    }
+    if recipient_id.is_empty()
+        || recipient_id.encode_utf16().count() > 200
+        || recipient_id.chars().any(char::is_control)
+    {
+        return Err("Choose a recipient from the project members.".to_owned());
+    }
+    let evidence_len = js_trim(evidence).chars().count();
+    if !(3..=10_000).contains(&evidence_len) {
+        return Err("Enter evidence of 3 to 10000 characters.".to_owned());
+    }
+    let reason_len = js_trim(reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err("Enter a reason of 3 to 2000 characters.".to_owned());
+    }
+    if !handoff_key_ok(key) {
+        return Err("Reload the handoffs and try again.".to_owned());
+    }
+    Ok(PrepareHandoff {
+        project_id: project_id.to_owned(),
+        expected_version,
+        recipient_id: recipient_id.to_owned(),
+        evidence: evidence.to_owned(),
+        reason: reason.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
+pub fn decide_handoff_draft(
+    project_id: &str,
+    expected_version: i64,
+    handoff: &HandoffView,
+    action: &str,
+    reason: &str,
+    key: &str,
+) -> Result<DecideHandoff, String> {
+    if project_id.is_empty() || expected_version < 1 || handoff.version < 1 {
+        return Err("Reload the handoffs and try again.".to_owned());
+    }
+    if !handoff_actions(handoff).iter().any(|seen| *seen == action) {
+        return Err("Choose an action available for this handoff.".to_owned());
+    }
+    let reason_len = js_trim(reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err("Enter a reason of 3 to 2000 characters.".to_owned());
+    }
+    if !handoff_key_ok(key) {
+        return Err("Reload the handoffs and try again.".to_owned());
+    }
+    Ok(DecideHandoff {
+        project_id: project_id.to_owned(),
+        handoff_id: handoff.id.clone(),
+        handoff_version: handoff.version,
+        expected_version,
+        action: action.to_owned(),
+        reason: reason.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
+pub fn attachment_set_row(set: &AttachmentSet) -> Row {
+    Row {
+        id: set.id.clone(),
+        title: set.state.clone(),
+        sub: join_bits(&[
+            &set.purpose_key,
+            &set.component_kind,
+            &day_text(set.created_at),
+        ]),
+    }
+}
+
+pub fn attachment_set_rows(page: &AttachmentSetPage) -> Vec<Row> {
+    page.items.iter().map(attachment_set_row).collect()
+}
+
+pub fn find_attachment_set<'a>(
+    page: &'a AttachmentSetPage,
+    id: &str,
+) -> Option<&'a AttachmentSet> {
+    page.items.iter().find(|set| set.id == id)
+}
+
+pub fn pick_attachment_set(page: &AttachmentSetPage, id: &str) -> Pick {
+    match find_attachment_set(page, id) {
+        Some(set) => Pick::Show(set.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn attachment_link_row(link: &AttachmentLink) -> Row {
+    Row {
+        id: link.id.clone(),
+        title: link.filename.clone(),
+        sub: join_bits(&[
+            &link.media_type,
+            &link.link_state,
+            &day_text(link.created_at),
+        ]),
+    }
+}
+
+pub fn attachment_link_rows(set: &AttachmentSet) -> Vec<Row> {
+    set.links.iter().map(attachment_link_row).collect()
+}
+
+pub fn set_bindable(set: &AttachmentSet) -> bool {
+    set.state == "draft" && set.expected_target_version >= 1
+}
+
+pub fn bind_attachment_key(nonce: &str) -> String {
+    format!("proj-attach-bind-{nonce}")
+}
+
+fn attachment_key_ok(key: &str) -> bool {
+    (8..=180).contains(&key.chars().count())
+        && !key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+}
+
+pub fn bind_attachment_draft(
+    set: &AttachmentSet,
+    key: &str,
+) -> Result<BindAttachment, String> {
+    if !set_bindable(set) || !attachment_key_ok(key) {
+        return Err("Reload the attachment sets and try again.".to_owned());
+    }
+    Ok(BindAttachment {
+        set_id: set.id.clone(),
+        expected_target_version: set.expected_target_version,
+        key: key.to_owned(),
+    })
+}
+
+pub fn attachment_purposes() -> [&'static str; 3] {
+    ["project_document", "deliverable", "handoff"]
+}
+
+pub fn purpose_label(purpose: &str) -> &'static str {
+    match purpose {
+        "deliverable" => "Deliverable",
+        "handoff" => "Handoff",
+        _ => "Project document",
+    }
+}
+
+pub fn create_set_key(nonce: &str) -> String {
+    format!("proj-attach-create-{nonce}")
+}
+
+pub fn create_set_draft(
+    project: &Project,
+    purpose: &str,
+    component_ref: &str,
+    key: &str,
+) -> Result<CreateAttachmentSet, String> {
+    if project.id.is_empty() || project.version < 1 {
+        return Err("Reload the project and try again.".to_owned());
+    }
+    if !attachment_purposes().contains(&purpose) {
+        return Err("Choose a file purpose.".to_owned());
+    }
+    let trimmed = js_trim(component_ref);
+    if trimmed.encode_utf16().count() > 180 || trimmed.chars().any(char::is_control) {
+        return Err("Review the file context.".to_owned());
+    }
+    if !attachment_key_ok(key) {
+        return Err("Reload the project and try again.".to_owned());
+    }
+    Ok(CreateAttachmentSet {
+        target_type: "project".to_owned(),
+        target_id: project.id.clone(),
+        component_kind: "record".to_owned(),
+        component_ref: if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        },
+        purpose_key: purpose.to_owned(),
+        expected_target_version: project.version,
+        key: key.to_owned(),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadFile {
+    pub name: String,
+    pub media_type: String,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+pub fn upload_media_type(name: &str, content_type: Option<&str>) -> Option<String> {
+    const MEDIA: [&str; 11] = [
+        "application/pdf",
+        "image/jpeg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+        "text/plain",
+        "application/zip",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/msword",
+    ];
+    if let Some(content_type) = content_type {
+        let lowered = content_type.trim().to_lowercase();
+        if MEDIA.contains(&lowered.as_str()) {
+            return Some(lowered);
+        }
+    }
+    let lowered = name.to_lowercase();
+    let media = if lowered.ends_with(".pdf") {
+        "application/pdf"
+    } else if lowered.ends_with(".jpg") || lowered.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lowered.ends_with(".png") {
+        "image/png"
+    } else if lowered.ends_with(".gif") {
+        "image/gif"
+    } else if lowered.ends_with(".webp") {
+        "image/webp"
+    } else if lowered.ends_with(".txt") {
+        "text/plain"
+    } else if lowered.ends_with(".zip") {
+        "application/zip"
+    } else if lowered.ends_with(".docx") {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    } else if lowered.ends_with(".xlsx") {
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    } else if lowered.ends_with(".pptx") {
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    } else if lowered.ends_with(".doc") {
+        "application/msword"
+    } else {
+        return None;
+    };
+    Some(media.to_owned())
+}
+
+pub fn upload_file_ok(file: &UploadFile) -> bool {
+    let name = file.name.trim();
+    !name.is_empty()
+        && name.encode_utf16().count() <= 255
+        && !name.chars().any(char::is_control)
+        && upload_media_type(&file.name, Some(&file.media_type)).as_deref()
+            == Some(file.media_type.as_str())
+        && (1..=10 * 1024 * 1024).contains(&file.bytes.len())
+}
+
+pub fn reserve_file_key(nonce: &str) -> String {
+    format!("proj-attach-reserve-{nonce}")
+}
+
+pub fn reserve_file_draft(
+    set: &AttachmentSet,
+    file: &UploadFile,
+    caption: &str,
+    key: &str,
+) -> Result<ReserveAttachmentFile, String> {
+    if !set_bindable(set) {
+        return Err("Reload the attachment sets and try again.".to_owned());
+    }
+    if !upload_file_ok(file) {
+        return Err("Select a PDF, image, or document between 1 byte and 10 MB.".to_owned());
+    }
+    let trimmed_caption = js_trim(caption);
+    if trimmed_caption.encode_utf16().count() > 1000 {
+        return Err("Review the file caption.".to_owned());
+    }
+    if !attachment_key_ok(key) {
+        return Err("Reload the attachment sets and try again.".to_owned());
+    }
+    Ok(ReserveAttachmentFile {
+        set_id: set.id.clone(),
+        filename: file.name.trim().to_owned(),
+        media_type: file.media_type.clone(),
+        bytes: file.bytes.len() as i64,
+        caption: if trimmed_caption.is_empty() {
+            None
+        } else {
+            Some(trimmed_caption.to_owned())
+        },
+        supersedes_link_id: None,
+        key: key.to_owned(),
+    })
+}
+
+pub fn complete_upload_draft(
+    reservation: &ReserveReceipt,
+    file: &UploadFile,
+) -> Result<CompleteAttachmentUpload, String> {
+    if reservation.upload_id.is_empty() || !upload_file_ok(file) {
+        return Err("Reload the upload and try again.".to_owned());
+    }
+    Ok(CompleteAttachmentUpload {
+        upload_id: reservation.upload_id.clone(),
+        media_type: file.media_type.clone(),
+        bytes: file.bytes.as_ref().clone(),
+    })
+}
+
+pub fn upload_status_row(status: &UploadStatus) -> Row {
+    Row {
+        id: status.upload_id.clone(),
+        title: status.status.clone(),
+        sub: join_bits(&[
+            &status.link_state,
+            if status.bindable {
+                "Ready to bind"
+            } else {
+                "Not ready to bind"
+            },
+            &day_text(status.scanned_at.unwrap_or(0)),
+        ]),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActualOption {
+    pub kind: &'static str,
+    pub id: String,
+    pub version: i64,
+}
+
+pub fn actual_options(logs: &WorkLogPage, allocs: &CostAllocationPage) -> Vec<ActualOption> {
+    let mut out = Vec::new();
+    for log in &logs.items {
+        if log.state == "approved" && log.version >= 1 {
+            out.push(ActualOption {
+                kind: "work_log",
+                id: log.id.clone(),
+                version: log.version,
+            });
+        }
+    }
+    for alloc in &allocs.items {
+        if alloc.state == "approved" && alloc.version >= 1 {
+            out.push(ActualOption {
+                kind: "cost_allocation",
+                id: alloc.id.clone(),
+                version: alloc.version,
+            });
+        }
+    }
+    out
+}
+
+pub fn find_actual<'a>(options: &'a [ActualOption], kind: &str, id: &str) -> Option<&'a ActualOption> {
+    options
+        .iter()
+        .find(|option| option.kind == kind && option.id == id)
+}
+
+pub fn actual_label(kind: &str) -> &'static str {
+    match kind {
+        "work_log" => "Work log",
+        "cost_allocation" => "Cost allocation",
+        _ => "Actual source",
+    }
+}
+
+pub fn assign_task_key(nonce: &str) -> String {
+    format!("proj-structure-assign-{nonce}")
+}
+
+pub fn unassign_task_key(nonce: &str) -> String {
+    format!("proj-structure-unassign-{nonce}")
+}
+
+pub fn link_actual_key(nonce: &str) -> String {
+    format!("proj-structure-link-{nonce}")
+}
+
+fn task_version_of(text: &str) -> Result<i64, String> {
+    js_trim(text)
+        .parse::<i64>()
+        .ok()
+        .filter(|version| *version >= 1)
+        .ok_or_else(|| "Enter a task version of 1 or more.".to_owned())
+}
+
+fn binding_version_of(text: &str, min: i64) -> Result<i64, String> {
+    js_trim(text)
+        .parse::<i64>()
+        .ok()
+        .filter(|version| *version >= min)
+        .ok_or_else(|| format!("Enter a binding version of {min} or more."))
+}
+
+fn structure_task_id(task_id: &str) -> Result<(), String> {
+    if task_id.is_empty()
+        || task_id.encode_utf16().count() > 200
+        || task_id.chars().any(char::is_control)
+    {
+        return Err("Choose a task to assign.".to_owned());
+    }
+    Ok(())
+}
+
+fn structure_reason(reason: &str) -> Result<(), String> {
+    let reason_len = js_trim(reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err("Enter a reason of 3 to 2000 characters.".to_owned());
+    }
+    Ok(())
+}
+
+pub fn assign_task_draft(
+    project_id: &str,
+    expected_version: i64,
+    milestone: &Milestone,
+    task_id: &str,
+    task_version: &str,
+    binding_version: &str,
+    reason: &str,
+    key: &str,
+) -> Result<AssignTask, String> {
+    if project_id.is_empty() || expected_version < 1 || milestone.version < 1 {
+        return Err("Reload the work breakdown and try again.".to_owned());
+    }
+    structure_task_id(task_id)?;
+    structure_reason(reason)?;
+    if !handoff_key_ok(key) {
+        return Err("Reload the work breakdown and try again.".to_owned());
+    }
+    Ok(AssignTask {
+        project_id: project_id.to_owned(),
+        expected_version,
+        task_id: task_id.to_owned(),
+        task_version: task_version_of(task_version)?,
+        milestone_id: milestone.id.clone(),
+        milestone_version: milestone.version,
+        binding_version: binding_version_of(binding_version, 0)?,
+        reason: reason.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
+pub fn unassign_task_draft(
+    project_id: &str,
+    expected_version: i64,
+    task_id: &str,
+    task_version: &str,
+    binding_version: &str,
+    reason: &str,
+    key: &str,
+) -> Result<UnassignTask, String> {
+    if project_id.is_empty() || expected_version < 1 {
+        return Err("Reload the work breakdown and try again.".to_owned());
+    }
+    structure_task_id(task_id)?;
+    structure_reason(reason)?;
+    if !handoff_key_ok(key) {
+        return Err("Reload the work breakdown and try again.".to_owned());
+    }
+    Ok(UnassignTask {
+        project_id: project_id.to_owned(),
+        expected_version,
+        task_id: task_id.to_owned(),
+        task_version: task_version_of(task_version)?,
+        binding_version: binding_version_of(binding_version, 1)?,
+        reason: reason.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
+pub fn link_actual_draft(
+    project_id: &str,
+    expected_version: i64,
+    milestone: &Milestone,
+    source: &ActualOption,
+    reason: &str,
+    key: &str,
+) -> Result<LinkActual, String> {
+    if project_id.is_empty() || expected_version < 1 || milestone.version < 1 {
+        return Err("Reload the work breakdown and try again.".to_owned());
+    }
+    if !matches!(source.kind, "work_log" | "cost_allocation")
+        || source.id.is_empty()
+        || source.version < 1
+    {
+        return Err("Choose an approved project time or cost source.".to_owned());
+    }
+    structure_reason(reason)?;
+    if !handoff_key_ok(key) {
+        return Err("Reload the work breakdown and try again.".to_owned());
+    }
+    Ok(LinkActual {
+        project_id: project_id.to_owned(),
+        expected_version,
+        milestone_id: milestone.id.clone(),
+        milestone_version: milestone.version,
+        source_kind: source.kind.to_owned(),
+        source_id: source.id.clone(),
+        source_version: source.version,
+        reason: reason.to_owned(),
         key: key.to_owned(),
     })
 }
@@ -1073,6 +1730,184 @@ fn member_detail(member: &ProjectMember, owner_id: Option<&str>) -> Element {
     }
 }
 
+fn handoff_detail(handoff: &HandoffView) -> Element {
+    let decided_at = handoff.decided_at.map(day_text).unwrap_or_default();
+    rsx! {
+        dl { class: "proj-fields",
+            div { class: "proj-field", dt { "Status" } dd { "{handoff.status}" } }
+            div { class: "proj-field", dt { "Version" } dd { "{handoff.version}" } }
+            div { class: "proj-field", dt { "Recipient" } dd { "{handoff.recipient_id}" } }
+            div { class: "proj-field", dt { "Prepared by" } dd { "{handoff.prepared_by}" } }
+            div { class: "proj-field", dt { "Prepared" } dd { "{day_text(handoff.prepared_at)}" } }
+            div { class: "proj-field", dt { "Source version" } dd { "{handoff.source_project_version}" } }
+            div { class: "proj-field", dt { "Approved minutes" } dd { "{handoff.approved_minutes}" } }
+            div { class: "proj-field", dt { "Evidence" } dd { "{handoff.evidence}" } }
+            div { class: "proj-field", dt { "Snapshot" } dd { "{handoff.snapshot_sha256}" } }
+            if !handoff.decided_by.is_empty() {
+                div { class: "proj-field", dt { "Decided by" } dd { "{handoff.decided_by}" } }
+            }
+            if !decided_at.is_empty() {
+                div { class: "proj-field", dt { "Decided" } dd { "{decided_at}" } }
+            }
+            if !handoff.decision_reason.is_empty() {
+                div { class: "proj-field", dt { "Decision reason" } dd { "{handoff.decision_reason}" } }
+            }
+        }
+    }
+}
+
+fn attachment_set_detail(set: &AttachmentSet) -> Element {
+    rsx! {
+        dl { class: "proj-fields",
+            div { class: "proj-field", dt { "State" } dd { "{set.state}" } }
+            div { class: "proj-field", dt { "Purpose" } dd { "{set.purpose_key}" } }
+            div { class: "proj-field", dt { "Component" } dd { "{set.component_kind}" } }
+            div { class: "proj-field", dt { "Expected version" } dd { "{set.expected_target_version}" } }
+            div { class: "proj-field", dt { "Policy version" } dd { "{set.policy_version}" } }
+            div { class: "proj-field", dt { "Classification" } dd { "{set.classification}" } }
+            div { class: "proj-field", dt { "Required" } dd { "{set.required_count}" } }
+            div { class: "proj-field", dt { "Max files" } dd { "{set.max_files}" } }
+            div { class: "proj-field", dt { "Created" } dd { "{day_text(set.created_at)}" } }
+            div { class: "proj-field", dt { "Updated" } dd { "{day_text(set.updated_at)}" } }
+        }
+    }
+}
+
+pub fn wbs_milestone_sub(milestone: &Milestone) -> String {
+    let overdue = if milestone.overdue { "Overdue" } else { "" };
+    join_bits(&[
+        &milestone.state,
+        &milestone.owner,
+        &day_text(milestone.due_at),
+        overdue,
+    ])
+}
+
+pub fn graph_task_row(task: &GraphTask) -> Row {
+    Row {
+        id: task.id.clone(),
+        title: task.title.clone(),
+        sub: join_bits(&[&task.state, &task.assignee_user_id]),
+    }
+}
+
+pub fn graph_package_row(package: &GraphPackage) -> Row {
+    Row {
+        id: package.milestone.id.clone(),
+        title: format!("{} {}", package.wbs, package.milestone.title),
+        sub: join_bits(&[
+            &package.milestone.state,
+            &package.milestone.owner,
+            &day_text(package.milestone.due_at),
+            &format!("{} tasks", package.tasks.len()),
+        ]),
+    }
+}
+
+pub fn graph_package_rows(graph: &ProjectGraph) -> Vec<Row> {
+    graph.packages.iter().map(graph_package_row).collect()
+}
+
+pub fn find_graph_package<'a>(graph: &'a ProjectGraph, id: &str) -> Option<&'a GraphPackage> {
+    graph
+        .packages
+        .iter()
+        .find(|package| package.milestone.id == id)
+}
+
+pub fn pick_graph_package(graph: &ProjectGraph, id: &str) -> Pick {
+    match find_graph_package(graph, id) {
+        Some(package) => Pick::Show(package.milestone.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn graph_cost_line(costs: &[(String, i64)]) -> String {
+    costs
+        .iter()
+        .map(|(currency, amount)| format!("{currency} {amount}"))
+        .collect::<Vec<String>>()
+        .join(" · ")
+}
+
+pub fn graph_totals_line(graph: &ProjectGraph) -> String {
+    let minutes = format!("{} approved minutes", graph.totals.approved_minutes);
+    if graph.can_read_costs {
+        join_bits(&[&minutes, &graph_cost_line(&graph.totals.cost_by_currency)])
+    } else {
+        minutes
+    }
+}
+
+pub fn graph_visible_actuals(graph: &ProjectGraph) -> Vec<&GraphActual> {
+    graph
+        .actuals
+        .iter()
+        .filter(|actual| graph.can_read_costs || actual.source_kind != "cost_allocation")
+        .collect()
+}
+
+pub fn graph_actual_row(actual: &GraphActual) -> Row {
+    let detail = match actual.source_kind.as_str() {
+        "cost_allocation" => join_bits(&[
+            &actual.currency.clone().unwrap_or_default(),
+            &actual.amount_minor.map(|found| found.to_string()).unwrap_or_default(),
+        ]),
+        _ => actual
+            .minutes
+            .map(|found| format!("{found} minutes"))
+            .unwrap_or_default(),
+    };
+    Row {
+        id: actual.id.clone(),
+        title: if actual.source_kind == "work_log" {
+            "Work log".to_owned()
+        } else {
+            "Cost allocation".to_owned()
+        },
+        sub: join_bits(&[&detail, &actual.source_state]),
+    }
+}
+
+pub fn graph_edge_label(kind: &str) -> &'static str {
+    match kind {
+        "contains" => "contains",
+        "requires" => "requires",
+        "task" => "includes task",
+        _ => "links to",
+    }
+}
+
+fn graph_edge_name(graph: &ProjectGraph, id: &str) -> String {
+    if let Some(package) = find_graph_package(graph, id) {
+        return package.milestone.title.clone();
+    }
+    graph
+        .tasks
+        .iter()
+        .find(|task| task.id == id)
+        .map(|task| task.title.clone())
+        .unwrap_or_else(|| id.to_owned())
+}
+
+pub fn graph_edge_rows(graph: &ProjectGraph) -> Vec<Row> {
+    graph
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(index, edge)| Row {
+            id: format!("{}:{}:{}:{}", edge.kind, edge.from, edge.to, index),
+            title: format!(
+                "{} {} {}",
+                graph_edge_name(graph, &edge.from),
+                graph_edge_label(&edge.kind),
+                graph_edge_name(graph, &edge.to)
+            ),
+            sub: edge.kind.clone(),
+        })
+        .collect()
+}
+
 fn wbs_detail(wbs: &Wbs) -> Element {
     rsx! {
         {project_detail(&wbs.project)}
@@ -1081,7 +1916,88 @@ fn wbs_detail(wbs: &Wbs) -> Element {
                 div { class: "proj-row", key: "{milestone.id}",
                     span {
                         span { class: "proj-row-title", "{milestone.title}" }
-                        span { class: "proj-row-sub", "{join_bits(&[&milestone.state, &milestone.owner])}" }
+                        span { class: "proj-row-sub", "{wbs_milestone_sub(&milestone)}" }
+                        if !milestone.depends_on.is_empty() {
+                            span { class: "proj-row-sub", "Depends on {milestone.depends_on.join(\", \")}" }
+                        }
+                        if !milestone.blocked_by.is_empty() {
+                            span { class: "proj-row-sub", "Blocked by {milestone.blocked_by.join(\", \")}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn graph_detail(graph: &ProjectGraph) -> Element {
+    let totals = graph_totals_line(graph);
+    let visible = graph_visible_actuals(graph);
+    rsx! {
+        {project_detail(&graph.project)}
+        p { class: "proj-muted", "{totals}" }
+        if !graph.is_project_owner {
+            p { class: "proj-muted", "Member view" }
+        }
+        div { class: "proj-rows", aria_label: "Work packages",
+            for package in graph.packages.clone() {
+                div { class: "proj-row", key: "{package.milestone.id}",
+                    span {
+                        span { class: "proj-row-title", "{package.wbs} {package.milestone.title}" }
+                        span { class: "proj-row-sub", "{wbs_milestone_sub(&package.milestone)}" }
+                        if !package.milestone.depends_on.is_empty() {
+                            span { class: "proj-row-sub", "Depends on {package.milestone.depends_on.join(\", \")}" }
+                        }
+                        span { class: "proj-row-sub", "{package.approved_minutes} approved minutes" }
+                        if graph.can_read_costs {
+                            span { class: "proj-row-sub", "{graph_cost_line(&package.cost_by_currency)}" }
+                        }
+                    }
+                }
+                for task in package.tasks.clone() {
+                    div { class: "proj-row", key: "task-{task.id}",
+                        span {
+                            span { class: "proj-row-title", "{task.title}" }
+                            span { class: "proj-row-sub", "{graph_task_row(&task).sub}" }
+                        }
+                    }
+                }
+            }
+        }
+        if !graph.unassigned_tasks.is_empty() {
+            h3 { class: "proj-h3", "Unassigned tasks" }
+            div { class: "proj-rows",
+                for task in graph.unassigned_tasks.clone() {
+                    div { class: "proj-row", key: "unassigned-{task.id}",
+                        span {
+                            span { class: "proj-row-title", "{task.title}" }
+                            span { class: "proj-row-sub", "{graph_task_row(&task).sub}" }
+                        }
+                    }
+                }
+            }
+        }
+        if !visible.is_empty() {
+            h3 { class: "proj-h3", "Actuals" }
+            div { class: "proj-rows",
+                for actual in visible {
+                    div { class: "proj-row", key: "actual-{actual.id}",
+                        span {
+                            span { class: "proj-row-title", "{graph_actual_row(actual).title}" }
+                            span { class: "proj-row-sub", "{graph_actual_row(actual).sub}" }
+                        }
+                    }
+                }
+            }
+        }
+        if !graph.edges.is_empty() {
+            h3 { class: "proj-h3", "Links" }
+            div { class: "proj-rows",
+                for row in graph_edge_rows(graph) {
+                    div { class: "proj-row", key: "{row.id}",
+                        span {
+                            span { class: "proj-row-title", "{row.title}" }
+                        }
                     }
                 }
             }
@@ -2896,6 +3812,1503 @@ fn WorkLogRevise(
 }
 
 #[component]
+fn HandoffPreparePanel(
+    port: EditorPort,
+    project_id: String,
+    project_state: Option<String>,
+    project_version: i64,
+    owner_id: Option<String>,
+    members: Vec<String>,
+    members_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    HandoffPrepare(
+        port.0,
+        project_id,
+        project_state,
+        project_version,
+        owner_id,
+        members,
+        members_ready,
+        on_saved,
+    )
+}
+
+#[allow(non_snake_case)]
+fn HandoffPrepare(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    project_state: Option<String>,
+    project_version: i64,
+    owner_id: Option<String>,
+    members: Vec<String>,
+    members_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    let options = owner_options(owner_id.as_deref(), &members);
+    let seed_recipient = options.first().cloned().unwrap_or_default();
+    let mut recipient = use_signal(|| seed_recipient.clone());
+    let mut evidence = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<PrepareHandoff>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.prepare_handoff(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let recipient_now = recipient.read().clone();
+    let evidence_now = evidence.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let fields_blocked =
+        submitting || held || receipt.is_some() || !members_ready || options.is_empty() || frozen;
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_project = project_id.clone();
+    let draft_options = options.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Prepare handoff",
+            h3 { class: "proj-h3", "Prepare handoff" }
+            p { class: "proj-muted", "Only the project owner may prepare a handoff for an independent member. The server re-checks owner, membership, project state and snapshot readiness." }
+            if !members_ready {
+                p { class: "proj-muted", role: "status", "Preparing is available once the member list has loaded." }
+            }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. A handoff can only be prepared from an active project." }
+            }
+            if members_ready && options.is_empty() {
+                p { class: "proj-muted", role: "status", "No member can receive this handoff yet. Add project members first." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Handoff prepared" }
+                    p { class: "proj-muted", "Handoff {done.handoff_id} is {done.state} (project version {done.version}). Reload to review handoffs." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload handoffs"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload handoffs"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                span { class: "proj-label", "Recipient" }
+                div { class: "proj-tabs", role: "group", aria_label: "Handoff recipients",
+                    for opt in options.clone() {
+                        button {
+                            key: "{opt}",
+                            class: if recipient_now == opt { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if recipient_now == opt { "true" } else { "false" },
+                            disabled: fields_blocked,
+                            onclick: move |_| recipient.set(opt.to_owned()),
+                            "{opt}"
+                        }
+                    }
+                }
+                label { class: "proj-label", r#for: "handoff-new-evidence-{project_id}", "Evidence" }
+                textarea {
+                    id: "handoff-new-evidence-{project_id}",
+                    class: "proj-input",
+                    value: "{evidence_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| evidence.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "handoff-new-reason-{project_id}", "Reason" }
+                textarea {
+                    id: "handoff-new-reason-{project_id}",
+                    class: "proj-input",
+                    value: "{reason_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| reason.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        if !draft_options.iter().any(|seen| seen == &recipient.read().clone()) {
+                            validation.set(Some("Choose a recipient from the project members.".to_owned()));
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = prepare_handoff_key(&nonce);
+                                match prepare_handoff_draft(
+                                    &draft_project,
+                                    project_version,
+                                    &recipient.read().clone(),
+                                    &evidence.read().clone(),
+                                    &reason.read().clone(),
+                                    &key,
+                                ) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => {
+                                        validation.set(Some(message));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if submitting { "Preparing…" } else { "Prepare handoff" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn HandoffDecidePanel(
+    port: EditorPort,
+    project_id: String,
+    project_version: i64,
+    handoff: HandoffView,
+    on_saved: Callback<()>,
+) -> Element {
+    HandoffDecide(port.0, project_id, project_version, handoff, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn HandoffDecide(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    project_version: i64,
+    handoff: HandoffView,
+    on_saved: Callback<()>,
+) -> Element {
+    let actions = handoff_actions(&handoff);
+    let seed_action = actions
+        .first()
+        .map(|seen| seen.to_string())
+        .unwrap_or_default();
+    let mut action = use_signal(|| seed_action.clone());
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<DecideHandoff>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.decide_handoff(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let action_now = action.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let fields_blocked = submitting || held || receipt.is_some();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let handoff_id = handoff.id.clone();
+    let handoff_version = handoff.version;
+    let draft_project = project_id.clone();
+    let draft_handoff = handoff.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Decide handoff",
+            h3 { class: "proj-h3", "Decide handoff" }
+            p { class: "proj-muted", "Status {handoff.status} · Version {handoff_version} · Only the named recipient may accept or reject, only the preparer may cancel, and only the recipient may reopen an accepted handoff. The server re-checks the actor, project state and versions." }
+            if actions.is_empty() {
+                p { class: "proj-muted", role: "status", "This handoff cannot be decided from its current state." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Handoff updated" }
+                    p { class: "proj-muted", "Handoff {done.handoff_id} moved the project to {done.state} (version {done.version}). Reload to review handoffs." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload handoffs"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload handoffs"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            if !actions.is_empty() {
+                div { class: "proj-form",
+                    span { class: "proj-label", "Decision" }
+                    div { class: "proj-tabs", role: "group", aria_label: "Handoff decisions",
+                        for act in actions.clone() {
+                            button {
+                                key: "{act}",
+                                class: if action_now == act { "proj-tab proj-tab-active" } else { "proj-tab" },
+                                aria_pressed: if action_now == act { "true" } else { "false" },
+                                disabled: fields_blocked,
+                                onclick: move |_| action.set(act.to_owned()),
+                                "{handoff_label(act)}"
+                            }
+                        }
+                    }
+                    label { class: "proj-label", r#for: "handoff-decide-reason-{handoff_id}", "Reason" }
+                    textarea {
+                        id: "handoff-decide-reason-{handoff_id}",
+                        class: "proj-input",
+                        value: "{reason_now}",
+                        disabled: fields_blocked,
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                    button {
+                        class: "proj-btn",
+                        type: "button",
+                        disabled: fields_blocked,
+                        onclick: move |_| {
+                            if intent.read().is_some() {
+                                let mut s = submit;
+                                s.restart();
+                                return;
+                            }
+                            match transition_nonce() {
+                                Some(nonce) => {
+                                    let key = decide_handoff_key(&nonce, handoff_version);
+                                    match decide_handoff_draft(
+                                        &draft_project,
+                                        project_version,
+                                        &draft_handoff,
+                                        &action.read().clone(),
+                                        &reason.read().clone(),
+                                        &key,
+                                    ) {
+                                        Ok(draft) => {
+                                            validation.set(None);
+                                            intent.set(Some(draft));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                        Err(message) => {
+                                            validation.set(Some(message));
+                                        }
+                                    }
+                                }
+                                None => {
+                                    validation.set(Some("Refresh the page and try again.".to_owned()));
+                                }
+                            }
+                        },
+                        if submitting { "Deciding…" } else { "Decide handoff" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TaskAssignPanel(
+    port: EditorPort,
+    project_id: String,
+    project_state: Option<String>,
+    project_version: i64,
+    milestone: Milestone,
+    on_saved: Callback<()>,
+) -> Element {
+    TaskAssign(
+        port.0,
+        project_id,
+        project_state,
+        project_version,
+        milestone,
+        on_saved,
+    )
+}
+
+#[allow(non_snake_case)]
+fn TaskAssign(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    project_state: Option<String>,
+    project_version: i64,
+    milestone: Milestone,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut task_id = use_signal(String::new);
+    let mut task_version = use_signal(String::new);
+    let mut binding_version = use_signal(|| "0".to_owned());
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<AssignTask>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.assign_task(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let task_id_now = task_id.read().clone();
+    let task_version_now = task_version.read().clone();
+    let binding_now = binding_version.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let fields_blocked = submitting || held || receipt.is_some() || frozen;
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_project = project_id.clone();
+    let draft_milestone = milestone.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Assign task",
+            h3 { class: "proj-h3", "Assign task" }
+            p { class: "proj-muted", "Only the project owner may assign a task to this work package. The server re-checks owner, project state and task, package and binding versions." }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. Tasks can only be assigned to an active project." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Task assigned" }
+                    p { class: "proj-muted", "Task {done.task_id.clone().unwrap_or_default()} is assigned to {milestone.title} (binding version {done.binding_version.unwrap_or_default()}, project version {done.version}). Reload to review the work breakdown." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload work breakdown"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload work breakdown"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "structure-assign-task-{milestone.id}", "Task" }
+                input {
+                    id: "structure-assign-task-{milestone.id}",
+                    class: "proj-input",
+                    value: "{task_id_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| task_id.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "structure-assign-version-{milestone.id}", "Task version" }
+                input {
+                    id: "structure-assign-version-{milestone.id}",
+                    class: "proj-input",
+                    value: "{task_version_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| task_version.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "structure-assign-binding-{milestone.id}", "Binding version" }
+                input {
+                    id: "structure-assign-binding-{milestone.id}",
+                    class: "proj-input",
+                    value: "{binding_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| binding_version.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "structure-assign-reason-{milestone.id}", "Reason" }
+                textarea {
+                    id: "structure-assign-reason-{milestone.id}",
+                    class: "proj-input",
+                    value: "{reason_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| reason.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = assign_task_key(&nonce);
+                                match assign_task_draft(
+                                    &draft_project,
+                                    project_version,
+                                    &draft_milestone,
+                                    &task_id.read().clone(),
+                                    &task_version.read().clone(),
+                                    &binding_version.read().clone(),
+                                    &reason.read().clone(),
+                                    &key,
+                                ) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => {
+                                        validation.set(Some(message));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if submitting { "Assigning…" } else { "Assign task" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TaskUnassignPanel(
+    port: EditorPort,
+    project_id: String,
+    project_state: Option<String>,
+    project_version: i64,
+    milestone: Milestone,
+    on_saved: Callback<()>,
+) -> Element {
+    TaskUnassign(
+        port.0,
+        project_id,
+        project_state,
+        project_version,
+        milestone,
+        on_saved,
+    )
+}
+
+#[allow(non_snake_case)]
+fn TaskUnassign(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    project_state: Option<String>,
+    project_version: i64,
+    milestone: Milestone,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut task_id = use_signal(String::new);
+    let mut task_version = use_signal(String::new);
+    let mut binding_version = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<UnassignTask>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.unassign_task(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let task_id_now = task_id.read().clone();
+    let task_version_now = task_version.read().clone();
+    let binding_now = binding_version.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let fields_blocked = submitting || held || receipt.is_some() || frozen;
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_project = project_id.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Unassign task",
+            h3 { class: "proj-h3", "Unassign task" }
+            p { class: "proj-muted", "Only the project owner may remove a task from its work package. The server re-checks owner, project state and task and binding versions." }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. Tasks can only be removed from an active project." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Task unassigned" }
+                    p { class: "proj-muted", "Task {done.task_id.clone().unwrap_or_default()} was removed from its work package (project version {done.version}). Reload to review the work breakdown." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload work breakdown"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload work breakdown"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "structure-unassign-task-{milestone.id}", "Task" }
+                input {
+                    id: "structure-unassign-task-{milestone.id}",
+                    class: "proj-input",
+                    value: "{task_id_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| task_id.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "structure-unassign-version-{milestone.id}", "Task version" }
+                input {
+                    id: "structure-unassign-version-{milestone.id}",
+                    class: "proj-input",
+                    value: "{task_version_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| task_version.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "structure-unassign-binding-{milestone.id}", "Binding version" }
+                input {
+                    id: "structure-unassign-binding-{milestone.id}",
+                    class: "proj-input",
+                    value: "{binding_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| binding_version.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "structure-unassign-reason-{milestone.id}", "Reason" }
+                textarea {
+                    id: "structure-unassign-reason-{milestone.id}",
+                    class: "proj-input",
+                    value: "{reason_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| reason.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = unassign_task_key(&nonce);
+                                match unassign_task_draft(
+                                    &draft_project,
+                                    project_version,
+                                    &task_id.read().clone(),
+                                    &task_version.read().clone(),
+                                    &binding_version.read().clone(),
+                                    &reason.read().clone(),
+                                    &key,
+                                ) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => {
+                                        validation.set(Some(message));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if submitting { "Removing…" } else { "Unassign task" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn LinkActualPanel(
+    port: EditorPort,
+    project_id: String,
+    project_state: Option<String>,
+    project_version: i64,
+    milestone: Milestone,
+    sources: Vec<ActualOption>,
+    sources_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    LinkActual(
+        port.0,
+        project_id,
+        project_state,
+        project_version,
+        milestone,
+        sources,
+        sources_ready,
+        on_saved,
+    )
+}
+
+#[allow(non_snake_case)]
+fn LinkActual(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    project_state: Option<String>,
+    project_version: i64,
+    milestone: Milestone,
+    sources: Vec<ActualOption>,
+    sources_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    let seed_source = sources
+        .first()
+        .map(|option| format!("{}:{}", option.kind, option.id))
+        .unwrap_or_default();
+    let mut picked_source = use_signal(|| seed_source.clone());
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<LinkActual>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.link_actual(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let picked_now = picked_source.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let fields_blocked =
+        submitting || held || receipt.is_some() || !sources_ready || sources.is_empty() || frozen;
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_project = project_id.clone();
+    let draft_milestone = milestone.clone();
+    let draft_sources = sources.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Link actual",
+            h3 { class: "proj-h3", "Link approved actual" }
+            p { class: "proj-muted", "Linking a work log requires the project owner; linking a cost allocation requires finance permission. The server re-checks approval, source and package versions and access." }
+            if !sources_ready {
+                p { class: "proj-muted", role: "status", "Linking is available once the approved sources have loaded." }
+            }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. Actuals can only be linked to an active project." }
+            }
+            if sources_ready && sources.is_empty() {
+                p { class: "proj-muted", role: "status", "No approved time or cost source can be linked yet." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Actual linked" }
+                    p { class: "proj-muted", "Source {done.actual_id.clone().unwrap_or_default()} is linked to {milestone.title} (project version {done.version}). Reload to review the work breakdown." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload work breakdown"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload work breakdown"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                span { class: "proj-label", "Approved source" }
+                div { class: "proj-tabs", role: "group", aria_label: "Approved actual sources",
+                    for option in sources.clone() {
+                        button {
+                            key: "{option.kind}-{option.id}",
+                            class: if picked_now == format!("{}:{}", option.kind, option.id) { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if picked_now == format!("{}:{}", option.kind, option.id) { "true" } else { "false" },
+                            disabled: fields_blocked,
+                            onclick: move |_| picked_source.set(format!("{}:{}", option.kind, option.id)),
+                            "{actual_label(option.kind)} {option.id}"
+                        }
+                    }
+                }
+                label { class: "proj-label", r#for: "structure-link-reason-{milestone.id}", "Reason" }
+                textarea {
+                    id: "structure-link-reason-{milestone.id}",
+                    class: "proj-input",
+                    value: "{reason_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| reason.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        let picked_now = picked_source.read().clone();
+                        let chosen = picked_now.split_once(':').and_then(|(kind, id)| {
+                            find_actual(&draft_sources, kind, id).cloned()
+                        });
+                        let Some(source) = chosen else {
+                            validation.set(Some("Choose an approved project time or cost source.".to_owned()));
+                            return;
+                        };
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = link_actual_key(&nonce);
+                                match link_actual_draft(
+                                    &draft_project,
+                                    project_version,
+                                    &draft_milestone,
+                                    &source,
+                                    &reason.read().clone(),
+                                    &key,
+                                ) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => {
+                                        validation.set(Some(message));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if submitting { "Linking…" } else { "Link actual" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn AttachmentBindPanel(
+    port: EditorPort,
+    set: AttachmentSet,
+    on_saved: Callback<()>,
+) -> Element {
+    AttachmentBind(port.0, set, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn AttachmentBind(
+    port: Arc<dyn ProjectsPort>,
+    set: AttachmentSet,
+    on_saved: Callback<()>,
+) -> Element {
+    let bindable = set_bindable(&set);
+    let mut intent = use_signal(|| None::<BindAttachment>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.bind_attachment(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let validation_now = validation.read().clone();
+    let fields_blocked = submitting || held || receipt.is_some() || !bindable;
+    let draft_set = set.clone();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    rsx! {
+        div { class: "proj-editor", aria_label: "Bind files",
+            h3 { class: "proj-h3", "Bind files" }
+            p { class: "proj-muted", "Binding attaches every scanned file in this set to the project and advances the project version. The server re-checks your access, the set state and the expected version." }
+            if !bindable {
+                p { class: "proj-muted", role: "status", "This file set is already bound. Its files are attached to the project." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Files bound" }
+                    p { class: "proj-muted", "Attachment {done.attachment_link_id} is {done.status} (project version {done.version}). Reload to review the sets." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload sets"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload sets"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = bind_attachment_key(&nonce);
+                                match bind_attachment_draft(&draft_set, &key) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => {
+                                        validation.set(Some(message));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if submitting { "Binding…" } else { "Bind files" }
+                }
+            }
+        }
+    }
+}
+
+fn upload_status_detail(status: &UploadStatus) -> Element {
+    let row = upload_status_row(status);
+    rsx! {
+        dl { class: "proj-fields",
+            div { class: "proj-field", dt { "Upload" } dd { "{row.id}" } }
+            div { class: "proj-field", dt { "Scan status" } dd { "{status.status}" } }
+            div { class: "proj-field", dt { "Link state" } dd { "{status.link_state}" } }
+            div { class: "proj-field", dt { "Bindable" } dd { if status.bindable { "Ready to bind" } else { "Not ready to bind" } } }
+            div { class: "proj-field", dt { "Scan attempts" } dd { "{status.scan_attempts}" } }
+            div { class: "proj-field", dt { "Scanned" } dd { "{day_text(status.scanned_at.unwrap_or(0))}" } }
+        }
+    }
+}
+
+#[component]
+fn AttachmentSetCreatePanel(
+    port: EditorPort,
+    project: Project,
+    on_saved: Callback<()>,
+) -> Element {
+    AttachmentSetCreate(port.0, project, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn AttachmentSetCreate(
+    port: Arc<dyn ProjectsPort>,
+    project: Project,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut purpose = use_signal(|| "project_document".to_owned());
+    let mut context_text = use_signal(String::new);
+    let mut intent = use_signal(|| None::<CreateAttachmentSet>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.create_attachment_set(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let validation_now = validation.read().clone();
+    let purpose_now = purpose.read().clone();
+    let context_now = context_text.read().clone();
+    let fields_blocked = submitting || held || receipt.is_some();
+    let draft_project = project.clone();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    rsx! {
+        div { class: "proj-editor", aria_label: "Create file set",
+            h3 { class: "proj-h3", "Create file set" }
+            p { class: "proj-muted", "A file set stages uploads for this project at its current version. The server re-checks your access and the expected version before creating it." }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "File set created" }
+                    p { class: "proj-muted", "Set {done.id} ({purpose_label(&done.purpose_key)}) is {done.state}. Reload to review the sets." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload sets"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload sets"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                div { class: "proj-tabs", role: "group", aria_label: "File purpose",
+                    for seen in attachment_purposes() {
+                        button {
+                            key: "{seen}",
+                            class: if purpose_now == seen { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            type: "button",
+                            disabled: fields_blocked,
+                            aria_pressed: if purpose_now == seen { "true" } else { "false" },
+                            onclick: move |_| purpose.set(seen.to_owned()),
+                            "{purpose_label(seen)}"
+                        }
+                    }
+                }
+                label { class: "proj-label", r#for: "proj-attach-context", "File context (optional)" }
+                input {
+                    id: "proj-attach-context",
+                    class: "proj-input",
+                    maxlength: "180",
+                    value: "{context_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| context_text.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = create_set_key(&nonce);
+                                match create_set_draft(&draft_project, &purpose_now, &context_now, &key) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => {
+                                        validation.set(Some(message));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if submitting { "Creating…" } else if held { "Retry create" } else { "Create file set" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn AttachmentStagePanel(
+    port: EditorPort,
+    set: AttachmentSet,
+    on_saved: Callback<()>,
+) -> Element {
+    AttachmentStage(port.0, set, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn AttachmentStage(
+    port: Arc<dyn ProjectsPort>,
+    set: AttachmentSet,
+    on_saved: Callback<()>,
+) -> Element {
+    let stageable = set_bindable(&set);
+    let mut picked_file = use_signal(|| None::<dioxus::html::FileData>);
+    let upload_file = use_signal(|| None::<UploadFile>);
+    let pick_failed = use_signal(|| None::<String>);
+    let mut caption = use_signal(String::new);
+    let mut reserve_intent = use_signal(|| None::<ReserveAttachmentFile>);
+    let mut complete_intent = use_signal(|| None::<CompleteAttachmentUpload>);
+    let mut status_want = use_signal(|| None::<String>);
+    let mut validation = use_signal(|| None::<String>);
+    let picked_read = use_resource(move || {
+        let picked = picked_file;
+        async move {
+            match picked.read().clone() {
+                Some(data) => {
+                    let name = data.name();
+                    let size = data.size();
+                    match upload_media_type(&name, data.content_type().as_deref()) {
+                        Some(media_type)
+                            if (1..=(10 * 1024 * 1024u64)).contains(&size) =>
+                        {
+                            match data.read_bytes().await {
+                                Ok(bytes) => Ok(Some(UploadFile {
+                                    name,
+                                    media_type,
+                                    bytes: Arc::new(bytes.to_vec()),
+                                })),
+                                Err(_) => Err(
+                                    "The selected file could not be read.".to_owned()
+                                ),
+                            }
+                        }
+                        _ => Err(
+                            "Select a PDF, image, or document between 1 byte and 10 MB."
+                                .to_owned(),
+                        ),
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        match &*picked_read.read() {
+            Some(Ok(Some(file))) => {
+                if upload_file.read().as_ref() != Some(file) {
+                    let mut current = upload_file;
+                    current.set(Some(file.clone()));
+                }
+                if pick_failed.read().is_some() {
+                    let mut failed = pick_failed;
+                    failed.set(None);
+                }
+            }
+            Some(Err(message)) => {
+                if pick_failed.read().as_deref() != Some(message.as_str()) {
+                    let mut failed = pick_failed;
+                    failed.set(Some(message.clone()));
+                }
+            }
+            _ => {}
+        }
+    });
+    let reserve_port = port.clone();
+    let reserve = use_resource(move || {
+        let p = reserve_port.clone();
+        async move {
+            match reserve_intent.read().clone() {
+                Some(draft) => p.reserve_attachment_file(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let complete_port = port.clone();
+    let complete = use_resource(move || {
+        let p = complete_port.clone();
+        async move {
+            match complete_intent.read().clone() {
+                Some(draft) => p.complete_attachment_upload(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let status_port = port.clone();
+    let status = use_resource(move || {
+        let p = status_port.clone();
+        async move {
+            match status_want.read().clone() {
+                Some(upload_id) => p.get_attachment_upload_status(&upload_id).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_reserve = reserve.read();
+    let (reservation, reserve_error) = match ((*got_reserve).as_ref(), reserve_intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let got_complete = complete.read();
+    let (completed, complete_error) = match ((*got_complete).as_ref(), complete_intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let got_status = status.read();
+    let (status_now, status_error) = match ((*got_status).as_ref(), status_want.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let reserve_submitting = reserve_intent.read().is_some() && (*got_reserve).is_none();
+    let reserve_held = reserve_intent.read().is_some();
+    let complete_submitting = complete_intent.read().is_some() && (*got_complete).is_none();
+    let complete_held = complete_intent.read().is_some();
+    let status_submitting = status_want.read().is_some() && (*got_status).is_none();
+    let validation_now = validation.read().clone();
+    let pick_now = pick_failed.read().clone();
+    let file_now = upload_file.read().clone();
+    let caption_now = caption.read().clone();
+    let busy = reserve_submitting || complete_submitting || status_submitting;
+    let fields_blocked = busy || reserve_held || completed.is_some() || !stageable;
+    let draft_set = set.clone();
+    let reservation_now = reservation.clone();
+    let completed_id = completed.as_ref().map(|done| done.upload_id.clone());
+    let retry_reserve = Callback::new(move |_: ()| {
+        let mut s = reserve;
+        s.restart();
+    });
+    let retry_complete = Callback::new(move |_: ()| {
+        let mut s = complete;
+        s.restart();
+    });
+    let retry_status = Callback::new(move |_: ()| {
+        let mut s = status;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        reserve_intent.set(None);
+        complete_intent.set(None);
+        status_want.set(None);
+        validation.set(None);
+        let mut r = reserve;
+        r.restart();
+        let mut c = complete;
+        c.restart();
+        let mut s = status;
+        s.restart();
+        on_saved.call(());
+    });
+    rsx! {
+        div { class: "proj-editor", aria_label: "Stage file",
+            h3 { class: "proj-h3", "Stage file" }
+            p { class: "proj-muted", "Reserve an upload slot, send the file bytes, then check its security scan. Only scanned files can be bound." }
+            if !stageable {
+                p { class: "proj-muted", role: "status", "This file set is already bound. Its files are attached to the project." }
+            }
+            if let Some(done) = &completed {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", if done.replay { "File already uploaded" } else { "File uploaded" } }
+                    p { class: "proj-muted", "Upload {done.upload_id} is {done.status}. Check the scan status below, then reload the sets." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        type: "button",
+                        onclick: move |_| {
+                            status_want.set(completed_id.clone());
+                            let mut s = status;
+                            s.restart();
+                        },
+                        if status_submitting { "Checking…" } else { "Check scan status" }
+                    }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload.call(()),
+                        "Reload sets"
+                    }
+                }
+            }
+            if let Some(error) = &status_error {
+                {fail_block(error, retry_status)}
+            }
+            if let Some(done) = &status_now {
+                {upload_status_detail(done)}
+            }
+            if let Some(error) = &complete_error {
+                {fail_block(error, retry_complete)}
+            }
+            if let Some(error) = &reserve_error {
+                {fail_block(error, retry_reserve)}
+            }
+            if let Some(message) = &pick_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            if let Some(done) = &reservation {
+                p { class: "proj-muted", role: "status", "Reserved upload {done.upload_id} for link {done.link_id}." }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "proj-attach-file", "Photo or document (up to 10 MB)" }
+                input {
+                    id: "proj-attach-file",
+                    class: "proj-input",
+                    r#type: "file",
+                    accept: ".pdf,.jpg,.jpeg,.png,.gif,.webp,.txt,.doc,.docx,.xlsx,.pptx,.zip",
+                    disabled: fields_blocked,
+                    onchange: move |event| {
+                        if let Some(data) = event.files().into_iter().next() {
+                            picked_file.set(Some(data));
+                        }
+                    },
+                }
+                if let Some(file) = &file_now {
+                    p { class: "proj-muted", "{file.name} · {file.bytes.len()} bytes" }
+                }
+                label { class: "proj-label", r#for: "proj-attach-caption", "Caption (optional)" }
+                input {
+                    id: "proj-attach-caption",
+                    class: "proj-input",
+                    maxlength: "1000",
+                    value: "{caption_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| caption.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if reserve_intent.read().is_some() {
+                            let mut s = reserve;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = reserve_file_key(&nonce);
+                                let picked = upload_file.read().clone();
+                                match picked {
+                                    Some(file) => {
+                                        match reserve_file_draft(&draft_set, &file, &caption_now, &key) {
+                                            Ok(draft) => {
+                                                validation.set(None);
+                                                reserve_intent.set(Some(draft));
+                                                let mut s = reserve;
+                                                s.restart();
+                                            }
+                                            Err(message) => {
+                                                validation.set(Some(message));
+                                            }
+                                        }
+                                    }
+                                    None => {
+                                        validation.set(Some("Select a file first.".to_owned()));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if reserve_submitting { "Reserving…" } else if reserve_held && reservation.is_none() { "Retry reservation" } else { "Reserve upload" }
+                }
+                if let Some(done) = reservation_now.clone() {
+                    button {
+                        class: "proj-btn",
+                        type: "button",
+                        disabled: complete_submitting || complete_held || completed.is_some(),
+                        onclick: move |_| {
+                            if complete_intent.read().is_some() {
+                                let mut s = complete;
+                                s.restart();
+                                return;
+                            }
+                            let picked = upload_file.read().clone();
+                            match picked {
+                                Some(file) => {
+                                    match complete_upload_draft(&done, &file) {
+                                        Ok(draft) => {
+                                            validation.set(None);
+                                            complete_intent.set(Some(draft));
+                                            let mut s = complete;
+                                            s.restart();
+                                        }
+                                        Err(message) => {
+                                            validation.set(Some(message));
+                                        }
+                                    }
+                                }
+                                None => {
+                                    validation.set(Some("Reload the file set and try again.".to_owned()));
+                                }
+                            }
+                        },
+                        if complete_submitting { "Uploading…" } else if complete_held && completed.is_none() { "Retry upload" } else { "Upload file" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn ActualsPanel(
     port: EditorPort,
     project_id: String,
@@ -3446,19 +5859,37 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
 
 #[allow(non_snake_case)]
 pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element {
+    let mut search_text = use_signal(String::new);
+    let mut search_act = use_signal(|| None::<String>);
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_projects().await }
+        async move {
+            let query = search_act.read().clone().unwrap_or_default();
+            p.search_projects(&query).await
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let second = port.clone();
+    let record_slug = holding_slug.clone();
     let record = use_resource(move || {
         let p = second.clone();
+        let slug = record_slug.clone();
         async move {
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_project(&id).await,
+                Some(id) => {
+                    let Some(link) = project_link(&slug, &id) else {
+                        return Err(ProjectsError::Invalid(
+                            "project id is required".to_owned(),
+                        ));
+                    };
+                    match open_project(&*p, &link).await {
+                        Opened::Show(project) => Ok(Some(project)),
+                        Opened::Missing(_) => Ok(None),
+                        Opened::Denied(error) => Err(error),
+                    }
+                }
                 None => Ok(None),
             }
         }
@@ -3493,6 +5924,19 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
         View::Wait => (Vec::new(), None),
     };
     let waiting = (*got).is_none();
+    let search_now = search_text.read().clone();
+    let filtering = search_act
+        .read()
+        .as_ref()
+        .is_some_and(|query| !query.is_empty());
+    let linked_rows: Vec<(Row, Option<ProjectLink>)> = rows
+        .iter()
+        .cloned()
+        .map(|row| {
+            let link = project_link(&holding_slug, &row.id);
+            (row, link)
+        })
+        .collect();
     let want = picked.read().clone();
     let got_record = record.read();
     let owner_id = match (*got_record).as_ref() {
@@ -3523,6 +5967,25 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
     let retry_members = Callback::new(move |_: ()| {
         let mut r = members;
         r.restart();
+    });
+    let submit_search = Callback::new(move |_: ()| {
+        search_act.set(Some(js_trim(&search_text.read().clone()).to_owned()));
+        picked.set(None);
+        picked_milestone.set(None);
+        picked_member.set(None);
+        tab.set("details".to_owned());
+        let mut l = list;
+        l.restart();
+    });
+    let clear_search = Callback::new(move |_: ()| {
+        search_text.set(String::new());
+        search_act.set(None);
+        picked.set(None);
+        picked_milestone.set(None);
+        picked_member.set(None);
+        tab.set("details".to_owned());
+        let mut l = list;
+        l.restart();
     });
     let (roster_ids, roster_ready) = match (*got_members).as_ref() {
         Some(Ok(page)) => (
@@ -3557,26 +6020,65 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
             {head("Projects", &holding_slug)}
             section { class: "proj-card", aria_label: "Projects",
                 h2 { class: "proj-h2", "Projects" }
+                div { class: "proj-search",
+                    label { class: "proj-label", r#for: "proj-search", "Search projects" }
+                    input {
+                        id: "proj-search",
+                        class: "proj-input",
+                        r#type: "search",
+                        value: "{search_now}",
+                        disabled: waiting,
+                        oninput: move |event| search_text.set(event.value()),
+                        onkeydown: move |event| {
+                            if event.key() == Key::Named(NamedKey::Enter) {
+                                event.prevent_default();
+                                submit_search.call(());
+                            }
+                        },
+                    }
+                    button {
+                        class: "proj-btn",
+                        r#type: "button",
+                        disabled: waiting,
+                        onclick: move |_| submit_search.call(()),
+                        "Search"
+                    }
+                    if filtering {
+                        button {
+                            class: "proj-btn proj-btn-ghost",
+                            r#type: "button",
+                            disabled: waiting,
+                            onclick: move |_| clear_search.call(()),
+                            "Clear"
+                        }
+                    }
+                }
                 if waiting {
                     p { class: "proj-muted", "Loading…" }
                 }
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && list_error.is_none() && rows.is_empty() && filtering {
+                    div { class: "proj-empty",
+                        p { class: "proj-empty-title", "No projects match your search" }
+                        p { class: "proj-muted", "Try a different title, owner or state." }
+                    }
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() && !filtering {
                     div { class: "proj-empty",
                         p { class: "proj-empty-title", "No projects yet" }
                         p { class: "proj-muted", "New projects will appear here as soon as they arrive." }
                     }
                 }
                 div { class: "proj-rows",
-                    for row in rows.clone() {
+                    for (row, link) in linked_rows.clone() {
                         button {
                             key: "{row.id}",
                             class: if want.as_ref() == Some(&row.id) { "proj-row proj-row-active" } else { "proj-row" },
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
                             onclick: move |_| {
-                                picked.set(Some(row.id.clone()));
+                                picked.set(link.clone().map(|link| link.id));
                                 picked_milestone.set(None);
                                 picked_member.set(None);
                                 tab.set("details".to_owned());
@@ -3776,14 +6278,19 @@ pub fn ProjectRecord(
 ) -> Element {
     let first = port.clone();
     let want = id.clone();
+    let record_slug = holding_slug.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
+        let slug = record_slug.clone();
         async move {
-            if want.is_empty() {
-                Err(ProjectsError::Invalid("project id is required".into()))
-            } else {
-                p.get_project(&want).await
+            let Some(link) = project_link(&slug, &want) else {
+                return Err(ProjectsError::Invalid("project id is required".into()));
+            };
+            match open_project(&*p, &link).await {
+                Opened::Show(project) => Ok(Some(project)),
+                Opened::Missing(_) => Ok(None),
+                Opened::Denied(error) => Err(error),
             }
         }
     });
@@ -4183,6 +6690,46 @@ pub fn WbsRecord(
 }
 
 #[allow(non_snake_case)]
+pub fn ProjectGraphRecord(
+    port: Arc<dyn ProjectsPort>,
+    holding_slug: String,
+    project_id: String,
+) -> Element {
+    let first = port.clone();
+    let want = project_id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.get_project_graph(&want).await
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Project graph", &holding_slug)}
+            section { class: "proj-card", aria_label: "Project graph record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(graph)) => graph_detail(graph),
+                    View::Ready(None) => not_found("Project graph not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn ProjectActuals(
     port: Arc<dyn ProjectsPort>,
     holding_slug: String,
@@ -4233,6 +6780,565 @@ pub fn ProjectActuals(
                         }
                     },
                     View::Ready(None) => not_found("Project not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ProjectHandoffs(
+    port: Arc<dyn ProjectsPort>,
+    holding_slug: String,
+    project_id: String,
+) -> Element {
+    let first = port.clone();
+    let want_list = project_id.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        let want_list = want_list.clone();
+        async move {
+            if want_list.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.list_handoffs(&want_list).await
+            }
+        }
+    });
+    let second = port.clone();
+    let want_members = project_id.clone();
+    let members = use_resource(move || {
+        let p = second.clone();
+        let want_members = want_members.clone();
+        async move {
+            if want_members.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.list_members(&want_members).await
+            }
+        }
+    });
+    let third = port.clone();
+    let want_record = project_id.clone();
+    let record = use_resource(move || {
+        let p = third.clone();
+        let want_record = want_record.clone();
+        async move {
+            if want_record.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.get_project(&want_record).await
+            }
+        }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let got = list.read();
+    let (page, rows, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), handoff_rows(page), None),
+        View::Fail(error) => (None, Vec::new(), Some(error.clone())),
+        View::Wait => (None, Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let picked_handoff = page
+        .as_ref()
+        .zip(want.as_ref())
+        .and_then(|(page, id)| find_handoff(page, id).cloned());
+    let reload_handoffs = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+        let mut m = members;
+        m.restart();
+        let mut p = record;
+        p.restart();
+    });
+    let got_members = members.read();
+    let got_record = record.read();
+    let (roster_ids, roster_ready) = match (*got_members).as_ref() {
+        Some(Ok(page)) => (
+            page.items
+                .iter()
+                .map(|member| member.user_id.clone())
+                .collect::<Vec<String>>(),
+            true,
+        ),
+        _ => (Vec::new(), false),
+    };
+    let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
+    let (owner_id, project_state, project_version) = match (*got_record).as_ref() {
+        Some(Ok(Some(project))) => (
+            Some(project.owner.clone()),
+            Some(project.state.clone()),
+            project.version,
+        ),
+        _ => (None, None, 0),
+    };
+    let members_error = match (*got_members).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let record_error = match (*got_record).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let retry_members = Callback::new(move |_: ()| {
+        let mut r = members;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Handoffs", &holding_slug)}
+            section { class: "proj-card", aria_label: "Project handoffs",
+                h2 { class: "proj-h2", "Project handoffs" }
+                if waiting {
+                    p { class: "proj-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "proj-empty",
+                        p { class: "proj-empty-title", "No handoffs yet" }
+                        p { class: "proj-muted", "Prepared handoffs will appear here as soon as they are sent." }
+                    }
+                }
+                div { class: "proj-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "proj-row proj-row-active" } else { "proj-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "proj-row-title", "{row.title}" }
+                                span { class: "proj-row-sub", "{row.sub}" }
+                            }
+                        }
+                    }
+                }
+            }
+            section { class: "proj-card", aria_label: "Prepare handoff",
+                h2 { class: "proj-h2", "Prepare handoff" }
+                if let Some(error) = &members_error {
+                    {fail_block(error, retry_members)}
+                }
+                if let Some(error) = &record_error {
+                    {fail_block(error, retry_record)}
+                }
+                HandoffPreparePanel {
+                    key: "handoff-new-{project_id}-{roster_key}-v{project_version}-{project_state.clone().unwrap_or_default()}",
+                    port: EditorPort(port.clone()),
+                    project_id: project_id.clone(),
+                    project_state: project_state.clone(),
+                    project_version,
+                    owner_id: owner_id.clone(),
+                    members: roster_ids.clone(),
+                    members_ready: roster_ready,
+                    on_saved: reload_handoffs,
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "proj-card", aria_label: "Handoff record",
+                    h2 { class: "proj-h2", "Handoff {id}" }
+                    match &picked_handoff {
+                        Some(handoff) => rsx! {
+                            div { key: "handoff-{handoff.id}-v{handoff.version}-{handoff.status}-pv{project_version}",
+                                {handoff_detail(handoff)}
+                                HandoffDecidePanel {
+                                    port: EditorPort(port.clone()),
+                                    project_id: project_id.clone(),
+                                    project_version,
+                                    handoff: handoff.clone(),
+                                    on_saved: reload_handoffs,
+                                }
+                            }
+                        },
+                        None => not_found("Handoff not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+#[allow(non_snake_case)]
+pub fn ProjectStructure(
+    port: Arc<dyn ProjectsPort>,
+    holding_slug: String,
+    project_id: String,
+) -> Element {
+    let first = port.clone();
+    let want_list = project_id.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        let want_list = want_list.clone();
+        async move {
+            if want_list.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.list_milestones(&want_list).await
+            }
+        }
+    });
+    let second = port.clone();
+    let want_record = project_id.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        let want_record = want_record.clone();
+        async move {
+            if want_record.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.get_project(&want_record).await
+            }
+        }
+    });
+    let third = port.clone();
+    let want_logs = project_id.clone();
+    let logs = use_resource(move || {
+        let p = third.clone();
+        let want_logs = want_logs.clone();
+        async move {
+            if want_logs.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.list_work_logs(&want_logs).await
+            }
+        }
+    });
+    let fourth = port.clone();
+    let want_costs = project_id.clone();
+    let costs = use_resource(move || {
+        let p = fourth.clone();
+        let want_costs = want_costs.clone();
+        async move {
+            if want_costs.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.list_cost_allocations(&want_costs).await
+            }
+        }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let got = list.read();
+    let (page, rows, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), milestone_rows(page), None),
+        View::Fail(error) => (None, Vec::new(), Some(error.clone())),
+        View::Wait => (None, Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let picked_milestone = page
+        .as_ref()
+        .zip(want.as_ref())
+        .and_then(|(page, id)| find_milestone(page, id).cloned());
+    let reload_structure = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+        let mut p = record;
+        p.restart();
+        let mut w = logs;
+        w.restart();
+        let mut c = costs;
+        c.restart();
+    });
+    let got_record = record.read();
+    let (project_state, project_version) = match (*got_record).as_ref() {
+        Some(Ok(Some(project))) => (Some(project.state.clone()), project.version),
+        _ => (None, 0),
+    };
+    let record_error = match (*got_record).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let got_logs = logs.read();
+    let got_costs = costs.read();
+    let logs_error = match (*got_logs).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let costs_error = match (*got_costs).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let retry_logs = Callback::new(move |_: ()| {
+        let mut r = logs;
+        r.restart();
+    });
+    let retry_costs = Callback::new(move |_: ()| {
+        let mut r = costs;
+        r.restart();
+    });
+    let (sources, sources_ready) = match (
+        (*got_logs).as_ref(),
+        (*got_costs).as_ref(),
+    ) {
+        (Some(Ok(log_page)), Some(Ok(cost_page))) => {
+            (actual_options(log_page, cost_page), true)
+        }
+        _ => (Vec::new(), false),
+    };
+    let sources_key = format!(
+        "{}-{}",
+        sources_ready,
+        sources
+            .iter()
+            .map(|option| format!("{}:{}:{}", option.kind, option.id, option.version))
+            .collect::<Vec<String>>()
+            .join(",")
+    );
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Work breakdown", &holding_slug)}
+            section { class: "proj-card", aria_label: "Work packages",
+                h2 { class: "proj-h2", "Work packages" }
+                if waiting {
+                    p { class: "proj-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "proj-empty",
+                        p { class: "proj-empty-title", "No work packages yet" }
+                        p { class: "proj-muted", "Milestones will appear here as soon as they are added to the project." }
+                    }
+                }
+                div { class: "proj-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "proj-row proj-row-active" } else { "proj-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "proj-row-title", "{row.title}" }
+                                span { class: "proj-row-sub", "{row.sub}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "proj-card", aria_label: "Work package {id}",
+                    h2 { class: "proj-h2", "Work package {id}" }
+                    match &picked_milestone {
+                        Some(milestone) => rsx! {
+                            div { key: "structure-{milestone.id}-v{milestone.version}-pv{project_version}",
+                                {milestone_detail(milestone)}
+                                if let Some(error) = &record_error {
+                                    {fail_block(error, retry_record)}
+                                }
+                                if let Some(error) = &logs_error {
+                                    {fail_block(error, retry_logs)}
+                                }
+                                if let Some(error) = &costs_error {
+                                    {fail_block(error, retry_costs)}
+                                }
+                                TaskAssignPanel {
+                                    key: "structure-assign-{milestone.id}-v{milestone.version}-pv{project_version}-{project_state.clone().unwrap_or_default()}",
+                                    port: EditorPort(port.clone()),
+                                    project_id: project_id.clone(),
+                                    project_state: project_state.clone(),
+                                    project_version,
+                                    milestone: milestone.clone(),
+                                    on_saved: reload_structure,
+                                }
+                                TaskUnassignPanel {
+                                    key: "structure-unassign-{milestone.id}-v{milestone.version}-pv{project_version}-{project_state.clone().unwrap_or_default()}",
+                                    port: EditorPort(port.clone()),
+                                    project_id: project_id.clone(),
+                                    project_state: project_state.clone(),
+                                    project_version,
+                                    milestone: milestone.clone(),
+                                    on_saved: reload_structure,
+                                }
+                                LinkActualPanel {
+                                    key: "structure-link-{milestone.id}-v{milestone.version}-pv{project_version}-{project_state.clone().unwrap_or_default()}-{sources_key}",
+                                    port: EditorPort(port.clone()),
+                                    project_id: project_id.clone(),
+                                    project_state: project_state.clone(),
+                                    project_version,
+                                    milestone: milestone.clone(),
+                                    sources: sources.clone(),
+                                    sources_ready,
+                                    on_saved: reload_structure,
+                                }
+                            }
+                        },
+                        None => not_found("Work package not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ProjectAttachments(
+    port: Arc<dyn ProjectsPort>,
+    holding_slug: String,
+    project_id: String,
+) -> Element {
+    let first = port.clone();
+    let want_list = project_id.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        let want_list = want_list.clone();
+        async move {
+            if want_list.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.list_attachment_sets(&want_list).await
+            }
+        }
+    });
+    let second = port.clone();
+    let want_record = project_id.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        let want_record = want_record.clone();
+        async move {
+            if want_record.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.get_project(&want_record).await
+            }
+        }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let got = list.read();
+    let (page, rows, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), attachment_set_rows(page), None),
+        View::Fail(error) => (None, Vec::new(), Some(error.clone())),
+        View::Wait => (None, Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let project_now = match (*got_record).as_ref() {
+        Some(Ok(Some(project))) => Some(project.clone()),
+        _ => None,
+    };
+    let record_error = match (*got_record).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let picked_set = page
+        .as_ref()
+        .zip(want.as_ref())
+        .and_then(|(page, id)| find_attachment_set(page, id).cloned());
+    let reload_sets = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+        let mut p = record;
+        p.restart();
+    });
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Attachments", &holding_slug)}
+            section { class: "proj-card", aria_label: "Project attachments",
+                h2 { class: "proj-h2", "Project attachments" }
+                if waiting {
+                    p { class: "proj-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "proj-empty",
+                        p { class: "proj-empty-title", "No file sets yet" }
+                        p { class: "proj-muted", "Staged file sets for this project will appear here." }
+                    }
+                }
+                div { class: "proj-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "proj-row proj-row-active" } else { "proj-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "proj-row-title", "{row.title}" }
+                                span { class: "proj-row-sub", "{row.sub}" }
+                            }
+                        }
+                    }
+                }
+                if let Some(error) = &record_error {
+                    {fail_block(error, retry_record)}
+                }
+                if let Some(project) = &project_now {
+                    AttachmentSetCreatePanel {
+                        key: "attach-create-{project.id}-v{project.version}",
+                        port: EditorPort(port.clone()),
+                        project: project.clone(),
+                        on_saved: reload_sets,
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "proj-card", aria_label: "Attachment set",
+                    h2 { class: "proj-h2", "Attachment set {id}" }
+                    match &picked_set {
+                        Some(set) => rsx! {
+                            div { key: "attach-{set.id}-v{set.expected_target_version}-{set.state}",
+                                {attachment_set_detail(set)}
+                                div { class: "proj-rows",
+                                    for row in attachment_link_rows(set) {
+                                        div {
+                                            key: "{row.id}",
+                                            class: "proj-row",
+                                            span {
+                                                span { class: "proj-row-title", "{row.title}" }
+                                                span { class: "proj-row-sub", "{row.sub}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                AttachmentStagePanel {
+                                    key: "attach-stage-{set.id}-v{set.expected_target_version}-{set.state}-{set.links.len()}",
+                                    port: EditorPort(port.clone()),
+                                    set: set.clone(),
+                                    on_saved: reload_sets,
+                                }
+                                AttachmentBindPanel {
+                                    port: EditorPort(port.clone()),
+                                    set: set.clone(),
+                                    on_saved: reload_sets,
+                                }
+                            }
+                        },
+                        None => not_found("Attachment set not found"),
+                    }
                 }
             }
         }
