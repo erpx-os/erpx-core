@@ -3778,6 +3778,12 @@ struct HomeProps {
     slug: String,
 }
 
+impl PartialEq for HomeProps {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.port, &other.port) && self.slug == other.slug
+    }
+}
+
 fn home_root(props: HomeProps) -> dioxus::prelude::Element {
     erpx_service_product_ui::screens::ServiceHome(props.port, props.slug)
 }
@@ -3786,6 +3792,12 @@ fn home_root(props: HomeProps) -> dioxus::prelude::Element {
 struct ListProps {
     port: Arc<dyn ServicePort>,
     slug: String,
+}
+
+impl PartialEq for ListProps {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.port, &other.port) && self.slug == other.slug
+    }
 }
 
 fn job_list_root(props: ListProps) -> dioxus::prelude::Element {
@@ -3805,6 +3817,12 @@ struct RecordProps {
     port: Arc<dyn ServicePort>,
     slug: String,
     id: String,
+}
+
+impl PartialEq for RecordProps {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.port, &other.port) && self.slug == other.slug && self.id == other.id
+    }
 }
 
 fn job_record_root(props: RecordProps) -> dioxus::prelude::Element {

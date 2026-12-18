@@ -865,3 +865,8 @@ required-features = ["existing-business"]
 name = "catalog_verify_http"
 path = "../../tests/integration/shared.foundation/rust-catalog-verify-http.test.rs"
 required-features = ["existing-business"]
+
+[[test]]
+name = "pos_live_round_trip_postgres"
+path = "../../tests/integration/pos/rust-pos-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]

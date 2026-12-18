@@ -37,7 +37,9 @@ use erpx_ecommerce_server::public::ecommerce_route_command_http::{
 use erpx_ecommerce_server::public::ecommerce_route_http::{
     EcommerceRouteHttpBackend, EcommerceRouteHttpFuture,
 };
-use erpx_ecommerce_server::public::native_detail_links::{PgDetailLinkRead, read_detail_links};
+use erpx_ecommerce_server::public::native_detail_links::{
+    DetailLinkScope, PgDetailLinkRead, read_detail_links,
+};
 use erpx_ecommerce_server::public::native_lane_39::{
     PgWorkspaceListRead, PgWorkspaceRowRead, WorkspaceScope, read_workspace_lists,
     read_workspace_rows,
@@ -1432,8 +1434,17 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteReadService<C> {
                             .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
                         order["lotAllocations"] =
                             order_section(connection, lots_statement.sql, &sales_order_id).await?;
-                        let links =
-                            read_detail_links(&PgDetailLinkRead::new(pool), &checkout_id).await?;
+                        if checkout_id.is_empty() || company_id.as_str().is_empty() {
+                            return Err(scope().into());
+                        }
+                        let links = read_detail_links(
+                            &PgDetailLinkRead::new(pool),
+                            &DetailLinkScope {
+                                checkout_id: checkout_id.clone(),
+                                company_id: company_id.as_str().to_owned(),
+                            },
+                        )
+                        .await?;
                         let purchase =
                             purchase_controls(connection, &company_id, current, now).await?;
                         let mut parts = json!({

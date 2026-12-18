@@ -12,7 +12,7 @@ use erpx_identity_access_server::public::{
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, HoldingId};
 use erpx_projects_server::public::project_members::{
-    PgProjectMembers, ProjectMemberRow, ProjectMemberScope, read_project_members,
+    PgProjectMembers, ProjectMemberScope, ProjectMembers, read_project_members,
 };
 use erpx_projects_server::public::project_members_http::{
     ProjectMemberHttpBackend, ProjectMemberHttpFuture, ProjectMemberHttpRequest,
@@ -119,7 +119,7 @@ impl ProjectMemberHttpBackend for ProjectMemberBackend {
     fn read<'a>(
         &'a self,
         request: ProjectMemberHttpRequest<'a>,
-    ) -> ProjectMemberHttpFuture<'a, Vec<ProjectMemberRow>> {
+    ) -> ProjectMemberHttpFuture<'a, ProjectMembers> {
         Box::pin(async move {
             let company = CompanyId::new(request.company).map_err(|_| scope_required())?;
             if !self.companies.contains(&company) {
