@@ -345,7 +345,7 @@ const TAX_DOC_DECIDE_COLUMNS: &[&str] = &["verified_by", "voided_by"];
 
 const CALC_RUN_DECIDE_COLUMNS: &[&str] = &["reviewed_by", "approved_by"];
 
-fn allow_table(table: &Option<String>, allowed: &[&str]) -> Result<&'static str, BusinessError> {
+fn allow_table(table: &Option<String>, allowed: &'static [&'static str]) -> Result<&'static str, BusinessError> {
     let raw = table.as_deref().unwrap_or("");
     allowed
         .iter()
@@ -7578,7 +7578,7 @@ pub async fn finance_bank_ignore_statement(
     })
 }
 
-fn safe_table(table: &Option<String>, allowed: &[&str]) -> Result<&'static str, Error> {
+fn safe_table(table: &Option<String>, allowed: &'static [&'static str]) -> Result<&'static str, Error> {
     allow_table(table, allowed).map_err(Into::into)
 }
 
