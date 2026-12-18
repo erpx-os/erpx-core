@@ -777,6 +777,59 @@ pub fn plan_document_bind(
     })
 }
 
+pub fn course_doc_target(
+    course: Option<&Course>,
+    controls: Option<&PurchaseControls>,
+    ready: bool,
+) -> Option<(String, i64)> {
+    let course = course?;
+    course_doc_target_at(Some(course), controls, ready, course.version)
+}
+
+pub fn course_doc_target_at(
+    course: Option<&Course>,
+    controls: Option<&PurchaseControls>,
+    ready: bool,
+    version: i64,
+) -> Option<(String, i64)> {
+    let course = course?;
+    if ready
+        && can_read_course_documents_purchased(course, controls)
+        && (1..=9_007_199_254_740_991).contains(&version)
+    {
+        Some((course.id.clone(), version))
+    } else {
+        None
+    }
+}
+
+pub fn doc_target_version(page: Option<&DocumentPage>, fallback: i64) -> i64 {
+    page.and_then(|page| {
+        page.items
+            .iter()
+            .map(|set| set.expected_target_version)
+            .filter(|version| (1..=9_007_199_254_740_991).contains(version))
+            .max()
+    })
+    .unwrap_or(fallback)
+}
+
+pub fn certificate_doc_target_at(
+    detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
+    ready: bool,
+    version: i64,
+) -> Option<(String, i64)> {
+    if ready
+        && can_read_certificate_documents_purchased(detail, controls)
+        && (1..=9_007_199_254_740_991).contains(&version)
+    {
+        Some((detail.assignment.id.clone(), version))
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RevokeDraft {
     pub id: String,
@@ -2266,7 +2319,7 @@ fn enrollment_detail(detail: &AssignmentDetail) -> Element {
                 p { class: "lrn-muted", "No certificate issued for this enrollment yet." }
             }
             if let Some(handoff) = &detail.handoff {
-                p { class: "lrn-muted", "Benefit handoff {handoff.status} · {handoff.eligibility_code}" }
+                p { class: "lrn-muted", "Benefit handoff {handoff.status} · {handoff.eligibility_code} · source version {handoff.source_assignment_version}" }
             }
             if let Some(code) = &detail.benefit_code {
                 p { class: "lrn-muted", "Benefit continuation available · {code}" }
@@ -4797,23 +4850,6 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
             }
         }
     });
-    use_effect(move || {
-        let got_purchases = purchases.read();
-        let (controls, ready) = purchases_state((*got_purchases).as_ref());
-        let want = match &*record.read() {
-            Some(Ok(Some(course)))
-                if ready && can_read_course_documents_purchased(course, controls.as_ref()) =>
-            {
-                Some((course.id.clone(), course.version))
-            }
-            _ => None,
-        };
-        if doc_target.read().clone() != want {
-            doc_target.set(want);
-            let mut d = docs;
-            d.restart();
-        }
-    });
     let mut doc_picked = use_signal(|| None::<dioxus::html::FileData>);
     let mut doc_add_draft = use_signal(|| None::<DocumentAddDraft>);
     let mut doc_bind_draft = use_signal(|| None::<DocumentBindDraft>);
@@ -4889,6 +4925,44 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                 }
                 None => Ok(None),
             }
+        }
+    });
+    use_effect(move || {
+        let got_purchases = purchases.read();
+        let (controls, ready) = purchases_state((*got_purchases).as_ref());
+        let got_record = record.read();
+        let shown = match view((*got_record).as_ref()) {
+            View::Ready(Some(course)) => Some(course.clone()),
+            _ => None,
+        };
+        let got_docs = docs.read();
+        let read_page = match view((*got_docs).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        };
+        let got_write = doc_write.read();
+        let write_page = match view((*got_write).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        };
+        let got_bind = doc_bind_write.read();
+        let bind_page = match view((*got_bind).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        };
+        let effective = bind_page.or(write_page).or(read_page);
+        let want = shown.as_ref().and_then(|course| {
+            course_doc_target_at(
+                shown.as_ref(),
+                controls.as_ref(),
+                ready,
+                doc_target_version(effective.as_ref(), course.version),
+            )
+        });
+        if doc_target.read().clone() != want {
+            doc_target.set(want);
+            let mut d = docs;
+            d.restart();
         }
     });
     let got = record.read();
@@ -5152,6 +5226,9 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         .clone()
         .or_else(|| doc_saved.clone())
         .or_else(|| docs_page.clone());
+    let doc_version = shown_course
+        .as_ref()
+        .map(|course| doc_target_version(doc_effective_page.as_ref(), course.version));
     let doc_held = replay_held(&doc_add_draft.read().clone(), doc_fail.as_ref())
         || replay_held(&doc_bind_draft.read().clone(), doc_bind_fail.as_ref());
     let doc_busy = (doc_add_draft.read().is_some() && (*got_doc_write).is_none())
@@ -5171,26 +5248,39 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         },
         submit: {
             let course_for_submit = shown_course.clone();
+            let access_for_submit = shown_access.clone();
+            let purchases_for_submit = shown_purchases.clone();
+            let ready_for_submit = purchases_ready;
+            let version_for_submit = doc_version;
             let file_for_submit = doc_ready_file.clone();
             let error_for_submit = doc_fail.clone();
             let write_for_submit = doc_write;
             let mut draft_for_submit = doc_add_draft;
             Callback::new(move |_: ()| {
+                let Some(course) = course_for_submit.clone() else {
+                    return;
+                };
+                if !ready_for_submit
+                    || !can_manage_course_documents(
+                        &course,
+                        access_for_submit.as_ref(),
+                        purchases_for_submit.as_ref(),
+                    )
+                {
+                    return;
+                }
                 if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
                     let mut r = write_for_submit;
                     r.restart();
                     return;
                 }
-                let Some(course) = course_for_submit.clone() else {
-                    return;
-                };
                 let Some(file) = file_for_submit.clone() else {
                     return;
                 };
                 let Some(planned) = plan_document_add(
                     &draft_for_submit.read().clone(),
                     &course.id,
-                    course.version,
+                    version_for_submit.unwrap_or(course.version),
                     &file,
                 ) else {
                     return;
@@ -5202,19 +5292,32 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         },
         bind: {
             let course_for_bind = shown_course.clone();
+            let version_for_bind = doc_version;
+            let access_for_bind = shown_access.clone();
+            let purchases_for_bind = shown_purchases.clone();
+            let ready_for_bind = purchases_ready;
             let page_for_bind = doc_effective_page.clone();
             let error_for_bind = doc_bind_fail.clone();
             let write_for_bind = doc_bind_write;
             let mut draft_for_bind = doc_bind_draft;
             Callback::new(move |_: String| {
+                let Some(course) = course_for_bind.clone() else {
+                    return;
+                };
+                if !ready_for_bind
+                    || !can_manage_course_documents(
+                        &course,
+                        access_for_bind.as_ref(),
+                        purchases_for_bind.as_ref(),
+                    )
+                {
+                    return;
+                }
                 if replay_held(&draft_for_bind.read().clone(), error_for_bind.as_ref()) {
                     let mut r = write_for_bind;
                     r.restart();
                     return;
                 }
-                let Some(course) = course_for_bind.clone() else {
-                    return;
-                };
                 let Some(page) = page_for_bind.clone() else {
                     return;
                 };
@@ -5222,7 +5325,7 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                     &draft_for_bind.read().clone(),
                     &page,
                     &course.id,
-                    course.version,
+                    version_for_bind.unwrap_or(course.version),
                 ) else {
                     return;
                 };
@@ -5318,6 +5421,66 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                 }
             }
         }
+    }
+}
+
+pub fn record_section(section: Option<&str>) -> Option<&'static str> {
+    match section {
+        None | Some("") | Some("overview") => Some("overview"),
+        Some(_) => None,
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CourseRecordSection(
+    port: Arc<dyn LearnPort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "lrn-root",
+                style { "{CSS}" }
+                {head("Course", &holding_slug)}
+                section { class: "lrn-card", aria_label: "Course record",
+                    {not_found("Course not found")}
+                }
+            }
+        }
+    } else {
+        CourseRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CourseRecordPane(
+    port: Arc<dyn LearnPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    CourseRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn CourseRecordPaneSection(
+    port: Arc<dyn LearnPort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "lrn-root",
+                style { "{CSS}" }
+                {head("Course", &holding_slug)}
+                section { class: "lrn-card", aria_label: "Course record",
+                    {not_found("Course not found")}
+                }
+            }
+        }
+    } else {
+        CourseRecordPane(port, holding_slug, id)
     }
 }
 
@@ -6135,24 +6298,6 @@ pub fn AssignmentRecord(
             }
         }
     });
-    use_effect(move || {
-        let got_purchases = purchases.read();
-        let (controls, ready) = purchases_state((*got_purchases).as_ref());
-        let want = match &*record.read() {
-            Some(Ok(Some(detail)))
-                if ready
-                    && can_read_certificate_documents_purchased(detail, controls.as_ref()) =>
-            {
-                Some((detail.assignment.id.clone(), detail.version))
-            }
-            _ => None,
-        };
-        if doc_target.read().clone() != want {
-            doc_target.set(want);
-            let mut d = docs;
-            d.restart();
-        }
-    });
     let mut doc_picked = use_signal(|| None::<dioxus::html::FileData>);
     let mut doc_add_draft = use_signal(|| None::<DocumentAddDraft>);
     let mut doc_bind_draft = use_signal(|| None::<DocumentBindDraft>);
@@ -6230,6 +6375,194 @@ pub fn AssignmentRecord(
             }
         }
     });
+    use_effect(move || {
+        let got_purchases = purchases.read();
+        let (controls, ready) = purchases_state((*got_purchases).as_ref());
+        let got_record = record.read();
+        let shown = match view((*got_record).as_ref()) {
+            View::Ready(Some(detail)) => Some(detail.clone()),
+            _ => None,
+        };
+        let got_docs = docs.read();
+        let read_page = match view((*got_docs).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        };
+        let got_write = doc_write.read();
+        let write_page = match view((*got_write).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        };
+        let got_bind = doc_bind_write.read();
+        let bind_page = match view((*got_bind).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        };
+        let effective = bind_page.or(write_page).or(read_page);
+        let want = shown.as_ref().and_then(|detail| {
+            certificate_doc_target_at(
+                detail,
+                controls.as_ref(),
+                ready,
+                doc_target_version(effective.as_ref(), detail.version),
+            )
+        });
+        if doc_target.read().clone() != want {
+            doc_target.set(want);
+            let mut d = docs;
+            d.restart();
+        }
+    });
+    let mut course_want = use_signal(|| None::<String>);
+    let course_port = port.clone();
+    let course_read = use_resource(move || {
+        let p = course_port.clone();
+        async move {
+            match course_want.read().clone() {
+                Some(course_id) => p.get_course(&course_id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let want = match &*record.read() {
+            Some(Ok(Some(detail))) => Some(detail.assignment.course_id.clone()),
+            _ => None,
+        };
+        if course_want.read().clone() != want {
+            course_want.set(want);
+            let mut r = course_read;
+            r.restart();
+        }
+    });
+    let cdoc_access_port = port.clone();
+    let cdoc_access = use_resource(move || {
+        let p = cdoc_access_port.clone();
+        async move { p.get_workspace_access().await }
+    });
+    let mut cdoc_target = use_signal(|| None::<(String, i64)>);
+    let cdoc_port_a = port.clone();
+    let cdocs = use_resource(move || {
+        let p = cdoc_port_a.clone();
+        async move {
+            match cdoc_target.read().clone() {
+                Some((doc_id, doc_version)) => {
+                    p.list_course_documents(&doc_id, doc_version).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut cdoc_picked = use_signal(|| None::<dioxus::html::FileData>);
+    let mut cdoc_add_draft = use_signal(|| None::<DocumentAddDraft>);
+    let mut cdoc_bind_draft = use_signal(|| None::<DocumentBindDraft>);
+    let cdoc_pick_read = use_resource(move || {
+        let picked = cdoc_picked;
+        async move {
+            match picked.read().clone() {
+                Some(data) => {
+                    let name = data.name();
+                    let size = data.size();
+                    match upload_media_type(&name, data.content_type().as_deref()) {
+                        Some(media_type) if (1..=10_485_760u64).contains(&size) => {
+                            match data.read_bytes().await {
+                                Ok(bytes) => {
+                                    match UploadFile::new(name, media_type, bytes.to_vec()) {
+                                        Some(file) => Ok(Some(file)),
+                                        None => Err(
+                                            "Select a PDF or image between 1 byte and 10 MB."
+                                                .to_owned(),
+                                        ),
+                                    }
+                                }
+                                Err(_) => Err("The selected file could not be read.".to_owned()),
+                            }
+                        }
+                        _ => Err("Select a PDF or image between 1 byte and 10 MB.".to_owned()),
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let cdoc_port_b = port.clone();
+    let cdoc_write = use_resource(move || {
+        let p = cdoc_port_b.clone();
+        async move {
+            let current = cdoc_add_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.add_course_document(
+                        &want.file,
+                        &want.target_id,
+                        want.expected_version,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let cdoc_port_c = port.clone();
+    let cdoc_bind_write = use_resource(move || {
+        let p = cdoc_port_c.clone();
+        async move {
+            let current = cdoc_bind_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.bind_course_documents(
+                        &want.set_id,
+                        &want.target_id,
+                        want.expected_version,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let got_purchases = purchases.read();
+        let (controls, ready) = purchases_state((*got_purchases).as_ref());
+        let got_course = course_read.read();
+        let shown = match view((*got_course).as_ref()) {
+            View::Ready(Some(course)) => Some(course.clone()),
+            _ => None,
+        };
+        let got_docs = cdocs.read();
+        let read_page = match view((*got_docs).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        };
+        let got_write = cdoc_write.read();
+        let write_page = match view((*got_write).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        };
+        let got_bind = cdoc_bind_write.read();
+        let bind_page = match view((*got_bind).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        };
+        let effective = bind_page.or(write_page).or(read_page);
+        let want = shown.as_ref().and_then(|course| {
+            course_doc_target_at(
+                shown.as_ref(),
+                controls.as_ref(),
+                ready,
+                doc_target_version(effective.as_ref(), course.version),
+            )
+        });
+        if cdoc_target.read().clone() != want {
+            cdoc_target.set(want);
+            let mut d = cdocs;
+            d.restart();
+        }
+    });
     let got = record.read();
     let got_write = write.read();
     let saved_detail = match view((*got_write).as_ref()) {
@@ -6291,6 +6624,8 @@ pub fn AssignmentRecord(
         eligibility_draft.set(None);
         doc_add_draft.set(None);
         doc_bind_draft.set(None);
+        cdoc_add_draft.set(None);
+        cdoc_bind_draft.set(None);
         let mut bw = benefit_write;
         bw.restart();
         let mut er = eligibility_read;
@@ -6305,6 +6640,14 @@ pub fn AssignmentRecord(
         db.restart();
         let mut d = docs;
         d.restart();
+        let mut cw = cdoc_write;
+        cw.restart();
+        let mut cb = cdoc_bind_write;
+        cb.restart();
+        let mut cd = cdocs;
+        cd.restart();
+        let mut cr = course_read;
+        cr.restart();
     });
     let retry_write = Callback::new(move |_: ()| {
         let mut r = write;
@@ -6617,6 +6960,9 @@ pub fn AssignmentRecord(
         .clone()
         .or_else(|| doc_saved.clone())
         .or_else(|| docs_page.clone());
+    let doc_version = shown_detail
+        .as_ref()
+        .map(|detail| doc_target_version(doc_effective_page.as_ref(), detail.version));
     let doc_held = replay_held(&doc_add_draft.read().clone(), doc_fail.as_ref())
         || replay_held(&doc_bind_draft.read().clone(), doc_bind_fail.as_ref());
     let doc_busy = (doc_add_draft.read().is_some() && (*got_doc_write).is_none())
@@ -6636,26 +6982,37 @@ pub fn AssignmentRecord(
         },
         submit: {
             let detail_for_submit = shown_detail.clone();
+            let purchases_for_submit = shown_purchases.clone();
+            let ready_for_submit = purchases_ready;
+            let version_for_submit = doc_version;
             let file_for_submit = doc_ready_file.clone();
             let error_for_submit = doc_fail.clone();
             let write_for_submit = doc_write;
             let mut draft_for_submit = doc_add_draft;
             Callback::new(move |_: ()| {
+                let Some(detail) = detail_for_submit.clone() else {
+                    return;
+                };
+                if !ready_for_submit
+                    || !can_manage_certificate_documents(
+                        &detail,
+                        purchases_for_submit.as_ref(),
+                    )
+                {
+                    return;
+                }
                 if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
                     let mut r = write_for_submit;
                     r.restart();
                     return;
                 }
-                let Some(detail) = detail_for_submit.clone() else {
-                    return;
-                };
                 let Some(file) = file_for_submit.clone() else {
                     return;
                 };
                 let Some(planned) = plan_document_add(
                     &draft_for_submit.read().clone(),
                     &detail.assignment.id,
-                    detail.version,
+                    version_for_submit.unwrap_or(detail.version),
                     &file,
                 ) else {
                     return;
@@ -6667,19 +7024,27 @@ pub fn AssignmentRecord(
         },
         bind: {
             let detail_for_bind = shown_detail.clone();
+            let version_for_bind = doc_version;
+            let purchases_for_bind = shown_purchases.clone();
+            let ready_for_bind = purchases_ready;
             let page_for_bind = doc_effective_page.clone();
             let error_for_bind = doc_bind_fail.clone();
             let write_for_bind = doc_bind_write;
             let mut draft_for_bind = doc_bind_draft;
             Callback::new(move |_: String| {
+                let Some(detail) = detail_for_bind.clone() else {
+                    return;
+                };
+                if !ready_for_bind
+                    || !can_manage_certificate_documents(&detail, purchases_for_bind.as_ref())
+                {
+                    return;
+                }
                 if replay_held(&draft_for_bind.read().clone(), error_for_bind.as_ref()) {
                     let mut r = write_for_bind;
                     r.restart();
                     return;
                 }
-                let Some(detail) = detail_for_bind.clone() else {
-                    return;
-                };
                 let Some(page) = page_for_bind.clone() else {
                     return;
                 };
@@ -6687,7 +7052,7 @@ pub fn AssignmentRecord(
                     &draft_for_bind.read().clone(),
                     &page,
                     &detail.assignment.id,
-                    detail.version,
+                    version_for_bind.unwrap_or(detail.version),
                 ) else {
                     return;
                 };
@@ -6756,6 +7121,241 @@ pub fn AssignmentRecord(
     } else {
         None
     };
+    let got_course = course_read.read();
+    let shown_course = match view((*got_course).as_ref()) {
+        View::Ready(Some(course)) => Some(course.clone()),
+        _ => None,
+    };
+    let got_cdoc_access = cdoc_access.read();
+    let shown_cdoc_access = match view((*got_cdoc_access).as_ref()) {
+        View::Ready(access) => Some(access.clone()),
+        _ => None,
+    };
+    let got_cdocs = cdocs.read();
+    let cdocs_page = match view((*got_cdocs).as_ref()) {
+        View::Ready(Some(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let cdocs_error = match view((*got_cdocs).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let cdocs_blocked = purchases_ready
+        && shown_course.as_ref().is_some_and(|course| {
+            can_read_course_documents(course)
+                && !can_read_course_documents_purchased(course, shown_purchases.as_ref())
+        });
+    let cdocs_waiting = ((*got_cdocs).is_none() && cdoc_target.read().is_some())
+        || (shown_course
+            .as_ref()
+            .is_some_and(can_read_course_documents)
+            && !purchases_ready);
+    let retry_cdocs = Callback::new(move |_: ()| {
+        let mut d = cdocs;
+        d.restart();
+    });
+    let cdoc_ready_file = match &*cdoc_pick_read.read() {
+        Some(Ok(Some(file))) => Some(file.clone()),
+        _ => None,
+    };
+    let cdoc_pick_error = match &*cdoc_pick_read.read() {
+        Some(Err(message)) => Some(message.clone()),
+        _ => None,
+    };
+    let got_cdoc_write = cdoc_write.read();
+    let cdoc_saved = match view((*got_cdoc_write).as_ref()) {
+        View::Ready(Some(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let cdoc_fail = match view((*got_cdoc_write).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let got_cdoc_bind = cdoc_bind_write.read();
+    let cdoc_bind_saved = match view((*got_cdoc_bind).as_ref()) {
+        View::Ready(Some(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let cdoc_bind_fail = match view((*got_cdoc_bind).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let cdoc_effective_page = cdoc_bind_saved
+        .clone()
+        .or_else(|| cdoc_saved.clone())
+        .or_else(|| cdocs_page.clone());
+    let cdoc_version = shown_course
+        .as_ref()
+        .map(|course| doc_target_version(cdoc_effective_page.as_ref(), course.version));
+    let cdoc_held = replay_held(&cdoc_add_draft.read().clone(), cdoc_fail.as_ref())
+        || replay_held(&cdoc_bind_draft.read().clone(), cdoc_bind_fail.as_ref());
+    let cdoc_busy = (cdoc_add_draft.read().is_some() && (*got_cdoc_write).is_none())
+        || (cdoc_bind_draft.read().is_some() && (*got_cdoc_bind).is_none());
+    let cdoc_manageable = purchases_ready
+        && shown_course.as_ref().is_some_and(|course| {
+            can_manage_course_documents(
+                course,
+                shown_cdoc_access.as_ref(),
+                shown_purchases.as_ref(),
+            )
+        });
+    let cdoc_handlers = DocumentManageHandlers {
+        pick: {
+            let pick_read = cdoc_pick_read;
+            Callback::new(move |data: dioxus::html::FileData| {
+                cdoc_picked.set(Some(data));
+                let mut r = pick_read;
+                r.restart();
+            })
+        },
+        submit: {
+            let course_for_submit = shown_course.clone();
+            let access_for_submit = shown_cdoc_access.clone();
+            let purchases_for_submit = shown_purchases.clone();
+            let ready_for_submit = purchases_ready;
+            let version_for_submit = cdoc_version;
+            let file_for_submit = cdoc_ready_file.clone();
+            let error_for_submit = cdoc_fail.clone();
+            let write_for_submit = cdoc_write;
+            let mut draft_for_submit = cdoc_add_draft;
+            Callback::new(move |_: ()| {
+                let Some(course) = course_for_submit.clone() else {
+                    return;
+                };
+                if !ready_for_submit
+                    || !can_manage_course_documents(
+                        &course,
+                        access_for_submit.as_ref(),
+                        purchases_for_submit.as_ref(),
+                    )
+                {
+                    return;
+                }
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    let mut r = write_for_submit;
+                    r.restart();
+                    return;
+                }
+                let Some(file) = file_for_submit.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_document_add(
+                    &draft_for_submit.read().clone(),
+                    &course.id,
+                    version_for_submit.unwrap_or(course.version),
+                    &file,
+                ) else {
+                    return;
+                };
+                draft_for_submit.set(Some(planned));
+                let mut r = write_for_submit;
+                r.restart();
+            })
+        },
+        bind: {
+            let course_for_bind = shown_course.clone();
+            let version_for_bind = cdoc_version;
+            let access_for_bind = shown_cdoc_access.clone();
+            let purchases_for_bind = shown_purchases.clone();
+            let ready_for_bind = purchases_ready;
+            let page_for_bind = cdoc_effective_page.clone();
+            let error_for_bind = cdoc_bind_fail.clone();
+            let write_for_bind = cdoc_bind_write;
+            let mut draft_for_bind = cdoc_bind_draft;
+            Callback::new(move |_: String| {
+                let Some(course) = course_for_bind.clone() else {
+                    return;
+                };
+                if !ready_for_bind
+                    || !can_manage_course_documents(
+                        &course,
+                        access_for_bind.as_ref(),
+                        purchases_for_bind.as_ref(),
+                    )
+                {
+                    return;
+                }
+                if replay_held(&draft_for_bind.read().clone(), error_for_bind.as_ref()) {
+                    let mut r = write_for_bind;
+                    r.restart();
+                    return;
+                }
+                let Some(page) = page_for_bind.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_document_bind(
+                    &draft_for_bind.read().clone(),
+                    &page,
+                    &course.id,
+                    version_for_bind.unwrap_or(course.version),
+                ) else {
+                    return;
+                };
+                draft_for_bind.set(Some(planned));
+                let mut r = write_for_bind;
+                r.restart();
+            })
+        },
+        retry: {
+            let write_for_retry = cdoc_write;
+            let bind_for_retry = cdoc_bind_write;
+            let docs_for_retry = cdocs;
+            let add_error = cdoc_fail.clone();
+            let bind_error = cdoc_bind_fail.clone();
+            let mut add_for_retry = cdoc_add_draft;
+            let mut bind_draft_for_retry = cdoc_bind_draft;
+            Callback::new(move |_: ()| {
+                if replay_held(&bind_draft_for_retry.read().clone(), bind_error.as_ref()) {
+                    let mut r = bind_for_retry;
+                    r.restart();
+                    return;
+                }
+                if replay_held(&add_for_retry.read().clone(), add_error.as_ref()) {
+                    let mut r = write_for_retry;
+                    r.restart();
+                    return;
+                }
+                add_for_retry.set(None);
+                bind_draft_for_retry.set(None);
+                let mut w = write_for_retry;
+                w.restart();
+                let mut b = bind_for_retry;
+                b.restart();
+                let mut d = docs_for_retry;
+                d.restart();
+            })
+        },
+        dismiss: {
+            let write_for_dismiss = cdoc_write;
+            let bind_for_dismiss = cdoc_bind_write;
+            Callback::new(move |_: ()| {
+                cdoc_add_draft.set(None);
+                cdoc_bind_draft.set(None);
+                let mut r = write_for_dismiss;
+                r.restart();
+                let mut b = bind_for_dismiss;
+                b.restart();
+            })
+        },
+    };
+    let cdoc_manage = if cdoc_manageable {
+        Some(DocumentManageView {
+            input_id: "lrn-course-material-file".to_owned(),
+            available: doc_upload_ok,
+            file_name: cdoc_ready_file.as_ref().map(|file| {
+                format!("{} · {} bytes", file.name.trim(), file.bytes.len())
+            }),
+            pick_error: cdoc_pick_error,
+            busy: cdoc_busy,
+            held: cdoc_held,
+            saved: (cdoc_saved.is_some() || cdoc_bind_saved.is_some()) && !cdoc_held,
+            bindable_set: cdoc_effective_page.as_ref().and_then(can_bind_document_set),
+            error: cdoc_bind_fail.clone().or_else(|| cdoc_fail.clone()),
+            handlers: cdoc_handlers,
+        })
+    } else {
+        None
+    };
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }
@@ -6764,11 +7364,64 @@ pub fn AssignmentRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {documents_block("Completion certificate", doc_effective_page.as_ref(), docs_waiting && doc_effective_page.is_none(), docs_blocked, docs_error.as_ref(), retry_docs, doc_manage, &port)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
+                    View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {documents_block("Course material", cdoc_effective_page.as_ref(), cdocs_waiting && cdoc_effective_page.is_none(), cdocs_blocked, cdocs_error.as_ref(), retry_cdocs, cdoc_manage, &port)} {documents_block("Completion certificate", doc_effective_page.as_ref(), docs_waiting && doc_effective_page.is_none(), docs_blocked, docs_error.as_ref(), retry_docs, doc_manage, &port)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
                     View::Ready(None) => not_found("Assignment not found"),
                 }
             }
         }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AssignmentRecordSection(
+    port: Arc<dyn LearnPort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "lrn-root",
+                style { "{CSS}" }
+                {head("Assignment", &holding_slug)}
+                section { class: "lrn-card", aria_label: "Assignment record",
+                    {not_found("Assignment not found")}
+                }
+            }
+        }
+    } else {
+        AssignmentRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AssignmentRecordPane(
+    port: Arc<dyn LearnPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    AssignmentRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn AssignmentRecordPaneSection(
+    port: Arc<dyn LearnPort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "lrn-root",
+                style { "{CSS}" }
+                {head("Assignment", &holding_slug)}
+                section { class: "lrn-card", aria_label: "Assignment record",
+                    {not_found("Assignment not found")}
+                }
+            }
+        }
+    } else {
+        AssignmentRecordPane(port, holding_slug, id)
     }
 }
 
@@ -8283,6 +8936,15 @@ pub fn LearnerRecord(
     LearnerSettings(port, holding_slug, Some(person_id))
 }
 
+#[allow(non_snake_case)]
+pub fn LearnerRecordPane(
+    _port: Arc<dyn LearnPort>,
+    _holding_slug: String,
+    _person_id: String,
+) -> Element {
+    rsx! {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8369,6 +9031,25 @@ mod tests {
             can_read_documents: true,
             can_manage_documents: true,
         }
+    }
+
+    #[test]
+    fn course_doc_target_follows_read_and_history_gates() {
+        let shown = course("published");
+        assert_eq!(
+            course_doc_target(Some(&shown), None, true),
+            Some(("c1".to_owned(), 2))
+        );
+        assert_eq!(course_doc_target(Some(&shown), None, false), None);
+        assert_eq!(course_doc_target(None, None, true), None);
+        let no_history = hist(CAP_COURSES, false);
+        assert_eq!(
+            course_doc_target(Some(&shown), Some(&no_history), true),
+            None
+        );
+        let mut unreadable = shown.clone();
+        unreadable.can_read_documents = false;
+        assert_eq!(course_doc_target(Some(&unreadable), None, true), None);
     }
 
     fn access() -> WorkspaceAccess {
@@ -9480,6 +10161,593 @@ mod tests {
         assert_eq!(
             search_assignments(&filter_assignments(&items, None), " ").len(),
             2
+        );
+    }
+
+    use dioxus::prelude::{Element, Props, VirtualDom};
+
+    struct CountPort(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl CountPort {
+        fn tick(&self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl LearnPort for CountPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            self.tick();
+            Box::pin(async move {
+                Ok(CoursePage {
+                    items: vec![course("published")],
+                })
+            })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            self.tick();
+            Box::pin(async move { Ok(Some(course("published"))) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            self.tick();
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> crate::port::Fut<'a, Option<Assignment>> {
+            self.tick();
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_assignment_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> crate::port::Fut<'a, Option<AssignmentDetail>> {
+            self.tick();
+            Box::pin(async move { Ok(Some(detail("assigned", "", true, false))) })
+        }
+    }
+
+    #[derive(Clone)]
+    struct Wrap(Arc<dyn LearnPort>);
+
+    impl PartialEq for Wrap {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct SectionProps {
+        port: Wrap,
+        holding_slug: String,
+        id: String,
+        section: Option<String>,
+    }
+
+    fn course_section_root(props: SectionProps) -> Element {
+        CourseRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+    }
+
+    fn assignment_section_root(props: SectionProps) -> Element {
+        AssignmentRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+    }
+
+    fn pane_root(props: SectionProps) -> Element {
+        LearnerRecordPane(props.port.0, props.holding_slug, props.id)
+    }
+
+    fn course_pane_root(props: SectionProps) -> Element {
+        CourseRecordPane(props.port.0, props.holding_slug, props.id)
+    }
+
+    fn course_pane_section_root(props: SectionProps) -> Element {
+        CourseRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
+    }
+
+    fn assignment_pane_root(props: SectionProps) -> Element {
+        AssignmentRecordPane(props.port.0, props.holding_slug, props.id)
+    }
+
+    fn assignment_pane_section_root(props: SectionProps) -> Element {
+        AssignmentRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
+    }
+
+    fn render_texts<P: Clone + PartialEq + 'static>(
+        root: fn(P) -> Element,
+        props: P,
+    ) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    fn count_port() -> (CountPort, Arc<std::sync::atomic::AtomicUsize>) {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        (CountPort(calls.clone()), calls)
+    }
+
+    fn section_props(port: CountPort, section: Option<String>) -> SectionProps {
+        SectionProps {
+            port: Wrap(Arc::new(port)),
+            holding_slug: "acme".to_owned(),
+            id: "c1".to_owned(),
+            section,
+        }
+    }
+
+    fn calls(calls: &Arc<std::sync::atomic::AtomicUsize>) -> usize {
+        calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn record_section_defaults_to_overview_and_rejects_unknown() {
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("")), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+        assert_eq!(record_section(Some("Overview")), None);
+        assert_eq!(record_section(Some(" overview")), None);
+    }
+
+    #[test]
+    fn course_record_section_unknown_shows_not_found_without_port_calls() {
+        let (port, count) = count_port();
+        let texts = render_texts(
+            course_section_root,
+            section_props(port, Some("history".to_owned())),
+        );
+        assert!(texts.iter().any(|text| text.contains("Course not found")));
+        assert_eq!(calls(&count), 0);
+    }
+
+    #[test]
+    fn assignment_record_section_unknown_shows_not_found_without_port_calls() {
+        let (port, count) = count_port();
+        let texts = render_texts(
+            assignment_section_root,
+            section_props(port, Some("documents".to_owned())),
+        );
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("Assignment not found")));
+        assert_eq!(calls(&count), 0);
+    }
+
+    #[test]
+    fn course_record_section_overview_delegates_to_record() {
+        let (port, count) = count_port();
+        let texts = render_texts(course_section_root, section_props(port, None));
+        assert!(texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(calls(&count) > 0);
+    }
+
+    #[test]
+    fn learner_record_pane_is_empty_without_port_calls() {
+        let (port, count) = count_port();
+        let texts = render_texts(pane_root, section_props(port, None));
+        assert!(texts.is_empty());
+        assert_eq!(calls(&count), 0);
+    }
+
+    #[test]
+    fn course_record_pane_delegates_to_record() {
+        let (port, count) = count_port();
+        let texts = render_texts(course_pane_root, section_props(port, None));
+        assert!(texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(calls(&count) > 0);
+    }
+
+    #[test]
+    fn course_record_pane_section_unknown_shows_not_found_without_port_calls() {
+        let (port, count) = count_port();
+        let texts = render_texts(
+            course_pane_section_root,
+            section_props(port, Some("history".to_owned())),
+        );
+        assert!(texts.iter().any(|text| text.contains("Course not found")));
+        assert_eq!(calls(&count), 0);
+    }
+
+    #[test]
+    fn course_record_pane_section_overview_delegates_to_pane() {
+        let (port, count) = count_port();
+        let texts = render_texts(course_pane_section_root, section_props(port, None));
+        assert!(texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(calls(&count) > 0);
+    }
+
+    #[test]
+    fn assignment_record_pane_delegates_to_record() {
+        let (port, count) = count_port();
+        let texts = render_texts(assignment_pane_root, section_props(port, None));
+        assert!(texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(calls(&count) > 0);
+    }
+
+    #[test]
+    fn assignment_record_pane_section_unknown_shows_not_found_without_port_calls() {
+        let (port, count) = count_port();
+        let texts = render_texts(
+            assignment_pane_section_root,
+            section_props(port, Some("documents".to_owned())),
+        );
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("Assignment not found")));
+        assert_eq!(calls(&count), 0);
+    }
+
+    #[test]
+    fn assignment_record_pane_section_overview_delegates_to_pane() {
+        let (port, count) = count_port();
+        let texts = render_texts(
+            assignment_pane_section_root,
+            section_props(port, None),
+        );
+        assert!(texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(calls(&count) > 0);
+    }
+
+    struct DocFake {
+        course: Course,
+        detail: AssignmentDetail,
+        page: DocumentPage,
+        controls: Option<PurchaseControls>,
+        upload_ok: bool,
+        versions: Arc<std::sync::Mutex<Vec<i64>>>,
+        cert_page: DocumentPage,
+        cert_versions: Arc<std::sync::Mutex<Vec<i64>>>,
+    }
+
+    impl LearnPort for DocFake {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            let course = self.course.clone();
+            Box::pin(async move {
+                Ok(CoursePage {
+                    items: vec![course],
+                })
+            })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            let course = self.course.clone();
+            Box::pin(async move { Ok(Some(course)) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_assignment_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> crate::port::Fut<'a, Option<AssignmentDetail>> {
+            let detail = self.detail.clone();
+            Box::pin(async move { Ok(Some(detail)) })
+        }
+
+        fn list_course_documents<'a>(
+            &'a self,
+            _course_id: &'a str,
+            expected_version: i64,
+        ) -> crate::port::Fut<'a, DocumentPage> {
+            self.versions
+                .lock()
+                .expect("versions lock")
+                .push(expected_version);
+            let page = self.page.clone();
+            Box::pin(async move { Ok(page) })
+        }
+
+        fn list_certificate_documents<'a>(
+            &'a self,
+            _assignment_id: &'a str,
+            expected_version: i64,
+        ) -> crate::port::Fut<'a, DocumentPage> {
+            self.cert_versions
+                .lock()
+                .expect("cert versions lock")
+                .push(expected_version);
+            let page = self.cert_page.clone();
+            Box::pin(async move { Ok(page) })
+        }
+
+        fn document_upload_available<'a>(&'a self) -> crate::port::Fut<'a, bool> {
+            let available = self.upload_ok;
+            Box::pin(async move { Ok(available) })
+        }
+
+        fn get_workspace_access<'a>(&'a self) -> crate::port::Fut<'a, WorkspaceAccess> {
+            Box::pin(async move { Ok(access()) })
+        }
+
+        fn get_purchase_controls<'a>(
+            &'a self,
+        ) -> crate::port::Fut<'a, Option<PurchaseControls>> {
+            let controls = self.controls.clone();
+            Box::pin(async move { Ok(controls) })
+        }
+    }
+
+    fn assignment_record_root(props: SectionProps) -> Element {
+        AssignmentRecord(props.port.0, props.holding_slug, props.id)
+    }
+
+    fn doc_page() -> DocumentPage {
+        DocumentPage {
+            items: vec![crate::port::DocumentSet {
+                id: "set-1".to_owned(),
+                state: "bound".to_owned(),
+                required_count: 0,
+                expected_target_version: 2,
+                links: vec![DocumentLink {
+                    id: "link-1".to_owned(),
+                    filename: "workbook.pdf".to_owned(),
+                    media_type: "application/pdf".to_owned(),
+                    bytes: Some(2048),
+                    source_state: Some("available".to_owned()),
+                    link_state: "bound".to_owned(),
+                    preview_available: true,
+                    created_at: 10,
+                    expires_at: 999,
+                }],
+            }],
+        }
+    }
+
+    fn doc_fake(
+        course: Course,
+        controls: Option<PurchaseControls>,
+        upload_ok: bool,
+    ) -> SectionProps {
+        let mut shown = detail("in_progress", "", true, false);
+        shown.can_read_documents = false;
+        shown.can_manage_documents = false;
+        SectionProps {
+            port: Wrap(Arc::new(DocFake {
+                course,
+                detail: shown,
+                page: doc_page(),
+                controls,
+                upload_ok,
+                versions: Arc::new(std::sync::Mutex::new(Vec::new())),
+                cert_page: DocumentPage { items: Vec::new() },
+                cert_versions: Arc::new(std::sync::Mutex::new(Vec::new())),
+            })),
+            holding_slug: "acme".to_owned(),
+            id: "a1".to_owned(),
+            section: None,
+        }
+    }
+
+    fn has_text(texts: &[String], needle: &str) -> bool {
+        texts.iter().any(|text| text.contains(needle))
+    }
+
+    #[test]
+    fn assignment_record_renders_readable_course_material_with_manage_form() {
+        let texts = render_texts(
+            assignment_record_root,
+            doc_fake(course("published"), None, true),
+        );
+        assert!(has_text(&texts, "Course material"), "{texts:?}");
+        assert!(has_text(&texts, "workbook.pdf"), "{texts:?}");
+        assert!(has_text(&texts, "Ready"), "{texts:?}");
+        assert!(
+            has_text(&texts, "Document (PDF or image, up to 10 MB)"),
+            "{texts:?}"
+        );
+        assert!(has_text(&texts, "Add document"), "{texts:?}");
+        assert!(!has_text(&texts, "Completion certificate"), "{texts:?}");
+    }
+
+    #[test]
+    fn assignment_record_hides_course_material_without_document_read() {
+        let mut shown = course("published");
+        shown.can_read_documents = false;
+        shown.can_manage_documents = false;
+        let texts = render_texts(assignment_record_root, doc_fake(shown, None, true));
+        assert!(has_text(&texts, "Safety basics"), "{texts:?}");
+        assert!(!has_text(&texts, "Course material"), "{texts:?}");
+        assert!(!has_text(&texts, "workbook.pdf"), "{texts:?}");
+    }
+
+    #[test]
+    fn assignment_record_blocks_course_material_without_courses_history() {
+        let texts = render_texts(
+            assignment_record_root,
+            doc_fake(
+                course("published"),
+                Some(hist(CAP_COURSES, false)),
+                false,
+            ),
+        );
+        assert!(has_text(&texts, "Course material"), "{texts:?}");
+        assert!(
+            has_text(&texts, "does not include this Learning command"),
+            "{texts:?}"
+        );
+        assert!(!has_text(&texts, "workbook.pdf"), "{texts:?}");
+    }
+
+    #[test]
+    fn assignment_record_reads_course_material_without_manage_form_for_readers() {
+        let mut shown = course("published");
+        shown.can_manage_documents = false;
+        let texts = render_texts(assignment_record_root, doc_fake(shown, None, true));
+        assert!(has_text(&texts, "Course material"), "{texts:?}");
+        assert!(has_text(&texts, "workbook.pdf"), "{texts:?}");
+        assert!(!has_text(&texts, "Add document"), "{texts:?}");
+    }
+
+    #[test]
+    fn doc_target_version_follows_returned_page_over_stale_course() {
+        let mut page = doc_page();
+        assert_eq!(doc_target_version(Some(&page), 2), 2);
+        page.items[0].expected_target_version = 7;
+        assert_eq!(doc_target_version(Some(&page), 2), 7);
+        assert_eq!(doc_target_version(None, 2), 2);
+        page.items[0].expected_target_version = 0;
+        assert_eq!(doc_target_version(Some(&page), 2), 2);
+        assert_eq!(
+            course_doc_target_at(Some(&course("published")), None, true, 7),
+            Some(("c1".to_owned(), 7))
+        );
+        assert_eq!(
+            course_doc_target_at(Some(&course("published")), None, true, 0),
+            None
+        );
+    }
+
+    fn doc_fake_versioned(
+        id: &str,
+    ) -> (SectionProps, Arc<std::sync::Mutex<Vec<i64>>>) {
+        let versions = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut shown = detail("in_progress", "", true, false);
+        shown.can_read_documents = false;
+        shown.can_manage_documents = false;
+        let mut page = doc_page();
+        page.items[0].expected_target_version = 7;
+        (
+            SectionProps {
+                port: Wrap(Arc::new(DocFake {
+                    course: course("published"),
+                    detail: shown,
+                    page,
+                    controls: None,
+                    upload_ok: false,
+                    versions: versions.clone(),
+                    cert_page: DocumentPage { items: Vec::new() },
+                    cert_versions: Arc::new(std::sync::Mutex::new(Vec::new())),
+                })),
+                holding_slug: "acme".to_owned(),
+                id: id.to_owned(),
+                section: None,
+            },
+            versions,
+        )
+    }
+
+    fn course_record_root(props: SectionProps) -> Element {
+        CourseRecord(props.port.0, props.holding_slug, props.id)
+    }
+
+    #[test]
+    fn assignment_record_follows_returned_course_document_version() {
+        let (props, versions) = doc_fake_versioned("a1");
+        let texts = render_texts(assignment_record_root, props);
+        assert!(has_text(&texts, "Course material"), "{texts:?}");
+        assert!(has_text(&texts, "workbook.pdf"), "{texts:?}");
+        assert_eq!(*versions.lock().expect("versions lock"), vec![2, 7]);
+    }
+
+    #[test]
+    fn course_record_follows_returned_course_document_version() {
+        let (props, versions) = doc_fake_versioned("c1");
+        let texts = render_texts(course_record_root, props);
+        assert!(has_text(&texts, "Course material"), "{texts:?}");
+        assert!(has_text(&texts, "workbook.pdf"), "{texts:?}");
+        assert_eq!(*versions.lock().expect("versions lock"), vec![2, 7]);
+    }
+
+    #[test]
+    fn certificate_doc_target_at_follows_returned_version() {
+        let shown = detail("completed", "", true, false);
+        assert_eq!(
+            certificate_doc_target_at(&shown, None, true, 9),
+            Some(("a1".to_owned(), 9))
+        );
+        assert_eq!(certificate_doc_target_at(&shown, None, true, 0), None);
+        assert_eq!(certificate_doc_target_at(&shown, None, false, 9), None);
+        let denied = hist(CAP_CERTIFICATES, false);
+        assert_eq!(
+            certificate_doc_target_at(&shown, Some(&denied), true, 9),
+            None
+        );
+    }
+
+    fn doc_fake_cert_versioned() -> (SectionProps, Arc<std::sync::Mutex<Vec<i64>>>) {
+        let cert_versions = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut shown_course = course("published");
+        shown_course.can_read_documents = false;
+        shown_course.can_manage_documents = false;
+        let mut page = doc_page();
+        page.items[0].expected_target_version = 9;
+        page.items[0].links[0].filename = "certificate.pdf".to_owned();
+        (
+            SectionProps {
+                port: Wrap(Arc::new(DocFake {
+                    course: shown_course,
+                    detail: detail("completed", "All staff", true, false),
+                    page: doc_page(),
+                    controls: None,
+                    upload_ok: false,
+                    versions: Arc::new(std::sync::Mutex::new(Vec::new())),
+                    cert_page: page,
+                    cert_versions: cert_versions.clone(),
+                })),
+                holding_slug: "acme".to_owned(),
+                id: "a1".to_owned(),
+                section: None,
+            },
+            cert_versions,
+        )
+    }
+
+    #[test]
+    fn assignment_record_follows_returned_certificate_document_version() {
+        let (props, versions) = doc_fake_cert_versioned();
+        let texts = render_texts(assignment_record_root, props);
+        assert!(has_text(&texts, "Completion certificate"), "{texts:?}");
+        assert!(has_text(&texts, "certificate.pdf"), "{texts:?}");
+        assert!(!has_text(&texts, "Course material"), "{texts:?}");
+        assert_eq!(
+            *versions.lock().expect("cert versions lock"),
+            vec![2, 9]
         );
     }
 }
