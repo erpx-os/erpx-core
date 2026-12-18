@@ -98,6 +98,35 @@ pub fn unstash_held(list: &mut Vec<Attempt>, config: &Config) -> Option<Attempt>
     Some(list.remove(found))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Draft {
+    pub config: Config,
+    pub contact_name: String,
+    pub contact_detail: String,
+    pub brief: String,
+    pub consent: bool,
+    pub edits: u64,
+}
+
+pub fn held_draft(view: &View, draft: &Draft) -> Option<Draft> {
+    match view {
+        View::Sending | View::Uncertain(_) => None,
+        View::Recorded(_, true) => None,
+        _ if draft.edits > 0 => Some(draft.clone()),
+        _ => None,
+    }
+}
+
+pub fn stash_draft(list: &mut Vec<Draft>, draft: Draft) {
+    list.retain(|other| !same_form(&other.config, &draft.config));
+    list.push(draft);
+}
+
+pub fn unstash_draft(list: &mut Vec<Draft>, config: &Config) -> Option<Draft> {
+    let found = list.iter().position(|other| same_form(&other.config, config))?;
+    Some(list.remove(found))
+}
+
 pub fn effective_view(
     attempt: Option<&Attempt>,
     result: Option<&Result<Option<Receipt>, FormError>>,
@@ -331,6 +360,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     let mut pending = use_signal(|| false);
     let mut guard_sent = use_signal(|| None::<bool>);
     let mut held = use_signal(Vec::<Attempt>::new);
+    let mut drafts = use_signal(Vec::<Draft>::new);
     let mut held_error = use_signal(|| None::<FormError>);
     let submit_port = port.clone();
     let submit = use_resource(move || {
@@ -384,6 +414,20 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             let mut list = held.read().clone();
             stash_held(&mut list, hold);
             held.set(list);
+        } else if let Some(draft) = held_draft(
+            &now_view,
+            &Draft {
+                config: live_config.read().clone(),
+                contact_name: contact_name.read().clone(),
+                contact_detail: contact_detail.read().clone(),
+                brief: brief.read().clone(),
+                consent: *consent.read(),
+                edits: *edits.read(),
+            },
+        ) {
+            let mut list = drafts.read().clone();
+            stash_draft(&mut list, draft);
+            drafts.set(list);
         }
         live_config.set(config.clone());
         attempt.set(None);
@@ -411,6 +455,21 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             held_error.set(Some(FormError::Unavailable(
                 "You returned to this form before its result was confirmed.".into(),
             )));
+        }
+        if attempt.read().is_none() {
+            let draft = {
+                let mut list = drafts.read().clone();
+                let found = unstash_draft(&mut list, &config);
+                drafts.set(list);
+                found
+            };
+            if let Some(draft) = draft {
+                contact_name.set(draft.contact_name);
+                contact_detail.set(draft.contact_detail);
+                brief.set(draft.brief);
+                consent.set(draft.consent);
+                edits.set(draft.edits);
+            }
         }
         let mut r = loaded;
         r.restart();
@@ -874,10 +933,10 @@ fn form_element(
 #[cfg(test)]
 mod tests {
     use super::{
-        AttemptPlan, View, attempt_plan, effective_view, fail_hint, fail_reload,
-        guard_install_script, guard_remove_script, guard_script, held_attempt, intro_text,
-        leave_guard, route_config_from_query, same_form, show_approved, stash_held, unstash_held,
-        view_for,
+        AttemptPlan, Draft, View, attempt_plan, effective_view, fail_hint, fail_reload,
+        guard_install_script, guard_remove_script, guard_script, held_attempt, held_draft,
+        intro_text, leave_guard, route_config_from_query, same_form, show_approved, stash_draft,
+        stash_held, unstash_draft, unstash_held, view_for,
     };
     use crate::port::{Config, FormError, Presentation, Receipt, Submission};
 
@@ -1135,5 +1194,75 @@ mod tests {
         );
         assert_eq!(fail_hint(&FormError::Conflict("Changed.".into())), None);
         assert_eq!(fail_hint(&FormError::Denied("No.".into())), None);
+    }
+
+    fn draft(config: Config, edits: u64) -> Draft {
+        Draft {
+            config,
+            contact_name: "Ada Lovelace".into(),
+            contact_detail: "ada@example.invalid".into(),
+            brief: "Room inquiry".into(),
+            consent: true,
+            edits,
+        }
+    }
+
+    #[test]
+    fn held_draft_keeps_only_unsent_drafts() {
+        let kept = draft(form_config(), 2);
+        assert_eq!(held_draft(&View::Ready, &kept), Some(kept.clone()));
+        assert_eq!(held_draft(&View::Ready, &draft(form_config(), 0)), None);
+        assert_eq!(held_draft(&View::Sending, &kept), None);
+        assert_eq!(
+            held_draft(
+                &View::Uncertain(FormError::Unavailable("Down.".into())),
+                &kept
+            ),
+            None
+        );
+        assert_eq!(
+            held_draft(
+                &View::Failed(FormError::Denied("Use the form website.".into())),
+                &kept
+            ),
+            Some(kept.clone())
+        );
+        assert_eq!(
+            held_draft(
+                &View::Failed(FormError::Denied("Use the form website.".into())),
+                &draft(form_config(), 0)
+            ),
+            None
+        );
+        assert_eq!(
+            held_draft(&View::Recorded(receipt(), true), &kept),
+            None
+        );
+        assert_eq!(
+            held_draft(&View::Recorded(receipt(), false), &kept),
+            Some(kept)
+        );
+    }
+
+    #[test]
+    fn stash_draft_replaces_same_form_and_unstash_matches_by_identity() {
+        let first = draft(form_config(), 1);
+        let mut second = draft(form_config().with_source("spring sale"), 3);
+        second.brief = "A newer room inquiry".into();
+        let other = draft(
+            Config::new("https://acme.example.test", "acme", "form-2")
+                .with_origin("https://acme.example.test"),
+            1,
+        );
+        let mut list = Vec::new();
+        stash_draft(&mut list, first);
+        stash_draft(&mut list, other.clone());
+        stash_draft(&mut list, second.clone());
+        assert_eq!(list.len(), 2);
+        assert_eq!(unstash_draft(&mut list, &form_config()), Some(second));
+        assert_eq!(unstash_draft(&mut list, &form_config()), None);
+        assert_eq!(unstash_draft(&mut list, &other.config), Some(other));
+        assert!(list.is_empty());
+        assert!(leave_guard(3, &View::Ready));
     }
 }
