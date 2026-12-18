@@ -4,7 +4,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Action, Detail, Doc, DocInput, DocLineIn, DocPage, DocReceipt, FuAct, FuChange, FuCreate,
+    Action, CnAdapter, CnReceipt, CnReconcileReceipt, CnSettingsReceipt, Detail, Doc, DocInput,
+    DocLineIn, DocPage, DocReceipt, FuAct, FuChange, FuCreate,
     FuDetail, FuEvent, FuItem,
     FuReceipt, FuView, FulfillReceipt, GdConfig, GdDefaultRef, GdIn, GdView, InvoiceReceipt,
     IsAct, IsBranch, IsProduct, IsRecord, IsReceipt, IsSeedIn, IsSeedReceipt,
@@ -15,7 +16,7 @@ use crate::port::{
     PsRate, PsRateIn, PsReceipt, PsView, Receipt, RepAccess, RepBreak, RepFilters, RepMetric,
     RepOption, RepOutcome, RepValue, RepView, ReserveAction, ReserveReceipt, SalesError,
     SalesPort, SvcInput, SvcProduct, SvcReceipt, SvcView, TdFilters, TdItem, TdView,
-    NT_CHANNELS, PS_CATEGORIES,
+    MAX_SAFE_VERSION, NT_CHANNELS, PS_CATEGORIES,
     PS_CONTROL_KINDS, valid_date,
 };
 
@@ -287,6 +288,124 @@ pub fn cx_key(id: &str, version: i64, nonce: &str) -> String {
     bounded_key("sales-cancel-", id, format!("v{}-{}", version, nonce))
 }
 
+pub fn cn_settings_key(version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-notify-settings-",
+        "company",
+        format!("v{}-{}", version, nonce),
+    )
+}
+
+pub fn cn_queue_key(id: &str, version: i64, nonce: &str) -> String {
+    bounded_key("sales-notify-", id, format!("v{}-{}", version, nonce))
+}
+
+pub fn cn_retry_key(id: &str, version: i64, nonce: &str) -> String {
+    bounded_key("sales-notify-retry-", id, format!("v{}-{}", version, nonce))
+}
+
+pub fn cn_reconcile_key(id: &str, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-notify-reconcile-",
+        id,
+        format!("v{}-{}", version, nonce),
+    )
+}
+
+pub fn cn_adapter_text(adapter: CnAdapter) -> &'static str {
+    match adapter {
+        CnAdapter::Disabled => "Disabled",
+        CnAdapter::Sandbox => "Sandbox · no external email",
+        CnAdapter::Resend => "Resend · live external email",
+    }
+}
+
+pub fn cn_settings_input(
+    version_text: &str,
+    adapter_text: &str,
+) -> Result<(i64, CnAdapter), String> {
+    let held = version_text.trim();
+    let version = held
+        .parse::<i64>()
+        .ok()
+        .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))
+        .ok_or_else(|| {
+            "Use the current settings version (0 if notifications were never configured)."
+                .to_owned()
+        })?;
+    let adapter = CnAdapter::parse(adapter_text.trim()).ok_or_else(|| {
+        "Choose a delivery adapter: disabled, sandbox, or resend.".to_owned()
+    })?;
+    Ok((version, adapter))
+}
+
+fn cn_note_result(note: &str) -> Result<String, String> {
+    let held = note.trim().to_owned();
+    if (3..=500).contains(&held.chars().count()) {
+        Ok(held)
+    } else {
+        Err("Add a delivery update of 3 to 500 characters.".to_owned())
+    }
+}
+
+fn cn_done_text(receipt: &CnReceipt) -> String {
+    format!(
+        "Customer notification {} queued — pending (version {}).",
+        receipt.id, receipt.version
+    )
+}
+
+pub fn cn_retry_input(version_text: &str) -> Result<i64, String> {
+    version_text
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))
+        .ok_or_else(|| "Use the current notification version (1 or higher).".to_owned())
+}
+
+pub fn cn_reconcile_input(
+    version_text: &str,
+    attempt_text: &str,
+    reason_text: &str,
+) -> Result<(i64, String, String), String> {
+    let version = cn_retry_input(version_text)?;
+    let attempt_id = attempt_text.trim().to_owned();
+    if attempt_id.is_empty()
+        || attempt_id.chars().count() > 256
+        || attempt_id.chars().any(char::is_control)
+    {
+        return Err("Use the exact provider attempt id from the original send.".to_owned());
+    }
+    let reason = reason_text.trim().to_owned();
+    if !(5..=1000).contains(&reason.chars().count()) {
+        return Err("Add a review reason of 5 to 1,000 characters.".to_owned());
+    }
+    Ok((version, attempt_id, reason))
+}
+
+fn cn_retry_done_text(receipt: &CnReceipt) -> String {
+    format!(
+        "Customer notification {} retried — pending (version {}).",
+        receipt.id, receipt.version
+    )
+}
+
+fn cn_reconcile_done_text(receipt: &CnReconcileReceipt) -> String {
+    format!(
+        "Customer notification {} reconciled — {} (version {}, reconciliation {}).",
+        receipt.id, receipt.status, receipt.version, receipt.reconciliation_id
+    )
+}
+
+fn cn_settings_done_text(receipt: &CnSettingsReceipt) -> String {
+    format!(
+        "Notification adapter saved — {} (version {}).",
+        cn_adapter_text(receipt.adapter),
+        receipt.version
+    )
+}
+
 pub fn cx_can_cancel(kind: &str, detail: &Detail) -> bool {
     kind == "sales" && detail.doc.state == "confirmed"
 }
@@ -479,6 +598,38 @@ struct CxAttempt {
     key: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CnAttempt {
+    id: String,
+    fulfillment_id: String,
+    version: i64,
+    note: String,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CnSetAttempt {
+    version: i64,
+    adapter: CnAdapter,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CnRetryAttempt {
+    id: String,
+    version: i64,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CnReconAttempt {
+    id: String,
+    version: i64,
+    attempt_id: String,
+    reason: String,
+    key: String,
+}
+
 fn cx_text(receipt: &Receipt) -> String {
     format!(
         "Sales order cancelled — now {} (version {}).",
@@ -508,6 +659,161 @@ fn begin_cx_cancel(
         key: cx_key(order_id, version, &nonce),
     }));
     let mut f = cx_failed;
+    f.set(None);
+    let mut m = notice;
+    m.set(None);
+}
+
+fn begin_cn_queue(
+    note_sig: Signal<String>,
+    cn_attempt: Signal<Option<CnAttempt>>,
+    cn_failed: Signal<Option<SalesError>>,
+    notice: Signal<Option<String>>,
+    done: &DoneFul,
+) {
+    if cn_attempt.read().is_some() {
+        return;
+    }
+    let note = match cn_note_result(&note_sig.read()) {
+        Ok(held) => held,
+        Err(message) => {
+            let mut f = cn_failed;
+            f.set(Some(SalesError::Invalid(message)));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = cn_failed;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = cn_attempt;
+    a.set(Some(CnAttempt {
+        id: done.id.clone(),
+        fulfillment_id: done.fulfillment_id.clone(),
+        version: NEW_FULFILLMENT_VERSION,
+        note,
+        key: cn_queue_key(
+            &done.fulfillment_id,
+            NEW_FULFILLMENT_VERSION,
+            &nonce,
+        ),
+    }));
+    let mut f = cn_failed;
+    f.set(None);
+    let mut m = notice;
+    m.set(None);
+}
+
+fn begin_cn_settings(
+    version_sig: Signal<String>,
+    adapter_sig: Signal<String>,
+    set_attempt: Signal<Option<CnSetAttempt>>,
+    set_failed: Signal<Option<SalesError>>,
+    notice: Signal<Option<String>>,
+) {
+    if set_attempt.read().is_some() {
+        return;
+    }
+    let (version, adapter) =
+        match cn_settings_input(&version_sig.read(), &adapter_sig.read()) {
+            Ok(held) => held,
+            Err(message) => {
+                let mut f = set_failed;
+                f.set(Some(SalesError::Invalid(message)));
+                return;
+            }
+        };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = set_failed;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = set_attempt;
+    a.set(Some(CnSetAttempt {
+        version,
+        adapter,
+        key: cn_settings_key(version, &nonce),
+    }));
+    let mut f = set_failed;
+    f.set(None);
+    let mut m = notice;
+    m.set(None);
+}
+
+fn begin_cn_retry(
+    version_sig: Signal<String>,
+    retry_attempt: Signal<Option<CnRetryAttempt>>,
+    retry_failed: Signal<Option<SalesError>>,
+    notice: Signal<Option<String>>,
+    id: &str,
+) {
+    if retry_attempt.read().is_some() {
+        return;
+    }
+    let version = match cn_retry_input(&version_sig.read()) {
+        Ok(held) => held,
+        Err(message) => {
+            let mut f = retry_failed;
+            f.set(Some(SalesError::Invalid(message)));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = retry_failed;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = retry_attempt;
+    a.set(Some(CnRetryAttempt {
+        id: id.to_owned(),
+        version,
+        key: cn_retry_key(id, version, &nonce),
+    }));
+    let mut f = retry_failed;
+    f.set(None);
+    let mut m = notice;
+    m.set(None);
+}
+
+fn begin_cn_reconcile(
+    version_sig: Signal<String>,
+    attempt_sig: Signal<String>,
+    reason_sig: Signal<String>,
+    recon_attempt: Signal<Option<CnReconAttempt>>,
+    recon_failed: Signal<Option<SalesError>>,
+    notice: Signal<Option<String>>,
+    id: &str,
+) {
+    if recon_attempt.read().is_some() {
+        return;
+    }
+    let (version, attempt_id, reason) = match cn_reconcile_input(
+        &version_sig.read(),
+        &attempt_sig.read(),
+        &reason_sig.read(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            let mut f = recon_failed;
+            f.set(Some(SalesError::Invalid(message)));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = recon_failed;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = recon_attempt;
+    a.set(Some(CnReconAttempt {
+        id: id.to_owned(),
+        version,
+        attempt_id,
+        reason,
+        key: cn_reconcile_key(id, version, &nonce),
+    }));
+    let mut f = recon_failed;
     f.set(None);
     let mut m = notice;
     m.set(None);
@@ -588,7 +894,7 @@ fn begin_completion(
         let mut f = ful_failed;
         f.set(Some(SalesError::Invalid(message)));
     };
-    if version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
         fail("Reload the record before completing service.".to_owned());
         return;
     }
@@ -659,7 +965,7 @@ fn begin_reservation(
         let mut f = res_failed;
         f.set(Some(SalesError::Invalid(message)));
     };
-    if version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
         fail("Reload the record before reserving stock.".to_owned());
         return;
     }
@@ -817,6 +1123,11 @@ fn detail_elements(
     cx_failed: Signal<Option<SalesError>>,
     cx_busy: bool,
     retry_cx: Callback<()>,
+    cn_note: Signal<String>,
+    cn_attempt: Signal<Option<CnAttempt>>,
+    cn_failed: Signal<Option<SalesError>>,
+    cn_busy: bool,
+    retry_cn: Callback<()>,
 ) -> Element {
     let doc = &detail.doc;
     let actions = next_actions(kind, &doc.state);
@@ -838,7 +1149,7 @@ fn detail_elements(
     let approve_ok = approve_reason_ok(needs_reason, &reason_text);
     let discount_required = detail.discount_approval_required;
     let held = busy && got_failed.as_ref().is_some_and(held_retry);
-    let any_busy = busy || res_busy || ful_busy || inv_busy || cx_busy;
+    let any_busy = busy || res_busy || ful_busy || inv_busy || cx_busy || cn_busy;
     let show_stock =
         kind == "sales" && matches!(doc.state.as_str(), "confirmed" | "partially_fulfilled");
     let qty_values = res_qty.read().clone();
@@ -973,6 +1284,14 @@ fn detail_elements(
                 &done,
                 &detail_due_text,
             );
+        })
+    });
+    let cn_note_text = cn_note.read().clone();
+    let got_cn_failed = cn_failed.read().clone();
+    let cn_held = cn_busy && got_cn_failed.as_ref().is_some_and(held_retry);
+    let on_cn_queue = got_done.clone().map(|done| {
+        Callback::new(move |_: ()| {
+            begin_cn_queue(cn_note, cn_attempt, cn_failed, notice, &done);
         })
     });
     let show_cx = cx_can_cancel(kind, detail);
@@ -1313,6 +1632,45 @@ fn detail_elements(
                 }
             }
         }
+        if show_invoice {
+            section { class: "sal-actions", aria_label: "Notify customer",
+                h3 { class: "sal-h3", "Notify customer" }
+                p { class: "sal-hint", "Queues a delivery update for this completion. The customer must have a verified email with granted consent and a sandbox or live adapter configured; your permission is checked again when it is recorded." }
+                label { class: "sal-label",
+                    "Delivery update"
+                    input {
+                        class: "sal-input",
+                        value: "{cn_note_text}",
+                        aria_label: "Customer notification note",
+                        placeholder: "Carrier reference, delivery window, or receiving update",
+                        oninput: move |e| {
+                            let mut n = cn_note;
+                            n.set(e.value());
+                        },
+                    }
+                }
+                button {
+                    class: "sal-btn",
+                    disabled: any_busy,
+                    aria_label: "Queue customer notification",
+                    onclick: move |_| {
+                        if let Some(cb) = &on_cn_queue {
+                            cb.call(());
+                        }
+                    },
+                    "Queue customer notification"
+                }
+                if cn_busy && got_cn_failed.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if cn_held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &got_cn_failed {
+                    { fail_block(error, retry_cn) }
+                }
+            }
+        }
         if doc_can_edit(detail) {
             {doc_edit_elements(
                 detail,
@@ -1343,6 +1701,64 @@ fn not_found(title: &str) -> Element {
     }
 }
 
+fn home_tile<T>(value: View<T>, of: impl Fn(&T) -> (String, String)) -> (String, String) {
+    match value {
+        View::Wait => ("…".to_owned(), "Loading".to_owned()),
+        View::Fail(error) => ("!".to_owned(), error_line(error)),
+        View::Ready(held) => of(held),
+    }
+}
+
+pub fn home_today_tile(view: &TdView) -> (String, String) {
+    let caption = if view.unavailable.is_empty() {
+        "Your open tasks".to_owned()
+    } else {
+        "Your open tasks · some sources unavailable".to_owned()
+    };
+    (view.items.len().to_string(), caption)
+}
+
+pub fn home_followup_tile(view: &FuView) -> (String, String) {
+    let open = view
+        .items
+        .iter()
+        .filter(|item| item.status == "open")
+        .count();
+    let caption = if view.can_manage {
+        "Open follow-ups · team".to_owned()
+    } else {
+        "Open follow-ups".to_owned()
+    };
+    (open.to_string(), caption)
+}
+
+pub fn home_pricing_tile(workspace: &PriceWorkspace) -> (String, String) {
+    let active = workspace
+        .lists
+        .iter()
+        .filter(|list| list.status == "active")
+        .count();
+    (
+        workspace.lists.len().to_string(),
+        format!("{active} active"),
+    )
+}
+
+pub fn home_service_tile(view: &SvcView) -> (String, String) {
+    if !view.available {
+        return (
+            "!".to_owned(),
+            view.unavailable_reason
+                .clone()
+                .unwrap_or_else(|| "Service catalogue unavailable".to_owned()),
+        );
+    }
+    (
+        view.products.len().to_string(),
+        "Catalogue services".to_owned(),
+    )
+}
+
 #[allow(non_snake_case)]
 pub fn SalesHome(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -1355,6 +1771,34 @@ pub fn SalesHome(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
         let p = second.clone();
         async move { p.list_orders(None).await }
     });
+    let third = port.clone();
+    let today_filters = TdFilters {
+        kind: "all".to_owned(),
+        owner: "mine".to_owned(),
+        status: "open".to_owned(),
+        search: String::new(),
+        order_id: None,
+    };
+    let today = use_resource(move || {
+        let p = third.clone();
+        let filters = today_filters.clone();
+        async move { p.sales_today(&filters).await }
+    });
+    let fourth = port.clone();
+    let followups = use_resource(move || {
+        let p = fourth.clone();
+        async move { p.followup_workspace(None).await }
+    });
+    let fifth = port.clone();
+    let pricing = use_resource(move || {
+        let p = fifth.clone();
+        async move { p.pricing_workspace().await }
+    });
+    let sixth = port.clone();
+    let services = use_resource(move || {
+        let p = sixth.clone();
+        async move { p.service_view().await }
+    });
     let got_quotes = quotes.read();
     let (quo_value, quo_caption) = tile(view((*got_quotes).as_ref()), |page: &DocPage| {
         (page.items.len(), page.next_cursor.is_some())
@@ -1363,6 +1807,14 @@ pub fn SalesHome(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
     let (ord_value, ord_caption) = tile(view((*got_orders).as_ref()), |page: &DocPage| {
         (page.items.len(), page.next_cursor.is_some())
     });
+    let got_today = today.read();
+    let (today_value, today_caption) = home_tile(view((*got_today).as_ref()), home_today_tile);
+    let got_followups = followups.read();
+    let (fol_value, fol_caption) = home_tile(view((*got_followups).as_ref()), home_followup_tile);
+    let got_pricing = pricing.read();
+    let (pri_value, pri_caption) = home_tile(view((*got_pricing).as_ref()), home_pricing_tile);
+    let got_services = services.read();
+    let (svc_value, svc_caption) = home_tile(view((*got_services).as_ref()), home_service_tile);
     rsx! {
         div { class: "sal-root",
             style { "{CSS}" }
@@ -1377,6 +1829,26 @@ pub fn SalesHome(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
                     span { class: "sal-tile-label", "Sales orders" }
                     span { class: "sal-tile-value", "{ord_value}" }
                     span { class: "sal-tile-caption", "{ord_caption}" }
+                }
+                div { class: "sal-tile",
+                    span { class: "sal-tile-label", "Today" }
+                    span { class: "sal-tile-value", "{today_value}" }
+                    span { class: "sal-tile-caption", "{today_caption}" }
+                }
+                div { class: "sal-tile",
+                    span { class: "sal-tile-label", "Follow-ups" }
+                    span { class: "sal-tile-value", "{fol_value}" }
+                    span { class: "sal-tile-caption", "{fol_caption}" }
+                }
+                div { class: "sal-tile",
+                    span { class: "sal-tile-label", "Pricing" }
+                    span { class: "sal-tile-value", "{pri_value}" }
+                    span { class: "sal-tile-caption", "{pri_caption}" }
+                }
+                div { class: "sal-tile",
+                    span { class: "sal-tile-label", "Services" }
+                    span { class: "sal-tile-value", "{svc_value}" }
+                    span { class: "sal-tile-caption", "{svc_caption}" }
                 }
             }
         }
@@ -1533,6 +2005,9 @@ fn list_screen(
     let ed_notice = use_signal(|| None::<String>);
     let cx_attempt = use_signal(|| None::<CxAttempt>);
     let cx_failed = use_signal(|| None::<SalesError>);
+    let cn_note = use_signal(String::new);
+    let cn_attempt = use_signal(|| None::<CnAttempt>);
+    let cn_failed = use_signal(|| None::<SalesError>);
     let c_form = use_signal(doc_new_form);
     let c_attempt = use_signal(|| None::<DocAttempt>);
     let c_failed = use_signal(|| None::<SalesError>);
@@ -1578,6 +2053,12 @@ fn list_screen(
         df.set(None);
         let mut idu = inv_due;
         idu.set(String::new());
+        let mut cn = cn_note;
+        cn.set(String::new());
+        let mut ca = cn_attempt;
+        ca.set(None);
+        let mut cf = cn_failed;
+        cf.set(None);
         let mut ea = ed_attempt;
         ea.set(None);
         let mut ef = ed_failed;
@@ -1903,6 +2384,62 @@ fn list_screen(
             }
         }
     });
+    let seventh_cn = port.clone();
+    let cnrun = use_resource(move || {
+        let p = seventh_cn.clone();
+        async move {
+            let a = cn_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.queue_notification(&a.fulfillment_id, a.version, &a.note, &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = cn_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*cnrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        if !same_selection(&current.id, &picked.read()) {
+            let mut a = cn_attempt;
+            a.set(None);
+            let mut f = cn_failed;
+            f.set(None);
+            let mut m = notice;
+            m.set(None);
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = cn_attempt;
+                a.set(None);
+                let mut f = cn_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(cn_done_text(&receipt)));
+                let mut n = cn_note;
+                n.set(String::new());
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = cn_attempt;
+                    a.set(None);
+                }
+                let mut f = cn_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let got = list.read();
     let first_docs = match view((*got).as_ref()) {
         View::Ready(page) => page.items.clone(),
@@ -2112,8 +2649,10 @@ fn list_screen(
     let inv_busy = (*inv_attempt.read()).is_some();
     let ed_busy = (*ed_attempt.read()).is_some();
     let cx_busy = (*cx_attempt.read()).is_some();
+    let cn_busy = (*cn_attempt.read()).is_some();
     let c_busy = (*c_attempt.read()).is_some();
-    let cmd_busy = busy || res_busy || ful_busy || inv_busy || ed_busy || cx_busy || c_busy;
+    let cmd_busy =
+        busy || res_busy || ful_busy || inv_busy || ed_busy || cx_busy || cn_busy || c_busy;
     let more_busy = (*more_for.read()).is_some();
     let more_error = more_failed.read().clone();
     let got_record = record.read();
@@ -2294,6 +2833,17 @@ fn list_screen(
         f.set(None);
         if cx_attempt.read().is_some() {
             let mut t = cxrun;
+            t.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
+    });
+    let retry_cn = Callback::new(move |_: ()| {
+        let mut f = cn_failed;
+        f.set(None);
+        if cn_attempt.read().is_some() {
+            let mut t = cnrun;
             t.restart();
         } else {
             let mut r = record;
@@ -2511,6 +3061,11 @@ fn list_screen(
                             cx_failed,
                             cx_busy,
                             retry_cx,
+                            cn_note,
+                            cn_attempt,
+                            cn_failed,
+                            cn_busy,
+                            retry_cn,
                         ),
                         View::Ready(None) => not_found(&missing),
                     }
@@ -2564,6 +3119,9 @@ fn record_screen(
     let ed_notice = use_signal(|| None::<String>);
     let cx_attempt = use_signal(|| None::<CxAttempt>);
     let cx_failed = use_signal(|| None::<SalesError>);
+    let cn_note = use_signal(String::new);
+    let cn_attempt = use_signal(|| None::<CnAttempt>);
+    let cn_failed = use_signal(|| None::<SalesError>);
     let second = port.clone();
     let trans = use_resource(move || {
         let p = second.clone();
@@ -2806,6 +3364,53 @@ fn record_screen(
             }
         }
     });
+    let seventh_cn = port.clone();
+    let cnrun = use_resource(move || {
+        let p = seventh_cn.clone();
+        async move {
+            let a = cn_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.queue_notification(&a.fulfillment_id, a.version, &a.note, &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = cn_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*cnrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = cn_attempt;
+                a.set(None);
+                let mut f = cn_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(cn_done_text(&receipt)));
+                let mut n = cn_note;
+                n.set(String::new());
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = cn_attempt;
+                    a.set(None);
+                }
+                let mut f = cn_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let sixth_cx = port.clone();
     let cxrun = use_resource(move || {
         let p = sixth_cx.clone();
@@ -2933,6 +3538,7 @@ fn record_screen(
     let inv_busy = (*inv_attempt.read()).is_some();
     let ed_busy = (*ed_attempt.read()).is_some();
     let cx_busy = (*cx_attempt.read()).is_some();
+    let cn_busy = (*cn_attempt.read()).is_some();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut f = failed;
@@ -3006,6 +3612,17 @@ fn record_screen(
             r.restart();
         }
     });
+    let retry_cn = Callback::new(move |_: ()| {
+        let mut f = cn_failed;
+        f.set(None);
+        if cn_attempt.read().is_some() {
+            let mut t = cnrun;
+            t.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
+    });
     let missing = format!("{singular} not found");
     rsx! {
         div { class: "sal-root",
@@ -3053,6 +3670,11 @@ fn record_screen(
                         cx_failed,
                         cx_busy,
                         retry_cx,
+                        cn_note,
+                        cn_attempt,
+                        cn_failed,
+                        cn_busy,
+                        retry_cn,
                     ),
                     View::Ready(None) => not_found(&missing),
                 }
@@ -4138,7 +4760,7 @@ fn begin_update(
         let mut f = failed_sig;
         f.set(Some(SalesError::Invalid(message)));
     };
-    if version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
         fail("Reload the record before saving this draft.".to_owned());
         return;
     }
@@ -4192,7 +4814,7 @@ fn begin_decide(
         let mut f = failed_sig;
         f.set(Some(SalesError::Invalid(message)));
     };
-    if version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
         fail("Reload the record before deciding this draft.".to_owned());
         return;
     }
@@ -6735,7 +7357,7 @@ pub fn nt_create_input(
     if !fu_id_text(order_id) {
         return Err("A linked quotation or order is required.".to_owned());
     }
-    if expected_version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
         return Err("Refresh the document before recording a note.".to_owned());
     }
     let channel = channel.trim();
@@ -6770,7 +7392,7 @@ pub fn nt_change_input(
     if !fu_id_text(id) {
         return Err("Choose an available contact note.".to_owned());
     }
-    if expected_version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
         return Err("Refresh the contact note before changing it.".to_owned());
     }
     let Some(body) = nt_text_ok(body) else {
@@ -7869,6 +8491,32 @@ pub fn td_filters_input(
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TdSourceOption {
+    pub id: String,
+    pub label: String,
+}
+
+pub fn td_source_options(quotes: &DocPage, orders: &DocPage) -> Vec<TdSourceOption> {
+    let mut out: Vec<TdSourceOption> = Vec::new();
+    for doc in quotes.items.iter().chain(orders.items.iter()) {
+        let id = doc.id.trim();
+        if id.is_empty() || out.iter().any(|held| held.id == id) {
+            continue;
+        }
+        let label = join_bits(&[&doc.number, &doc.counterparty]);
+        out.push(TdSourceOption {
+            id: id.to_owned(),
+            label: if label.is_empty() {
+                id.to_owned()
+            } else {
+                label
+            },
+        });
+    }
+    out
+}
+
 #[allow(non_snake_case)]
 pub fn SalesToday(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
     let f_kind = use_signal(|| "all".to_owned());
@@ -7892,6 +8540,85 @@ pub fn SalesToday(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
     let retry_today = Callback::new(move |_: ()| {
         let mut r = today;
         r.restart();
+    });
+    let fu_notice = use_signal(|| None::<String>);
+    let fu_open = use_signal(|| false);
+    let fu_pick = use_signal(String::new);
+    let fu_pick_failed = use_signal(|| None::<String>);
+    let fu_linked = use_signal(|| None::<String>);
+    let fu_owner = use_signal(String::new);
+    let fu_due = use_signal(|| now_ms().and_then(today_text).unwrap_or_default());
+    let fu_next = use_signal(String::new);
+    let fu_attempt = use_signal(|| None::<FuCreateAttempt>);
+    let fu_failed = use_signal(|| None::<SalesError>);
+    let fifth = port.clone();
+    let sources = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            if !fu_open.read().clone() {
+                return None;
+            }
+            Some((p.list_quotes(None).await, p.list_orders(None).await))
+        }
+    });
+    let sixth = port.clone();
+    let linked_ws = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            match fu_linked.read().clone() {
+                Some(oid) => Some(p.followup_workspace(Some(oid.as_str())).await),
+                None => None,
+            }
+        }
+    });
+    let seventh = port.clone();
+    let create_run = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            let a = fu_attempt.read().clone();
+            match a {
+                Some(a) => Some((a.key.clone(), p.create_followup(&a.input, &a.key).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = fu_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*create_run.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = fu_attempt;
+                a.set(None);
+                let mut f = fu_failed;
+                f.set(None);
+                let mut m = fu_notice;
+                m.set(Some(fu_done_text(&receipt)));
+                let mut ow = fu_owner;
+                ow.set(String::new());
+                let mut nx = fu_next;
+                nx.set(String::new());
+                let mut t = today;
+                t.restart();
+                let mut w = linked_ws;
+                w.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = fu_attempt;
+                    a.set(None);
+                }
+                let mut f = fu_failed;
+                f.set(Some(error));
+            }
+        }
     });
     let apply = Callback::new(move |_: ()| {
         match td_filters_input(
@@ -7931,6 +8658,113 @@ pub fn SalesToday(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
     let status_text = f_status.read().clone();
     let search_text = f_search.read().clone();
     let filter_error = filter_failed.read().clone();
+    let fu_open_on = fu_open.read().clone();
+    let got_sources = sources.read();
+    let sources_waiting = fu_open_on && got_sources.is_none();
+    let src_error: Option<SalesError> = match &*got_sources {
+        Some(Some((Err(error), _))) => Some(error.clone()),
+        Some(Some((_, Err(error)))) => Some(error.clone()),
+        _ => None,
+    };
+    let source_options: Vec<TdSourceOption> = match &*got_sources {
+        Some(Some((Ok(quotes), Ok(orders)))) => td_source_options(quotes, orders),
+        _ => Vec::new(),
+    };
+    let got_fu_ws = linked_ws.read();
+    let ready_fu_ws: Option<FuView> = match &*got_fu_ws {
+        Some(Some(Ok(held))) => Some(held.clone()),
+        _ => None,
+    };
+    let fu_ws_error: Option<SalesError> = match &*got_fu_ws {
+        Some(Some(Err(error))) => Some(error.clone()),
+        _ => None,
+    };
+    let fu_linked_on = fu_linked.read().clone();
+    let fu_ws_waiting =
+        fu_linked_on.is_some() && (got_fu_ws.is_none() || matches!(&*got_fu_ws, Some(None)));
+    let fu_can_create_now = ready_fu_ws.as_ref().is_some_and(fu_can_create);
+    let fu_recipients_text = ready_fu_ws.as_ref().map_or_else(String::new, |held| {
+        held.recipients
+            .iter()
+            .map(|person| format!("{} ({})", person.name, person.id))
+            .collect::<Vec<String>>()
+            .join(", ")
+    });
+    let fu_order_id = ready_fu_ws
+        .as_ref()
+        .and_then(|held| held.order.as_ref().map(|source| source.id.clone()))
+        .unwrap_or_default();
+    let fu_busy = fu_attempt.read().is_some();
+    let fu_cr_failed = fu_failed.read().clone();
+    let fu_cr_held = fu_busy && fu_cr_failed.as_ref().is_some_and(held_retry);
+    let fu_top_notice = fu_notice.read().clone();
+    let fu_pick_text = fu_pick.read().clone();
+    let fu_pick_error = fu_pick_failed.read().clone();
+    let fu_owner_text = fu_owner.read().clone();
+    let fu_due_text = fu_due.read().clone();
+    let fu_next_text = fu_next.read().clone();
+    let open_create = Callback::new(move |_: ()| {
+        let mut o = fu_open;
+        o.set(true);
+        let mut s = sources;
+        s.restart();
+    });
+    let retry_sources = Callback::new(move |_: ()| {
+        let mut s = sources;
+        s.restart();
+    });
+    let retry_fu_ws = Callback::new(move |_: ()| {
+        let mut w = linked_ws;
+        w.restart();
+    });
+    let retry_fu_create = Callback::new(move |_: ()| {
+        let mut f = fu_failed;
+        f.set(None);
+        if fu_attempt.read().is_some() {
+            let mut r = create_run;
+            r.restart();
+        } else {
+            let mut w = linked_ws;
+            w.restart();
+        }
+    });
+    let pick_continue = Callback::new(move |_: ()| {
+        let picked = fu_pick.read().clone();
+        if !fu_id_text(&picked) {
+            let mut f = fu_pick_failed;
+            f.set(Some("Choose a quotation or order.".to_owned()));
+            return;
+        }
+        let mut f = fu_pick_failed;
+        f.set(None);
+        let mut l = fu_linked;
+        l.set(Some(picked.trim().to_owned()));
+        let mut w = linked_ws;
+        w.restart();
+    });
+    let pick_other = Callback::new(move |_: ()| {
+        let mut l = fu_linked;
+        l.set(None);
+        let mut s = fu_pick;
+        s.set(String::new());
+        let mut f = fu_pick_failed;
+        f.set(None);
+        let mut a = fu_attempt;
+        a.set(None);
+        let mut e = fu_failed;
+        e.set(None);
+    });
+    let on_fu_create = Callback::new(move |_: ()| {
+        begin_fu_create(
+            &fu_order_id,
+            fu_owner,
+            fu_due,
+            fu_next,
+            fu_attempt,
+            fu_failed,
+            fu_notice,
+        );
+    });
     rsx! {
         div { class: "sal-root",
             style { "{CSS}" }
@@ -8022,8 +8856,16 @@ pub fn SalesToday(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
                     if !held.unavailable.is_empty() {
                         p { class: "sal-hint", role: "status", "Unable to load {held.unavailable.join(\", \")}. Refresh to retry; the available tasks remain below." }
                     }
-                    if td_can_create(held) {
+                    if td_can_create(held) && !fu_open_on {
                         p { class: "sal-hint", "You can create a follow-up from a quotation or order." }
+                        div { class: "sal-action-row",
+                            button {
+                                class: "sal-btn sal-btn-ghost",
+                                aria_label: "New follow-up",
+                                onclick: move |_| open_create.call(()),
+                                "New follow-up"
+                            }
+                        }
                     }
                     if held.items.is_empty() {
                         div { class: "sal-empty",
@@ -8041,6 +8883,139 @@ pub fn SalesToday(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
                                     span { class: "sal-row-sub", "{row.sub}" }
                                 }
                                 span { class: "sal-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(held) = &ready_view {
+                if td_can_create(held) && fu_open_on {
+                    section { class: "sal-card", aria_label: "New follow-up",
+                        h2 { class: "sal-h2", "New follow-up" }
+                        if let Some(text) = &fu_top_notice {
+                            p { class: "sal-notice", role: "status", "{text}" }
+                        }
+                        if fu_linked_on.is_none() {
+                            if sources_waiting {
+                                p { class: "sal-muted", "Loading…" }
+                            }
+                            if let Some(error) = &src_error {
+                                { fail_block(error, retry_sources) }
+                            }
+                            if src_error.is_none() && !sources_waiting {
+                                if source_options.is_empty() {
+                                    p { class: "sal-muted", "No quotations or orders are available to link a follow-up." }
+                                } else {
+                                    label { class: "sal-label",
+                                        "Customer quotation or order"
+                                        select {
+                                            class: "sal-input",
+                                            value: "{fu_pick_text}",
+                                            aria_label: "Customer quotation or order",
+                                            onchange: move |e| {
+                                                let mut s = fu_pick;
+                                                s.set(e.value());
+                                            },
+                                            option { value: "", "Choose source" }
+                                            for held in source_options.iter() {
+                                                option { key: "{held.id}", value: "{held.id}", "{held.label}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "sal-action-row",
+                                        button {
+                                            class: "sal-btn",
+                                            aria_label: "Continue to follow-up",
+                                            onclick: move |_| pick_continue.call(()),
+                                            "Continue"
+                                        }
+                                    }
+                                }
+                                if let Some(message) = &fu_pick_error {
+                                    p { class: "sal-error", role: "alert", "{message}" }
+                                }
+                            }
+                        }
+                        if fu_linked_on.is_some() {
+                            if fu_ws_waiting {
+                                p { class: "sal-muted", "Loading…" }
+                            }
+                            if let Some(error) = &fu_ws_error {
+                                { fail_block(error, retry_fu_ws) }
+                            }
+                            if let Some(_) = &ready_fu_ws {
+                                if fu_can_create_now {
+                                    p { class: "sal-hint", "Your permission is checked again when it is recorded." }
+                                    if !fu_recipients_text.is_empty() {
+                                        p { class: "sal-muted", "Eligible owners: {fu_recipients_text}" }
+                                    }
+                                    label { class: "sal-label",
+                                        "Owner"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{fu_owner_text}",
+                                            aria_label: "New follow-up owner",
+                                            oninput: move |e| {
+                                                let mut s = fu_owner;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Due date"
+                                        input {
+                                            class: "sal-input sal-res-qty",
+                                            value: "{fu_due_text}",
+                                            aria_label: "New follow-up due date",
+                                            oninput: move |e| {
+                                                let mut s = fu_due;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    label { class: "sal-label",
+                                        "Next action"
+                                        input {
+                                            class: "sal-input",
+                                            value: "{fu_next_text}",
+                                            aria_label: "New follow-up next action",
+                                            oninput: move |e| {
+                                                let mut s = fu_next;
+                                                s.set(e.value());
+                                            },
+                                        }
+                                    }
+                                    div { class: "sal-action-row",
+                                        button {
+                                            class: "sal-btn",
+                                            disabled: fu_busy,
+                                            aria_label: "Create follow-up",
+                                            onclick: move |_| on_fu_create.call(()),
+                                            "Create follow-up"
+                                        }
+                                    }
+                                    if fu_busy && fu_cr_failed.is_none() {
+                                        p { class: "sal-muted", role: "status", "Working…" }
+                                    }
+                                    if fu_cr_held {
+                                        p { class: "sal-hint", "{HELD_TEXT}" }
+                                    }
+                                    if let Some(error) = &fu_cr_failed {
+                                        { fail_block(error, retry_fu_create) }
+                                    }
+                                } else {
+                                    p { class: "sal-hint", role: "status", "A follow-up cannot be assigned from this quotation or order." }
+                                }
+                            }
+                            if !fu_ws_waiting {
+                                div { class: "sal-action-row",
+                                    button {
+                                        class: "sal-btn sal-btn-ghost",
+                                        aria_label: "Choose a different source",
+                                        onclick: move |_| pick_other.call(()),
+                                        "Choose a different source"
+                                    }
+                                }
                             }
                         }
                     }
@@ -8440,7 +9415,7 @@ pub fn ps_decide_input(
     reason: &str,
 ) -> Result<PsDecideIn, String> {
     let context_key = ps_ctx_text(ctx)?;
-    if expected_version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
         return Err("Refresh the sales defaults before deciding.".to_owned());
     }
     let reason = reason.trim();
@@ -8500,7 +9475,7 @@ pub fn gd_form_input(
         }
     }
     if let Some(expected) = &expected_sales_defaults {
-        if expected.version < 1 || expected.id.trim().is_empty() {
+        if !(1..=MAX_SAFE_VERSION).contains(&expected.version) || expected.id.trim().is_empty() {
             return Err("Use a valid posting setup.".to_owned());
         }
     }
@@ -9673,6 +10648,404 @@ pub fn PostingSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
     }
 }
 
+#[allow(non_snake_case)]
+pub fn NotificationSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let notice = use_signal(|| None::<String>);
+    let s_version = use_signal(|| "0".to_owned());
+    let s_adapter = use_signal(|| "disabled".to_owned());
+    let s_attempt = use_signal(|| None::<CnSetAttempt>);
+    let s_failed = use_signal(|| None::<SalesError>);
+    let first = port.clone();
+    let setrun = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let a = s_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.update_notification_settings(a.version, a.adapter, &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = s_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*setrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = s_attempt;
+                a.set(None);
+                let mut f = s_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(cn_settings_done_text(&receipt)));
+                let mut v = s_version;
+                v.set(receipt.version.to_string());
+                let mut ad = s_adapter;
+                ad.set(receipt.adapter.as_str().to_owned());
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = s_attempt;
+                    a.set(None);
+                }
+                let mut f = s_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let busy = s_attempt.read().is_some();
+    let failed = s_failed.read().clone();
+    let held = busy && failed.as_ref().is_some_and(held_retry);
+    let version_text = s_version.read().clone();
+    let adapter_text = s_adapter.read().clone();
+    let top_notice = notice.read().clone();
+    let on_save = Callback::new(move |_: ()| {
+        begin_cn_settings(s_version, s_adapter, s_attempt, s_failed, notice);
+    });
+    let retry_set = Callback::new(move |_: ()| {
+        let mut f = s_failed;
+        f.set(None);
+        if s_attempt.read().is_some() {
+            let mut t = setrun;
+            t.restart();
+        }
+    });
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Customer delivery notifications", &holding_slug)}
+            section { class: "sal-card", aria_label: "Customer delivery notifications",
+                h2 { class: "sal-h2", "Customer delivery notifications" }
+                p { class: "sal-hint", "Disabled sends nothing. Sandbox records a simulated delivery for training. Resend uses the configured live email provider. Only a current Sales approver can save this; your permission is checked again when it is recorded. Use settings version 0 if notifications were never configured; after a save the new version is shown here." }
+                if let Some(text) = &top_notice {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                label { class: "sal-label",
+                    "Delivery adapter"
+                    select {
+                        class: "sal-input",
+                        value: "{adapter_text}",
+                        aria_label: "Notification delivery adapter",
+                        onchange: move |e| {
+                            let mut a = s_adapter;
+                            a.set(e.value());
+                        },
+                        option { value: "disabled", "{cn_adapter_text(CnAdapter::Disabled)}" }
+                        option { value: "sandbox", "{cn_adapter_text(CnAdapter::Sandbox)}" }
+                        option { value: "resend", "{cn_adapter_text(CnAdapter::Resend)}" }
+                    }
+                }
+                label { class: "sal-label",
+                    "Current settings version"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{version_text}",
+                        inputmode: "numeric",
+                        aria_label: "Current notification settings version",
+                        oninput: move |e| {
+                            let mut v = s_version;
+                            v.set(e.value());
+                        },
+                    }
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        disabled: busy,
+                        aria_label: "Save notification adapter",
+                        onclick: move |_| on_save.call(()),
+                        "Save notification adapter"
+                    }
+                }
+                if busy && failed.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &failed {
+                    { fail_block(error, retry_set) }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn NotificationRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String) -> Element {
+    let r_notice = use_signal(|| None::<String>);
+    let x_notice = use_signal(|| None::<String>);
+    let r_version = use_signal(|| "1".to_owned());
+    let x_version = use_signal(|| "1".to_owned());
+    let x_attempt_id = use_signal(String::new);
+    let x_reason = use_signal(String::new);
+    let r_attempt = use_signal(|| None::<CnRetryAttempt>);
+    let r_failed = use_signal(|| None::<SalesError>);
+    let x_attempt = use_signal(|| None::<CnReconAttempt>);
+    let x_failed = use_signal(|| None::<SalesError>);
+    let first = port.clone();
+    let rrun = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let a = r_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.retry_notification(&a.id, a.version, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = r_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*rrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = r_attempt;
+                a.set(None);
+                let mut f = r_failed;
+                f.set(None);
+                let mut m = r_notice;
+                m.set(Some(cn_retry_done_text(&receipt)));
+                let mut v = r_version;
+                v.set(receipt.version.to_string());
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = r_attempt;
+                    a.set(None);
+                }
+                let mut f = r_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let second = port.clone();
+    let xrun = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let a = x_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.reconcile_notification(&a.id, a.version, &a.attempt_id, &a.reason, &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = x_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*xrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = x_attempt;
+                a.set(None);
+                let mut f = x_failed;
+                f.set(None);
+                let mut m = x_notice;
+                m.set(Some(cn_reconcile_done_text(&receipt)));
+                let mut v = x_version;
+                v.set(receipt.version.to_string());
+                let mut t = x_attempt_id;
+                t.set(String::new());
+                let mut s = x_reason;
+                s.set(String::new());
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = x_attempt;
+                    a.set(None);
+                }
+                let mut f = x_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let r_busy = r_attempt.read().is_some();
+    let x_busy = x_attempt.read().is_some();
+    let any_busy = r_busy || x_busy;
+    let r_err = r_failed.read().clone();
+    let x_err = x_failed.read().clone();
+    let r_held = r_busy && r_err.as_ref().is_some_and(held_retry);
+    let x_held = x_busy && x_err.as_ref().is_some_and(held_retry);
+    let r_version_text = r_version.read().clone();
+    let x_version_text = x_version.read().clone();
+    let x_attempt_text = x_attempt_id.read().clone();
+    let x_reason_text = x_reason.read().clone();
+    let r_top = r_notice.read().clone();
+    let x_top = x_notice.read().clone();
+    let retry_id = id.clone();
+    let on_retry = Callback::new(move |_: ()| {
+        begin_cn_retry(r_version, r_attempt, r_failed, r_notice, &retry_id);
+    });
+    let recon_id = id.clone();
+    let on_recon = Callback::new(move |_: ()| {
+        begin_cn_reconcile(
+            x_version,
+            x_attempt_id,
+            x_reason,
+            x_attempt,
+            x_failed,
+            x_notice,
+            &recon_id,
+        );
+    });
+    let retry_retry = Callback::new(move |_: ()| {
+        let mut f = r_failed;
+        f.set(None);
+        if r_attempt.read().is_some() {
+            let mut t = rrun;
+            t.restart();
+        }
+    });
+    let retry_recon = Callback::new(move |_: ()| {
+        let mut f = x_failed;
+        f.set(None);
+        if x_attempt.read().is_some() {
+            let mut t = xrun;
+            t.restart();
+        }
+    });
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Customer notification", &holding_slug)}
+            section { class: "sal-card", aria_label: "Retry customer notification",
+                h2 { class: "sal-h2", "Customer notification {id}" }
+                p { class: "sal-hint", "Only a failed customer notification can be retried. A current Sales user who can send customer notices can retry it; your permission is checked again when it is recorded. Use the notification's current version; after a retry the new version is shown here." }
+                if let Some(text) = &r_top {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                label { class: "sal-label",
+                    "Current notification version"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{r_version_text}",
+                        inputmode: "numeric",
+                        aria_label: "Current customer notification version for retry",
+                        oninput: move |e| {
+                            let mut v = r_version;
+                            v.set(e.value());
+                        },
+                    }
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        disabled: any_busy,
+                        aria_label: "Retry customer notification",
+                        onclick: move |_| on_retry.call(()),
+                        "Retry customer notification"
+                    }
+                }
+                if r_busy && r_err.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if r_held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &r_err {
+                    { fail_block(error, retry_retry) }
+                }
+            }
+            section { class: "sal-card", aria_label: "Reconcile customer notification",
+                h2 { class: "sal-h2", "Reconcile uncertain attempt" }
+                p { class: "sal-hint", "Only a different current Sales approver than the user who queued or authorized the original attempt can reconcile it, after checking the actual provider message. Use the exact provider attempt id and the notification's current version; the recorded outcome is sent or cancelled." }
+                if let Some(text) = &x_top {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                label { class: "sal-label",
+                    "Current notification version"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{x_version_text}",
+                        inputmode: "numeric",
+                        aria_label: "Current customer notification version for reconciliation",
+                        oninput: move |e| {
+                            let mut v = x_version;
+                            v.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Provider attempt id"
+                    input {
+                        class: "sal-input",
+                        value: "{x_attempt_text}",
+                        aria_label: "Provider attempt id",
+                        placeholder: "Exact attempt id from the original send",
+                        oninput: move |e| {
+                            let mut t = x_attempt_id;
+                            t.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Review reason"
+                    input {
+                        class: "sal-input",
+                        value: "{x_reason_text}",
+                        aria_label: "Reconciliation review reason",
+                        placeholder: "What the provider record confirms",
+                        oninput: move |e| {
+                            let mut s = x_reason;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        disabled: any_busy,
+                        aria_label: "Reconcile customer notification",
+                        onclick: move |_| on_recon.call(()),
+                        "Reconcile customer notification"
+                    }
+                }
+                if x_busy && x_err.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if x_held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &x_err {
+                    { fail_block(error, retry_recon) }
+                }
+            }
+        }
+    }
+}
+
 pub fn is_status_text(status: &str) -> String {
     match status {
         "draft" => "Draft".to_owned(),
@@ -9921,7 +11294,7 @@ pub fn is_transition_input(
     expected_version: i64,
     reason: &str,
 ) -> Result<IsTransitionIn, String> {
-    if expected_version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
         return Err("Refresh the stock count before continuing.".to_owned());
     }
     let held = reason.trim();
@@ -10645,5 +12018,436 @@ pub fn InitialStockRecord(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod cn_tests {
+    use super::*;
+
+    #[test]
+    fn cn_settings_input_builds_and_rejects() {
+        assert_eq!(
+            cn_settings_input("0", "disabled"),
+            Ok((0, CnAdapter::Disabled))
+        );
+        assert_eq!(
+            cn_settings_input(" 3 ", "sandbox"),
+            Ok((3, CnAdapter::Sandbox))
+        );
+        assert_eq!(
+            cn_settings_input("12", "resend"),
+            Ok((12, CnAdapter::Resend))
+        );
+        for (version, adapter) in [
+            ("-1", "sandbox"),
+            ("x", "sandbox"),
+            ("", "sandbox"),
+            ("1.5", "sandbox"),
+            ("99999999999999999999", "sandbox"),
+            ("0", "pigeon"),
+            ("0", ""),
+        ] {
+            assert!(
+                cn_settings_input(version, adapter).is_err(),
+                "must reject version={version:?} adapter={adapter:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cn_keys_are_bounded_and_scoped() {
+        let nonce = "abcdef0123456789abcdef0123456789";
+        let queue = cn_queue_key("ful1", 1, nonce);
+        assert!(queue.starts_with("sales-notify-"), "{queue}");
+        assert!(queue.contains(nonce), "{queue}");
+        assert!(queue.len() <= 200, "{queue}");
+        let retry = cn_retry_key("ful1", 1, nonce);
+        assert_ne!(queue, retry);
+        let reconcile = cn_reconcile_key("ful1", 1, nonce);
+        assert_ne!(queue, reconcile);
+        assert_ne!(retry, reconcile);
+        let settings = cn_settings_key(0, nonce);
+        assert!(settings.starts_with("sales-notify-settings-"), "{settings}");
+        assert_ne!(cn_settings_key(0, nonce), cn_settings_key(1, nonce));
+        let long_id = "x".repeat(400);
+        let bounded = cn_queue_key(&long_id, 9, nonce);
+        assert!(bounded.len() <= 200, "{}", bounded.len());
+        assert!(bounded.contains(nonce), "{bounded}");
+        let messy = cn_queue_key("a/b c", 1, nonce);
+        assert!(!messy.contains(['/', ' ']), "{messy}");
+    }
+
+    #[test]
+    fn cn_adapter_text_covers_every_adapter() {
+        let texts = [
+            cn_adapter_text(CnAdapter::Disabled),
+            cn_adapter_text(CnAdapter::Sandbox),
+            cn_adapter_text(CnAdapter::Resend),
+        ];
+        assert!(texts.iter().all(|held| !held.is_empty()));
+        assert_ne!(texts[0], texts[1]);
+        assert_ne!(texts[1], texts[2]);
+    }
+
+    #[test]
+    fn cn_texts_match_port_validation() {
+        let receipt = CnReceipt {
+            id: "ntf1".to_owned(),
+            order_id: "o1".to_owned(),
+            status: "pending".to_owned(),
+            version: 1,
+        };
+        assert!(cn_done_text(&receipt).contains("pending"));
+        let saved = CnSettingsReceipt {
+            company_id: "co1".to_owned(),
+            adapter: CnAdapter::Sandbox,
+            version: 2,
+        };
+        let text = cn_settings_done_text(&saved);
+        assert!(text.contains("version 2"), "{text}");
+        assert_eq!(cn_note_result("  Delivery at noon  "), Ok("Delivery at noon".to_owned()));
+        assert!(cn_note_result("ab").is_err());
+        assert!(cn_note_result(&"é".repeat(501)).is_err());
+        assert!(cn_note_result(&"é".repeat(500)).is_ok());
+    }
+
+    #[test]
+    fn cn_retry_and_reconcile_inputs_build_and_reject() {
+        assert_eq!(cn_retry_input("1"), Ok(1));
+        assert_eq!(cn_retry_input(" 7 "), Ok(7));
+        for version in ["0", "-1", "x", "", "1.5", "99999999999999999999"] {
+            assert!(
+                cn_retry_input(version).is_err(),
+                "must reject version={version:?}"
+            );
+        }
+        assert_eq!(
+            cn_reconcile_input("2", " att-9 ", "Provider confirms the send"),
+            Ok((2, "att-9".to_owned(), "Provider confirms the send".to_owned()))
+        );
+        for (version, attempt, reason) in [
+            ("0", "att-9", "Provider confirms the send"),
+            ("2", "", "Provider confirms the send"),
+            ("2", "   ", "Provider confirms the send"),
+            ("2", "att-9", "thin"),
+            ("2", "att-9", ""),
+        ] {
+            assert!(
+                cn_reconcile_input(version, attempt, reason).is_err(),
+                "must reject version={version:?} attempt={attempt:?} reason={reason:?}"
+            );
+        }
+        let long_attempt = "a".repeat(257);
+        assert!(cn_reconcile_input("2", &long_attempt, "Provider confirms the send").is_err());
+        let long_reason = "é".repeat(1001);
+        assert!(cn_reconcile_input("2", "att-9", &long_reason).is_err());
+        assert!(cn_reconcile_input("2", "att-9", &"é".repeat(1000)).is_ok());
+    }
+
+    #[test]
+    fn cn_retry_and_reconcile_texts_report_receipts() {
+        let retried = CnReceipt {
+            id: "ntf1".to_owned(),
+            order_id: "o1".to_owned(),
+            status: "pending".to_owned(),
+            version: 3,
+        };
+        let text = cn_retry_done_text(&retried);
+        assert!(text.contains("ntf1"), "{text}");
+        assert!(text.contains("pending"), "{text}");
+        assert!(text.contains("version 3"), "{text}");
+        let settled = CnReconcileReceipt {
+            id: "ntf1".to_owned(),
+            order_id: "o1".to_owned(),
+            status: "cancelled".to_owned(),
+            version: 4,
+            reconciliation_id: "rec7".to_owned(),
+        };
+        let text = cn_reconcile_done_text(&settled);
+        assert!(text.contains("ntf1"), "{text}");
+        assert!(text.contains("cancelled"), "{text}");
+        assert!(text.contains("version 4"), "{text}");
+        assert!(text.contains("rec7"), "{text}");
+        let queued = cn_done_text(&CnReceipt {
+            id: "ntf9".to_owned(),
+            order_id: "o1".to_owned(),
+            status: "pending".to_owned(),
+            version: 1,
+        });
+        assert!(queued.contains("ntf9"), "{queued}");
+    }
+
+    #[test]
+    fn version_parsers_use_max_safe_bound() {
+        assert_eq!(MAX_SAFE_VERSION, 9_007_199_254_740_991);
+        assert_eq!(
+            cn_settings_input("9007199254740991", "sandbox"),
+            Ok((MAX_SAFE_VERSION, CnAdapter::Sandbox))
+        );
+        assert!(cn_settings_input("9007199254740992", "sandbox").is_err());
+        assert_eq!(cn_retry_input("9007199254740991"), Ok(MAX_SAFE_VERSION));
+        assert!(cn_retry_input("9007199254740992").is_err());
+    }
+
+    #[test]
+    fn td_source_options_dedupe_and_label() {
+        let doc = |id: &str, number: &str, counterparty: &str| Doc {
+            id: id.to_owned(),
+            number: number.to_owned(),
+            counterparty: counterparty.to_owned(),
+            total_minor: 0,
+            currency: "THB".to_owned(),
+            state: "draft".to_owned(),
+        };
+        let quotes = DocPage {
+            items: vec![
+                doc("q1", "N-1", "Party A"),
+                doc("dup", "N-2", "Party B"),
+                doc(" ", "N-3", "Blank id"),
+            ],
+            next_cursor: None,
+        };
+        let orders = DocPage {
+            items: vec![doc("dup", "N-9", "Duplicate"), doc("o2", "", "")],
+            next_cursor: None,
+        };
+        let options = td_source_options(&quotes, &orders);
+        assert_eq!(
+            options,
+            vec![
+                TdSourceOption {
+                    id: "q1".to_owned(),
+                    label: "N-1 · Party A".to_owned(),
+                },
+                TdSourceOption {
+                    id: "dup".to_owned(),
+                    label: "N-2 · Party B".to_owned(),
+                },
+                TdSourceOption {
+                    id: "o2".to_owned(),
+                    label: "o2".to_owned(),
+                },
+            ]
+        );
+        assert!(td_source_options(
+            &DocPage {
+                items: Vec::new(),
+                next_cursor: None,
+            },
+            &DocPage {
+                items: Vec::new(),
+                next_cursor: None,
+            },
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn td_linked_create_gate_matches_fu_view() {
+        let source = crate::port::FuSource {
+            id: "o1".to_owned(),
+            kind: "sales".to_owned(),
+            number: "ORD-1".to_owned(),
+            party_name: "Party A".to_owned(),
+            state: "confirmed".to_owned(),
+        };
+        let view = |order: Option<crate::port::FuSource>, can_create: bool| FuView {
+            order,
+            items: Vec::new(),
+            recipients: Vec::new(),
+            can_create,
+            can_manage: false,
+            user_id: "u1".to_owned(),
+        };
+        assert!(fu_can_create(&view(Some(source.clone()), true)));
+        assert!(!fu_can_create(&view(Some(source.clone()), false)));
+        assert!(!fu_can_create(&view(None, true)));
+        let denied = TdView {
+            items: Vec::new(),
+            unavailable: Vec::new(),
+            observed_at: 0,
+            can_create_followup: false,
+            can_read_crm: true,
+            can_read_documents: true,
+        };
+        assert!(!td_can_create(&denied));
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+
+    fn td_item(id: &str) -> TdItem {
+        TdItem {
+            id: id.to_owned(),
+            kind: "order".to_owned(),
+            title: "Task".to_owned(),
+            detail: String::new(),
+            href: String::new(),
+            status: "open".to_owned(),
+            queue: "sales".to_owned(),
+            responsible_queue: None,
+            next_action: None,
+            due_at: None,
+            blocker: None,
+            updated_at: 0,
+            relationships: Vec::new(),
+        }
+    }
+
+    fn fu_item(id: &str, status: &str) -> FuItem {
+        FuItem {
+            id: id.to_owned(),
+            order_id: "o1".to_owned(),
+            order_number: "ORD-1".to_owned(),
+            customer_name: "Party".to_owned(),
+            owner_id: "u1".to_owned(),
+            owner_name: "Owner".to_owned(),
+            owner_eligible: true,
+            due_date: "2026-01-10".to_owned(),
+            next_action: "Call".to_owned(),
+            status: status.to_owned(),
+            version: 1,
+        }
+    }
+
+    fn price_list(id: &str, status: &str) -> PriceList {
+        PriceList {
+            id: id.to_owned(),
+            company_id: "c1".to_owned(),
+            name: "List".to_owned(),
+            currency: "THB".to_owned(),
+            customer_id: None,
+            customer_name: None,
+            valid_from: "2026-01-01".to_owned(),
+            valid_until: "2026-12-31".to_owned(),
+            max_bps: 1000,
+            status: status.to_owned(),
+            version: 1,
+            created_by: "u1".to_owned(),
+            approved_by: None,
+            approval_reason: None,
+            activated_at: None,
+        }
+    }
+
+    fn svc_product(id: &str) -> SvcProduct {
+        SvcProduct {
+            id: id.to_owned(),
+            sku: "SVC1".to_owned(),
+            name: "Service".to_owned(),
+            unit: "job".to_owned(),
+            price_minor: 1000,
+            tax_bps: 700,
+            status: "active".to_owned(),
+            version: 1,
+        }
+    }
+
+    #[test]
+    fn home_today_tile_counts_items_and_flags_partial_sources() {
+        let full = TdView {
+            items: vec![td_item("t1"), td_item("t2")],
+            unavailable: Vec::new(),
+            observed_at: 0,
+            can_create_followup: false,
+            can_read_crm: true,
+            can_read_documents: true,
+        };
+        assert_eq!(
+            home_today_tile(&full),
+            ("2".to_owned(), "Your open tasks".to_owned())
+        );
+        let partial = TdView {
+            unavailable: vec!["crm".to_owned()],
+            ..full.clone()
+        };
+        assert_eq!(
+            home_today_tile(&partial),
+            (
+                "2".to_owned(),
+                "Your open tasks · some sources unavailable".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn home_followup_tile_counts_open_only() {
+        let view = FuView {
+            order: None,
+            items: vec![
+                fu_item("f1", "open"),
+                fu_item("f2", "completed"),
+                fu_item("f3", "open"),
+            ],
+            recipients: Vec::new(),
+            can_create: false,
+            can_manage: false,
+            user_id: "u1".to_owned(),
+        };
+        assert_eq!(
+            home_followup_tile(&view),
+            ("2".to_owned(), "Open follow-ups".to_owned())
+        );
+        let team = FuView {
+            can_manage: true,
+            ..view
+        };
+        assert_eq!(
+            home_followup_tile(&team),
+            ("2".to_owned(), "Open follow-ups · team".to_owned())
+        );
+    }
+
+    #[test]
+    fn home_pricing_tile_counts_lists_and_active() {
+        let workspace = PriceWorkspace {
+            lists: vec![
+                price_list("p1", "draft"),
+                price_list("p2", "active"),
+                price_list("p3", "active"),
+            ],
+            items: Vec::new(),
+        };
+        assert_eq!(
+            home_pricing_tile(&workspace),
+            ("3".to_owned(), "2 active".to_owned())
+        );
+    }
+
+    #[test]
+    fn home_service_tile_available_and_unavailable() {
+        let ready = SvcView {
+            company_id: "c1".to_owned(),
+            available: true,
+            context_key: None,
+            currency: Some("THB".to_owned()),
+            can_create: false,
+            products: vec![svc_product("s1")],
+            unavailable_reason: None,
+        };
+        assert_eq!(
+            home_service_tile(&ready),
+            ("1".to_owned(), "Catalogue services".to_owned())
+        );
+        let gated = SvcView {
+            available: false,
+            unavailable_reason: Some("Posting setup is not ready.".to_owned()),
+            ..ready.clone()
+        };
+        assert_eq!(
+            home_service_tile(&gated),
+            ("!".to_owned(), "Posting setup is not ready.".to_owned())
+        );
+        let silent = SvcView {
+            unavailable_reason: None,
+            ..gated
+        };
+        assert_eq!(
+            home_service_tile(&silent),
+            ("!".to_owned(), "Service catalogue unavailable".to_owned())
+        );
     }
 }

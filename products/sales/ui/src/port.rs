@@ -7,6 +7,8 @@ use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
+pub(crate) const MAX_SAFE_VERSION: i64 = 9_007_199_254_740_991;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Doc {
     pub id: String,
@@ -40,6 +42,16 @@ impl Action {
             Action::Return => "return",
             Action::Cancel => "cancel",
             Action::Convert => "convert",
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            Action::Submit => "submitted",
+            Action::Approve => "confirmed",
+            Action::Return => "draft",
+            Action::Cancel => "cancelled",
+            Action::Convert => "converted",
         }
     }
 }
@@ -984,6 +996,56 @@ pub struct IsReceipt {
     pub version: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CnAdapter {
+    Disabled,
+    Sandbox,
+    Resend,
+}
+
+impl CnAdapter {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CnAdapter::Disabled => "disabled",
+            CnAdapter::Sandbox => "sandbox",
+            CnAdapter::Resend => "resend",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "disabled" => Some(CnAdapter::Disabled),
+            "sandbox" => Some(CnAdapter::Sandbox),
+            "resend" => Some(CnAdapter::Resend),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CnSettingsReceipt {
+    pub company_id: String,
+    pub adapter: CnAdapter,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CnReceipt {
+    pub id: String,
+    pub order_id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CnReconcileReceipt {
+    pub id: String,
+    pub order_id: String,
+    pub status: String,
+    pub version: i64,
+    pub reconciliation_id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SalesError {
     Unauthorized,
@@ -1409,6 +1471,57 @@ pub trait SalesPort: Send + Sync {
             ))
         })
     }
+    fn update_notification_settings<'a>(
+        &'a self,
+        _expected_version: i64,
+        _adapter: CnAdapter,
+        _key: &'a str,
+    ) -> Fut<'a, CnSettingsReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "customer notification settings are not available from this source".into(),
+            ))
+        })
+    }
+    fn queue_notification<'a>(
+        &'a self,
+        _fulfillment_id: &'a str,
+        _expected_version: i64,
+        _note: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CnReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "customer notification queueing is not available from this source".into(),
+            ))
+        })
+    }
+    fn retry_notification<'a>(
+        &'a self,
+        _notification_id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, CnReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "customer notification retry is not available from this source".into(),
+            ))
+        })
+    }
+    fn reconcile_notification<'a>(
+        &'a self,
+        _notification_id: &'a str,
+        _expected_version: i64,
+        _attempt_id: &'a str,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CnReconcileReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "customer notification reconciliation is not available from this source".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -1613,6 +1726,9 @@ fn doc_of(row: &Value, kind: &str) -> Option<Doc> {
     }
     let subtotal = num_req(row, "subtotal_minor")?;
     let tax = num_req(row, "tax_minor")?;
+    if subtotal < 0 || tax < 0 {
+        return None;
+    }
     let total = subtotal.checked_add(tax)?;
     if let Some(declared) = row.get("total_minor") {
         if declared.as_i64() != Some(total) {
@@ -1698,7 +1814,7 @@ fn detail_of(data: &Value, kind: &str, id: &str) -> Result<Option<Detail>, Sales
         return Err(SalesError::Unavailable("sales document id mismatch".into()));
     }
     let version = num_req(row, "version")
-        .filter(|value| *value >= 1)
+        .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))
         .ok_or_else(bad)?;
     let party_id = text_req(row, &["party_id"]).ok_or_else(bad)?;
     let opt_field = |key: &str| -> Result<Option<String>, SalesError> {
@@ -1717,10 +1833,15 @@ fn detail_of(data: &Value, kind: &str, id: &str) -> Result<Option<Detail>, Sales
     }
     lines.sort_by_key(|line| line.ordinal);
     let mut seen: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut ordinals: BTreeSet<i64> = BTreeSet::new();
+    let mut products: BTreeSet<&str> = BTreeSet::new();
     let mut subtotal: i64 = 0;
     let mut tax: i64 = 0;
     for line in &lines {
-        if seen.contains(&line.id.as_str()) {
+        if seen.contains(&line.id.as_str())
+            || !ordinals.insert(line.ordinal)
+            || !products.insert(line.product_id.as_str())
+        {
             return Err(bad());
         }
         seen.push(&line.id);
@@ -1756,7 +1877,12 @@ fn detail_of(data: &Value, kind: &str, id: &str) -> Result<Option<Detail>, Sales
     }))
 }
 
-fn receipt_of(data: &Value, id: &str) -> Result<Receipt, SalesError> {
+fn receipt_of(
+    data: &Value,
+    id: &str,
+    action: Action,
+    expected_version: i64,
+) -> Result<Receipt, SalesError> {
     let bad = || SalesError::Unavailable("malformed transition receipt".into());
     let row = data.as_object().ok_or_else(bad)?;
     if row.len() != 4 {
@@ -1769,27 +1895,28 @@ fn receipt_of(data: &Value, id: &str) -> Result<Receipt, SalesError> {
         ));
     }
     let state = text_req(data, &["state"]).ok_or_else(bad)?;
-    if !matches!(
-        state.as_str(),
-        "draft"
-            | "submitted"
-            | "confirmed"
-            | "partially_fulfilled"
-            | "fulfilled"
-            | "converted"
-            | "cancelled"
-    ) {
-        return Err(bad());
+    if state != action.status() {
+        return Err(SalesError::Unavailable(
+            "transition receipt state mismatch".into(),
+        ));
     }
-    let version = num_req(data, "version")
-        .filter(|value| *value >= 1)
-        .ok_or_else(bad)?;
+    let version = num_req(data, "version").ok_or_else(bad)?;
+    let want = expected_version.checked_add(1).ok_or_else(bad)?;
+    if version != want {
+        return Err(SalesError::Unavailable(
+            "transition receipt version mismatch".into(),
+        ));
+    }
     let sales_id = match data.get("salesId") {
         Some(Value::Null) => None,
         Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
         _ => return Err(bad()),
     };
-    if (state == "converted") != sales_id.is_some() {
+    if action == Action::Convert {
+        if sales_id.is_none() || sales_id.as_deref() == Some(rid.as_str()) {
+            return Err(bad());
+        }
+    } else if sales_id.is_some() {
         return Err(bad());
     }
     Ok(Receipt {
@@ -1977,6 +2104,121 @@ fn invoice_receipt_of(data: &Value, key: &str) -> Result<InvoiceReceipt, SalesEr
     })
 }
 
+fn cn_settings_receipt_of(
+    data: &Value,
+    expected_version: i64,
+    company: Option<&str>,
+) -> Result<CnSettingsReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed customer notification settings receipt".into());
+    if !exact_keys(data, &["companyId", "adapter", "version"]) {
+        return Err(bad());
+    }
+    let company_id = text_req(data, &["companyId"]).ok_or_else(bad)?;
+    if company_id.len() > 200 || company.is_some_and(|held| held != company_id) {
+        return Err(SalesError::Unavailable(
+            "customer notification settings company mismatch".into(),
+        ));
+    }
+    let adapter = CnAdapter::parse(&text_req(data, &["adapter"]).ok_or_else(bad)?).ok_or_else(bad)?;
+    let version = num_req(data, "version").ok_or_else(bad)?;
+    let want = expected_version.checked_add(1).ok_or_else(bad)?;
+    if version != want {
+        return Err(SalesError::Unavailable(
+            "customer notification settings version mismatch".into(),
+        ));
+    }
+    Ok(CnSettingsReceipt {
+        company_id,
+        adapter,
+        version,
+    })
+}
+
+fn cn_receipt_of(
+    data: &Value,
+    notification_id: Option<&str>,
+    expected_version: i64,
+) -> Result<CnReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed customer notification receipt".into());
+    if !exact_keys(data, &["id", "orderId", "status", "version"]) {
+        return Err(bad());
+    }
+    let id = text_req(data, &["id"]).ok_or_else(bad)?;
+    if id.len() > 200 || notification_id.is_some_and(|held| held != id) {
+        return Err(SalesError::Unavailable(
+            "customer notification receipt id mismatch".into(),
+        ));
+    }
+    let order_id = text_req(data, &["orderId"]).ok_or_else(bad)?;
+    if order_id.len() > 200 {
+        return Err(bad());
+    }
+    if text_req(data, &["status"]).as_deref() != Some("pending") {
+        return Err(bad());
+    }
+    let version = num_req(data, "version").ok_or_else(bad)?;
+    let want = expected_version.checked_add(1).ok_or_else(bad)?;
+    if version != want {
+        return Err(SalesError::Unavailable(
+            "customer notification receipt version mismatch".into(),
+        ));
+    }
+    Ok(CnReceipt {
+        id,
+        order_id,
+        status: "pending".to_owned(),
+        version,
+    })
+}
+
+fn cn_reconcile_receipt_of(
+    data: &Value,
+    notification_id: &str,
+    expected_version: i64,
+) -> Result<CnReconcileReceipt, SalesError> {
+    let bad = || {
+        SalesError::Unavailable("malformed customer notification reconciliation receipt".into())
+    };
+    if !exact_keys(
+        data,
+        &["id", "orderId", "status", "version", "reconciliationId"],
+    ) {
+        return Err(bad());
+    }
+    let id = text_req(data, &["id"]).ok_or_else(bad)?;
+    if id.len() > 200 || id != notification_id {
+        return Err(SalesError::Unavailable(
+            "customer notification reconciliation id mismatch".into(),
+        ));
+    }
+    let order_id = text_req(data, &["orderId"]).ok_or_else(bad)?;
+    if order_id.len() > 200 {
+        return Err(bad());
+    }
+    let status = text_req(data, &["status"]).ok_or_else(bad)?;
+    if !matches!(status.as_str(), "sent" | "cancelled") {
+        return Err(bad());
+    }
+    let reconciliation_id = text_req(data, &["reconciliationId"]).ok_or_else(bad)?;
+    if reconciliation_id.len() > 200 {
+        return Err(bad());
+    }
+    let version = num_req(data, "version").ok_or_else(bad)?;
+    let want = expected_version.checked_add(1).ok_or_else(bad)?;
+    if version != want {
+        return Err(SalesError::Unavailable(
+            "customer notification reconciliation version mismatch".into(),
+        ));
+    }
+    Ok(CnReconcileReceipt {
+        id,
+        order_id,
+        status,
+        version,
+        reconciliation_id,
+    })
+}
+
 fn note_ok(value: &str, limit: usize) -> bool {
     value.chars().count() <= limit
         && !value
@@ -2057,7 +2299,7 @@ fn plist_of(row: &Value, company: Option<&str>) -> Option<PriceList> {
         return None;
     }
     let version = num_req(row, "version")?;
-    if version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
         return None;
     }
     let id = text_req(row, &["id"])?;
@@ -2290,7 +2532,7 @@ fn svc_product_of(row: &Value) -> Option<SvcProduct> {
     if price_minor < 0
         || !(0..=10_000).contains(&tax_bps)
         || !matches!(status.as_str(), "active" | "archived")
-        || version < 1
+        || !(1..=MAX_SAFE_VERSION).contains(&version)
     {
         return None;
     }
@@ -2472,7 +2714,7 @@ fn fu_item_of(row: &Value) -> Option<FuItem> {
         return None;
     }
     let version = num_req(row, "version")?;
-    if version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
         return None;
     }
     let owner_eligible = match num_req(row, "owner_eligible") {
@@ -2585,7 +2827,7 @@ fn fu_event_of(row: &Value) -> Option<FuEvent> {
         return None;
     }
     let version = num_req(row, "version")?;
-    if version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
         return None;
     }
     let due_date = text_req(row, &["due_date"])?;
@@ -2657,7 +2899,7 @@ fn fu_receipt_of(data: &Value, id: Option<&str>, status: &str) -> Result<FuRecei
         return Err(bad());
     }
     let version = num_req(data, "version")
-        .filter(|value| *value >= 1)
+        .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))
         .ok_or_else(bad)?;
     Ok(FuReceipt {
         id: rid,
@@ -2696,7 +2938,7 @@ fn fu_change_body(
     input: &FuChange,
     expected_version: i64,
 ) -> Result<Value, SalesError> {
-    if expected_version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
         return Err(SalesError::Invalid("expected version is required".into()));
     }
     let Some(reason) = fu_text(&input.reason) else {
@@ -2732,8 +2974,6 @@ fn fu_change_body(
     Ok(body)
 }
 
-const NT_MAX_VERSION: i64 = 9_007_199_254_740_991;
-
 fn nt_plain(row: &Value, key: &str, limit: usize) -> Option<String> {
     let text = row.get(key).and_then(Value::as_str)?;
     if text.chars().count() > limit
@@ -2763,7 +3003,7 @@ fn nt_customer_of(row: &Value) -> Option<NtCustomer> {
         return None;
     }
     let version = num_req(row, "version")?;
-    if version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
         return None;
     }
     Some(NtCustomer {
@@ -2787,7 +3027,7 @@ fn nt_order_of(row: &Value, order_id: &str, customer_id: &str) -> Option<NtOrder
         return None;
     }
     let version = num_req(row, "version")?;
-    if version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
         return None;
     }
     Some(NtOrder {
@@ -2847,7 +3087,7 @@ fn nt_note_of(
         return None;
     }
     let occurred_at = num_req(row, "occurred_at")?;
-    if !(0..=NT_MAX_VERSION).contains(&occurred_at) {
+    if !(0..=MAX_SAFE_VERSION).contains(&occurred_at) {
         return None;
     }
     let body = nt_required_text(row, "body", 4000)?;
@@ -2856,7 +3096,7 @@ fn nt_note_of(
         return None;
     }
     let version = num_req(row, "version")?;
-    if version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
         return None;
     }
     let created_by = text_req(row, &["created_by"])?;
@@ -2911,7 +3151,7 @@ fn nt_history_of(row: &Value, note_ids: &BTreeSet<String>) -> Option<NtHistory> 
         return None;
     }
     let version = num_req(row, "version")?;
-    if version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
         return None;
     }
     let action = text_req(row, &["action"])?;
@@ -3037,7 +3277,7 @@ fn nt_body_text(value: &str, message: &str) -> Result<String, SalesError> {
 }
 
 fn nt_version_ok(version: i64) -> bool {
-    (1..=NT_MAX_VERSION).contains(&version)
+    (1..=MAX_SAFE_VERSION).contains(&version)
 }
 
 fn nt_create_body(input: &NtCreate) -> Result<Value, SalesError> {
@@ -3056,7 +3296,7 @@ fn nt_create_body(input: &NtCreate) -> Result<Value, SalesError> {
             "Choose an available contact channel.".into(),
         ));
     }
-    if !(0..=NT_MAX_VERSION).contains(&input.occurred_at) {
+    if !(0..=MAX_SAFE_VERSION).contains(&input.occurred_at) {
         return Err(SalesError::Invalid(
             "Record a contact that already happened.".into(),
         ));
@@ -3143,13 +3383,18 @@ fn rep_ids_of(row: &Value, key: &str, cap: usize) -> Option<Vec<String>> {
     Some(out)
 }
 
-fn rep_value_of(row: &Value) -> Option<RepValue> {
+fn rep_value_of(row: &Value, unit: &str) -> Option<RepValue> {
     match row.get("value")? {
         Value::Null => Some(RepValue::None),
         Value::Number(number) => number
             .as_i64()
             .map(RepValue::Int)
-            .or_else(|| number.as_f64().filter(|value| value.is_finite()).map(RepValue::Float)),
+            .or_else(|| {
+                (unit == "ratio" || unit == "percent")
+                    .then(|| number.as_f64().filter(|value| value.is_finite()))
+                    .flatten()
+                    .map(RepValue::Float)
+            }),
         _ => None,
     }
 }
@@ -3175,11 +3420,12 @@ fn rep_metric_of(row: &Value, from: &str, to: &str) -> Option<RepMetric> {
     {
         return None;
     }
+    let unit = rep_text(row, "unit", 64, false)?;
     Some(RepMetric {
         id: rep_text(row, "id", 200, false)?,
         label: rep_text(row, "label", 512, false)?,
-        value: rep_value_of(row)?,
-        unit: rep_text(row, "unit", 64, false)?,
+        value: rep_value_of(row, &unit)?,
+        unit,
         formula: rep_text(row, "formula", 2000, false)?,
         source: rep_text(row, "source", 512, false)?,
         drilldown: rep_ids_of(row, "drilldown", 10_000)?,
@@ -3913,7 +4159,7 @@ fn ps_default_of(row: &Value) -> Option<PsDefault> {
         return None;
     }
     let version = num_req(row, "version")?;
-    if version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
         return None;
     }
     let reason = rep_text(row, "reason", 2000, false)?;
@@ -4152,7 +4398,7 @@ fn gd_ref_of(row: &Value) -> Option<GdDefaultRef> {
         return None;
     }
     let version = num_req(row, "version")?;
-    if version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
         return None;
     }
     Some(GdDefaultRef { id, version })
@@ -4500,7 +4746,7 @@ fn ps_defaults_body(input: &PsDefaultsIn) -> Result<Value, SalesError> {
 
 fn ps_decide_body(input: &PsDecideIn) -> Result<Value, SalesError> {
     let ctx = ps_ctx_req(&input.context_key)?;
-    if input.expected_version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&input.expected_version) {
         return Err(ps_invalid("Use a positive expected version."));
     }
     let reason = ps_trim(&input.reason, 10, 2000)
@@ -4550,7 +4796,7 @@ fn gd_body(input: &GdIn) -> Result<Value, SalesError> {
         Some(held) => {
             let id = ps_id_text(&held.id)
                 .ok_or_else(|| ps_invalid("Use a valid posting setup."))?;
-            if held.version < 1 {
+            if !(1..=MAX_SAFE_VERSION).contains(&held.version) {
                 return Err(ps_invalid("Use a valid posting setup."));
             }
             serde_json::json!({"id": id, "version": held.version})
@@ -4964,7 +5210,7 @@ fn is_record_of(row: &Value) -> Option<IsRecord> {
     ) {
         return None;
     }
-    let version = num_req(row, "version").filter(|held| *held >= 1)?;
+    let version = num_req(row, "version").filter(|held| (1..=MAX_SAFE_VERSION).contains(held))?;
     let count_date = rep_text(row, "countDate", 32, false)?;
     if !valid_date(&count_date) {
         return None;
@@ -5374,7 +5620,7 @@ fn is_seed_receipt_of(
 }
 
 fn is_transition_body(input: &IsTransitionIn) -> Result<Value, SalesError> {
-    if input.expected_version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&input.expected_version) {
         return Err(SalesError::Invalid(
             "Refresh the stock count before continuing.".into(),
         ));
@@ -5551,7 +5797,7 @@ fn doc_body(input: &DocInput, expected: Option<i64>) -> Result<Value, SalesError
     }
     body.insert("lines".into(), Value::Array(lines));
     if let Some(value) = expected {
-        if !(1..=9_007_199_254_740_991).contains(&value) {
+        if !(1..=MAX_SAFE_VERSION).contains(&value) {
             return Err(SalesError::Invalid("expected version is required".into()));
         }
         body.insert("expectedVersion".into(), serde_json::json!(value));
@@ -5660,7 +5906,7 @@ fn price_body(input: &PriceInput, expected: Option<i64>) -> Result<Value, SalesE
         "items": wire_items,
     });
     if let Some(version) = expected {
-        if version < 1 {
+        if !(1..=MAX_SAFE_VERSION).contains(&version) {
             return Err(SalesError::Invalid("expected version is required".into()));
         }
         if let Some(object) = body.as_object_mut() {
@@ -5855,7 +6101,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             if !seg_ok(id) {
                 return Err(SalesError::Invalid("invalid sales order id".into()));
             }
-            if expected_version < 1 {
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
                 return Err(SalesError::Invalid("expected version is required".into()));
             }
             if !valid_command_key(key) {
@@ -5887,7 +6133,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            receipt_of(&data_of(&reply.body)?, id)
+            receipt_of(&data_of(&reply.body)?, id, action, expected_version)
         })
     }
 
@@ -5904,7 +6150,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             if !seg_ok(id) {
                 return Err(SalesError::Invalid("invalid sales order id".into()));
             }
-            if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
                 return Err(SalesError::Invalid("expected version is required".into()));
             }
             if !valid_command_key(key) {
@@ -5944,7 +6190,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             if !seg_ok(id) {
                 return Err(SalesError::Invalid("invalid sales order id".into()));
             }
-            if expected_version < 1 {
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
                 return Err(SalesError::Invalid("expected version is required".into()));
             }
             if line_id.is_empty() {
@@ -6018,7 +6264,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             if !seg_ok(id) {
                 return Err(SalesError::Invalid("invalid sales order id".into()));
             }
-            if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
                 return Err(SalesError::Invalid("expected version is required".into()));
             }
             if !valid_command_key(key) {
@@ -6087,7 +6333,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             if !seg_ok(fulfillment_id) {
                 return Err(SalesError::Invalid("invalid fulfillment id".into()));
             }
-            if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
                 return Err(SalesError::Invalid("expected version is required".into()));
             }
             if !valid_command_key(key) {
@@ -6160,7 +6406,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             if !seg_ok(id) {
                 return Err(SalesError::Invalid("invalid sales order id".into()));
             }
-            if expected_version < 1 {
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
                 return Err(SalesError::Invalid("expected version is required".into()));
             }
             if !price_key_ok(key) {
@@ -6232,7 +6478,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             if !seg_ok(id) {
                 return Err(SalesError::Invalid("invalid price list id".into()));
             }
-            if expected_version < 1 {
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
                 return Err(SalesError::Invalid("expected version is required".into()));
             }
             if !price_key_ok(key) {
@@ -6270,7 +6516,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             if !seg_ok(id) {
                 return Err(SalesError::Invalid("invalid price list id".into()));
             }
-            if expected_version < 1 {
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
                 return Err(SalesError::Invalid("expected version is required".into()));
             }
             if !price_key_ok(key) {
@@ -6809,6 +7055,179 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             is_receipt_of(&data_of(&reply.body)?, &held, action, input.expected_version)
         })
     }
+
+    fn update_notification_settings<'a>(
+        &'a self,
+        expected_version: i64,
+        adapter: CnAdapter,
+        key: &'a str,
+    ) -> Fut<'a, CnSettingsReceipt> {
+        Box::pin(async move {
+            if !(0..=MAX_SAFE_VERSION).contains(&expected_version) {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": expected_version,
+                "adapter": adapter.as_str(),
+            });
+            let reply = self.post(
+                "/customer-notifications/settings",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            cn_settings_receipt_of(
+                &data_of(&reply.body)?,
+                expected_version,
+                self.context.as_ref().map(|held| held.company()),
+            )
+        })
+    }
+
+    fn queue_notification<'a>(
+        &'a self,
+        fulfillment_id: &'a str,
+        expected_version: i64,
+        note: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CnReceipt> {
+        Box::pin(async move {
+            if fulfillment_id.is_empty() {
+                return Err(SalesError::Invalid("fulfillment id is required".into()));
+            }
+            if !seg_ok(fulfillment_id) {
+                return Err(SalesError::Invalid("invalid fulfillment id".into()));
+            }
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let note = note.trim();
+            if !(3..=500).contains(&note.chars().count()) {
+                return Err(SalesError::Invalid(
+                    "Add a delivery update of 3 to 500 characters.".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": expected_version,
+                "note": note,
+            });
+            let suffix = format!("/fulfillments/{}/notify", escape(fulfillment_id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            cn_receipt_of(&data_of(&reply.body)?, None, 0)
+        })
+    }
+
+    fn retry_notification<'a>(
+        &'a self,
+        notification_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, CnReceipt> {
+        Box::pin(async move {
+            if notification_id.is_empty() {
+                return Err(SalesError::Invalid("customer notification id is required".into()));
+            }
+            if !seg_ok(notification_id) {
+                return Err(SalesError::Invalid("invalid customer notification id".into()));
+            }
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": expected_version,
+            });
+            let suffix = format!(
+                "/customer-notifications/{}/retry",
+                escape(notification_id)
+            );
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            cn_receipt_of(
+                &data_of(&reply.body)?,
+                Some(notification_id),
+                expected_version,
+            )
+        })
+    }
+
+    fn reconcile_notification<'a>(
+        &'a self,
+        notification_id: &'a str,
+        expected_version: i64,
+        attempt_id: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CnReconcileReceipt> {
+        Box::pin(async move {
+            if notification_id.is_empty() {
+                return Err(SalesError::Invalid("customer notification id is required".into()));
+            }
+            if !seg_ok(notification_id) {
+                return Err(SalesError::Invalid("invalid customer notification id".into()));
+            }
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let attempt_id = attempt_id.trim();
+            if attempt_id.is_empty()
+                || attempt_id.chars().count() > 256
+                || attempt_id.chars().any(char::is_control)
+            {
+                return Err(SalesError::Invalid("provider attempt id is required".into()));
+            }
+            let reason = reason.trim();
+            if !(5..=1000).contains(&reason.chars().count()) {
+                return Err(SalesError::Invalid(
+                    "Add a review reason of 5 to 1,000 characters.".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": expected_version,
+                "attemptId": attempt_id,
+                "reason": reason,
+            });
+            let suffix = format!(
+                "/customer-notifications/{}/reconcile",
+                escape(notification_id)
+            );
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            cn_reconcile_receipt_of(&data_of(&reply.body)?, notification_id, expected_version)
+        })
+    }
 }
 
 impl<T: Transport> HttpSalesPort<T> {
@@ -6841,5 +7260,601 @@ impl<T: Transport> HttpSalesPort<T> {
             .get_detail(id, kind, missing)
             .await?
             .map(|detail| detail.doc))
+    }
+}
+
+#[cfg(test)]
+mod cn_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct CnRec {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+        reply: Arc<(u16, String)>,
+    }
+
+    impl CnRec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                reply: Arc::new((status, body.to_owned())),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for CnRec {
+        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            Err("get is not used by commands".to_owned())
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                format!("POST {body}"),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by commands".to_owned())
+        }
+    }
+
+    fn cn_http(rec: CnRec) -> HttpSalesPort<CnRec> {
+        HttpSalesPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            rec,
+        )
+        .with_context(Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context"))
+    }
+
+    fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn cn_adapter_parse_roundtrip() {
+        for (adapter, text) in [
+            (CnAdapter::Disabled, "disabled"),
+            (CnAdapter::Sandbox, "sandbox"),
+            (CnAdapter::Resend, "resend"),
+        ] {
+            assert_eq!(adapter.as_str(), text);
+            assert_eq!(CnAdapter::parse(text), Some(adapter));
+            assert_eq!(CnAdapter::parse(&format!("  {text} ")), Some(adapter));
+        }
+        assert_eq!(CnAdapter::parse("pigeon"), None);
+        assert_eq!(CnAdapter::parse(""), None);
+    }
+
+    #[test]
+    fn cn_http_settings_shape_and_receipt() {
+        let rec = CnRec::new(
+            200,
+            r#"{"data":{"companyId":"co1","adapter":"sandbox","version":1},"context":{}}"#,
+        );
+        let port = cn_http(rec.clone());
+        let got = run(port.update_notification_settings(
+            0,
+            CnAdapter::Sandbox,
+            "sales-notify-settings-company-v0-abcdef0123456789",
+        ))
+        .expect("settings");
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(got.adapter, CnAdapter::Sandbox);
+        assert_eq!(got.version, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/customer-notifications/settings"
+        );
+        assert!(calls[0].0.contains("\"expectedVersion\":0"), "{}", calls[0].0);
+        assert!(calls[0].0.contains("\"adapter\":\"sandbox\""), "{}", calls[0].0);
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("sales-notify-settings-company-v0-abcdef0123456789")
+        );
+    }
+
+    #[test]
+    fn cn_http_queue_shape_and_receipt() {
+        let rec = CnRec::new(
+            200,
+            r#"{"data":{"id":"ntf1","orderId":"o1","status":"pending","version":1},"context":{}}"#,
+        );
+        let port = cn_http(rec.clone());
+        let got = run(port.queue_notification(
+            "ful1",
+            1,
+            "  Carrier left it at the gate  ",
+            "sales-notify-ful1-v1-abcdef0123456789",
+        ))
+        .expect("queue");
+        assert_eq!(got.id, "ntf1");
+        assert_eq!(got.order_id, "o1");
+        assert_eq!(got.status, "pending");
+        assert_eq!(got.version, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/fulfillments/ful1/notify"
+        );
+        assert!(calls[0].0.contains("\"expectedVersion\":1"), "{}", calls[0].0);
+        assert!(
+            calls[0].0.contains("\"note\":\"Carrier left it at the gate\""),
+            "{}",
+            calls[0].0
+        );
+    }
+
+    #[test]
+    fn cn_http_retry_and_reconcile_shapes() {
+        let rec = CnRec::new(
+            200,
+            r#"{"data":{"id":"ntf1","orderId":"o1","status":"pending","version":2},"context":{}}"#,
+        );
+        let port = cn_http(rec.clone());
+        let got = run(port.retry_notification(
+            "ntf1",
+            1,
+            "sales-notify-retry-ntf1-v1-abcdef0123456789",
+        ))
+        .expect("retry");
+        assert_eq!(got.version, 2);
+        let calls = rec.calls();
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/customer-notifications/ntf1/retry"
+        );
+        assert!(calls[0].0.contains("\"expectedVersion\":1"), "{}", calls[0].0);
+
+        let rec = CnRec::new(
+            200,
+            r#"{"data":{"id":"ntf1","orderId":"o1","status":"sent","version":2,"reconciliationId":"rec1"},"context":{}}"#,
+        );
+        let port = cn_http(rec.clone());
+        let got = run(port.reconcile_notification(
+            "ntf1",
+            1,
+            "att1",
+            "Provider dashboard confirms delivery",
+            "sales-notify-reconcile-ntf1-v1-abcdef0123456789",
+        ))
+        .expect("reconcile");
+        assert_eq!(got.status, "sent");
+        assert_eq!(got.reconciliation_id, "rec1");
+        let calls = rec.calls();
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/customer-notifications/ntf1/reconcile"
+        );
+        assert!(calls[0].0.contains("\"attemptId\":\"att1\""), "{}", calls[0].0);
+        assert!(
+            calls[0].0.contains("\"reason\":\"Provider dashboard confirms delivery\""),
+            "{}",
+            calls[0].0
+        );
+    }
+
+    #[test]
+    fn cn_validation_stays_local() {
+        let key = "sales-notify-ful1-v1-abcdef0123456789";
+        let cases: Vec<Box<dyn Fn(HttpSalesPort<CnRec>) -> Result<(), SalesError>>> = vec![
+            Box::new(|port| {
+                run(port.queue_notification("ful1", 1, "ab", key)).map(|_| ())
+            }),
+            Box::new(|port| {
+                run(port.queue_notification("ful/1", 1, "Valid note here", key)).map(|_| ())
+            }),
+            Box::new(|port| {
+                run(port.queue_notification("ful1", 0, "Valid note here", key)).map(|_| ())
+            }),
+            Box::new(|port| {
+                run(port.queue_notification("ful1", 1, "Valid note here", "")).map(|_| ())
+            }),
+            Box::new(|port| {
+                run(port.update_notification_settings(-1, CnAdapter::Disabled, key)).map(|_| ())
+            }),
+            Box::new(|port| run(port.retry_notification("ntf1", 0, key)).map(|_| ())),
+            Box::new(|port| {
+                run(port.reconcile_notification("ntf1", 1, "att1", "thin", key)).map(|_| ())
+            }),
+            Box::new(|port| {
+                run(port.reconcile_notification("ntf1", 1, "  ", "A sufficient reason", key))
+                    .map(|_| ())
+            }),
+        ];
+        for run_case in cases {
+            let rec = CnRec::new(200, "{}");
+            let port = cn_http(rec.clone());
+            let err = run_case(port).expect_err("invalid input must fail locally");
+            assert!(matches!(err, SalesError::Invalid(_)), "got {err:?}");
+            assert!(rec.calls().is_empty());
+        }
+        let rec = CnRec::new(200, "{}");
+        let port = cn_http(rec.clone());
+        let long = "é".repeat(501);
+        let err = run(port.queue_notification("ful1", 1, &long, key))
+            .expect_err("overlong note must fail locally");
+        assert_eq!(
+            err,
+            SalesError::Invalid("Add a delivery update of 3 to 500 characters.".to_owned())
+        );
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn cn_receipt_mismatch_and_malformed_are_unavailable() {
+        let key = "sales-notify-x-v1-abcdef0123456789";
+        let cases: Vec<(String, Box<dyn Fn(HttpSalesPort<CnRec>) -> Result<(), SalesError>>)> = vec![
+            (
+                r#"{"data":{"companyId":"co1","adapter":"sandbox","version":5},"context":{}}"#
+                    .to_owned(),
+                Box::new(|port| {
+                    run(port.update_notification_settings(0, CnAdapter::Sandbox, key)).map(|_| ())
+                }),
+            ),
+            (
+                r#"{"data":{"companyId":"other","adapter":"sandbox","version":1},"context":{}}"#
+                    .to_owned(),
+                Box::new(|port| {
+                    run(port.update_notification_settings(0, CnAdapter::Sandbox, key)).map(|_| ())
+                }),
+            ),
+            (
+                r#"{"data":{"id":"ntf1","orderId":"o1","status":"sent","version":1},"context":{}}"#
+                    .to_owned(),
+                Box::new(|port| {
+                    run(port.queue_notification("ful1", 1, "Valid note here", key)).map(|_| ())
+                }),
+            ),
+            (
+                r#"{"data":{"id":"ntf9","orderId":"o1","status":"pending","version":2},"context":{}}"#
+                    .to_owned(),
+                Box::new(|port| {
+                    run(port.retry_notification("ntf1", 1, key)).map(|_| ())
+                }),
+            ),
+            (
+                r#"{"data":{"id":"ntf1","orderId":"o1","status":"pending","version":2,"reconciliationId":"rec1"},"context":{}}"#
+                    .to_owned(),
+                Box::new(|port| {
+                    run(port.reconcile_notification(
+                        "ntf1",
+                        1,
+                        "att1",
+                        "A sufficient reason",
+                        key,
+                    ))
+                    .map(|_| ())
+                }),
+            ),
+        ];
+        for (body, run_case) in cases {
+            let rec = CnRec::new(200, &body);
+            let port = cn_http(rec);
+            let err = run_case(port).expect_err("bad receipt must fail");
+            assert!(
+                matches!(err, SalesError::Unavailable(_)),
+                "expected unavailable for {body}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cn_http_forbidden_maps_both_roles() {
+        let denied = r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#;
+        let rec = CnRec::new(403, denied);
+        let port = cn_http(rec);
+        assert_eq!(
+            run(port.update_notification_settings(
+                0,
+                CnAdapter::Resend,
+                "sales-notify-settings-company-v0-abcdef0123456789",
+            ))
+            .expect_err("denied settings must fail"),
+            SalesError::Forbidden
+        );
+        let rec = CnRec::new(403, denied);
+        let port = cn_http(rec);
+        assert_eq!(
+            run(port.queue_notification(
+                "ful1",
+                1,
+                "Valid note here",
+                "sales-notify-ful1-v1-abcdef0123456789",
+            ))
+            .expect_err("denied queue must fail"),
+            SalesError::Forbidden
+        );
+        let rec = CnRec::new(409, r#"{"error":{"code":"VERSION_CONFLICT","message":"Refresh"}}"#);
+        let port = cn_http(rec);
+        assert!(matches!(
+            run(port.queue_notification(
+                "ful1",
+                1,
+                "Valid note here",
+                "sales-notify-ful1-v1-abcdef0123456789",
+            ))
+            .expect_err("conflict must fail"),
+            SalesError::Conflict(_)
+        ));
+    }
+
+    struct CnStub;
+
+    impl SalesPort for CnStub {
+        fn list_quotes<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, DocPage> {
+            Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+        }
+        fn get_quote<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+            Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+        }
+        fn list_orders<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, DocPage> {
+            Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+        }
+        fn get_order<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+            Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+        }
+    }
+
+    #[test]
+    fn cn_default_port_is_unavailable() {
+        let port = CnStub;
+        let err = run(port.update_notification_settings(
+            0,
+            CnAdapter::Disabled,
+            "sales-notify-settings-company-v0-abcdef0123456789",
+        ))
+        .expect_err("default settings must be unavailable");
+        assert!(matches!(err, SalesError::Unavailable(_)));
+        let err = run(port.queue_notification(
+            "ful1",
+            1,
+            "Valid note here",
+            "sales-notify-ful1-v1-abcdef0123456789",
+        ))
+        .expect_err("default queue must be unavailable");
+        assert!(matches!(err, SalesError::Unavailable(_)));
+    }
+
+    #[test]
+    fn receipt_binds_state_and_version() {
+        let ok = |action: Action, state: &str, sales_id: Value| {
+            let data = serde_json::json!({
+                "id": "q1", "state": state, "version": 3, "salesId": sales_id,
+            });
+            let got = receipt_of(&data, "q1", action, 2).expect("bound receipt");
+            assert_eq!(got.state, state);
+            assert_eq!(got.version, 3);
+            got
+        };
+        assert_eq!(ok(Action::Submit, "submitted", Value::Null).sales_id, None);
+        assert_eq!(ok(Action::Approve, "confirmed", Value::Null).sales_id, None);
+        assert_eq!(ok(Action::Return, "draft", Value::Null).sales_id, None);
+        assert_eq!(ok(Action::Cancel, "cancelled", Value::Null).sales_id, None);
+        assert_eq!(
+            ok(Action::Convert, "converted", Value::String("o9".to_owned()))
+                .sales_id
+                .as_deref(),
+            Some("o9")
+        );
+        let bad_cases: Vec<(Value, Action)> = vec![
+            (
+                serde_json::json!({"id":"q1","state":"confirmed","version":3,"salesId":null}),
+                Action::Submit,
+            ),
+            (
+                serde_json::json!({"id":"q1","state":"submitted","version":3,"salesId":null}),
+                Action::Approve,
+            ),
+            (
+                serde_json::json!({"id":"q1","state":"draft","version":3,"salesId":null}),
+                Action::Cancel,
+            ),
+            (
+                serde_json::json!({"id":"q1","state":"submitted","version":5,"salesId":null}),
+                Action::Submit,
+            ),
+            (
+                serde_json::json!({"id":"q1","state":"submitted","version":2,"salesId":null}),
+                Action::Submit,
+            ),
+            (
+                serde_json::json!({"id":"q1","state":"converted","version":3,"salesId":"q1"}),
+                Action::Convert,
+            ),
+            (
+                serde_json::json!({"id":"q1","state":"converted","version":3,"salesId":null}),
+                Action::Convert,
+            ),
+            (
+                serde_json::json!({"id":"q1","state":"converted","version":3,"salesId":""}),
+                Action::Convert,
+            ),
+            (
+                serde_json::json!({"id":"q1","state":"submitted","version":3,"salesId":"o9"}),
+                Action::Submit,
+            ),
+        ];
+        for (data, action) in bad_cases {
+            let err = receipt_of(&data, "q1", action, 2).expect_err("unbound receipt");
+            assert!(
+                matches!(err, SalesError::Unavailable(_)),
+                "expected unavailable for {data} {action:?}, got {err:?}"
+            );
+        }
+        let data = serde_json::json!({"id":"q9","state":"submitted","version":3,"salesId":null});
+        assert_eq!(
+            receipt_of(&data, "q1", Action::Submit, 2).expect_err("id mismatch"),
+            SalesError::Unavailable("transition receipt id mismatch".to_owned())
+        );
+        let data = serde_json::json!({"id":"q1","state":"submitted","version":3,"salesId":null});
+        assert!(matches!(
+            receipt_of(&data, "q1", Action::Submit, i64::MAX).expect_err("overflow"),
+            SalesError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn doc_rejects_negative_money() {
+        let row = |subtotal: i64, tax: i64| {
+            serde_json::json!({
+                "kind": "sales", "id": "o1", "number": "ORD-1", "party_id": "p1",
+                "party_name": "Party A", "state": "draft", "currency": "THB",
+                "subtotal_minor": subtotal, "tax_minor": tax,
+            })
+        };
+        assert_eq!(doc_of(&row(0, 0), "sales").expect("zero doc").total_minor, 0);
+        assert_eq!(
+            doc_of(&row(4000, 1000), "sales").expect("positive doc").total_minor,
+            5000
+        );
+        assert_eq!(doc_of(&row(-1, 0), "sales"), None);
+        assert_eq!(doc_of(&row(0, -1), "sales"), None);
+        assert_eq!(doc_of(&row(-100, -100), "sales"), None);
+    }
+
+    #[test]
+    fn detail_rejects_duplicate_ordinal_and_product() {
+        let data = |ordinal2: i64, product2: &str| {
+            serde_json::json!({
+                "order": {
+                    "id": "o1", "kind": "sales", "number": "ORD-1", "party_id": "p1",
+                    "party_name": "Party A", "state": "confirmed", "currency": "THB",
+                    "order_date": "2026-01-01", "due_date": "2026-01-15", "note": "",
+                    "version": 3, "subtotal_minor": 3000, "tax_minor": 300,
+                    "discount_approval_required": 0,
+                },
+                "lines": [
+                    {
+                        "id": "l1", "product_id": "prod1", "sku": "S1", "description": "One",
+                        "quantity_milli": 1000, "fulfilled_milli": 0, "price_minor": 1000,
+                        "subtotal_minor": 1000, "tax_minor": 100, "ordinal": 0,
+                        "item_type": "stock", "unit": "pcs", "tax_bps": 1000,
+                    },
+                    {
+                        "id": "l2", "product_id": product2, "sku": "S2", "description": "Two",
+                        "quantity_milli": 1000, "fulfilled_milli": 0, "price_minor": 2000,
+                        "subtotal_minor": 2000, "tax_minor": 200, "ordinal": ordinal2,
+                        "item_type": "stock", "unit": "pcs", "tax_bps": 1000,
+                    },
+                ],
+            })
+        };
+        let held = detail_of(&data(1, "prod2"), "sales", "o1")
+            .expect("valid detail")
+            .expect("some detail");
+        assert_eq!(held.lines.len(), 2);
+        for bad_data in [data(0, "prod2"), data(1, "prod1")] {
+            let err = detail_of(&bad_data, "sales", "o1").expect_err("duplicate must fail");
+            assert!(
+                matches!(err, SalesError::Unavailable(_)),
+                "expected unavailable, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rep_float_only_for_ratio_and_percent() {
+        let row = |value: Value| serde_json::json!({ "value": value });
+        assert_eq!(
+            rep_value_of(&row(serde_json::json!(0.5)), "ratio"),
+            Some(RepValue::Float(0.5))
+        );
+        assert_eq!(
+            rep_value_of(&row(serde_json::json!(0.5)), "percent"),
+            Some(RepValue::Float(0.5))
+        );
+        assert_eq!(rep_value_of(&row(serde_json::json!(0.5)), "count"), None);
+        assert_eq!(rep_value_of(&row(serde_json::json!(0.5)), "minor THB"), None);
+        assert_eq!(
+            rep_value_of(&row(serde_json::json!(3)), "count"),
+            Some(RepValue::Int(3))
+        );
+        assert_eq!(
+            rep_value_of(&row(Value::Null), "count"),
+            Some(RepValue::None)
+        );
+        let metric = |unit: &str, value: Value| {
+            serde_json::json!({
+                "id": "m1", "unit": unit, "formula": "f", "source": "s",
+                "from": "2026-01-01", "to": "2026-01-31", "timezone": "Asia/Bangkok",
+                "label": "L", "value": value, "drilldown": [],
+            })
+        };
+        assert!(rep_metric_of(&metric("ratio", serde_json::json!(0.5)), "2026-01-01", "2026-01-31").is_some());
+        assert!(rep_metric_of(&metric("count", serde_json::json!(0.5)), "2026-01-01", "2026-01-31").is_none());
+        assert!(rep_metric_of(&metric("minor THB", serde_json::json!(1.5)), "2026-01-01", "2026-01-31").is_none());
+    }
+
+    #[test]
+    fn version_guards_use_max_safe_bound() {
+        assert_eq!(MAX_SAFE_VERSION, 9_007_199_254_740_991);
+        let rec = CnRec::new(200, "{}");
+        let port = cn_http(rec.clone());
+        for version in [0, -1, MAX_SAFE_VERSION + 1] {
+            let err = run(port.transition(
+                "q1",
+                Action::Submit,
+                version,
+                None,
+                "sales-transition-submit-1",
+            ))
+            .expect_err("out-of-range version must fail locally");
+            assert!(
+                matches!(err, SalesError::Invalid(_)),
+                "version {version} got {err:?}"
+            );
+        }
+        assert!(rec.calls().is_empty());
+        let err = run(port.transition(
+            "q1",
+            Action::Submit,
+            MAX_SAFE_VERSION,
+            None,
+            "sales-transition-submit-1",
+        ))
+        .expect_err("empty reply cannot bind");
+        assert!(matches!(err, SalesError::Unavailable(_)));
     }
 }
