@@ -1474,6 +1474,12 @@ impl<T: Transport> HttpLearnPort<T> {
             .ok_or_else(|| {
                 LearnError::Unavailable("The document set is no longer available.".into())
             })?;
+        let bound = set.state == "bound"
+            && !set.links.is_empty()
+            && set.links.iter().all(|link| link.ready());
+        if bound {
+            return Ok(page);
+        }
         if set.state != "draft"
             || set.links.is_empty()
             || !set.links.iter().all(|link| {
@@ -2235,7 +2241,10 @@ fn ev_opt_text(row: &Value, key: &str, max: usize) -> Option<Option<String>> {
 fn ev_opt_int(row: &Value, key: &str) -> Option<Option<i64>> {
     match row.get(key) {
         None | Some(Value::Null) => Some(None),
-        Some(value) => value.as_i64().filter(|found| *found >= 0).map(Some),
+        Some(value) => value
+            .as_i64()
+            .filter(|found| (0..=9_007_199_254_740_991).contains(found))
+            .map(Some),
     }
 }
 
@@ -2317,7 +2326,7 @@ fn consumption_of(row: &Value) -> Option<EligibilityConsumption> {
         created_at: row
             .get("created_at")
             .and_then(Value::as_i64)
-            .filter(|value| *value >= 0)?,
+            .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))?,
     })
 }
 
@@ -2414,7 +2423,7 @@ fn benefit_receipt_of(
         created_at: data
             .get("createdAt")
             .and_then(Value::as_i64)
-            .filter(|value| *value >= 0)
+            .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))
             .ok_or_else(malformed)?,
     };
     if receipt.person_id != request.person_id.trim()
@@ -2495,13 +2504,16 @@ fn course_of(row: &Value) -> Option<Course> {
         title,
         description: req_text(row, "description")?,
         provider: req_text(row, "provider")?,
-        duration_min: row.get("duration_minutes").and_then(Value::as_i64)?,
+        duration_min: row
+            .get("duration_minutes")
+            .and_then(Value::as_i64)
+            .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))?,
         required_for: req_nullable_text(row, "required_for")?,
         state: req_text(row, "status")?,
         version: row
             .get("version")
             .and_then(Value::as_i64)
-            .filter(|value| *value >= 1)?,
+            .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))?,
         created_by: req_text(row, "created_by").filter(|value| !value.is_empty())?,
         can_read_documents: row.get("can_read_documents").and_then(Value::as_bool)?,
         can_manage_documents: row.get("can_manage_documents").and_then(Value::as_bool)?,
@@ -2543,7 +2555,7 @@ fn event_of(row: &Value) -> Option<HistoryEvent> {
         created_at: row
             .get("created_at")
             .and_then(Value::as_i64)
-            .filter(|value| *value >= 0)?,
+            .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))?,
     })
 }
 
@@ -2559,7 +2571,7 @@ fn handoff_of(row: &Value) -> Option<Handoff> {
         source_assignment_version: row
             .get("source_assignment_version")
             .and_then(Value::as_i64)
-            .filter(|value| *value >= 1)?,
+            .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))?,
     })
 }
 
@@ -2578,7 +2590,7 @@ fn certificate_of(row: &Value) -> Option<Certificate> {
         source_assignment_version: row
             .get("source_assignment_version")
             .and_then(Value::as_i64)
-            .filter(|value| *value >= 1)?,
+            .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))?,
         revocation_id: req_nullable_text(row, "revocation_id")?,
     })
 }
@@ -3372,7 +3384,7 @@ fn worker_receipt_of(data: &Value) -> Result<WorkerReceipt, LearnError> {
         Some(value) => Some(
             value
                 .as_i64()
-                .filter(|number| *number >= 1)
+                .filter(|number| (1..=MAX_SAFE_VERSION).contains(number))
                 .ok_or_else(malformed)?,
         ),
     };
@@ -3568,7 +3580,7 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
             let version = raw
                 .get("version")
                 .and_then(Value::as_i64)
-                .filter(|value| *value >= 1)
+                .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))
                 .ok_or_else(malformed)?;
             let learner_id = req_text(raw, "learner_id")
                 .filter(|value| !value.is_empty())
@@ -4679,6 +4691,105 @@ mod tests {
     }
 
     #[test]
+    fn http_evidence_ints_above_safe_range_are_malformed() {
+        let query = EvidenceQuery {
+            kind: ExecutiveMetricKind::Completions,
+            id: "event-1".to_owned(),
+            from_ms: Some(100),
+            to_ms: Some(200),
+        };
+        let over = ev_port(EvRec::new(
+            200,
+            r#"{"row":{"id":"event-1","event_version":9007199254740992,"status":"completed","created_at":1700000000000,"course_title":"Safety"}}"#,
+        ));
+        assert!(matches!(
+            ev_run(over.get_evidence(&query)),
+            Err(LearnError::Unavailable(_))
+        ));
+        let at_max = ev_port(EvRec::new(
+            200,
+            r#"{"row":{"id":"event-1","event_version":9007199254740991,"status":"completed","created_at":1700000000000,"course_title":"Safety"}}"#,
+        ));
+        let row = ev_run(at_max.get_evidence(&query))
+            .expect("max safe version accepted")
+            .expect("row present");
+        assert_eq!(row.event_version, Some(9_007_199_254_740_991));
+    }
+
+    #[test]
+    fn row_ints_above_safe_range_are_malformed() {
+        let over = 9_007_199_254_740_992_i64;
+        let at_max = 9_007_199_254_740_991_i64;
+        let course = |duration: i64, version: i64| {
+            serde_json::json!({
+                "id": "course-1",
+                "title": "Safety basics",
+                "description": "Work safely",
+                "provider": "Internal",
+                "duration_minutes": duration,
+                "required_for": null,
+                "status": "draft",
+                "version": version,
+                "created_by": "user-1",
+                "can_read_documents": true,
+                "can_manage_documents": false,
+            })
+        };
+        assert!(course_of(&course(over, 1)).is_none());
+        assert!(course_of(&course(60, over)).is_none());
+        assert!(course_of(&course(0, 1)).is_none());
+        let parsed = course_of(&course(at_max, at_max)).expect("max safe course accepted");
+        assert_eq!(parsed.duration_min, at_max);
+        assert_eq!(parsed.version, at_max);
+        let event = |created_at: i64| {
+            serde_json::json!({
+                "id": "event-1",
+                "action": "complete",
+                "actor_id": "user-1",
+                "reason": "Finished the course",
+                "status": "completed",
+                "created_at": created_at,
+            })
+        };
+        assert!(event_of(&event(over)).is_none());
+        assert!(event_of(&event(at_max)).is_some());
+        let handoff = |version: i64| {
+            serde_json::json!({
+                "id": "handoff-1",
+                "status": "pending",
+                "eligibility_code": "SAFETY",
+                "source_assignment_version": version,
+            })
+        };
+        assert!(handoff_of(&handoff(over)).is_none());
+        assert!(handoff_of(&handoff(at_max)).is_some());
+        let certificate = |version: i64| {
+            serde_json::json!({
+                "id": "cert-1",
+                "completion_kind": "completed",
+                "eligibility_code": "SAFETY",
+                "valid_from": "2026-01-01",
+                "expires_on": null,
+                "evidence_ref": "evidence-1",
+                "source_assignment_version": version,
+                "revocation_id": null,
+            })
+        };
+        assert!(certificate_of(&certificate(over)).is_none());
+        assert!(certificate_of(&certificate(at_max)).is_some());
+        let consumption = |created_at: i64| {
+            serde_json::json!({
+                "id": "use-1",
+                "election_id": "election-1",
+                "purpose": "benefit",
+                "created_at": created_at,
+            })
+        };
+        assert!(consumption_of(&consumption(over)).is_none());
+        assert!(consumption_of(&consumption(at_max)).is_some());
+    }
+
+    #[test]
     fn http_evidence_search_cursor_and_parse() {
         let body = r#"{"rows":[{"id":"a1","version":3,"status":"assigned","due_date":"2026-11-25","updated_at":1700000000000,"course_title":"Safety","required_for":"Staff"}]}"#;
         let rec = EvRec::new(200, body);
@@ -5299,6 +5410,31 @@ mod tests {
         assert_eq!(calls.len(), 3);
         assert!(calls[1].1.ends_with("/attachment-sets/set-1/bind"));
         assert!(calls[1].2.contains("\"expectedTargetVersion\":3"));
+    }
+
+    #[test]
+    fn http_bind_already_bound_replay_succeeds_without_post() {
+        let bound = doc_set_json(
+            "set-1",
+            "learning_course",
+            "course-1",
+            "course_material",
+            3,
+            "bound",
+            &format!("[{}]", doc_link_json("link-1", "available", "bound")),
+        );
+        let rec = DocRec::new(vec![doc_list_reply(&bound)], vec![], 202, doc_upload_body());
+        let port = doc_port(rec.clone());
+        let page = ev_run(port.bind_course_documents(
+            "set-1",
+            "course-1",
+            3,
+            "learn-doc-bind-key-1",
+        ))
+        .expect("bound replay succeeds");
+        assert_eq!(page.items[0].state, "bound");
+        assert!(page.items[0].links[0].ready());
+        assert_eq!(rec.calls().len(), 1);
     }
 
     #[test]
