@@ -4,11 +4,19 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Action, Detail, Doc, DocPage, FuAct, FuChange, FuCreate, FuDetail, FuEvent, FuItem,
-    FuReceipt, FuView, FulfillReceipt, InvoiceReceipt, Line, PriceAct, PriceInput, PriceItem,
-    PriceItemIn, PriceList, PriceReceipt, PriceWorkspace, Receipt, ReserveAction,
-    ReserveReceipt, SalesError, SalesPort, SvcInput, SvcProduct, SvcReceipt, SvcView,
-    valid_date,
+    Action, Detail, Doc, DocInput, DocLineIn, DocPage, DocReceipt, FuAct, FuChange, FuCreate,
+    FuDetail, FuEvent, FuItem,
+    FuReceipt, FuView, FulfillReceipt, GdConfig, GdDefaultRef, GdIn, GdView, InvoiceReceipt,
+    IsAct, IsBranch, IsProduct, IsRecord, IsReceipt, IsSeedIn, IsSeedReceipt,
+    IsTransitionIn, IsView, IsWarehouse, Line,
+    NotesView, NtAct, NtChange, NtCreate, NtHistory, NtNote, NtReceipt, PriceAct, PriceInput,
+    PriceItem, PriceItemIn, PriceList, PriceReceipt, PriceWorkspace, PsAccount, PsAccountIn,
+    PsChart, PsChartIn, PsDecide, PsDecideIn, PsDefault, PsDefaultsIn, PsPeriod, PsPeriodIn,
+    PsRate, PsRateIn, PsReceipt, PsView, Receipt, RepAccess, RepBreak, RepFilters, RepMetric,
+    RepOption, RepOutcome, RepValue, RepView, ReserveAction, ReserveReceipt, SalesError,
+    SalesPort, SvcInput, SvcProduct, SvcReceipt, SvcView, TdFilters, TdItem, TdView,
+    NT_CHANNELS, PS_CATEGORIES,
+    PS_CONTROL_KINDS, valid_date,
 };
 
 const CSS: &str = include_str!("sales.css");
@@ -136,7 +144,7 @@ pub fn next_actions(kind: &str, state: &str) -> Vec<Action> {
         "draft" => vec![Action::Submit, Action::Cancel],
         "submitted" => vec![Action::Return, Action::Approve],
         "confirmed" if kind == "quote" => vec![Action::Cancel, Action::Convert],
-        "confirmed" => vec![Action::Cancel],
+        "confirmed" => Vec::new(),
         _ => Vec::new(),
     }
 }
@@ -273,6 +281,14 @@ pub fn fulfill_key(id: &str, version: i64, nonce: &str) -> String {
 
 pub fn invoice_key(id: &str, version: i64, nonce: &str) -> String {
     bounded_key("sales-invoice-", id, format!("v{}-{}", version, nonce))
+}
+
+pub fn cx_key(id: &str, version: i64, nonce: &str) -> String {
+    bounded_key("sales-cancel-", id, format!("v{}-{}", version, nonce))
+}
+
+pub fn cx_can_cancel(kind: &str, detail: &Detail) -> bool {
+    kind == "sales" && detail.doc.state == "confirmed"
 }
 
 pub fn invoice_due_ok(date: &str, due_date: &str) -> bool {
@@ -454,6 +470,47 @@ struct InvAttempt {
 
 fn invoice_text(receipt: &InvoiceReceipt) -> String {
     format!("Invoice created — invoice {}.", receipt.invoice_id)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CxAttempt {
+    id: String,
+    version: i64,
+    key: String,
+}
+
+fn cx_text(receipt: &Receipt) -> String {
+    format!(
+        "Sales order cancelled — now {} (version {}).",
+        receipt.state, receipt.version
+    )
+}
+
+fn begin_cx_cancel(
+    cx_attempt: Signal<Option<CxAttempt>>,
+    cx_failed: Signal<Option<SalesError>>,
+    notice: Signal<Option<String>>,
+    order_id: &str,
+    version: i64,
+) {
+    if cx_attempt.read().is_some() {
+        return;
+    }
+    let Some(nonce) = mint_nonce() else {
+        let mut f = cx_failed;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = cx_attempt;
+    a.set(Some(CxAttempt {
+        id: order_id.to_owned(),
+        version,
+        key: cx_key(order_id, version, &nonce),
+    }));
+    let mut f = cx_failed;
+    f.set(None);
+    let mut m = notice;
+    m.set(None);
 }
 
 fn begin_invoice(
@@ -750,6 +807,16 @@ fn detail_elements(
     inv_busy: bool,
     retry_inv: Callback<()>,
     done_ful: Signal<Option<DoneFul>>,
+    ed_form: Signal<DocEditorForm>,
+    ed_attempt: Signal<Option<DocAttempt>>,
+    ed_failed: Signal<Option<SalesError>>,
+    ed_notice: Signal<Option<String>>,
+    ed_busy: bool,
+    retry_ed: Callback<()>,
+    cx_attempt: Signal<Option<CxAttempt>>,
+    cx_failed: Signal<Option<SalesError>>,
+    cx_busy: bool,
+    retry_cx: Callback<()>,
 ) -> Element {
     let doc = &detail.doc;
     let actions = next_actions(kind, &doc.state);
@@ -771,7 +838,7 @@ fn detail_elements(
     let approve_ok = approve_reason_ok(needs_reason, &reason_text);
     let discount_required = detail.discount_approval_required;
     let held = busy && got_failed.as_ref().is_some_and(held_retry);
-    let any_busy = busy || res_busy || ful_busy || inv_busy;
+    let any_busy = busy || res_busy || ful_busy || inv_busy || cx_busy;
     let show_stock =
         kind == "sales" && matches!(doc.state.as_str(), "confirmed" | "partially_fulfilled");
     let qty_values = res_qty.read().clone();
@@ -908,6 +975,13 @@ fn detail_elements(
             );
         })
     });
+    let show_cx = cx_can_cancel(kind, detail);
+    let got_cx_failed = cx_failed.read().clone();
+    let cx_held = cx_busy && got_cx_failed.as_ref().is_some_and(held_retry);
+    let cx_order = doc.id.clone();
+    let on_cx_cancel = Callback::new(move |_: ()| {
+        begin_cx_cancel(cx_attempt, cx_failed, notice, &cx_order, version);
+    });
     rsx! {
         dl { class: "sal-fields",
             div { class: "sal-field", dt { "Number" } dd { "{doc.number}" } }
@@ -1021,6 +1095,28 @@ fn detail_elements(
                 }
                 if held {
                     p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+            }
+        }
+        if show_cx {
+            section { class: "sal-actions", aria_label: "Cancel confirmed order",
+                h3 { class: "sal-h3", "Cancel confirmed order" }
+                p { class: "sal-hint", "Cancelling a confirmed sales order uses the current order version (v{version}). A different manager with approval permission must cancel, and the order must have no fulfilments. Your permission is checked again when it is recorded." }
+                button {
+                    class: "sal-btn",
+                    disabled: any_busy,
+                    aria_label: "Cancel sales order",
+                    onclick: move |_| on_cx_cancel.call(()),
+                    "Cancel sales order"
+                }
+                if cx_busy && got_cx_failed.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if cx_held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &got_cx_failed {
+                    { fail_block(error, retry_cx) }
                 }
             }
         }
@@ -1216,6 +1312,18 @@ fn detail_elements(
                     { fail_block(error, retry_inv) }
                 }
             }
+        }
+        if doc_can_edit(detail) {
+            {doc_edit_elements(
+                detail,
+                kind,
+                ed_form,
+                ed_attempt,
+                ed_failed,
+                ed_notice,
+                ed_busy || any_busy,
+                retry_ed,
+            )}
         }
         if let Some(text) = &got_notice {
             p { class: "sal-notice", role: "status", "{text}" }
@@ -1419,6 +1527,16 @@ fn list_screen(
     let inv_attempt = use_signal(|| None::<InvAttempt>);
     let inv_failed = use_signal(|| None::<SalesError>);
     let done_ful = use_signal(|| None::<DoneFul>);
+    let ed_form = use_signal(doc_blank_form);
+    let ed_attempt = use_signal(|| None::<DocAttempt>);
+    let ed_failed = use_signal(|| None::<SalesError>);
+    let ed_notice = use_signal(|| None::<String>);
+    let cx_attempt = use_signal(|| None::<CxAttempt>);
+    let cx_failed = use_signal(|| None::<SalesError>);
+    let c_form = use_signal(doc_new_form);
+    let c_attempt = use_signal(|| None::<DocAttempt>);
+    let c_failed = use_signal(|| None::<SalesError>);
+    let c_notice = use_signal(|| None::<String>);
     let pick_seen = use_signal(|| None::<String>);
     use_effect(move || {
         let now = picked.read().clone();
@@ -1460,6 +1578,12 @@ fn list_screen(
         df.set(None);
         let mut idu = inv_due;
         idu.set(String::new());
+        let mut ea = ed_attempt;
+        ea.set(None);
+        let mut ef = ed_failed;
+        ef.set(None);
+        let mut en = ed_notice;
+        en.set(None);
     });
     let third = port.clone();
     let trans = use_resource(move || {
@@ -1799,11 +1923,197 @@ fn list_screen(
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
+    let fifth = port.clone();
+    let createrun = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            let a = c_attempt.read().clone();
+            match a {
+                Some(a) => Some((a.key.clone(), p.create_document(&a.input, &a.key).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = c_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*createrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = c_attempt;
+                a.set(None);
+                let mut f = c_failed;
+                f.set(None);
+                let mut m = c_notice;
+                m.set(Some(doc_receipt_text(&receipt)));
+                let mut cf = c_form;
+                cf.set(doc_new_form());
+                let mut e = extra;
+                e.set(Vec::new());
+                let mut t = tail;
+                t.set(None);
+                let mut mf = more_for;
+                mf.set(None);
+                let mut mfe = more_failed;
+                mfe.set(None);
+                let mut l = list;
+                l.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = c_attempt;
+                    a.set(None);
+                }
+                let mut f = c_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let seventh_cx = port.clone();
+    let cxrun = use_resource(move || {
+        let p = seventh_cx.clone();
+        async move {
+            let a = cx_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.cancel_confirmed_order(&a.id, a.version, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = cx_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*cxrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) if receipt.id == current.id && receipt.state == "cancelled" => {
+                let mut a = cx_attempt;
+                a.set(None);
+                let mut f = cx_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(cx_text(&receipt)));
+                let mut rec = record;
+                rec.restart();
+            }
+            Ok(_) => {
+                let mut a = cx_attempt;
+                a.set(None);
+                let mut f = cx_failed;
+                f.set(Some(SalesError::Unavailable(
+                    "malformed cancellation receipt".to_owned(),
+                )));
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = cx_attempt;
+                    a.set(None);
+                }
+                let mut f = cx_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let sixth = port.clone();
+    let edrun = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            let a = ed_attempt.read().clone();
+            match a {
+                Some(a) => {
+                    let key = a.key.clone();
+                    let result = match &a.id {
+                        Some(id) => p.update_document(id, &a.input, a.version, &a.key).await,
+                        None => Err(SalesError::Unavailable(
+                            "document id is required".into(),
+                        )),
+                    };
+                    Some((key, result))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = ed_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*edrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        if picked.read().as_deref() != current.id.as_deref() {
+            let mut a = ed_attempt;
+            a.set(None);
+            let mut f = ed_failed;
+            f.set(None);
+            let mut m = ed_notice;
+            m.set(None);
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = ed_attempt;
+                a.set(None);
+                let mut f = ed_failed;
+                f.set(None);
+                let mut m = ed_notice;
+                m.set(Some(doc_receipt_text(&receipt)));
+                let mut r = record;
+                r.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = ed_attempt;
+                    a.set(None);
+                }
+                let mut f = ed_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    use_effect(move || {
+        if ed_attempt.read().is_some() {
+            return;
+        }
+        let detail = match view((*record.read()).as_ref()) {
+            View::Ready(Some(detail)) => detail.clone(),
+            _ => return,
+        };
+        let want_source = format!("{}:{}", detail.doc.id, detail.version);
+        if ed_form.read().source == want_source {
+            return;
+        }
+        let mut f = ed_form;
+        f.set(doc_form_of(&detail));
+    });
     let busy = (*attempt.read()).is_some();
     let res_busy = (*res_attempt.read()).is_some();
     let ful_busy = (*ful_attempt.read()).is_some();
     let inv_busy = (*inv_attempt.read()).is_some();
-    let cmd_busy = busy || res_busy || ful_busy || inv_busy;
+    let ed_busy = (*ed_attempt.read()).is_some();
+    let cx_busy = (*cx_attempt.read()).is_some();
+    let c_busy = (*c_attempt.read()).is_some();
+    let cmd_busy = busy || res_busy || ful_busy || inv_busy || ed_busy || cx_busy || c_busy;
     let more_busy = (*more_for.read()).is_some();
     let more_error = more_failed.read().clone();
     let got_record = record.read();
@@ -1812,6 +2122,7 @@ fn list_screen(
             || res_attempt.read().is_some()
             || ful_attempt.read().is_some()
             || inv_attempt.read().is_some()
+            || cx_attempt.read().is_some()
         {
             return;
         }
@@ -1967,6 +2278,48 @@ fn list_screen(
             r.restart();
         }
     });
+    let retry_ed = Callback::new(move |_: ()| {
+        let mut f = ed_failed;
+        f.set(None);
+        if ed_attempt.read().is_some() {
+            let mut r = edrun;
+            r.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
+    });
+    let retry_cx = Callback::new(move |_: ()| {
+        let mut f = cx_failed;
+        f.set(None);
+        if cx_attempt.read().is_some() {
+            let mut t = cxrun;
+            t.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
+    });
+    let retry_create = Callback::new(move |_: ()| {
+        let mut f = c_failed;
+        f.set(None);
+        if c_attempt.read().is_some() {
+            let mut r = createrun;
+            r.restart();
+        }
+    });
+    let on_create_doc = Callback::new(move |_: ()| {
+        begin_doc_create(kind, c_form, c_attempt, c_failed, c_notice);
+    });
+    let c_form_value = c_form.read().clone();
+    let c_failed_value = c_failed.read().clone();
+    let c_notice_value = c_notice.read().clone();
+    let show_create = !waiting && list_error.is_none();
+    let (new_title, new_label) = if kind == "quote" {
+        ("New quotation", "new quotation")
+    } else {
+        ("New sales order", "new sales order")
+    };
     let empty = format!("No {} yet", title.to_lowercase());
     let empty_title = if filter_active {
         "No matching records".to_owned()
@@ -2097,6 +2450,23 @@ fn list_screen(
                     p { class: "sal-muted", "End of list." }
                 }
             }
+            if show_create {
+                section { class: "sal-card", aria_label: "{new_title}",
+                    {doc_editor_section(
+                        c_form,
+                        &c_form_value,
+                        &c_failed_value,
+                        &c_notice_value,
+                        c_busy,
+                        retry_create,
+                        on_create_doc,
+                        new_title,
+                        "Your permission is checked again when it is recorded.",
+                        "new",
+                        new_label,
+                    )}
+                }
+            }
             if let Some(id) = &want {
                 section { class: "sal-card", aria_label: "{singular} record",
                     h2 { class: "sal-h2", "{singular} {id}" }
@@ -2131,6 +2501,16 @@ fn list_screen(
                             inv_busy,
                             retry_inv,
                             done_ful,
+                            ed_form,
+                            ed_attempt,
+                            ed_failed,
+                            ed_notice,
+                            ed_busy,
+                            retry_ed,
+                            cx_attempt,
+                            cx_failed,
+                            cx_busy,
+                            retry_cx,
                         ),
                         View::Ready(None) => not_found(&missing),
                     }
@@ -2178,6 +2558,12 @@ fn record_screen(
     let inv_attempt = use_signal(|| None::<InvAttempt>);
     let inv_failed = use_signal(|| None::<SalesError>);
     let done_ful = use_signal(|| None::<DoneFul>);
+    let ed_form = use_signal(doc_blank_form);
+    let ed_attempt = use_signal(|| None::<DocAttempt>);
+    let ed_failed = use_signal(|| None::<SalesError>);
+    let ed_notice = use_signal(|| None::<String>);
+    let cx_attempt = use_signal(|| None::<CxAttempt>);
+    let cx_failed = use_signal(|| None::<SalesError>);
     let second = port.clone();
     let trans = use_resource(move || {
         let p = second.clone();
@@ -2420,10 +2806,133 @@ fn record_screen(
             }
         }
     });
+    let sixth_cx = port.clone();
+    let cxrun = use_resource(move || {
+        let p = sixth_cx.clone();
+        async move {
+            let a = cx_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.cancel_confirmed_order(&a.id, a.version, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = cx_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*cxrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) if receipt.id == current.id && receipt.state == "cancelled" => {
+                let mut a = cx_attempt;
+                a.set(None);
+                let mut f = cx_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(cx_text(&receipt)));
+                let mut rec = record;
+                rec.restart();
+            }
+            Ok(_) => {
+                let mut a = cx_attempt;
+                a.set(None);
+                let mut f = cx_failed;
+                f.set(Some(SalesError::Unavailable(
+                    "malformed cancellation receipt".to_owned(),
+                )));
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = cx_attempt;
+                    a.set(None);
+                }
+                let mut f = cx_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let ed_port = port.clone();
+    let edrun = use_resource(move || {
+        let p = ed_port.clone();
+        async move {
+            let a = ed_attempt.read().clone();
+            match a {
+                Some(a) => {
+                    let key = a.key.clone();
+                    let result = match &a.id {
+                        Some(id) => p.update_document(id, &a.input, a.version, &a.key).await,
+                        None => Err(SalesError::Unavailable(
+                            "document id is required".into(),
+                        )),
+                    };
+                    Some((key, result))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = ed_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*edrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = ed_attempt;
+                a.set(None);
+                let mut f = ed_failed;
+                f.set(None);
+                let mut m = ed_notice;
+                m.set(Some(doc_receipt_text(&receipt)));
+                let mut r = record;
+                r.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = ed_attempt;
+                    a.set(None);
+                }
+                let mut f = ed_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    use_effect(move || {
+        if ed_attempt.read().is_some() {
+            return;
+        }
+        let detail = match view((*record.read()).as_ref()) {
+            View::Ready(Some(detail)) => detail.clone(),
+            _ => return,
+        };
+        let want_source = format!("{}:{}", detail.doc.id, detail.version);
+        if ed_form.read().source == want_source {
+            return;
+        }
+        let mut f = ed_form;
+        f.set(doc_form_of(&detail));
+    });
     let busy = (*attempt.read()).is_some();
     let res_busy = (*res_attempt.read()).is_some();
     let ful_busy = (*ful_attempt.read()).is_some();
     let inv_busy = (*inv_attempt.read()).is_some();
+    let ed_busy = (*ed_attempt.read()).is_some();
+    let cx_busy = (*cx_attempt.read()).is_some();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut f = failed;
@@ -2475,6 +2984,28 @@ fn record_screen(
             r.restart();
         }
     });
+    let retry_ed = Callback::new(move |_: ()| {
+        let mut f = ed_failed;
+        f.set(None);
+        if ed_attempt.read().is_some() {
+            let mut r = edrun;
+            r.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
+    });
+    let retry_cx = Callback::new(move |_: ()| {
+        let mut f = cx_failed;
+        f.set(None);
+        if cx_attempt.read().is_some() {
+            let mut t = cxrun;
+            t.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
+    });
     let missing = format!("{singular} not found");
     rsx! {
         div { class: "sal-root",
@@ -2512,6 +3043,16 @@ fn record_screen(
                         inv_busy,
                         retry_inv,
                         done_ful,
+                        ed_form,
+                        ed_attempt,
+                        ed_failed,
+                        ed_notice,
+                        ed_busy,
+                        retry_ed,
+                        cx_attempt,
+                        cx_failed,
+                        cx_busy,
+                        retry_cx,
                     ),
                     View::Ready(None) => not_found(&missing),
                 }
@@ -2544,6 +3085,664 @@ pub fn OrderRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String) -
         "sales",
         "Sales order",
         "Sales order",
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocDraftLine {
+    pub key: String,
+    pub product: String,
+    pub quantity: String,
+    pub price: String,
+    pub tax: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocEditorForm {
+    pub source: String,
+    pub party: String,
+    pub warehouse: String,
+    pub order_date: String,
+    pub due_date: String,
+    pub note: String,
+    pub price_list: String,
+    pub discount: String,
+    pub lines: Vec<DocDraftLine>,
+    pub next: i64,
+}
+
+fn doc_blank_line(key: &str) -> DocDraftLine {
+    DocDraftLine {
+        key: key.to_owned(),
+        product: String::new(),
+        quantity: "1".to_owned(),
+        price: "0.00".to_owned(),
+        tax: "0".to_owned(),
+    }
+}
+
+fn doc_blank_form() -> DocEditorForm {
+    DocEditorForm {
+        source: String::new(),
+        party: String::new(),
+        warehouse: String::new(),
+        order_date: String::new(),
+        due_date: String::new(),
+        note: String::new(),
+        price_list: String::new(),
+        discount: String::new(),
+        lines: vec![doc_blank_line("row-1")],
+        next: 1,
+    }
+}
+
+pub fn doc_new_form() -> DocEditorForm {
+    let today = now_ms().and_then(today_text).unwrap_or_default();
+    DocEditorForm {
+        source: "new".to_owned(),
+        order_date: today.clone(),
+        due_date: today,
+        ..doc_blank_form()
+    }
+}
+
+pub fn doc_lines_of(detail: &Detail) -> Vec<DocDraftLine> {
+    detail
+        .lines
+        .iter()
+        .map(|line| DocDraftLine {
+            key: format!("line-{}", line.id),
+            product: line.product_id.clone(),
+            quantity: qty_text(line.quantity_milli),
+            price: price_text(line.price_minor),
+            tax: line.tax_bps.to_string(),
+        })
+        .collect()
+}
+
+pub fn doc_form_of(detail: &Detail) -> DocEditorForm {
+    let lines = doc_lines_of(detail);
+    DocEditorForm {
+        source: format!("{}:{}", detail.doc.id, detail.version),
+        party: detail.party_id.clone(),
+        warehouse: detail.warehouse_id.clone().unwrap_or_default(),
+        order_date: detail.order_date.clone(),
+        due_date: detail.due_date.clone(),
+        note: detail.note.clone(),
+        price_list: detail.price_list_id.clone().unwrap_or_default(),
+        discount: detail.discount_reason.clone().unwrap_or_default(),
+        next: i64::try_from(lines.len()).unwrap_or(1).max(1),
+        lines,
+    }
+}
+
+pub fn doc_can_edit(detail: &Detail) -> bool {
+    detail.doc.state == "draft"
+}
+
+fn doc_form_id(value: &str, required: bool, message: &str) -> Result<Option<String>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        if required {
+            return Err(message.to_owned());
+        }
+        return Ok(None);
+    }
+    if value.chars().count() > 200
+        || value
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '/' || c == '\\')
+    {
+        return Err(message.to_owned());
+    }
+    Ok(Some(value.to_owned()))
+}
+
+pub fn doc_form_input(kind: &str, form: &DocEditorForm) -> Result<DocInput, String> {
+    if !matches!(kind, "quote" | "sales") {
+        return Err("Choose a quotation or a sales order.".to_owned());
+    }
+    let party_id = doc_form_id(&form.party, true, "Choose a customer for this document.")?
+        .unwrap_or_default();
+    let warehouse_id = doc_form_id(
+        &form.warehouse,
+        false,
+        "Choose a valid warehouse for this document.",
+    )?;
+    let price_list_id = doc_form_id(
+        &form.price_list,
+        false,
+        "Choose a valid price list for this document.",
+    )?;
+    let order_date = form.order_date.trim();
+    let due_date = form.due_date.trim();
+    if !valid_date(order_date) || !valid_date(due_date) {
+        return Err("Use order and due dates (YYYY-MM-DD).".to_owned());
+    }
+    if due_date < order_date {
+        return Err("The due date must be on or after the order date.".to_owned());
+    }
+    let note = form.note.trim();
+    if note.chars().count() > 2000 || !reason_note_ok(note) {
+        return Err("Keep the note to 2,000 characters.".to_owned());
+    }
+    let discount_trimmed = form.discount.trim();
+    let discount_reason = if discount_trimmed.is_empty() {
+        None
+    } else if discount_trimmed.chars().count() > 1000 || !reason_note_ok(discount_trimmed) {
+        return Err("Keep the discount reason to 1,000 characters.".to_owned());
+    } else {
+        Some(discount_trimmed.to_owned())
+    };
+    if form.lines.is_empty() || form.lines.len() > 20 {
+        return Err("Add 1 to 20 product lines to this document.".to_owned());
+    }
+    let mut seen: Vec<String> = Vec::with_capacity(form.lines.len());
+    let mut built = Vec::with_capacity(form.lines.len());
+    for line in &form.lines {
+        let product_id = doc_form_id(&line.product, true, "Every line needs a product.")?
+            .unwrap_or_default();
+        if seen.iter().any(|held| held == &product_id) {
+            return Err("Each product may appear once on a document.".to_owned());
+        }
+        seen.push(product_id.clone());
+        let Some(quantity_milli) = parse_qty_milli(&line.quantity) else {
+            return Err("Enter each quantity above zero, with up to three decimals.".to_owned());
+        };
+        let Some(price_minor) = parse_price_minor(&line.price) else {
+            return Err("Enter each price with up to two decimals.".to_owned());
+        };
+        let Some(tax_bps) = parse_bps(&line.tax) else {
+            return Err("Use a tax rate from 0 to 10000 basis points.".to_owned());
+        };
+        built.push(DocLineIn {
+            product_id,
+            quantity_milli,
+            price_minor,
+            tax_bps,
+        });
+    }
+    Ok(DocInput {
+        kind: kind.to_owned(),
+        party_id,
+        warehouse_id,
+        order_date: order_date.to_owned(),
+        due_date: due_date.to_owned(),
+        note: note.to_owned(),
+        price_list_id,
+        discount_reason,
+        lines: built,
+    })
+}
+
+pub fn doc_create_key(nonce: &str) -> String {
+    format!("sales-doc-new-{nonce}")
+}
+
+pub fn doc_update_key(id: &str, version: i64, nonce: &str) -> String {
+    bounded_key("sal-doc-", id, format!("v{version}-{nonce}"))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocAttempt {
+    id: Option<String>,
+    version: i64,
+    input: DocInput,
+    key: String,
+}
+
+fn doc_receipt_text(receipt: &DocReceipt) -> String {
+    format!(
+        "Document saved: {} (version {}).",
+        receipt.id, receipt.version
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn doc_begin(
+    kind: &str,
+    form: &DocEditorForm,
+    edit: Option<(&str, i64)>,
+    attempt_sig: Signal<Option<DocAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let input = match doc_form_input(kind, form) {
+        Ok(held) => held,
+        Err(message) => {
+            let mut f = failed_sig;
+            f.set(Some(SalesError::Invalid(message)));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let (id, version, key) = match edit {
+        Some((held_id, held_version)) => (
+            Some(held_id.to_owned()),
+            held_version,
+            doc_update_key(held_id, held_version, &nonce),
+        ),
+        None => (None, 0, doc_create_key(&nonce)),
+    };
+    let mut a = attempt_sig;
+    a.set(Some(DocAttempt {
+        id,
+        version,
+        input,
+        key,
+    }));
+    let mut f = failed_sig;
+    f.set(None);
+    let mut m = notice_sig;
+    m.set(None);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin_doc_create(
+    kind: &str,
+    form_sig: Signal<DocEditorForm>,
+    attempt_sig: Signal<Option<DocAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    let form = form_sig.read().clone();
+    doc_begin(kind, &form, None, attempt_sig, failed_sig, notice_sig);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin_doc_edit(
+    kind: &str,
+    id: &str,
+    version: i64,
+    form_sig: Signal<DocEditorForm>,
+    attempt_sig: Signal<Option<DocAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    let form = form_sig.read().clone();
+    doc_begin(
+        kind,
+        &form,
+        Some((id, version)),
+        attempt_sig,
+        failed_sig,
+        notice_sig,
+    );
+}
+
+fn doc_lines_editor(form_sig: Signal<DocEditorForm>, busy: bool, label: &str) -> Element {
+    let form = form_sig.read().clone();
+    let row_count = form.lines.len();
+    let add = Callback::new(move |_: ()| {
+        let mut f = form_sig;
+        let mut next_form = (*f.read()).clone();
+        next_form.next += 1;
+        next_form
+            .lines
+            .push(doc_blank_line(&format!("row-{}", next_form.next)));
+        f.set(next_form);
+    });
+    let edited: Vec<(
+        String,
+        String,
+        String,
+        String,
+        String,
+        Callback<String>,
+        Callback<String>,
+        Callback<String>,
+        Callback<String>,
+        Callback<()>,
+    )> = form
+        .lines
+        .iter()
+        .map(|row| {
+            let pkey = row.key.clone();
+            let on_product = Callback::new(move |value: String| {
+                let mut f = form_sig;
+                let mut next_form = (*f.read()).clone();
+                if let Some(held) = next_form.lines.iter_mut().find(|held| held.key == pkey) {
+                    held.product = value;
+                }
+                f.set(next_form);
+            });
+            let qkey = row.key.clone();
+            let on_quantity = Callback::new(move |value: String| {
+                let mut f = form_sig;
+                let mut next_form = (*f.read()).clone();
+                if let Some(held) = next_form.lines.iter_mut().find(|held| held.key == qkey) {
+                    held.quantity = value;
+                }
+                f.set(next_form);
+            });
+            let ikey = row.key.clone();
+            let on_price = Callback::new(move |value: String| {
+                let mut f = form_sig;
+                let mut next_form = (*f.read()).clone();
+                if let Some(held) = next_form.lines.iter_mut().find(|held| held.key == ikey) {
+                    held.price = value;
+                }
+                f.set(next_form);
+            });
+            let tkey = row.key.clone();
+            let on_tax = Callback::new(move |value: String| {
+                let mut f = form_sig;
+                let mut next_form = (*f.read()).clone();
+                if let Some(held) = next_form.lines.iter_mut().find(|held| held.key == tkey) {
+                    held.tax = value;
+                }
+                f.set(next_form);
+            });
+            let rkey = row.key.clone();
+            let on_remove = Callback::new(move |_: ()| {
+                let mut f = form_sig;
+                let mut next_form = (*f.read()).clone();
+                next_form.lines.retain(|held| held.key != rkey);
+                f.set(next_form);
+            });
+            (
+                row.key.clone(),
+                row.product.clone(),
+                row.quantity.clone(),
+                row.price.clone(),
+                row.tax.clone(),
+                on_product,
+                on_quantity,
+                on_price,
+                on_tax,
+                on_remove,
+            )
+        })
+        .collect();
+    rsx! {
+        div { class: "sal-rows",
+            for (row_key, product, quantity, price, tax, on_product, on_quantity, on_price, on_tax, on_remove) in edited {
+                div {
+                    key: "{row_key}",
+                    class: "sal-line",
+                    div { class: "sal-res-row",
+                        label { class: "sal-res-label", r#for: "sal-docp-{label}-{row_key}", "Product" }
+                        input {
+                            id: "sal-docp-{label}-{row_key}",
+                            class: "sal-input",
+                            value: "{product}",
+                            placeholder: "Active product ID",
+                            aria_label: "Product in {label}",
+                            oninput: move |e| on_product.call(e.value()),
+                        }
+                        label { class: "sal-res-label", r#for: "sal-docq-{label}-{row_key}", "Quantity" }
+                        input {
+                            id: "sal-docq-{label}-{row_key}",
+                            class: "sal-input sal-res-qty",
+                            value: "{quantity}",
+                            inputmode: "decimal",
+                            aria_label: "Quantity in {label}",
+                            oninput: move |e| on_quantity.call(e.value()),
+                        }
+                        label { class: "sal-res-label", r#for: "sal-doci-{label}-{row_key}", "Price" }
+                        input {
+                            id: "sal-doci-{label}-{row_key}",
+                            class: "sal-input sal-res-qty",
+                            value: "{price}",
+                            inputmode: "decimal",
+                            aria_label: "Price in {label}",
+                            oninput: move |e| on_price.call(e.value()),
+                        }
+                        label { class: "sal-res-label", r#for: "sal-doct-{label}-{row_key}", "Tax bps" }
+                        input {
+                            id: "sal-doct-{label}-{row_key}",
+                            class: "sal-input sal-res-qty",
+                            value: "{tax}",
+                            inputmode: "numeric",
+                            aria_label: "Tax basis points in {label}",
+                            oninput: move |e| on_tax.call(e.value()),
+                        }
+                        button {
+                            class: "sal-btn sal-btn-ghost",
+                            disabled: busy || row_count <= 1,
+                            aria_label: "Remove line in {label}",
+                            onclick: move |_| on_remove.call(()),
+                            "Remove"
+                        }
+                    }
+                }
+            }
+        }
+        div { class: "sal-action-row",
+            button {
+                class: "sal-btn sal-btn-ghost",
+                disabled: busy,
+                aria_label: "Add a line in {label}",
+                onclick: move |_| add.call(()),
+                "Add line"
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn doc_editor_section(
+    form_sig: Signal<DocEditorForm>,
+    form: &DocEditorForm,
+    got_failed: &Option<SalesError>,
+    got_notice: &Option<String>,
+    busy: bool,
+    retry: Callback<()>,
+    on_save: Callback<()>,
+    title: &str,
+    hint: &str,
+    prefix: &str,
+    label: &str,
+) -> Element {
+    let held = busy && got_failed.as_ref().is_some_and(held_retry);
+    let on_party = Callback::new(move |value: String| {
+        let mut f = form_sig;
+        let mut next_form = (*f.read()).clone();
+        next_form.party = value;
+        f.set(next_form);
+    });
+    let on_warehouse = Callback::new(move |value: String| {
+        let mut f = form_sig;
+        let mut next_form = (*f.read()).clone();
+        next_form.warehouse = value;
+        f.set(next_form);
+    });
+    let on_order_date = Callback::new(move |value: String| {
+        let mut f = form_sig;
+        let mut next_form = (*f.read()).clone();
+        next_form.order_date = value;
+        f.set(next_form);
+    });
+    let on_due_date = Callback::new(move |value: String| {
+        let mut f = form_sig;
+        let mut next_form = (*f.read()).clone();
+        next_form.due_date = value;
+        f.set(next_form);
+    });
+    let on_note = Callback::new(move |value: String| {
+        let mut f = form_sig;
+        let mut next_form = (*f.read()).clone();
+        next_form.note = value;
+        f.set(next_form);
+    });
+    let on_price_list = Callback::new(move |value: String| {
+        let mut f = form_sig;
+        let mut next_form = (*f.read()).clone();
+        next_form.price_list = value;
+        f.set(next_form);
+    });
+    let on_discount = Callback::new(move |value: String| {
+        let mut f = form_sig;
+        let mut next_form = (*f.read()).clone();
+        next_form.discount = value;
+        f.set(next_form);
+    });
+    rsx! {
+        section { class: "sal-actions", aria_label: "{title}",
+            h3 { class: "sal-h3", "{title}" }
+            p { class: "sal-hint", "{hint}" }
+            if let Some(text) = got_notice {
+                p { class: "sal-notice", role: "status", "{text}" }
+            }
+            label { class: "sal-label",
+                "Customer"
+                input {
+                    id: "sal-doc-{prefix}-party",
+                    class: "sal-input",
+                    value: "{form.party}",
+                    placeholder: "Active customer ID",
+                    aria_label: "Customer in {label}",
+                    oninput: move |e| on_party.call(e.value()),
+                }
+            }
+            label { class: "sal-label",
+                "Warehouse (optional)"
+                input {
+                    id: "sal-doc-{prefix}-warehouse",
+                    class: "sal-input",
+                    value: "{form.warehouse}",
+                    aria_label: "Warehouse in {label}",
+                    oninput: move |e| on_warehouse.call(e.value()),
+                }
+            }
+            label { class: "sal-label",
+                "Order date"
+                input {
+                    id: "sal-doc-{prefix}-order-date",
+                    class: "sal-input",
+                    value: "{form.order_date}",
+                    r#type: "date",
+                    aria_label: "Order date in {label}",
+                    oninput: move |e| on_order_date.call(e.value()),
+                }
+            }
+            label { class: "sal-label",
+                "Due date"
+                input {
+                    id: "sal-doc-{prefix}-due-date",
+                    class: "sal-input",
+                    value: "{form.due_date}",
+                    r#type: "date",
+                    aria_label: "Due date in {label}",
+                    oninput: move |e| on_due_date.call(e.value()),
+                }
+            }
+            label { class: "sal-label",
+                "Note"
+                input {
+                    id: "sal-doc-{prefix}-note",
+                    class: "sal-input",
+                    value: "{form.note}",
+                    aria_label: "Note in {label}",
+                    oninput: move |e| on_note.call(e.value()),
+                }
+            }
+            label { class: "sal-label",
+                "Price list (optional)"
+                input {
+                    id: "sal-doc-{prefix}-price-list",
+                    class: "sal-input",
+                    value: "{form.price_list}",
+                    aria_label: "Price list in {label}",
+                    oninput: move |e| on_price_list.call(e.value()),
+                }
+            }
+            label { class: "sal-label",
+                "Discount reason (optional)"
+                input {
+                    id: "sal-doc-{prefix}-discount",
+                    class: "sal-input",
+                    value: "{form.discount}",
+                    aria_label: "Discount reason in {label}",
+                    oninput: move |e| on_discount.call(e.value()),
+                }
+            }
+            {doc_lines_editor(form_sig, busy, label)}
+            div { class: "sal-action-row",
+                button {
+                    class: "sal-btn",
+                    disabled: busy,
+                    aria_label: "{title}",
+                    onclick: move |_| on_save.call(()),
+                    "Save draft"
+                }
+            }
+            if busy && got_failed.is_none() {
+                p { class: "sal-muted", role: "status", "Working…" }
+            }
+            if held {
+                p { class: "sal-hint", "{HELD_TEXT}" }
+                button {
+                    class: "sal-btn sal-btn-ghost",
+                    aria_label: "Try again to save {label}",
+                    onclick: move |_| retry.call(()),
+                    "Try again"
+                }
+            }
+            if let Some(error) = got_failed {
+                if !held {
+                    { fail_block(error, retry) }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn doc_edit_elements(
+    detail: &Detail,
+    kind: &str,
+    ed_form: Signal<DocEditorForm>,
+    ed_attempt: Signal<Option<DocAttempt>>,
+    ed_failed: Signal<Option<SalesError>>,
+    ed_notice: Signal<Option<String>>,
+    busy: bool,
+    retry_ed: Callback<()>,
+) -> Element {
+    let form = ed_form.read().clone();
+    let got_failed = ed_failed.read().clone();
+    let got_notice = ed_notice.read().clone();
+    let held_kind = kind.to_owned();
+    let held_id = detail.doc.id.clone();
+    let version = detail.version;
+    let on_save = Callback::new(move |_: ()| {
+        begin_doc_edit(
+            &held_kind,
+            &held_id,
+            version,
+            ed_form,
+            ed_attempt,
+            ed_failed,
+            ed_notice,
+        );
+    });
+    let (title, label) = if kind == "quote" {
+        ("Edit draft quotation", "edit draft quotation")
+    } else {
+        ("Edit draft sales order", "edit draft sales order")
+    };
+    let hint = format!(
+        "Saving uses the current version (v{version}). If someone changed this draft after you opened it, ERPX keeps their work and asks you to reload. Your permission is checked again when it is recorded."
+    );
+    doc_editor_section(
+        ed_form,
+        &form,
+        &got_failed,
+        &got_notice,
+        busy,
+        retry_ed,
+        on_save,
+        title,
+        &hint,
+        "edit",
+        label,
     )
 }
 
@@ -5412,6 +6611,4035 @@ pub fn FollowupRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String
                             }
                         } else {
                             p { class: "sal-hint", "Your role cannot create follow-ups for this document." }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn nt_channel_text(channel: &str) -> &'static str {
+    match channel {
+        "phone" => "Phone",
+        "email" => "Email",
+        "meeting" => "Meeting",
+        "other" => "Other",
+        _ => "Other",
+    }
+}
+
+pub fn nt_status_text(status: &str) -> String {
+    match status {
+        "active" => "Active".to_owned(),
+        "archived" => "Archived".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+pub fn nt_occurred_text(ms: i64) -> String {
+    if ms < 0 {
+        return String::new();
+    }
+    let days = ms.div_euclid(86_400_000);
+    let rest = ms.rem_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        rest / 3_600_000,
+        (rest % 3_600_000) / 60_000
+    )
+}
+
+pub fn nt_local_text(ms: i64) -> Option<String> {
+    if ms < 0 {
+        return None;
+    }
+    let days = ms.div_euclid(86_400_000);
+    let rest = ms.rem_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    if !(1970..=9999).contains(&year) {
+        return None;
+    }
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}",
+        rest / 3_600_000,
+        (rest % 3_600_000) / 60_000
+    ))
+}
+
+pub fn nt_parse_local_ms(text: &str) -> Option<i64> {
+    let held = text.trim();
+    let bytes = held.as_bytes();
+    if !(16..=19).contains(&bytes.len()) || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' || bytes[13] != b':' {
+        return None;
+    }
+    if bytes.len() == 19 && bytes[16] != b':' {
+        return None;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| matches!(index, 4 | 7 | 10 | 13 | 16) || byte.is_ascii_digit())
+    {
+        return None;
+    }
+    if !valid_date(&held[0..10]) {
+        return None;
+    }
+    let year: i64 = held[0..4].parse().ok()?;
+    let month: i64 = held[5..7].parse().ok()?;
+    let day: i64 = held[8..10].parse().ok()?;
+    let hour: i64 = held[11..13].parse().ok()?;
+    let minute: i64 = held[14..16].parse().ok()?;
+    let second: i64 = if bytes.len() == 19 {
+        held[17..19].parse().ok()?
+    } else {
+        0
+    };
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    days.checked_mul(86_400_000)?
+        .checked_add(hour * 3_600_000 + minute * 60_000 + second * 1000)
+}
+
+fn nt_text_ok(value: &str) -> Option<String> {
+    let held = value.trim();
+    if (3..=4000).contains(&held.chars().count()) && !held.chars().any(char::is_control) {
+        Some(held.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn nt_create_input(
+    order_id: &str,
+    expected_version: i64,
+    channel: &str,
+    occurred: &str,
+    body: &str,
+    now_ms: i64,
+) -> Result<NtCreate, String> {
+    if !fu_id_text(order_id) {
+        return Err("A linked quotation or order is required.".to_owned());
+    }
+    if expected_version < 1 {
+        return Err("Refresh the document before recording a note.".to_owned());
+    }
+    let channel = channel.trim();
+    if !NT_CHANNELS.contains(&channel) {
+        return Err("Choose an available contact channel.".to_owned());
+    }
+    let Some(occurred_at) = nt_parse_local_ms(occurred) else {
+        return Err("Use a contact time that already happened.".to_owned());
+    };
+    if occurred_at < 0 || occurred_at > now_ms.saturating_add(60_000) {
+        return Err("Record a contact that already happened.".to_owned());
+    }
+    let Some(body) = nt_text_ok(body) else {
+        return Err("Record a contact summary between 3 and 4000 characters.".to_owned());
+    };
+    Ok(NtCreate {
+        order_id: order_id.trim().to_owned(),
+        expected_version,
+        channel: channel.to_owned(),
+        occurred_at,
+        body,
+    })
+}
+
+pub fn nt_change_input(
+    id: &str,
+    expected_version: i64,
+    action: NtAct,
+    body: &str,
+    reason: &str,
+) -> Result<NtChange, String> {
+    if !fu_id_text(id) {
+        return Err("Choose an available contact note.".to_owned());
+    }
+    if expected_version < 1 {
+        return Err("Refresh the contact note before changing it.".to_owned());
+    }
+    let Some(body) = nt_text_ok(body) else {
+        return Err("Record a summary and reason between 3 and 4000 characters.".to_owned());
+    };
+    let Some(reason) = nt_text_ok(reason) else {
+        return Err("Record a summary and reason between 3 and 4000 characters.".to_owned());
+    };
+    Ok(NtChange {
+        id: id.trim().to_owned(),
+        expected_version,
+        action,
+        body,
+        reason,
+    })
+}
+
+pub fn nt_can_create(view: &NotesView) -> bool {
+    view.can_create
+}
+
+pub fn nt_can_change(note: &NtNote) -> bool {
+    note.can_change && note.status == "active"
+}
+
+pub fn nt_note_row(note: &NtNote) -> Row {
+    Row {
+        id: note.id.clone(),
+        title: nt_channel_text(&note.channel).to_owned(),
+        sub: join_bits(&[
+            &nt_status_text(&note.status),
+            &nt_occurred_text(note.occurred_at),
+        ]),
+        amount: format!("Version {}", note.version),
+    }
+}
+
+pub fn nt_history_of<'a>(view: &'a NotesView, note_id: &str) -> Vec<&'a NtHistory> {
+    view.history
+        .iter()
+        .filter(|event| event.note_id == note_id)
+        .collect()
+}
+
+pub fn nt_event_text(event: &NtHistory) -> String {
+    format!(
+        "v{} {} by {} — {}",
+        event.version, event.action, event.actor_id, event.reason
+    )
+}
+
+pub fn nt_create_key(order_id: &str, version: i64, nonce: &str) -> String {
+    bounded_key("sales-note-", order_id, format!("v{}-{}", version, nonce))
+}
+
+pub fn nt_change_key(id: &str, action: NtAct, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-note-",
+        id,
+        format!("{}-v{}-{}", action.as_str(), version, nonce),
+    )
+}
+
+fn nt_done_text(receipt: &NtReceipt) -> String {
+    format!(
+        "Done — contact note is now {} (version {}).",
+        receipt.status, receipt.version
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NtCreateAttempt {
+    input: NtCreate,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NtChangeAttempt {
+    input: NtChange,
+    key: String,
+}
+
+fn begin_nt_create(
+    order_id: &str,
+    order_version: i64,
+    channel_sig: Signal<String>,
+    occurred_sig: Signal<String>,
+    body_sig: Signal<String>,
+    attempt_sig: Signal<Option<NtCreateAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let input = match nt_create_input(
+        order_id,
+        order_version,
+        &channel_sig.read(),
+        &occurred_sig.read(),
+        &body_sig.read(),
+        now_ms().unwrap_or_default(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            let mut f = failed_sig;
+            f.set(Some(SalesError::Invalid(message)));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = attempt_sig;
+    a.set(Some(NtCreateAttempt {
+        key: nt_create_key(order_id, order_version, &nonce),
+        input,
+    }));
+    let mut f = failed_sig;
+    f.set(None);
+    let mut m = notice_sig;
+    m.set(None);
+}
+
+fn begin_nt_change(
+    selected: &Option<NtNote>,
+    action_sig: Signal<String>,
+    body_sig: Signal<String>,
+    reason_sig: Signal<String>,
+    attempt_sig: Signal<Option<NtChangeAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let Some(note) = selected else {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Invalid(
+            "Choose a contact note to correct or archive.".to_owned(),
+        )));
+        return;
+    };
+    let action = if action_sig.read().trim() == "archive" {
+        NtAct::Archive
+    } else {
+        NtAct::Correct
+    };
+    let input = match nt_change_input(
+        &note.id,
+        note.version,
+        action,
+        &body_sig.read(),
+        &reason_sig.read(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            let mut f = failed_sig;
+            f.set(Some(SalesError::Invalid(message)));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = attempt_sig;
+    a.set(Some(NtChangeAttempt {
+        key: nt_change_key(&note.id, action, note.version, &nonce),
+        input,
+    }));
+    let mut f = failed_sig;
+    f.set(None);
+    let mut m = notice_sig;
+    m.set(None);
+}
+
+#[allow(non_snake_case)]
+pub fn DocumentNotes(port: Arc<dyn SalesPort>, holding_slug: String, order_id: String) -> Element {
+    let notice = use_signal(|| None::<String>);
+    let first = port.clone();
+    let rid = order_id.clone();
+    let viewrun = use_resource(move || {
+        let p = first.clone();
+        let held = rid.clone();
+        async move { p.order_notes(&held).await }
+    });
+    let c_channel = use_signal(|| "phone".to_owned());
+    let c_occurred = use_signal(|| now_ms().and_then(nt_local_text).unwrap_or_default());
+    let c_body = use_signal(String::new);
+    let c_attempt = use_signal(|| None::<NtCreateAttempt>);
+    let c_failed = use_signal(|| None::<SalesError>);
+    let second = port.clone();
+    let createrun = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let a = c_attempt.read().clone();
+            match a {
+                Some(a) => Some((a.key.clone(), p.create_note(&a.input, &a.key).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = c_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*createrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = c_attempt;
+                a.set(None);
+                let mut f = c_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(nt_done_text(&receipt)));
+                let mut b = c_body;
+                b.set(String::new());
+                let mut v = viewrun;
+                v.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = c_attempt;
+                    a.set(None);
+                }
+                let mut f = c_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let sel_note = use_signal(|| None::<String>);
+    let ch_action = use_signal(|| "correct".to_owned());
+    let ch_body = use_signal(String::new);
+    let ch_reason = use_signal(String::new);
+    let ch_attempt = use_signal(|| None::<NtChangeAttempt>);
+    let ch_failed = use_signal(|| None::<SalesError>);
+    let third = port.clone();
+    let changerun = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let a = ch_attempt.read().clone();
+            match a {
+                Some(a) => Some((a.key.clone(), p.change_note(&a.input, &a.key).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = ch_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*changerun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = ch_attempt;
+                a.set(None);
+                let mut f = ch_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(nt_done_text(&receipt)));
+                let mut s = sel_note;
+                s.set(None);
+                let mut r = ch_reason;
+                r.set(String::new());
+                let mut v = viewrun;
+                v.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = ch_attempt;
+                    a.set(None);
+                }
+                let mut f = ch_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let busy_cr = c_attempt.read().is_some();
+    let busy_ch = ch_attempt.read().is_some();
+    let retry_view = Callback::new(move |_: ()| {
+        let mut v = viewrun;
+        v.restart();
+    });
+    let retry_create = Callback::new(move |_: ()| {
+        let mut f = c_failed;
+        f.set(None);
+        if c_attempt.read().is_some() {
+            let mut r = createrun;
+            r.restart();
+        } else {
+            let mut v = viewrun;
+            v.restart();
+        }
+    });
+    let retry_change = Callback::new(move |_: ()| {
+        let mut f = ch_failed;
+        f.set(None);
+        if ch_attempt.read().is_some() {
+            let mut r = changerun;
+            r.restart();
+        } else {
+            let mut v = viewrun;
+            v.restart();
+        }
+    });
+    let got = viewrun.read();
+    let ready_view: Option<NotesView> = match &*got {
+        Some(Ok(held)) => Some(held.clone()),
+        _ => None,
+    };
+    let waiting = got.is_none();
+    let view_error = match &*got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let order_version = ready_view.as_ref().map_or(1, |held| held.order.version);
+    let order_id = order_id.clone();
+    let on_create = Callback::new(move |_: ()| {
+        begin_nt_create(
+            &order_id,
+            order_version,
+            c_channel,
+            c_occurred,
+            c_body,
+            c_attempt,
+            c_failed,
+            notice,
+        );
+    });
+    let selected_note: Option<NtNote> = ready_view.as_ref().and_then(|held| {
+        let picked = sel_note.read().clone()?;
+        held.notes.iter().find(|note| note.id == picked).cloned()
+    });
+    let picked_note = selected_note.clone();
+    let on_change = Callback::new(move |_: ()| {
+        begin_nt_change(
+            &picked_note,
+            ch_action,
+            ch_body,
+            ch_reason,
+            ch_attempt,
+            ch_failed,
+            notice,
+        );
+    });
+    let select_note = Callback::new(move |note: NtNote| {
+        let mut s = sel_note;
+        s.set(Some(note.id.clone()));
+        let mut b = ch_body;
+        b.set(note.body.clone());
+        let mut a = ch_action;
+        a.set("correct".to_owned());
+        let mut r = ch_reason;
+        r.set(String::new());
+        let mut f = ch_failed;
+        f.set(None);
+    });
+    let top_notice = notice.read().clone();
+    let cr_failed = c_failed.read().clone();
+    let cr_held = busy_cr && cr_failed.as_ref().is_some_and(held_retry);
+    let ch_failed_now = ch_failed.read().clone();
+    let ch_held = busy_ch && ch_failed_now.as_ref().is_some_and(held_retry);
+    let channel_text = c_channel.read().clone();
+    let occurred_text = c_occurred.read().clone();
+    let body_text = c_body.read().clone();
+    let action_text_now = ch_action.read().clone();
+    let ch_body_text = ch_body.read().clone();
+    let ch_reason_text = ch_reason.read().clone();
+    let can_create = ready_view.as_ref().is_some_and(nt_can_create);
+    let selected_row = selected_note.as_ref().map(nt_note_row);
+    let note_cards: Vec<(NtNote, Vec<NtHistory>)> = ready_view
+        .as_ref()
+        .map(|held| {
+            held.notes
+                .iter()
+                .map(|note| {
+                    (
+                        note.clone(),
+                        nt_history_of(held, &note.id)
+                            .into_iter()
+                            .cloned()
+                            .collect(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Document notes", &holding_slug)}
+            section { class: "sal-card", aria_label: "Document notes",
+                h2 { class: "sal-h2", "Customer contact notes" }
+                if let Some(text) = &top_notice {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if let Some(held) = &ready_view {
+                    p { class: "sal-row-title", "{held.order.party_name} · {held.order.number}" }
+                    p { class: "sal-hint", "Internal contact evidence for this document. These notes are not shared with the customer or printed on their documents." }
+                    if held.notes.is_empty() {
+                        div { class: "sal-empty",
+                            p { class: "sal-muted", "No contact notes for this customer or order." }
+                        }
+                    }
+                    div { class: "sal-rows",
+                        for (note, events) in note_cards.iter() {
+                            div {
+                                key: "{note.id}",
+                                class: "sal-line",
+                                span {
+                                    span { class: "sal-row-title", "{nt_channel_text(&note.channel)} · {nt_status_text(&note.status)} · {nt_occurred_text(note.occurred_at)}" }
+                                    span { class: "sal-row-sub sal-note-body", "{note.body}" }
+                                    for event in events.iter() {
+                                        span {
+                                            key: "{event.id}",
+                                            class: "sal-row-sub",
+                                            " {nt_event_text(event)} · {event.body}"
+                                        }
+                                    }
+                                }
+                                span { class: "sal-row-amount", "Version {note.version}" }
+                            }
+                            if nt_can_change(note) {
+                                div { class: "sal-action-row",
+                                    button {
+                                        key: "pick-{note.id}",
+                                        class: "sal-btn sal-btn-ghost",
+                                        disabled: busy_ch,
+                                        aria_label: "Correct or archive note {note.id}",
+                                        onclick: {
+                                            let picked = note.clone();
+                                            move |_| select_note.call(picked.clone())
+                                        },
+                                        "Correct or archive"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !can_create {
+                        p { class: "sal-hint", "Your role can view these notes but cannot record new contact notes." }
+                    }
+                }
+            }
+            if can_create {
+                section { class: "sal-card", aria_label: "Record contact",
+                    h2 { class: "sal-h2", "Record contact" }
+                    p { class: "sal-hint", "Your permission is checked again when it is recorded." }
+                    label { class: "sal-label",
+                        "Channel"
+                        select {
+                            class: "sal-input",
+                            value: "{channel_text}",
+                            aria_label: "Contact channel",
+                            onchange: move |e| {
+                                let mut s = c_channel;
+                                s.set(e.value());
+                            },
+                            for channel in NT_CHANNELS {
+                                option { key: "{channel}", value: "{channel}", "{nt_channel_text(channel)}" }
+                            }
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Contact time"
+                        input {
+                            class: "sal-input",
+                            r#type: "datetime-local",
+                            step: "1",
+                            value: "{occurred_text}",
+                            aria_label: "Contact time",
+                            oninput: move |e| {
+                                let mut s = c_occurred;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Contact summary"
+                        textarea {
+                            class: "sal-input",
+                            rows: "3",
+                            value: "{body_text}",
+                            aria_label: "Contact summary",
+                            oninput: move |e| {
+                                let mut s = c_body;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    div { class: "sal-action-row",
+                        button {
+                            class: "sal-btn",
+                            disabled: busy_cr,
+                            aria_label: "Save internal note",
+                            onclick: move |_| on_create.call(()),
+                            "Save internal note"
+                        }
+                    }
+                    if busy_cr && cr_failed.is_none() {
+                        p { class: "sal-muted", role: "status", "Working…" }
+                    }
+                    if cr_held {
+                        p { class: "sal-hint", "{HELD_TEXT}" }
+                    }
+                    if let Some(error) = &cr_failed {
+                        { fail_block(error, retry_create) }
+                    }
+                }
+            }
+            if let Some(row) = &selected_row {
+                section { class: "sal-card", aria_label: "Correct or archive note",
+                    h2 { class: "sal-h2", "Correct or archive" }
+                    p { class: "sal-muted", "{row.title} · {row.sub} · {row.amount}" }
+                    p { class: "sal-hint", "Your permission is checked again when it is recorded." }
+                    label { class: "sal-label",
+                        "Action"
+                        select {
+                            class: "sal-input",
+                            value: "{action_text_now}",
+                            aria_label: "Note action",
+                            onchange: move |e| {
+                                let mut s = ch_action;
+                                s.set(e.value());
+                            },
+                            option { value: "correct", "Correct note" }
+                            option { value: "archive", "Archive note" }
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Corrected summary"
+                        textarea {
+                            class: "sal-input",
+                            rows: "3",
+                            value: "{ch_body_text}",
+                            aria_label: "Corrected summary",
+                            oninput: move |e| {
+                                let mut s = ch_body;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Reason"
+                        textarea {
+                            class: "sal-input",
+                            rows: "2",
+                            value: "{ch_reason_text}",
+                            aria_label: "Change reason",
+                            oninput: move |e| {
+                                let mut s = ch_reason;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    div { class: "sal-action-row",
+                        button {
+                            class: "sal-btn",
+                            disabled: busy_ch,
+                            aria_label: "Save note change",
+                            onclick: move |_| on_change.call(()),
+                            "Save with history"
+                        }
+                    }
+                    if busy_ch && ch_failed_now.is_none() {
+                        p { class: "sal-muted", role: "status", "Working…" }
+                    }
+                    if ch_held {
+                        p { class: "sal-hint", "{HELD_TEXT}" }
+                    }
+                    if let Some(error) = &ch_failed_now {
+                        { fail_block(error, retry_change) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn rep_count_text(value: i64) -> String {
+    if value < 0 {
+        format!("-{}", grouped(value.unsigned_abs()))
+    } else {
+        grouped(value as u64)
+    }
+}
+
+pub fn rep_value_text(metric: &RepMetric) -> String {
+    match metric.value {
+        RepValue::None => "—".to_owned(),
+        RepValue::Int(value) => {
+            if metric.unit == "minor THB" {
+                money(value, "THB")
+            } else {
+                rep_count_text(value)
+            }
+        }
+        RepValue::Float(value) => format!("{:.1}%", value * 100.0),
+    }
+}
+
+pub fn rep_row(metric: &RepMetric) -> Row {
+    Row {
+        id: metric.id.clone(),
+        title: metric.label.clone(),
+        sub: join_bits(&[
+            &metric.formula,
+            &format!("{} records", metric.drilldown.len()),
+        ]),
+        amount: rep_value_text(metric),
+    }
+}
+
+pub fn rep_rows(view: &RepView) -> Vec<Row> {
+    view.metrics.iter().map(rep_row).collect()
+}
+
+pub fn rep_break_row(item: &RepBreak) -> Row {
+    Row {
+        id: item.name.clone(),
+        title: item.name.clone(),
+        sub: format!("{} leads", item.lead_ids.len()),
+        amount: rep_count_text(item.count),
+    }
+}
+
+pub fn rep_outcome_row(outcome: &RepOutcome) -> Row {
+    let source = if outcome.available {
+        join_bits(&[&outcome.source, &outcome.source_id, &outcome.state])
+    } else {
+        join_bits(&[&outcome.source, &outcome.state])
+    };
+    Row {
+        id: outcome.lead_id.clone(),
+        title: outcome.lead_id.clone(),
+        sub: source,
+        amount: if outcome.available {
+            "Available".to_owned()
+        } else {
+            "Restricted".to_owned()
+        },
+    }
+}
+
+pub fn rep_access_text(access: &RepAccess) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if access.crm {
+        parts.push("CRM");
+    }
+    if access.marketing {
+        parts.push("Marketing");
+    }
+    if access.hotel {
+        parts.push("Hotel");
+    }
+    if access.sales_revenue {
+        parts.push("Sales revenue");
+    }
+    if access.hotel_revenue {
+        parts.push("Hotel revenue");
+    }
+    if access.costs {
+        parts.push("Costs");
+    }
+    if parts.is_empty() {
+        "No report sources are available in this workspace.".to_owned()
+    } else {
+        format!("Available sources: {}", parts.join(" · "))
+    }
+}
+
+fn rep_form_date(value: &str) -> Result<Option<String>, String> {
+    let held = value.trim();
+    if held.is_empty() {
+        Ok(None)
+    } else if valid_date(held) {
+        Ok(Some(held.to_owned()))
+    } else {
+        Err("Review the report filters and use valid ISO dates.".to_owned())
+    }
+}
+
+fn rep_form_id(value: &str) -> Result<Option<String>, String> {
+    let held = value.trim();
+    if held.is_empty() {
+        Ok(None)
+    } else if held.chars().count() > 200 || held.chars().any(char::is_control) {
+        Err("Review the report filters and use valid ISO dates.".to_owned())
+    } else {
+        Ok(Some(held.to_owned()))
+    }
+}
+
+pub fn rep_filters_input(
+    from: &str,
+    to: &str,
+    branch: &str,
+    property: &str,
+    campaign: &str,
+    owner: &str,
+) -> Result<RepFilters, String> {
+    Ok(RepFilters {
+        from: rep_form_date(from)?,
+        to: rep_form_date(to)?,
+        branch_id: rep_form_id(branch)?,
+        property_id: rep_form_id(property)?,
+        campaign_id: rep_form_id(campaign)?,
+        owner_id: rep_form_id(owner)?,
+    })
+}
+
+#[allow(non_snake_case)]
+pub fn SalesReports(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let f_from = use_signal(String::new);
+    let f_to = use_signal(String::new);
+    let f_branch = use_signal(String::new);
+    let f_property = use_signal(String::new);
+    let f_campaign = use_signal(String::new);
+    let f_owner = use_signal(String::new);
+    let applied = use_signal(|| RepFilters {
+        from: None,
+        to: None,
+        branch_id: None,
+        property_id: None,
+        campaign_id: None,
+        owner_id: None,
+    });
+    let filter_failed = use_signal(|| None::<String>);
+    let first = port.clone();
+    let report = use_resource(move || {
+        let p = first.clone();
+        let filters = applied.read().clone();
+        async move { p.sales_report(&filters).await }
+    });
+    let retry_report = Callback::new(move |_: ()| {
+        let mut r = report;
+        r.restart();
+    });
+    let apply = Callback::new(move |_: ()| {
+        match rep_filters_input(
+            &f_from.read().clone(),
+            &f_to.read().clone(),
+            &f_branch.read().clone(),
+            &f_property.read().clone(),
+            &f_campaign.read().clone(),
+            &f_owner.read().clone(),
+        ) {
+            Ok(filters) => {
+                let mut a = applied;
+                a.set(filters);
+                let mut f = filter_failed;
+                f.set(None);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let got = report.read();
+    let ready_view: Option<RepView> = match &*got {
+        Some(Ok(held)) => Some(held.clone()),
+        _ => None,
+    };
+    let waiting = got.is_none();
+    let view_error = match &*got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let branches: Vec<RepOption> = ready_view
+        .as_ref()
+        .map(|held| held.branches.clone())
+        .unwrap_or_default();
+    let properties: Vec<RepOption> = ready_view
+        .as_ref()
+        .map(|held| held.properties.clone())
+        .unwrap_or_default();
+    let campaigns: Vec<RepOption> = ready_view
+        .as_ref()
+        .map(|held| held.campaigns.clone())
+        .unwrap_or_default();
+    let owners: Vec<RepOption> = ready_view
+        .as_ref()
+        .map(|held| held.owners.clone())
+        .unwrap_or_default();
+    let from_text = f_from.read().clone();
+    let to_text = f_to.read().clone();
+    let branch_text = f_branch.read().clone();
+    let property_text = f_property.read().clone();
+    let campaign_text = f_campaign.read().clone();
+    let owner_text = f_owner.read().clone();
+    let filter_error = filter_failed.read().clone();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Sales reports", &holding_slug)}
+            section { class: "sal-card", aria_label: "Report filters",
+                h2 { class: "sal-h2", "Sales and CRM report" }
+                p { class: "sal-hint", "Holding-scoped report. Leave dates empty for the default period. Only filters your role can use are offered." }
+                label { class: "sal-label",
+                    "From"
+                    input {
+                        class: "sal-input",
+                        r#type: "date",
+                        value: "{from_text}",
+                        aria_label: "Report from date",
+                        oninput: move |e| {
+                            let mut s = f_from;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "To"
+                    input {
+                        class: "sal-input",
+                        r#type: "date",
+                        value: "{to_text}",
+                        aria_label: "Report to date",
+                        oninput: move |e| {
+                            let mut s = f_to;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Branch"
+                    select {
+                        class: "sal-input",
+                        value: "{branch_text}",
+                        aria_label: "Report branch",
+                        onchange: move |e| {
+                            let mut s = f_branch;
+                            s.set(e.value());
+                        },
+                        option { value: "", "All branches" }
+                        for option in branches.iter() {
+                            option { key: "{option.id}", value: "{option.id}", "{option.name}" }
+                        }
+                    }
+                }
+                label { class: "sal-label",
+                    "Property"
+                    select {
+                        class: "sal-input",
+                        value: "{property_text}",
+                        aria_label: "Report property",
+                        onchange: move |e| {
+                            let mut s = f_property;
+                            s.set(e.value());
+                        },
+                        option { value: "", "All properties" }
+                        for option in properties.iter() {
+                            option { key: "{option.id}", value: "{option.id}", "{option.name}" }
+                        }
+                    }
+                }
+                label { class: "sal-label",
+                    "Campaign"
+                    select {
+                        class: "sal-input",
+                        value: "{campaign_text}",
+                        aria_label: "Report campaign",
+                        onchange: move |e| {
+                            let mut s = f_campaign;
+                            s.set(e.value());
+                        },
+                        option { value: "", "All campaigns" }
+                        for option in campaigns.iter() {
+                            option { key: "{option.id}", value: "{option.id}", "{option.name}" }
+                        }
+                    }
+                }
+                label { class: "sal-label",
+                    "Owner"
+                    select {
+                        class: "sal-input",
+                        value: "{owner_text}",
+                        aria_label: "Report owner",
+                        onchange: move |e| {
+                            let mut s = f_owner;
+                            s.set(e.value());
+                        },
+                        option { value: "", "All owners" }
+                        for option in owners.iter() {
+                            option { key: "{option.id}", value: "{option.id}", "{option.name}" }
+                        }
+                    }
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        aria_label: "Apply report filters",
+                        onclick: move |_| apply.call(()),
+                        "Apply filters"
+                    }
+                }
+                if let Some(message) = &filter_error {
+                    p { class: "sal-error", role: "alert", "{message}" }
+                }
+            }
+            section { class: "sal-card", aria_label: "Sales report results",
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_report) }
+                }
+                if let Some(held) = &ready_view {
+                    p { class: "sal-row-title", "{held.from} — {held.to} · Asia/Bangkok" }
+                    p { class: "sal-hint", "{rep_access_text(&held.access)}" }
+                    if held.metrics.is_empty() {
+                        div { class: "sal-empty",
+                            p { class: "sal-muted", "No report metrics for these filters." }
+                        }
+                    }
+                    div { class: "sal-rows",
+                        for row in rep_rows(held).iter() {
+                            div {
+                                key: "{row.id}",
+                                class: "sal-line",
+                                span {
+                                    span { class: "sal-row-title", "{row.title}" }
+                                    span { class: "sal-row-sub", "{row.sub}" }
+                                }
+                                span { class: "sal-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                    if !held.transitions.is_empty() {
+                        h2 { class: "sal-h2", "Transitions" }
+                        div { class: "sal-rows",
+                            for item in held.transitions.iter() {
+                                div {
+                                    key: "transition-{item.name}",
+                                    class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{item.name}" }
+                                        span { class: "sal-row-sub", "{item.lead_ids.len()} leads" }
+                                    }
+                                    span { class: "sal-row-amount", "{rep_count_text(item.count)}" }
+                                }
+                            }
+                        }
+                    }
+                    if !held.loss_reasons.is_empty() {
+                        h2 { class: "sal-h2", "Loss reasons" }
+                        div { class: "sal-rows",
+                            for item in held.loss_reasons.iter() {
+                                div {
+                                    key: "loss-{item.name}",
+                                    class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{item.name}" }
+                                        span { class: "sal-row-sub", "{item.lead_ids.len()} leads" }
+                                    }
+                                    span { class: "sal-row-amount", "{rep_count_text(item.count)}" }
+                                }
+                            }
+                        }
+                    }
+                    if !held.outcomes.is_empty() {
+                        h2 { class: "sal-h2", "Outcomes" }
+                        div { class: "sal-rows",
+                            for outcome in held.outcomes.iter() {
+                                div {
+                                    key: "outcome-{outcome.lead_id}",
+                                    class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{outcome.lead_id}" }
+                                        span { class: "sal-row-sub", "{rep_outcome_row(outcome).sub}" }
+                                    }
+                                    span { class: "sal-row-amount", "{rep_outcome_row(outcome).amount}" }
+                                }
+                            }
+                        }
+                    }
+                    if !held.definitions.is_empty() {
+                        h2 { class: "sal-h2", "Definitions" }
+                        div { class: "sal-rows",
+                            for def in held.definitions.iter() {
+                                div {
+                                    key: "definition-{def.id}",
+                                    class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{def.id}" }
+                                        span { class: "sal-row-sub", "{def.formula} · {def.source} · {def.unit}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn td_type_text(kind: &str) -> &'static str {
+    match kind {
+        "crm_lead" => "CRM lead",
+        "crm_activity" => "CRM activity",
+        "customer_followup" => "Follow-up",
+        "order" => "Sales document",
+        _ => "Task",
+    }
+}
+
+pub fn td_overdue(item: &TdItem, observed_at: i64) -> bool {
+    item.due_at.is_some_and(|due| due > 0 && due < observed_at)
+}
+
+pub fn td_row(item: &TdItem, observed_at: i64) -> Row {
+    let mut bits: Vec<&str> = vec![td_type_text(&item.kind), item.status.as_str()];
+    if let Some(next) = &item.next_action {
+        bits.push(next);
+    }
+    if let Some(blocker) = &item.blocker {
+        bits.push(blocker);
+    }
+    if td_overdue(item, observed_at) {
+        bits.push("Overdue");
+    }
+    Row {
+        id: format!("{}:{}", item.kind, item.id),
+        title: item.title.clone(),
+        sub: join_bits(&bits),
+        amount: item
+            .responsible_queue
+            .clone()
+            .unwrap_or_else(|| "Unassigned".to_owned()),
+    }
+}
+
+pub fn td_rows(view: &TdView) -> Vec<Row> {
+    view.items
+        .iter()
+        .map(|item| td_row(item, view.observed_at))
+        .collect()
+}
+
+pub fn td_can_create(view: &TdView) -> bool {
+    view.can_create_followup
+}
+
+pub fn td_filters_input(
+    kind: &str,
+    owner: &str,
+    status: &str,
+    search: &str,
+) -> Result<TdFilters, String> {
+    let kind = kind.trim();
+    if !matches!(kind, "all" | "crm" | "followups" | "documents") {
+        return Err("Choose an available task type.".to_owned());
+    }
+    let owner = owner.trim();
+    if !matches!(owner, "mine" | "team") {
+        return Err("Choose an available work ownership.".to_owned());
+    }
+    let status = status.trim();
+    if !matches!(status, "open" | "all") {
+        return Err("Choose an available task status.".to_owned());
+    }
+    let search = search.trim();
+    if search.chars().count() > 200 || search.chars().any(char::is_control) {
+        return Err("Review the task search and try again.".to_owned());
+    }
+    Ok(TdFilters {
+        kind: kind.to_owned(),
+        owner: owner.to_owned(),
+        status: status.to_owned(),
+        search: search.to_owned(),
+        order_id: None,
+    })
+}
+
+#[allow(non_snake_case)]
+pub fn SalesToday(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let f_kind = use_signal(|| "all".to_owned());
+    let f_owner = use_signal(|| "mine".to_owned());
+    let f_status = use_signal(|| "open".to_owned());
+    let f_search = use_signal(String::new);
+    let applied = use_signal(|| TdFilters {
+        kind: "all".to_owned(),
+        owner: "mine".to_owned(),
+        status: "open".to_owned(),
+        search: String::new(),
+        order_id: None,
+    });
+    let filter_failed = use_signal(|| None::<String>);
+    let first = port.clone();
+    let today = use_resource(move || {
+        let p = first.clone();
+        let filters = applied.read().clone();
+        async move { p.sales_today(&filters).await }
+    });
+    let retry_today = Callback::new(move |_: ()| {
+        let mut r = today;
+        r.restart();
+    });
+    let apply = Callback::new(move |_: ()| {
+        match td_filters_input(
+            &f_kind.read().clone(),
+            &f_owner.read().clone(),
+            &f_status.read().clone(),
+            &f_search.read().clone(),
+        ) {
+            Ok(filters) => {
+                let mut a = applied;
+                a.set(filters);
+                let mut f = filter_failed;
+                f.set(None);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let got = today.read();
+    let ready_view: Option<TdView> = match &*got {
+        Some(Ok(held)) => Some(held.clone()),
+        _ => None,
+    };
+    let waiting = got.is_none();
+    let view_error = match &*got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let can_crm = ready_view.as_ref().is_some_and(|held| held.can_read_crm);
+    let can_documents = ready_view
+        .as_ref()
+        .is_some_and(|held| held.can_read_documents);
+    let kind_text = f_kind.read().clone();
+    let owner_text = f_owner.read().clone();
+    let status_text = f_status.read().clone();
+    let search_text = f_search.read().clone();
+    let filter_error = filter_failed.read().clone();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Sales today", &holding_slug)}
+            section { class: "sal-card", aria_label: "Today filters",
+                h2 { class: "sal-h2", "Today's sales work" }
+                p { class: "sal-hint", "Holding-scoped tasks from CRM, follow-ups, and sales documents. Only task types your role can read are offered." }
+                label { class: "sal-label",
+                    "Task type"
+                    select {
+                        class: "sal-input",
+                        value: "{kind_text}",
+                        aria_label: "Task type",
+                        onchange: move |e| {
+                            let mut s = f_kind;
+                            s.set(e.value());
+                        },
+                        option { value: "all", "All tasks" }
+                        if can_crm {
+                            option { value: "crm", "CRM & activities" }
+                            option { value: "followups", "Follow-ups" }
+                        }
+                        if can_documents {
+                            option { value: "documents", "Sales documents" }
+                        }
+                    }
+                }
+                label { class: "sal-label",
+                    "Work ownership"
+                    select {
+                        class: "sal-input",
+                        value: "{owner_text}",
+                        aria_label: "Work ownership",
+                        onchange: move |e| {
+                            let mut s = f_owner;
+                            s.set(e.value());
+                        },
+                        option { value: "mine", "My work" }
+                        option { value: "team", "Team" }
+                    }
+                }
+                label { class: "sal-label",
+                    "Task status"
+                    select {
+                        class: "sal-input",
+                        value: "{status_text}",
+                        aria_label: "Task status",
+                        onchange: move |e| {
+                            let mut s = f_status;
+                            s.set(e.value());
+                        },
+                        option { value: "open", "Open tasks" }
+                        option { value: "all", "All statuses" }
+                    }
+                }
+                label { class: "sal-label",
+                    "Search tasks and customers"
+                    input {
+                        class: "sal-input",
+                        r#type: "search",
+                        value: "{search_text}",
+                        aria_label: "Search tasks",
+                        oninput: move |e| {
+                            let mut s = f_search;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        aria_label: "Apply today filters",
+                        onclick: move |_| apply.call(()),
+                        "Apply filters"
+                    }
+                }
+                if let Some(message) = &filter_error {
+                    p { class: "sal-error", role: "alert", "{message}" }
+                }
+            }
+            section { class: "sal-card", aria_label: "Today tasks",
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_today) }
+                }
+                if let Some(held) = &ready_view {
+                    if !held.unavailable.is_empty() {
+                        p { class: "sal-hint", role: "status", "Unable to load {held.unavailable.join(\", \")}. Refresh to retry; the available tasks remain below." }
+                    }
+                    if td_can_create(held) {
+                        p { class: "sal-hint", "You can create a follow-up from a quotation or order." }
+                    }
+                    if held.items.is_empty() {
+                        div { class: "sal-empty",
+                            p { class: "sal-empty-title", if held.unavailable.is_empty() { "No tasks in this view" } else { "Some tasks are unavailable" } }
+                            p { class: "sal-muted", "Try Team or adjust the filters." }
+                        }
+                    }
+                    div { class: "sal-rows",
+                        for row in td_rows(held).iter() {
+                            div {
+                                key: "{row.id}",
+                                class: "sal-line",
+                                span {
+                                    span { class: "sal-row-title", "{row.title}" }
+                                    span { class: "sal-row-sub", "{row.sub}" }
+                                }
+                                span { class: "sal-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn ps_status_text(status: &str) -> String {
+    match status {
+        "draft" => "Draft".to_owned(),
+        "approved" => "Approved".to_owned(),
+        "rejected" => "Rejected".to_owned(),
+        "superseded" => "Superseded".to_owned(),
+        "open" => "Open".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn ps_chart_row(chart: &PsChart) -> Row {
+    Row {
+        id: chart.id.clone(),
+        title: chart.name.clone(),
+        sub: chart.base_currency.clone(),
+        amount: String::new(),
+    }
+}
+
+pub fn ps_chart_rows(view: &PsView) -> Vec<Row> {
+    view.charts.iter().map(ps_chart_row).collect()
+}
+
+pub fn ps_account_row(account: &PsAccount) -> Row {
+    Row {
+        id: account.id.clone(),
+        title: format!("{} {}", account.code, account.name),
+        sub: join_bits(&[
+            &account.chart_id,
+            &account.category,
+            &account.currency,
+            &account.control_kind,
+        ]),
+        amount: String::new(),
+    }
+}
+
+pub fn ps_account_rows(view: &PsView) -> Vec<Row> {
+    view.accounts.iter().map(ps_account_row).collect()
+}
+
+pub fn ps_period_row(period: &PsPeriod) -> Row {
+    Row {
+        id: period.id.clone(),
+        title: period.name.clone(),
+        sub: join_bits(&[
+            &period.start_date,
+            &period.end_date,
+            &ps_status_text(&period.state),
+        ]),
+        amount: format!("Version {}", period.version),
+    }
+}
+
+pub fn ps_period_rows(view: &PsView) -> Vec<Row> {
+    view.periods.iter().map(ps_period_row).collect()
+}
+
+pub fn ps_rate_row(rate: &PsRate) -> Row {
+    Row {
+        id: rate.id.clone(),
+        title: rate.currency.clone(),
+        sub: join_bits(&[&rate.effective_date, &rate.currency_per_usd]),
+        amount: format!("Confirmed {}", rate.confirmed_at),
+    }
+}
+
+pub fn ps_rate_rows(view: &PsView) -> Vec<Row> {
+    view.rates.iter().map(ps_rate_row).collect()
+}
+
+pub fn ps_default_row(default: &PsDefault) -> Row {
+    let mut sub = join_bits(&[
+        &default.currency,
+        &ps_status_text(&default.status),
+        &default.receivable_account_id,
+        &default.revenue_account_id,
+    ]);
+    if let Some(tax) = &default.tax_account_id {
+        sub = format!("{sub} · VAT {tax}");
+    }
+    Row {
+        id: default.id.clone(),
+        title: ps_status_text(&default.status),
+        sub,
+        amount: format!("Version {}", default.version),
+    }
+}
+
+pub fn ps_default_rows(view: &PsView) -> Vec<Row> {
+    view.defaults.iter().map(ps_default_row).collect()
+}
+
+pub fn ps_notice(view: &PsView) -> Option<String> {
+    match view.unavailable_reason.as_deref() {
+        Some("authority-required") => Some(
+            "Use a current Company Finance preparer with read and write authority.".to_owned(),
+        ),
+        Some("purchase-required") => {
+            Some("The Sales posting purchase is required.".to_owned())
+        }
+        _ => None,
+    }
+}
+
+pub fn ps_can_chart(view: &PsView) -> bool {
+    view.available && view.can_create_chart && view.context_key.is_some()
+}
+
+pub fn ps_can_account(view: &PsView) -> bool {
+    view.available && view.can_create_account && view.context_key.is_some()
+}
+
+pub fn ps_can_period(view: &PsView) -> bool {
+    view.available && view.can_create_period && view.context_key.is_some()
+}
+
+pub fn ps_can_rate(view: &PsView) -> bool {
+    view.available && view.can_confirm_rate && view.context_key.is_some()
+}
+
+pub fn ps_can_defaults(view: &PsView) -> bool {
+    view.available && view.can_prepare_defaults && view.context_key.is_some()
+}
+
+pub fn ps_default_actions(default: &PsDefault) -> Vec<PsDecide> {
+    let mut actions = Vec::new();
+    if default.can_approve {
+        actions.push(PsDecide::Approve);
+    }
+    if default.can_reject {
+        actions.push(PsDecide::Reject);
+    }
+    actions
+}
+
+pub fn gd_notice(view: &GdView) -> Option<String> {
+    match view.unavailable_reason.as_deref() {
+        Some("authority-required") => Some(
+            "Use a current Company Finance preparer with read and write authority.".to_owned(),
+        ),
+        Some("purchase-required") => Some(
+            "Sales orders, included Stock and Sales posting purchases are required.".to_owned(),
+        ),
+        Some("goods-history-requires-review") => Some(
+            "Existing Goods history requires owner review. This page cannot reconstruct or rebind its posting accounts.".to_owned(),
+        ),
+        Some("sales-defaults-required") => Some(
+            "Existing Sales history requires current independently approved Sales defaults above. Then reload Goods posting status.".to_owned(),
+        ),
+        _ => None,
+    }
+}
+
+pub fn gd_can_configure(view: &GdView) -> bool {
+    view.available && view.can_configure && view.context_key.is_some()
+}
+
+pub fn gd_config_rows(config: &GdConfig) -> Vec<Row> {
+    let pairs: [(&str, &str); 11] = [
+        ("Chart", &config.chart_id),
+        ("Currency", &config.currency),
+        ("Receivable", &config.receivable_account_id),
+        ("Payable", &config.payable_account_id),
+        ("Revenue", &config.revenue_account_id),
+        ("Inventory", &config.inventory_account_id),
+        ("Clearing", &config.clearing_account_id),
+        ("COGS", &config.cogs_account_id),
+        ("Input tax", &config.input_tax_account_id),
+        ("Output tax", &config.output_tax_account_id),
+        ("Cash", &config.cash_account_id),
+    ];
+    pairs
+        .into_iter()
+        .map(|(label, value)| Row {
+            id: label.to_owned(),
+            title: label.to_owned(),
+            sub: value.to_owned(),
+            amount: String::new(),
+        })
+        .collect()
+}
+
+fn ps_ctx_text(ctx: Option<&str>) -> Result<String, String> {
+    match ctx {
+        Some(held) if held.trim().len() == 64 => Ok(held.trim().to_owned()),
+        _ => Err("Refresh Sales posting status before submitting.".to_owned()),
+    }
+}
+
+pub fn ps_chart_input(
+    ctx: Option<&str>,
+    name: &str,
+    base_currency: &str,
+    accounting_basis: &str,
+) -> Result<PsChartIn, String> {
+    let context_key = ps_ctx_text(ctx)?;
+    let name = name.trim();
+    if !(1..=160).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err("Use a chart name of 1 to 160 characters.".to_owned());
+    }
+    let base_currency = base_currency.trim();
+    if base_currency.chars().count() != 3 || base_currency.chars().any(char::is_control) {
+        return Err("Use a three-letter base currency.".to_owned());
+    }
+    let basis = accounting_basis.trim();
+    if basis.chars().count() > 40 || basis.chars().any(char::is_control) {
+        return Err("Use an accounting basis of at most 40 characters.".to_owned());
+    }
+    Ok(PsChartIn {
+        context_key,
+        name: name.to_owned(),
+        base_currency: base_currency.to_owned(),
+        accounting_basis: basis.to_owned(),
+    })
+}
+
+pub fn ps_account_input(
+    ctx: Option<&str>,
+    chart_id: &str,
+    code: &str,
+    name: &str,
+    category: &str,
+    currency: &str,
+    is_control: &str,
+    control_kind: &str,
+) -> Result<PsAccountIn, String> {
+    let context_key = ps_ctx_text(ctx)?;
+    let chart_id = chart_id.trim();
+    if chart_id.is_empty() || chart_id.chars().count() > 200 || chart_id.chars().any(char::is_control) {
+        return Err("Use a chart for the account.".to_owned());
+    }
+    let code = code.trim();
+    if !(1..=40).contains(&code.chars().count()) || code.chars().any(char::is_control) {
+        return Err("Use an account code of 1 to 40 characters.".to_owned());
+    }
+    let name = name.trim();
+    if !(1..=160).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err("Use an account name of 1 to 160 characters.".to_owned());
+    }
+    let category = category.trim();
+    if !PS_CATEGORIES.contains(&category) {
+        return Err("Use a known account category.".to_owned());
+    }
+    let currency = currency.trim();
+    if currency.chars().count() != 3 || currency.chars().any(char::is_control) {
+        return Err("Use a three-letter account currency.".to_owned());
+    }
+    let is_control = match is_control.trim() {
+        "true" => true,
+        "false" | "" => false,
+        _ => return Err("Choose whether this is a control account.".to_owned()),
+    };
+    let control_kind = control_kind.trim();
+    if !PS_CONTROL_KINDS.contains(&control_kind) {
+        return Err("Use a known account control kind.".to_owned());
+    }
+    Ok(PsAccountIn {
+        context_key,
+        chart_id: chart_id.to_owned(),
+        code: code.to_owned(),
+        name: name.to_owned(),
+        category: category.to_owned(),
+        currency: currency.to_owned(),
+        is_control,
+        control_kind: control_kind.to_owned(),
+    })
+}
+
+pub fn ps_period_input(
+    ctx: Option<&str>,
+    name: &str,
+    start_date: &str,
+    end_date: &str,
+) -> Result<PsPeriodIn, String> {
+    let context_key = ps_ctx_text(ctx)?;
+    let name = name.trim();
+    if !(1..=100).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err("Use a period name of 1 to 100 characters.".to_owned());
+    }
+    if !valid_date(start_date.trim()) || !valid_date(end_date.trim()) {
+        return Err("Use valid period start and end dates.".to_owned());
+    }
+    Ok(PsPeriodIn {
+        context_key,
+        name: name.to_owned(),
+        start_date: start_date.trim().to_owned(),
+        end_date: end_date.trim().to_owned(),
+    })
+}
+
+pub fn ps_rate_input(
+    ctx: Option<&str>,
+    currency: &str,
+    effective_date: &str,
+    currency_per_usd: &str,
+    note: &str,
+) -> Result<PsRateIn, String> {
+    let context_key = ps_ctx_text(ctx)?;
+    let currency = currency.trim();
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err("Use a current ISO 4217 code.".to_owned());
+    }
+    if currency == "USD" {
+        return Err("USD has a fixed rate of 1.".to_owned());
+    }
+    if !valid_date(effective_date.trim()) {
+        return Err("Enter a positive decimal rate with a valid effective date.".to_owned());
+    }
+    let quote = currency_per_usd.trim();
+    let (whole, fraction) = match quote.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (quote, None),
+    };
+    let quote_ok = (1..=20).contains(&whole.chars().count())
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && match fraction {
+            None => true,
+            Some(fraction) => {
+                (1..=18).contains(&fraction.chars().count())
+                    && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            }
+        };
+    if !quote_ok {
+        return Err("Enter a positive decimal rate with a valid effective date.".to_owned());
+    }
+    let note = note.trim();
+    if note.chars().count() > 500 || note.chars().any(char::is_control) {
+        return Err("Use a rate note of at most 500 characters.".to_owned());
+    }
+    Ok(PsRateIn {
+        context_key,
+        currency: currency.to_owned(),
+        effective_date: effective_date.trim().to_owned(),
+        currency_per_usd: quote.to_owned(),
+        note: note.to_owned(),
+    })
+}
+
+pub fn ps_defaults_input(
+    ctx: Option<&str>,
+    chart_id: &str,
+    currency: &str,
+    receivable_account_id: &str,
+    revenue_account_id: &str,
+    tax_account_id: &str,
+    reason: &str,
+) -> Result<PsDefaultsIn, String> {
+    let context_key = ps_ctx_text(ctx)?;
+    let chart_id = chart_id.trim();
+    let receivable = receivable_account_id.trim();
+    let revenue = revenue_account_id.trim();
+    if chart_id.is_empty() || receivable.is_empty() || revenue.is_empty() {
+        return Err("Choose a chart and receivable and revenue accounts.".to_owned());
+    }
+    let currency = currency.trim();
+    if currency.chars().count() != 3 || currency.chars().any(char::is_control) {
+        return Err("Use a three-letter currency.".to_owned());
+    }
+    let tax = tax_account_id.trim();
+    let tax_account_id = if tax.is_empty() {
+        None
+    } else if tax.chars().count() > 200 || tax.chars().any(char::is_control) {
+        return Err("Use a VAT account or omit it.".to_owned());
+    } else {
+        Some(tax.to_owned())
+    };
+    let reason = reason.trim();
+    if !(10..=2000).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
+        return Err("Use a reason of 10 to 2000 characters.".to_owned());
+    }
+    Ok(PsDefaultsIn {
+        context_key,
+        chart_id: chart_id.to_owned(),
+        currency: currency.to_owned(),
+        receivable_account_id: receivable.to_owned(),
+        revenue_account_id: revenue.to_owned(),
+        tax_account_id,
+        reason: reason.to_owned(),
+    })
+}
+
+pub fn ps_decide_input(
+    ctx: Option<&str>,
+    expected_version: i64,
+    action: PsDecide,
+    reason: &str,
+) -> Result<PsDecideIn, String> {
+    let context_key = ps_ctx_text(ctx)?;
+    if expected_version < 1 {
+        return Err("Refresh the sales defaults before deciding.".to_owned());
+    }
+    let reason = reason.trim();
+    if !(10..=2000).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
+        return Err("Use a reason of 10 to 2000 characters.".to_owned());
+    }
+    Ok(PsDecideIn {
+        context_key,
+        expected_version,
+        action,
+        reason: reason.to_owned(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn gd_form_input(
+    ctx: Option<&str>,
+    reason: &str,
+    chart_id: &str,
+    currency: &str,
+    receivable_account_id: &str,
+    payable_account_id: &str,
+    revenue_account_id: &str,
+    inventory_account_id: &str,
+    clearing_account_id: &str,
+    cogs_account_id: &str,
+    input_tax_account_id: &str,
+    output_tax_account_id: &str,
+    cash_account_id: &str,
+    expected_sales_defaults: Option<GdDefaultRef>,
+) -> Result<GdIn, String> {
+    let context_key = ps_ctx_text(ctx)?;
+    let reason = reason.trim();
+    if !(3..=1000).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
+        return Err("Use a reason of 3 to 1000 characters.".to_owned());
+    }
+    let currency = currency.trim();
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err("Use a valid posting setup.".to_owned());
+    }
+    let fields: [(&str, &str); 10] = [
+        ("chart", chart_id),
+        ("receivable", receivable_account_id),
+        ("payable", payable_account_id),
+        ("revenue", revenue_account_id),
+        ("inventory", inventory_account_id),
+        ("clearing", clearing_account_id),
+        ("cogs", cogs_account_id),
+        ("input tax", input_tax_account_id),
+        ("output tax", output_tax_account_id),
+        ("cash", cash_account_id),
+    ];
+    for (_, value) in fields {
+        let held = value.trim();
+        if held.is_empty() || held.chars().count() > 180 || held.chars().any(char::is_control) {
+            return Err("Use a valid posting setup.".to_owned());
+        }
+    }
+    if let Some(expected) = &expected_sales_defaults {
+        if expected.version < 1 || expected.id.trim().is_empty() {
+            return Err("Use a valid posting setup.".to_owned());
+        }
+    }
+    Ok(GdIn {
+        context_key,
+        reason: reason.to_owned(),
+        chart_id: chart_id.trim().to_owned(),
+        currency: currency.to_owned(),
+        receivable_account_id: receivable_account_id.trim().to_owned(),
+        payable_account_id: payable_account_id.trim().to_owned(),
+        revenue_account_id: revenue_account_id.trim().to_owned(),
+        inventory_account_id: inventory_account_id.trim().to_owned(),
+        clearing_account_id: clearing_account_id.trim().to_owned(),
+        cogs_account_id: cogs_account_id.trim().to_owned(),
+        input_tax_account_id: input_tax_account_id.trim().to_owned(),
+        output_tax_account_id: output_tax_account_id.trim().to_owned(),
+        cash_account_id: cash_account_id.trim().to_owned(),
+        expected_sales_defaults,
+    })
+}
+
+pub fn ps_chart_key(nonce: &str) -> String {
+    format!("sales-posting-chart-{nonce}")
+}
+
+pub fn ps_account_key(nonce: &str) -> String {
+    format!("sales-posting-account-{nonce}")
+}
+
+pub fn ps_period_key(nonce: &str) -> String {
+    format!("sales-posting-period-{nonce}")
+}
+
+pub fn ps_rate_key(nonce: &str) -> String {
+    format!("sales-posting-rate-{nonce}")
+}
+
+pub fn ps_defaults_key(nonce: &str) -> String {
+    format!("sales-posting-defaults-{nonce}")
+}
+
+pub fn ps_decide_key(id: &str, action: PsDecide, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-posting-decide-",
+        id,
+        format!("{}-v{}-{}", action.as_str(), version, nonce),
+    )
+}
+
+pub fn gd_init_key(nonce: &str) -> String {
+    format!("sales-goods-posting-{nonce}")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PsAttempt {
+    Chart(PsChartIn, String),
+    Account(PsAccountIn, String),
+    Period(PsPeriodIn, String),
+    Rate(PsRateIn, String),
+    Defaults(PsDefaultsIn, String),
+    Decide(String, PsDecideIn, String),
+    Goods(GdIn, String),
+}
+
+impl PsAttempt {
+    fn key(&self) -> &str {
+        match self {
+            PsAttempt::Chart(_, key)
+            | PsAttempt::Account(_, key)
+            | PsAttempt::Period(_, key)
+            | PsAttempt::Rate(_, key)
+            | PsAttempt::Defaults(_, key)
+            | PsAttempt::Decide(_, _, key)
+            | PsAttempt::Goods(_, key) => key,
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            PsAttempt::Chart(_, _) => "Chart",
+            PsAttempt::Account(_, _) => "Account",
+            PsAttempt::Period(_, _) => "Period",
+            PsAttempt::Rate(_, _) => "Rate confirmation",
+            PsAttempt::Defaults(_, _) => "Sales defaults",
+            PsAttempt::Decide(_, _, _) => "Sales defaults decision",
+            PsAttempt::Goods(_, _) => "Goods posting setup",
+        }
+    }
+}
+
+fn ps_done_text(attempt: &PsAttempt, receipt: &PsReceipt) -> String {
+    let mut text = format!("Done — {} saved: {}.", attempt.label(), receipt.id);
+    if let Some(status) = &receipt.status {
+        text = format!("{text} Now {}.", ps_status_text(status));
+    }
+    if let Some(version) = receipt.version {
+        text = format!("{text} Version {version}.");
+    }
+    text
+}
+
+fn ps_fail(failed_sig: Signal<Option<SalesError>>, error: SalesError) {
+    let mut f = failed_sig;
+    f.set(Some(error));
+}
+
+fn ps_set_attempt(
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+    attempt_sig: Signal<Option<PsAttempt>>,
+    attempt: PsAttempt,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let mut a = attempt_sig;
+    a.set(Some(attempt));
+    let mut f = failed_sig;
+    f.set(None);
+    let mut m = notice_sig;
+    m.set(None);
+}
+
+fn ps_begin_chart(
+    ctx: Option<String>,
+    name_sig: Signal<String>,
+    base_sig: Signal<String>,
+    basis_sig: Signal<String>,
+    attempt_sig: Signal<Option<PsAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let input = match ps_chart_input(
+        ctx.as_deref(),
+        &name_sig.read(),
+        &base_sig.read(),
+        &basis_sig.read(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            ps_fail(failed_sig, SalesError::Invalid(message));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        ps_fail(
+            failed_sig,
+            SalesError::Unavailable(SECURE_KEY_TEXT.to_owned()),
+        );
+        return;
+    };
+    ps_set_attempt(
+        failed_sig,
+        notice_sig,
+        attempt_sig,
+        PsAttempt::Chart(input, ps_chart_key(&nonce)),
+    );
+}
+
+fn ps_begin_account(
+    ctx: Option<String>,
+    chart_sig: Signal<String>,
+    code_sig: Signal<String>,
+    name_sig: Signal<String>,
+    category_sig: Signal<String>,
+    currency_sig: Signal<String>,
+    control_sig: Signal<String>,
+    kind_sig: Signal<String>,
+    attempt_sig: Signal<Option<PsAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let input = match ps_account_input(
+        ctx.as_deref(),
+        &chart_sig.read(),
+        &code_sig.read(),
+        &name_sig.read(),
+        &category_sig.read(),
+        &currency_sig.read(),
+        &control_sig.read(),
+        &kind_sig.read(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            ps_fail(failed_sig, SalesError::Invalid(message));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        ps_fail(
+            failed_sig,
+            SalesError::Unavailable(SECURE_KEY_TEXT.to_owned()),
+        );
+        return;
+    };
+    ps_set_attempt(
+        failed_sig,
+        notice_sig,
+        attempt_sig,
+        PsAttempt::Account(input, ps_account_key(&nonce)),
+    );
+}
+
+fn ps_begin_period(
+    ctx: Option<String>,
+    name_sig: Signal<String>,
+    start_sig: Signal<String>,
+    end_sig: Signal<String>,
+    attempt_sig: Signal<Option<PsAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let input = match ps_period_input(
+        ctx.as_deref(),
+        &name_sig.read(),
+        &start_sig.read(),
+        &end_sig.read(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            ps_fail(failed_sig, SalesError::Invalid(message));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        ps_fail(
+            failed_sig,
+            SalesError::Unavailable(SECURE_KEY_TEXT.to_owned()),
+        );
+        return;
+    };
+    ps_set_attempt(
+        failed_sig,
+        notice_sig,
+        attempt_sig,
+        PsAttempt::Period(input, ps_period_key(&nonce)),
+    );
+}
+
+fn ps_begin_rate(
+    ctx: Option<String>,
+    currency_sig: Signal<String>,
+    date_sig: Signal<String>,
+    quote_sig: Signal<String>,
+    note_sig: Signal<String>,
+    attempt_sig: Signal<Option<PsAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let input = match ps_rate_input(
+        ctx.as_deref(),
+        &currency_sig.read(),
+        &date_sig.read(),
+        &quote_sig.read(),
+        &note_sig.read(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            ps_fail(failed_sig, SalesError::Invalid(message));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        ps_fail(
+            failed_sig,
+            SalesError::Unavailable(SECURE_KEY_TEXT.to_owned()),
+        );
+        return;
+    };
+    ps_set_attempt(
+        failed_sig,
+        notice_sig,
+        attempt_sig,
+        PsAttempt::Rate(input, ps_rate_key(&nonce)),
+    );
+}
+
+fn ps_begin_defaults(
+    ctx: Option<String>,
+    chart_sig: Signal<String>,
+    currency_sig: Signal<String>,
+    receivable_sig: Signal<String>,
+    revenue_sig: Signal<String>,
+    tax_sig: Signal<String>,
+    reason_sig: Signal<String>,
+    attempt_sig: Signal<Option<PsAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let input = match ps_defaults_input(
+        ctx.as_deref(),
+        &chart_sig.read(),
+        &currency_sig.read(),
+        &receivable_sig.read(),
+        &revenue_sig.read(),
+        &tax_sig.read(),
+        &reason_sig.read(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            ps_fail(failed_sig, SalesError::Invalid(message));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        ps_fail(
+            failed_sig,
+            SalesError::Unavailable(SECURE_KEY_TEXT.to_owned()),
+        );
+        return;
+    };
+    ps_set_attempt(
+        failed_sig,
+        notice_sig,
+        attempt_sig,
+        PsAttempt::Defaults(input, ps_defaults_key(&nonce)),
+    );
+}
+
+fn ps_begin_decide(
+    ctx: Option<String>,
+    id: String,
+    version: i64,
+    action: PsDecide,
+    reason_sig: Signal<String>,
+    attempt_sig: Signal<Option<PsAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let input = match ps_decide_input(ctx.as_deref(), version, action, &reason_sig.read()) {
+        Ok(held) => held,
+        Err(message) => {
+            ps_fail(failed_sig, SalesError::Invalid(message));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        ps_fail(
+            failed_sig,
+            SalesError::Unavailable(SECURE_KEY_TEXT.to_owned()),
+        );
+        return;
+    };
+    let key = ps_decide_key(&id, action, version, &nonce);
+    ps_set_attempt(
+        failed_sig,
+        notice_sig,
+        attempt_sig,
+        PsAttempt::Decide(id, input, key),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ps_begin_goods(
+    ctx: Option<String>,
+    expected: Option<GdDefaultRef>,
+    reason_sig: Signal<String>,
+    chart_sig: Signal<String>,
+    currency_sig: Signal<String>,
+    receivable_sig: Signal<String>,
+    payable_sig: Signal<String>,
+    revenue_sig: Signal<String>,
+    inventory_sig: Signal<String>,
+    clearing_sig: Signal<String>,
+    cogs_sig: Signal<String>,
+    input_tax_sig: Signal<String>,
+    output_tax_sig: Signal<String>,
+    cash_sig: Signal<String>,
+    attempt_sig: Signal<Option<PsAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let input = match gd_form_input(
+        ctx.as_deref(),
+        &reason_sig.read(),
+        &chart_sig.read(),
+        &currency_sig.read(),
+        &receivable_sig.read(),
+        &payable_sig.read(),
+        &revenue_sig.read(),
+        &inventory_sig.read(),
+        &clearing_sig.read(),
+        &cogs_sig.read(),
+        &input_tax_sig.read(),
+        &output_tax_sig.read(),
+        &cash_sig.read(),
+        expected,
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            ps_fail(failed_sig, SalesError::Invalid(message));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        ps_fail(
+            failed_sig,
+            SalesError::Unavailable(SECURE_KEY_TEXT.to_owned()),
+        );
+        return;
+    };
+    ps_set_attempt(
+        failed_sig,
+        notice_sig,
+        attempt_sig,
+        PsAttempt::Goods(input, gd_init_key(&nonce)),
+    );
+}
+
+fn ps_text_field(label: &str, aria: &str, sig: Signal<String>) -> Element {
+    let value = sig.read().clone();
+    rsx! {
+        label { class: "sal-label",
+            "{label}"
+            input {
+                class: "sal-input",
+                value: "{value}",
+                aria_label: "{aria}",
+                oninput: move |e| {
+                    let mut s = sig;
+                    s.set(e.value());
+                },
+            }
+        }
+    }
+}
+
+fn ps_rows_view(title: &str, rows: &[Row], empty: &str) -> Element {
+    if rows.is_empty() {
+        return rsx! {
+            h3 { class: "sal-h3", "{title}" }
+            p { class: "sal-muted", "{empty}" }
+        };
+    }
+    rsx! {
+        h3 { class: "sal-h3", "{title}" }
+        div { class: "sal-rows",
+            for row in rows {
+                div {
+                    key: "{row.id}",
+                    class: "sal-line",
+                    span {
+                        span { class: "sal-row-title", "{row.title}" }
+                        span { class: "sal-row-sub", "{row.sub}" }
+                    }
+                    span { class: "sal-row-amount", "{row.amount}" }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PostingSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let notice = use_signal(|| None::<String>);
+    let first = port.clone();
+    let psrun = use_resource(move || {
+        let p = first.clone();
+        async move { p.posting_view().await }
+    });
+    let second = port.clone();
+    let gdrun = use_resource(move || {
+        let p = second.clone();
+        async move { p.goods_posting_view().await }
+    });
+    let attempt = use_signal(|| None::<PsAttempt>);
+    let failed = use_signal(|| None::<SalesError>);
+    let third = port.clone();
+    let cmdrun = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let a = attempt.read().clone();
+            match a {
+                Some(a) => {
+                    let key = a.key().to_owned();
+                    let result = match &a {
+                        PsAttempt::Chart(input, key) => p.create_ps_chart(input, key).await,
+                        PsAttempt::Account(input, key) => p.create_ps_account(input, key).await,
+                        PsAttempt::Period(input, key) => p.create_ps_period(input, key).await,
+                        PsAttempt::Rate(input, key) => p.confirm_ps_rate(input, key).await,
+                        PsAttempt::Defaults(input, key) => {
+                            p.prepare_ps_defaults(input, key).await
+                        }
+                        PsAttempt::Decide(id, input, key) => {
+                            p.decide_ps_default(id, input, key).await
+                        }
+                        PsAttempt::Goods(input, key) => p.init_goods_posting(input, key).await,
+                    };
+                    Some((key, a, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let c_name = use_signal(String::new);
+    let c_base = use_signal(|| "THB".to_owned());
+    let c_basis = use_signal(|| "IFRS".to_owned());
+    let a_chart = use_signal(String::new);
+    let a_code = use_signal(String::new);
+    let a_name = use_signal(String::new);
+    let a_category = use_signal(|| "asset".to_owned());
+    let a_currency = use_signal(|| "THB".to_owned());
+    let a_control = use_signal(|| "false".to_owned());
+    let a_kind = use_signal(|| "none".to_owned());
+    let p_name = use_signal(String::new);
+    let p_start = use_signal(|| today_text(now_ms().unwrap_or_default()).unwrap_or_default());
+    let p_end = use_signal(|| today_text(now_ms().unwrap_or_default()).unwrap_or_default());
+    let r_currency = use_signal(|| "THB".to_owned());
+    let r_date = use_signal(|| today_text(now_ms().unwrap_or_default()).unwrap_or_default());
+    let r_quote = use_signal(String::new);
+    let r_note = use_signal(String::new);
+    let d_chart = use_signal(String::new);
+    let d_currency = use_signal(|| "THB".to_owned());
+    let d_recv = use_signal(String::new);
+    let d_rev = use_signal(String::new);
+    let d_tax = use_signal(String::new);
+    let d_reason = use_signal(String::new);
+    let x_reason = use_signal(String::new);
+    let x_picked = use_signal(|| None::<String>);
+    let g_reason = use_signal(String::new);
+    let g_chart = use_signal(String::new);
+    let g_currency = use_signal(|| "THB".to_owned());
+    let g_recv = use_signal(String::new);
+    let g_pay = use_signal(String::new);
+    let g_rev = use_signal(String::new);
+    let g_inv = use_signal(String::new);
+    let g_clear = use_signal(String::new);
+    let g_cogs = use_signal(String::new);
+    let g_intax = use_signal(String::new);
+    let g_outtax = use_signal(String::new);
+    let g_cash = use_signal(String::new);
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*cmdrun.read()).clone();
+        let Some(Some((came_key, _came, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key() {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let text = ps_done_text(&current, &receipt);
+                match &current {
+                    PsAttempt::Chart(_, _) => {
+                        let mut s = c_name;
+                        s.set(String::new());
+                    }
+                    PsAttempt::Account(_, _) => {
+                        let mut s = a_code;
+                        s.set(String::new());
+                        let mut s = a_name;
+                        s.set(String::new());
+                    }
+                    PsAttempt::Period(_, _) => {
+                        let mut s = p_name;
+                        s.set(String::new());
+                    }
+                    PsAttempt::Rate(_, _) => {
+                        let mut s = r_quote;
+                        s.set(String::new());
+                        let mut s = r_note;
+                        s.set(String::new());
+                    }
+                    PsAttempt::Defaults(_, _) => {
+                        let mut s = d_reason;
+                        s.set(String::new());
+                    }
+                    PsAttempt::Decide(_, _, _) => {
+                        let mut s = x_reason;
+                        s.set(String::new());
+                        let mut s = x_picked;
+                        s.set(None);
+                    }
+                    PsAttempt::Goods(_, _) => {
+                        let mut s = g_reason;
+                        s.set(String::new());
+                    }
+                }
+                let mut a = attempt;
+                a.set(None);
+                let mut f = failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(text));
+                let mut v = psrun;
+                v.restart();
+                let mut v = gdrun;
+                v.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let got_ps = psrun.read();
+    let ready_ps = match &*got_ps {
+        Some(Ok(held)) => Some(held.clone()),
+        _ => None,
+    };
+    let ps_waiting = got_ps.is_none();
+    let ps_error = match &*got_ps {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    drop(got_ps);
+    let got_gd = gdrun.read();
+    let ready_gd = match &*got_gd {
+        Some(Ok(held)) => Some(held.clone()),
+        _ => None,
+    };
+    let gd_waiting = got_gd.is_none();
+    let gd_error = match &*got_gd {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    drop(got_gd);
+    let ps_ctx = ready_ps
+        .as_ref()
+        .and_then(|held| held.context_key.clone());
+    let gd_ctx = ready_gd
+        .as_ref()
+        .and_then(|held| held.context_key.clone());
+    let gd_expected = ready_gd
+        .as_ref()
+        .and_then(|held| held.expected_sales_defaults.clone());
+    let busy = attempt.read().is_some();
+    let retry_ps = Callback::new(move |_: ()| {
+        let mut v = psrun;
+        v.restart();
+    });
+    let retry_gd = Callback::new(move |_: ()| {
+        let mut v = gdrun;
+        v.restart();
+    });
+    let retry_cmd = Callback::new(move |_: ()| {
+        let mut f = failed;
+        f.set(None);
+        if attempt.read().is_some() {
+            let mut r = cmdrun;
+            r.restart();
+        } else {
+            let mut v = psrun;
+            v.restart();
+            let mut v = gdrun;
+            v.restart();
+        }
+    });
+    let ctx_chart = ps_ctx.clone();
+    let on_chart = Callback::new(move |_: ()| {
+        ps_begin_chart(ctx_chart.clone(), c_name, c_base, c_basis, attempt, failed, notice);
+    });
+    let ctx_account = ps_ctx.clone();
+    let on_account = Callback::new(move |_: ()| {
+        ps_begin_account(
+            ctx_account.clone(),
+            a_chart,
+            a_code,
+            a_name,
+            a_category,
+            a_currency,
+            a_control,
+            a_kind,
+            attempt,
+            failed,
+            notice,
+        );
+    });
+    let ctx_period = ps_ctx.clone();
+    let on_period = Callback::new(move |_: ()| {
+        ps_begin_period(ctx_period.clone(), p_name, p_start, p_end, attempt, failed, notice);
+    });
+    let ctx_rate = ps_ctx.clone();
+    let on_rate = Callback::new(move |_: ()| {
+        ps_begin_rate(
+            ctx_rate.clone(),
+            r_currency,
+            r_date,
+            r_quote,
+            r_note,
+            attempt,
+            failed,
+            notice,
+        );
+    });
+    let ctx_defaults = ps_ctx.clone();
+    let on_defaults = Callback::new(move |_: ()| {
+        ps_begin_defaults(
+            ctx_defaults.clone(),
+            d_chart,
+            d_currency,
+            d_recv,
+            d_rev,
+            d_tax,
+            d_reason,
+            attempt,
+            failed,
+            notice,
+        );
+    });
+    let decide_view = ready_ps.clone();
+    let ctx_decide = ps_ctx.clone();
+    let on_approve = Callback::new(move |_: ()| {
+        let Some(view) = &decide_view else {
+            return;
+        };
+        let Some(picked) = x_picked.read().clone() else {
+            return;
+        };
+        let Some(item) = view.defaults.iter().find(|held| held.id == picked) else {
+            return;
+        };
+        ps_begin_decide(
+            ctx_decide.clone(),
+            item.id.clone(),
+            item.version,
+            PsDecide::Approve,
+            x_reason,
+            attempt,
+            failed,
+            notice,
+        );
+    });
+    let decide_view_reject = ready_ps.clone();
+    let ctx_decide_reject = ps_ctx.clone();
+    let on_reject = Callback::new(move |_: ()| {
+        let Some(view) = &decide_view_reject else {
+            return;
+        };
+        let Some(picked) = x_picked.read().clone() else {
+            return;
+        };
+        let Some(item) = view.defaults.iter().find(|held| held.id == picked) else {
+            return;
+        };
+        ps_begin_decide(
+            ctx_decide_reject.clone(),
+            item.id.clone(),
+            item.version,
+            PsDecide::Reject,
+            x_reason,
+            attempt,
+            failed,
+            notice,
+        );
+    });
+    let ctx_goods = gd_ctx.clone();
+    let expected_goods = gd_expected.clone();
+    let on_goods = Callback::new(move |_: ()| {
+        ps_begin_goods(
+            ctx_goods.clone(),
+            expected_goods.clone(),
+            g_reason,
+            g_chart,
+            g_currency,
+            g_recv,
+            g_pay,
+            g_rev,
+            g_inv,
+            g_clear,
+            g_cogs,
+            g_intax,
+            g_outtax,
+            g_cash,
+            attempt,
+            failed,
+            notice,
+        );
+    });
+    let top_notice = notice.read().clone();
+    let got_failed = failed.read().clone();
+    let held = busy && got_failed.as_ref().is_some_and(held_retry);
+    let ps_gate = ready_ps.as_ref().and_then(ps_notice);
+    let gd_gate = ready_gd.as_ref().and_then(gd_notice);
+    let can_chart = ready_ps.as_ref().is_some_and(ps_can_chart);
+    let can_account = ready_ps.as_ref().is_some_and(ps_can_account);
+    let can_period = ready_ps.as_ref().is_some_and(ps_can_period);
+    let can_rate = ready_ps.as_ref().is_some_and(ps_can_rate);
+    let can_defaults = ready_ps.as_ref().is_some_and(ps_can_defaults);
+    let can_goods = ready_gd.as_ref().is_some_and(gd_can_configure);
+    let chart_rows = ready_ps.as_ref().map(ps_chart_rows).unwrap_or_default();
+    let account_rows = ready_ps.as_ref().map(ps_account_rows).unwrap_or_default();
+    let period_rows = ready_ps.as_ref().map(ps_period_rows).unwrap_or_default();
+    let rate_rows = ready_ps.as_ref().map(ps_rate_rows).unwrap_or_default();
+    let default_rows = ready_ps.as_ref().map(ps_default_rows).unwrap_or_default();
+    let reviewable: Vec<PsDefault> = ready_ps
+        .as_ref()
+        .map(|held| {
+            held.defaults
+                .iter()
+                .filter(|item| !ps_default_actions(item).is_empty())
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let picked_text = x_picked.read().clone();
+    let picked_item = ready_ps.as_ref().and_then(|held| {
+        picked_text
+            .as_ref()
+            .and_then(|picked| held.defaults.iter().find(|item| &item.id == picked))
+            .cloned()
+    });
+    let can_approve =
+        picked_item.as_ref().is_some_and(|item| item.can_approve);
+    let can_reject = picked_item.as_ref().is_some_and(|item| item.can_reject);
+    let preparer_hint = ready_ps.as_ref().is_some_and(|held| {
+        held.available
+            && !held.can_create_chart
+            && !held.can_create_account
+            && !held.can_create_period
+            && !held.can_confirm_rate
+            && !held.can_prepare_defaults
+            && held.unavailable_reason.is_none()
+    });
+    let gd_configured = ready_gd
+        .as_ref()
+        .and_then(|held| held.configuration.clone());
+    let gd_rows = gd_configured.as_ref().map(gd_config_rows).unwrap_or_default();
+    let a_category_text = a_category.read().clone();
+    let a_control_text = a_control.read().clone();
+    let a_kind_text = a_kind.read().clone();
+    let x_reason_text = x_reason.read().clone();
+    let d_reason_text = d_reason.read().clone();
+    let g_reason_text = g_reason.read().clone();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Sales posting settings", &holding_slug)}
+            section { class: "sal-card", aria_label: "Service Sales posting",
+                h2 { class: "sal-h2", "Service Sales posting" }
+                p { class: "sal-muted", "Prepare charts, accounts, periods, exchange rates and sales posting defaults here. A different authorized person must approve or reject prepared defaults before documents can use them." }
+                if let Some(text) = &top_notice {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                if busy && got_failed.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &got_failed {
+                    { fail_block(error, retry_cmd) }
+                }
+                if ps_waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &ps_error {
+                    { fail_block(error, retry_ps) }
+                }
+                if let Some(held_view) = &ready_ps {
+                    if let Some(text) = &ps_gate {
+                        p { class: "sal-hint", "{text}" }
+                    }
+                    if held_view.available {
+                        { ps_rows_view("Charts", &chart_rows, "No charts yet.") }
+                        { ps_rows_view("Accounts", &account_rows, "No accounts yet.") }
+                        { ps_rows_view("Periods", &period_rows, "No periods yet.") }
+                        { ps_rows_view("Rates", &rate_rows, "No rates yet.") }
+                        h3 { class: "sal-h3", "Sales defaults" }
+                        if default_rows.is_empty() {
+                            p { class: "sal-muted", "No sales defaults yet." }
+                        }
+                        div { class: "sal-rows",
+                            for item in held_view.defaults.clone() {
+                                button {
+                                    key: "default-{item.id}",
+                                    class: "sal-row",
+                                    disabled: ps_default_actions(&item).is_empty(),
+                                    aria_label: "Review sales defaults {item.id}",
+                                    onclick: move |_| {
+                                        let mut s = x_picked;
+                                        s.set(Some(item.id.clone()));
+                                    },
+                                    span {
+                                        span { class: "sal-row-title", "{ps_status_text(&item.status)}" }
+                                        span { class: "sal-row-sub", "{ps_default_row(&item).sub}" }
+                                    }
+                                    span { class: "sal-row-amount", "{ps_default_row(&item).amount}" }
+                                }
+                            }
+                        }
+                        if !reviewable.is_empty() {
+                            if let Some(item) = &picked_item {
+                                p { class: "sal-muted", "Reviewing {item.id} · {item.reason}" }
+                            }
+                            label { class: "sal-label",
+                                "Review reason"
+                                textarea {
+                                    class: "sal-input",
+                                    rows: "2",
+                                    value: "{x_reason_text}",
+                                    aria_label: "Sales defaults review reason",
+                                    oninput: move |e| {
+                                        let mut s = x_reason;
+                                        s.set(e.value());
+                                    },
+                                }
+                            }
+                            div { class: "sal-action-row",
+                                button {
+                                    class: "sal-btn",
+                                    disabled: busy || !can_approve,
+                                    aria_label: "Approve sales defaults",
+                                    onclick: move |_| on_approve.call(()),
+                                    "Approve defaults"
+                                }
+                                button {
+                                    class: "sal-btn sal-btn-ghost",
+                                    disabled: busy || !can_reject,
+                                    aria_label: "Reject sales defaults",
+                                    onclick: move |_| on_reject.call(()),
+                                    "Reject defaults"
+                                }
+                            }
+                        }
+                    }
+                    if preparer_hint {
+                        p { class: "sal-hint", "An authorized Company Finance preparer can prepare posting references here. Contact your Company administrator for posting setup access." }
+                    }
+                }
+            }
+            if can_chart {
+                section { class: "sal-card", aria_label: "New chart",
+                    h2 { class: "sal-h2", "Add chart" }
+                    p { class: "sal-hint", "Your permission is checked again when it is recorded." }
+                    { ps_text_field("Chart name", "New chart name", c_name) }
+                    { ps_text_field("Base currency", "New chart base currency", c_base) }
+                    { ps_text_field("Accounting basis", "New chart accounting basis", c_basis) }
+                    div { class: "sal-action-row",
+                        button {
+                            class: "sal-btn",
+                            disabled: busy,
+                            aria_label: "Save chart",
+                            onclick: move |_| on_chart.call(()),
+                            "Save chart"
+                        }
+                    }
+                }
+            }
+            if can_account {
+                section { class: "sal-card", aria_label: "New account",
+                    h2 { class: "sal-h2", "Add account" }
+                    p { class: "sal-hint", "Your permission is checked again when it is recorded." }
+                    { ps_text_field("Chart ID", "New account chart", a_chart) }
+                    { ps_text_field("Account code", "New account code", a_code) }
+                    { ps_text_field("Account name", "New account name", a_name) }
+                    label { class: "sal-label",
+                        "Category"
+                        select {
+                            class: "sal-input",
+                            value: "{a_category_text}",
+                            aria_label: "New account category",
+                            onchange: move |e| {
+                                let mut s = a_category;
+                                s.set(e.value());
+                            },
+                            for category in PS_CATEGORIES {
+                                option { key: "{category}", value: "{category}", "{category}" }
+                            }
+                        }
+                    }
+                    { ps_text_field("Account currency", "New account currency", a_currency) }
+                    label { class: "sal-label",
+                        "Control account"
+                        select {
+                            class: "sal-input",
+                            value: "{a_control_text}",
+                            aria_label: "New account control flag",
+                            onchange: move |e| {
+                                let mut s = a_control;
+                                s.set(e.value());
+                            },
+                            option { value: "false", "Not a control account" }
+                            option { value: "true", "Control account" }
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Control kind"
+                        select {
+                            class: "sal-input",
+                            value: "{a_kind_text}",
+                            aria_label: "New account control kind",
+                            onchange: move |e| {
+                                let mut s = a_kind;
+                                s.set(e.value());
+                            },
+                            for kind in PS_CONTROL_KINDS {
+                                option { key: "{kind}", value: "{kind}", "{kind}" }
+                            }
+                        }
+                    }
+                    div { class: "sal-action-row",
+                        button {
+                            class: "sal-btn",
+                            disabled: busy,
+                            aria_label: "Save account",
+                            onclick: move |_| on_account.call(()),
+                            "Save account"
+                        }
+                    }
+                }
+            }
+            if can_period {
+                section { class: "sal-card", aria_label: "New period",
+                    h2 { class: "sal-h2", "Add period" }
+                    p { class: "sal-hint", "Your permission is checked again when it is recorded." }
+                    { ps_text_field("Period name", "New period name", p_name) }
+                    { ps_text_field("Start date", "New period start date", p_start) }
+                    { ps_text_field("End date", "New period end date", p_end) }
+                    div { class: "sal-action-row",
+                        button {
+                            class: "sal-btn",
+                            disabled: busy,
+                            aria_label: "Save period",
+                            onclick: move |_| on_period.call(()),
+                            "Save period"
+                        }
+                    }
+                }
+            }
+            if can_rate {
+                section { class: "sal-card", aria_label: "Confirm rate",
+                    h2 { class: "sal-h2", "Confirm exchange rate" }
+                    p { class: "sal-hint", "Your permission is checked again when it is recorded." }
+                    { ps_text_field("Currency", "New rate currency", r_currency) }
+                    { ps_text_field("Effective date", "New rate effective date", r_date) }
+                    { ps_text_field("Currency per USD", "New rate currency per USD", r_quote) }
+                    { ps_text_field("Rate note", "New rate note", r_note) }
+                    div { class: "sal-action-row",
+                        button {
+                            class: "sal-btn",
+                            disabled: busy,
+                            aria_label: "Confirm rate",
+                            onclick: move |_| on_rate.call(()),
+                            "Confirm rate"
+                        }
+                    }
+                }
+            }
+            if can_defaults {
+                section { class: "sal-card", aria_label: "Prepare sales defaults",
+                    h2 { class: "sal-h2", "Prepare sales defaults" }
+                    p { class: "sal-hint", "Your permission is checked again when it is recorded. Another authorized person must approve these defaults." }
+                    { ps_text_field("Chart ID", "Sales defaults chart", d_chart) }
+                    { ps_text_field("Currency", "Sales defaults currency", d_currency) }
+                    { ps_text_field("Receivable account ID", "Sales defaults receivable account", d_recv) }
+                    { ps_text_field("Revenue account ID", "Sales defaults revenue account", d_rev) }
+                    { ps_text_field("Output VAT account ID", "Sales defaults VAT account", d_tax) }
+                    label { class: "sal-label",
+                        "Reason"
+                        textarea {
+                            class: "sal-input",
+                            rows: "2",
+                            value: "{d_reason_text}",
+                            aria_label: "Sales defaults reason",
+                            oninput: move |e| {
+                                let mut s = d_reason;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    div { class: "sal-action-row",
+                        button {
+                            class: "sal-btn",
+                            disabled: busy,
+                            aria_label: "Prepare sales defaults",
+                            onclick: move |_| on_defaults.call(()),
+                            "Prepare defaults"
+                        }
+                    }
+                }
+            }
+            section { class: "sal-card", aria_label: "Goods Sales posting",
+                h2 { class: "sal-h2", "Goods Sales posting" }
+                p { class: "sal-muted", "Initial Goods posting setup only. Choose actual accounts for all posting roles; the saved mapping is read-only." }
+                if gd_waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &gd_error {
+                    { fail_block(error, retry_gd) }
+                }
+                if let Some(held_view) = &ready_gd {
+                    if let Some(text) = &gd_gate {
+                        p { class: "sal-hint", "{text}" }
+                    }
+                    if held_view.configured == Some(true) {
+                        p { class: "sal-muted", "Goods posting is configured. The mapping below is read-only." }
+                        div { class: "sal-rows",
+                            for row in gd_rows {
+                                div {
+                                    key: "goods-{row.id}",
+                                    class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{row.title}" }
+                                        span { class: "sal-row-sub", "{row.sub}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if can_goods {
+                        { ps_text_field("Chart ID", "Goods posting chart", g_chart) }
+                        { ps_text_field("Currency", "Goods posting currency", g_currency) }
+                        { ps_text_field("Receivable account ID", "Goods posting receivable account", g_recv) }
+                        { ps_text_field("Payable account ID", "Goods posting payable account", g_pay) }
+                        { ps_text_field("Revenue account ID", "Goods posting revenue account", g_rev) }
+                        { ps_text_field("Inventory account ID", "Goods posting inventory account", g_inv) }
+                        { ps_text_field("Clearing account ID", "Goods posting clearing account", g_clear) }
+                        { ps_text_field("COGS account ID", "Goods posting COGS account", g_cogs) }
+                        { ps_text_field("Input tax account ID", "Goods posting input tax account", g_intax) }
+                        { ps_text_field("Output tax account ID", "Goods posting output tax account", g_outtax) }
+                        { ps_text_field("Cash account ID", "Goods posting cash account", g_cash) }
+                        label { class: "sal-label",
+                            "Reason"
+                            textarea {
+                                class: "sal-input",
+                                rows: "2",
+                                value: "{g_reason_text}",
+                                aria_label: "Goods posting reason",
+                                oninput: move |e| {
+                                    let mut s = g_reason;
+                                    s.set(e.value());
+                                },
+                            }
+                        }
+                        div { class: "sal-action-row",
+                            button {
+                                class: "sal-btn",
+                                disabled: busy,
+                                aria_label: "Save goods posting setup",
+                                onclick: move |_| on_goods.call(()),
+                                "Save goods posting setup"
+                            }
+                        }
+                    }
+                    if held_view.available && held_view.configured == Some(false) && !can_goods && gd_gate.is_none() {
+                        p { class: "sal-hint", "Goods posting cannot be set up from your current role. An authorized Company Finance preparer can complete the initial setup." }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn is_status_text(status: &str) -> String {
+    match status {
+        "draft" => "Draft".to_owned(),
+        "submitted" => "Submitted".to_owned(),
+        "approved" => "Approved".to_owned(),
+        "rejected" => "Rejected".to_owned(),
+        "cancelled" => "Cancelled".to_owned(),
+        "posted" => "Posted".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn is_act_text(act: IsAct) -> &'static str {
+    match act {
+        IsAct::Submit => "Submit count",
+        IsAct::Approve => "Approve count",
+        IsAct::Post => "Post count",
+        IsAct::Reject => "Reject count",
+        IsAct::Cancel => "Cancel count",
+    }
+}
+
+pub fn is_notice(view: &IsView) -> Option<String> {
+    match view.unavailable_reason.as_deref() {
+        Some("stock-authority-required") => {
+            Some("Use a current Stock preparer with read authority.".to_owned())
+        }
+        Some("goods-posting-required") => {
+            Some("Configure Sales Goods posting first, then reload this page.".to_owned())
+        }
+        Some("selection-required") => {
+            Some("Choose a warehouse, product and count date, then reload the selection.".to_owned())
+        }
+        Some("selection-unavailable") => Some(
+            "Choose an active stock item and warehouse in the selected Stock scope.".to_owned(),
+        ),
+        Some("prior-stock-history") => {
+            Some("Existing stock cannot be initialized again.".to_owned())
+        }
+        Some("variance-account-required") => Some(
+            "The variance account 5400 must be available before counting.".to_owned(),
+        ),
+        Some("period-required") => {
+            Some("An open posting period must cover the count date.".to_owned())
+        }
+        _ => None,
+    }
+}
+
+pub fn is_can_seed(view: &IsView) -> bool {
+    view.available && view.can_prepare && view.context_key.is_some()
+}
+
+fn is_opt_text(value: &Option<String>) -> String {
+    value.clone().unwrap_or_default()
+}
+
+pub fn is_warehouse_row(item: &IsWarehouse) -> Row {
+    let title = is_opt_text(&item.name);
+    Row {
+        id: item.id.clone().unwrap_or_else(|| title.clone()),
+        title,
+        sub: is_opt_text(&item.branch_id),
+        amount: String::new(),
+    }
+}
+
+pub fn is_product_row(item: &IsProduct) -> Row {
+    let title = is_opt_text(&item.name);
+    Row {
+        id: item.id.clone().unwrap_or_else(|| title.clone()),
+        title,
+        sub: join_bits(&[
+            &is_opt_text(&item.sku),
+            &is_opt_text(&item.unit),
+            &is_opt_text(&item.tracking_mode),
+        ]),
+        amount: String::new(),
+    }
+}
+
+pub fn is_branch_row(item: &IsBranch) -> Row {
+    let title = is_opt_text(&item.name);
+    Row {
+        id: item.id.clone().unwrap_or_else(|| title.clone()),
+        title,
+        sub: String::new(),
+        amount: String::new(),
+    }
+}
+
+pub fn is_record_row(record: &IsRecord) -> Row {
+    Row {
+        id: record.id.clone(),
+        title: record.number.clone(),
+        sub: join_bits(&[
+            &record.warehouse_name,
+            &record.product_name,
+            &is_status_text(&record.status),
+        ]),
+        amount: record.counted_value.clone(),
+    }
+}
+
+pub fn is_lot_rows(record: &IsRecord) -> Vec<Row> {
+    record
+        .lots
+        .iter()
+        .enumerate()
+        .map(|(index, lot)| {
+            let title = lot
+                .lot_code
+                .clone()
+                .filter(|held| !held.is_empty())
+                .or_else(|| lot.serial_number.clone())
+                .unwrap_or_else(|| format!("Lot {}", index + 1));
+            Row {
+                id: title.clone(),
+                title,
+                sub: join_bits(&[
+                    &is_opt_text(&lot.manufactured_date),
+                    &is_opt_text(&lot.expiry_date),
+                    &lot.counted_quantity,
+                ]),
+                amount: is_opt_text(&lot.unit_cost),
+            }
+        })
+        .collect()
+}
+
+pub fn is_decision_rows(record: &IsRecord) -> Vec<Row> {
+    record
+        .decisions
+        .iter()
+        .map(|decision| Row {
+            id: format!("{}:{}", decision.action, decision.created_at),
+            title: decision.action.clone(),
+            sub: join_bits(&[&decision.actor_name, &is_opt_text(&decision.reason)]),
+            amount: String::new(),
+        })
+        .collect()
+}
+
+pub fn is_actions(record: &IsRecord) -> Vec<IsAct> {
+    let mut actions = Vec::new();
+    if record.can_submit {
+        actions.push(IsAct::Submit);
+    }
+    if record.can_approve {
+        actions.push(IsAct::Approve);
+    }
+    if record.can_post {
+        actions.push(IsAct::Post);
+    }
+    if record.can_reject {
+        actions.push(IsAct::Reject);
+    }
+    if record.can_cancel {
+        actions.push(IsAct::Cancel);
+    }
+    actions
+}
+
+pub fn is_decimal_ok(text: &str, digits: usize) -> bool {
+    let held = text.trim();
+    let (whole, fraction) = match held.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (held, None),
+    };
+    !whole.is_empty()
+        && whole.chars().count() <= 12
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && fraction.is_none_or(|part| {
+            !part.is_empty()
+                && part.chars().count() <= digits
+                && part.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn is_id_field(value: &str) -> Result<String, String> {
+    let held = value.trim();
+    if held.is_empty()
+        || held.chars().count() > 200
+        || held.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        || held.contains('/')
+        || held.contains('\\')
+    {
+        return Err("Use a valid initial stock selection.".to_owned());
+    }
+    Ok(held.to_owned())
+}
+
+pub fn is_selection_input(
+    warehouse_id: &str,
+    product_id: &str,
+    count_date: &str,
+) -> Result<(String, String, String), String> {
+    let warehouse = is_id_field(warehouse_id)?;
+    let product = is_id_field(product_id)?;
+    let date = count_date.trim();
+    if !valid_date(date) {
+        return Err("Use a valid count date.".to_owned());
+    }
+    Ok((warehouse, product, date.to_owned()))
+}
+
+pub fn is_form_input(
+    ctx: Option<&str>,
+    warehouse_id: &str,
+    product_id: &str,
+    count_date: &str,
+    reason: &str,
+    counted_quantity: &str,
+    unit_cost: &str,
+) -> Result<IsSeedIn, String> {
+    let context_key = ps_ctx_text(ctx)?;
+    let (warehouse, product, date) = is_selection_input(warehouse_id, product_id, count_date)?;
+    let reason = reason.trim();
+    if !(5..=2000).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
+        return Err("Use a reason of 5 to 2000 characters.".to_owned());
+    }
+    if !is_decimal_ok(counted_quantity, 3) {
+        return Err("Enter a counted quantity with up to three decimals.".to_owned());
+    }
+    let cost = unit_cost.trim();
+    let unit_cost = if cost.is_empty() {
+        None
+    } else if is_decimal_ok(cost, 2) {
+        Some(cost.to_owned())
+    } else {
+        return Err("Enter a unit cost with up to two decimals.".to_owned());
+    };
+    Ok(IsSeedIn {
+        context_key,
+        warehouse_id: warehouse,
+        product_id: product,
+        count_date: date,
+        reason: reason.to_owned(),
+        counted_quantity: counted_quantity.trim().to_owned(),
+        unit_cost,
+    })
+}
+
+pub fn is_transition_input(
+    act: IsAct,
+    expected_version: i64,
+    reason: &str,
+) -> Result<IsTransitionIn, String> {
+    if expected_version < 1 {
+        return Err("Refresh the stock count before continuing.".to_owned());
+    }
+    let held = reason.trim();
+    if held.is_empty() {
+        if act != IsAct::Submit {
+            return Err("Use a reason of 3 to 2000 characters.".to_owned());
+        }
+        return Ok(IsTransitionIn {
+            expected_version,
+            reason: None,
+        });
+    }
+    if !(3..=2000).contains(&held.chars().count()) || held.chars().any(char::is_control) {
+        return Err("Use a reason of 3 to 2000 characters.".to_owned());
+    }
+    Ok(IsTransitionIn {
+        expected_version,
+        reason: Some(held.to_owned()),
+    })
+}
+
+pub fn is_seed_key(nonce: &str) -> String {
+    format!("sales-initial-stock-{nonce}")
+}
+
+pub fn is_action_key(id: &str, act: IsAct, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-initial-stock-",
+        id,
+        format!("{}-v{}-{}", act.as_str(), version, nonce),
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IsSeedAttempt {
+    input: IsSeedIn,
+    key: String,
+}
+
+fn is_seed_receipt_text(receipt: &IsSeedReceipt) -> String {
+    format!("Initial count captured: {}.", receipt.count_id)
+}
+
+fn is_receipt_text(receipt: &IsReceipt) -> String {
+    format!(
+        "Count {}: {}.",
+        is_status_text(&receipt.status),
+        receipt.id
+    )
+}
+
+fn begin_is_seed(
+    ctx: Option<String>,
+    warehouse_sig: Signal<String>,
+    product_sig: Signal<String>,
+    date_sig: Signal<String>,
+    reason_sig: Signal<String>,
+    qty_sig: Signal<String>,
+    cost_sig: Signal<String>,
+    attempt_sig: Signal<Option<IsSeedAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let fail = |message: String| {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Invalid(message)));
+    };
+    let input = match is_form_input(
+        ctx.as_deref(),
+        &warehouse_sig.read(),
+        &product_sig.read(),
+        &date_sig.read(),
+        &reason_sig.read(),
+        &qty_sig.read(),
+        &cost_sig.read(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            fail(message);
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = attempt_sig;
+    a.set(Some(IsSeedAttempt {
+        input,
+        key: is_seed_key(&nonce),
+    }));
+    let mut f = failed_sig;
+    f.set(None);
+    let mut m = notice_sig;
+    m.set(None);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IsActAttempt {
+    act: IsAct,
+    input: IsTransitionIn,
+    key: String,
+}
+
+fn begin_is_action(
+    act: IsAct,
+    id: String,
+    version: i64,
+    reason_sig: Signal<String>,
+    attempt_sig: Signal<Option<IsActAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let fail = |message: String| {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Invalid(message)));
+    };
+    let input = match is_transition_input(act, version, &reason_sig.read()) {
+        Ok(held) => held,
+        Err(message) => {
+            fail(message);
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = attempt_sig;
+    a.set(Some(IsActAttempt {
+        act,
+        input,
+        key: is_action_key(&id, act, version, &nonce),
+    }));
+    let mut f = failed_sig;
+    f.set(None);
+    let mut m = notice_sig;
+    m.set(None);
+}
+
+#[allow(non_snake_case)]
+pub fn InitialStockSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let notice = use_signal(|| None::<String>);
+    let sel = use_signal(|| None::<(String, String, String)>);
+    let s_wh = use_signal(String::new);
+    let s_prod = use_signal(String::new);
+    let s_date = use_signal(|| today_text(now_ms().unwrap_or_default()).unwrap_or_default());
+    let s_reason = use_signal(String::new);
+    let s_qty = use_signal(String::new);
+    let s_cost = use_signal(String::new);
+    let sel_failed = use_signal(|| None::<SalesError>);
+    let attempt = use_signal(|| None::<IsSeedAttempt>);
+    let failed = use_signal(|| None::<SalesError>);
+    let first = port.clone();
+    let viewrun = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let picked = sel.read().clone();
+            match picked {
+                Some((warehouse, product, date)) => {
+                    p.initial_view(Some(&warehouse), Some(&product), Some(&date))
+                        .await
+                }
+                None => p.initial_view(None, None, None).await,
+            }
+        }
+    });
+    let second = port.clone();
+    let seedrun = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let a = attempt.read().clone();
+            match a {
+                Some(a) => Some((a.key.clone(), p.capture_initial_seed(&a.input, &a.key).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*seedrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut f = failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(is_seed_receipt_text(&receipt)));
+                let mut r = s_reason;
+                r.set(String::new());
+                let mut q = s_qty;
+                q.set(String::new());
+                let mut c = s_cost;
+                c.set(String::new());
+                let mut v = viewrun;
+                v.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let busy = attempt.read().is_some();
+    let retry_view = Callback::new(move |_: ()| {
+        let mut v = viewrun;
+        v.restart();
+    });
+    let retry_seed = Callback::new(move |_: ()| {
+        let mut f = failed;
+        f.set(None);
+        if attempt.read().is_some() {
+            let mut r = seedrun;
+            r.restart();
+        } else {
+            let mut v = viewrun;
+            v.restart();
+        }
+    });
+    let on_load = Callback::new(move |_: ()| {
+        match is_selection_input(&s_wh.read(), &s_prod.read(), &s_date.read()) {
+            Ok(picked) => {
+                let mut f = sel_failed;
+                f.set(None);
+                let mut s = sel;
+                s.set(Some(picked));
+                let mut v = viewrun;
+                v.restart();
+            }
+            Err(message) => {
+                let mut f = sel_failed;
+                f.set(Some(SalesError::Invalid(message)));
+            }
+        }
+    });
+    let got = viewrun.read();
+    let ready_view = match &*got {
+        Some(Ok(held)) => Some(held.clone()),
+        _ => None,
+    };
+    let waiting = got.is_none();
+    let view_error = match &*got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let can_seed = ready_view.as_ref().is_some_and(is_can_seed);
+    let seed_ctx = ready_view
+        .as_ref()
+        .and_then(|held| held.context_key.clone());
+    let on_seed = Callback::new(move |_: ()| {
+        begin_is_seed(
+            seed_ctx.clone(),
+            s_wh,
+            s_prod,
+            s_date,
+            s_reason,
+            s_qty,
+            s_cost,
+            attempt,
+            failed,
+            notice,
+        );
+    });
+    let top_notice = notice.read().clone();
+    let got_failed = failed.read().clone();
+    let got_sel_failed = sel_failed.read().clone();
+    let held = busy && got_failed.as_ref().is_some_and(held_retry);
+    let wh_rows = ready_view
+        .as_ref()
+        .map(|held| held.warehouses.iter().map(is_warehouse_row).collect::<Vec<Row>>())
+        .unwrap_or_default();
+    let prod_rows = ready_view
+        .as_ref()
+        .map(|held| held.products.iter().map(is_product_row).collect::<Vec<Row>>())
+        .unwrap_or_default();
+    let branch_rows = ready_view
+        .as_ref()
+        .map(|held| held.branches.iter().map(is_branch_row).collect::<Vec<Row>>())
+        .unwrap_or_default();
+    let gate_notice = ready_view.as_ref().and_then(is_notice);
+    let readiness_text = ready_view
+        .as_ref()
+        .map(|held| {
+            let word = |ready: bool| if ready { "Ready" } else { "Not ready" };
+            format!(
+                "Goods posting: {} · Variance account: {} · Posting period: {}",
+                word(held.goods_configured),
+                word(held.variance_account_available),
+                word(held.posting_period_available)
+            )
+        })
+        .unwrap_or_default();
+    let wh_text = s_wh.read().clone();
+    let prod_text = s_prod.read().clone();
+    let date_text = s_date.read().clone();
+    let reason_text = s_reason.read().clone();
+    let qty_text = s_qty.read().clone();
+    let cost_text = s_cost.read().clone();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Initial stock settings", &holding_slug)}
+            section { class: "sal-card", aria_label: "Initial stock settings",
+                h2 { class: "sal-h2", "Initial stock settings" }
+                if let Some(text) = &top_notice {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if let Some(held_view) = &ready_view {
+                    if let Some(text) = &gate_notice {
+                        p { class: "sal-hint", "{text}" }
+                    }
+                    p { class: "sal-muted", "{readiness_text}" }
+                    if held_view.available {
+                        if !wh_rows.is_empty() {
+                            p { class: "sal-hint", "Warehouses" }
+                            div { class: "sal-rows",
+                                for row in wh_rows {
+                                    div { key: "{row.id}", class: "sal-line",
+                                        span {
+                                            span { class: "sal-row-title", "{row.title}" }
+                                            span { class: "sal-row-sub", "{row.sub}" }
+                                        }
+                                        span { class: "sal-row-amount", "{row.amount}" }
+                                    }
+                                }
+                            }
+                        }
+                        if !prod_rows.is_empty() {
+                            p { class: "sal-hint", "Stock items" }
+                            div { class: "sal-rows",
+                                for row in prod_rows {
+                                    div { key: "{row.id}", class: "sal-line",
+                                        span {
+                                            span { class: "sal-row-title", "{row.title}" }
+                                            span { class: "sal-row-sub", "{row.sub}" }
+                                        }
+                                        span { class: "sal-row-amount", "{row.amount}" }
+                                    }
+                                }
+                            }
+                        }
+                        if !branch_rows.is_empty() {
+                            p { class: "sal-hint", "Branches" }
+                            div { class: "sal-rows",
+                                for row in branch_rows {
+                                    div { key: "{row.id}", class: "sal-line",
+                                        span {
+                                            span { class: "sal-row-title", "{row.title}" }
+                                            span { class: "sal-row-sub", "{row.sub}" }
+                                        }
+                                        span { class: "sal-row-amount", "{row.amount}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                label { class: "sal-label",
+                    "Warehouse ID"
+                    input {
+                        class: "sal-input",
+                        value: "{wh_text}",
+                        aria_label: "Initial stock warehouse ID",
+                        oninput: move |e| {
+                            let mut s = s_wh;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Stock item ID"
+                    input {
+                        class: "sal-input",
+                        value: "{prod_text}",
+                        aria_label: "Initial stock item ID",
+                        oninput: move |e| {
+                            let mut s = s_prod;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Count date"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{date_text}",
+                        aria_label: "Initial stock count date",
+                        oninput: move |e| {
+                            let mut s = s_date;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        aria_label: "Load initial stock selection",
+                        onclick: move |_| on_load.call(()),
+                        "Load selection"
+                    }
+                }
+                if let Some(error) = &got_sel_failed {
+                    { fail_block(error, retry_view) }
+                }
+            }
+            if can_seed {
+                section { class: "sal-card", aria_label: "Capture initial count",
+                    h2 { class: "sal-h2", "Capture initial count" }
+                    p { class: "sal-hint", "Your permission is checked again when it is recorded." }
+                    label { class: "sal-label",
+                        "Counted quantity"
+                        input {
+                            class: "sal-input sal-res-qty",
+                            value: "{qty_text}",
+                            inputmode: "decimal",
+                            aria_label: "Initial counted quantity",
+                            oninput: move |e| {
+                                let mut s = s_qty;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Unit cost"
+                        input {
+                            class: "sal-input sal-res-qty",
+                            value: "{cost_text}",
+                            inputmode: "decimal",
+                            aria_label: "Initial unit cost",
+                            oninput: move |e| {
+                                let mut s = s_cost;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label",
+                        "Reason"
+                        textarea {
+                            class: "sal-input",
+                            rows: "2",
+                            value: "{reason_text}",
+                            aria_label: "Initial count reason",
+                            oninput: move |e| {
+                                let mut s = s_reason;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    div { class: "sal-action-row",
+                        button {
+                            class: "sal-btn",
+                            disabled: busy,
+                            aria_label: "Capture initial count",
+                            onclick: move |_| on_seed.call(()),
+                            "Capture initial count"
+                        }
+                    }
+                    if busy && got_failed.is_none() {
+                        p { class: "sal-muted", role: "status", "Working…" }
+                    }
+                    if held {
+                        p { class: "sal-hint", "{HELD_TEXT}" }
+                    }
+                    if let Some(error) = &got_failed {
+                        { fail_block(error, retry_seed) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn InitialStockRecord(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let notice = use_signal(|| None::<String>);
+    let s_reason = use_signal(String::new);
+    let attempt = use_signal(|| None::<IsActAttempt>);
+    let failed = use_signal(|| None::<SalesError>);
+    let first = port.clone();
+    let held_id = id.clone();
+    let viewrun = use_resource(move || {
+        let p = first.clone();
+        let wanted = held_id.clone();
+        async move { p.initial_record(&wanted).await }
+    });
+    let second = port.clone();
+    let held_id2 = id.clone();
+    let cmdrun = use_resource(move || {
+        let p = second.clone();
+        let wanted = held_id2.clone();
+        async move {
+            let a = attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.transition_initial(&wanted, a.act, &a.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*cmdrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut f = failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(is_receipt_text(&receipt)));
+                let mut r = s_reason;
+                r.set(String::new());
+                let mut v = viewrun;
+                v.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let busy = attempt.read().is_some();
+    let retry_view = Callback::new(move |_: ()| {
+        let mut v = viewrun;
+        v.restart();
+    });
+    let retry_cmd = Callback::new(move |_: ()| {
+        let mut f = failed;
+        f.set(None);
+        if attempt.read().is_some() {
+            let mut r = cmdrun;
+            r.restart();
+        } else {
+            let mut v = viewrun;
+            v.restart();
+        }
+    });
+    let got = viewrun.read();
+    let ready_view = match &*got {
+        Some(Ok(held)) => held.clone(),
+        _ => None,
+    };
+    let missing = matches!(&*got, Some(Ok(None)));
+    let waiting = got.is_none();
+    let view_error = match &*got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let record = ready_view.as_ref().and_then(|held| held.record.clone());
+    let actions = record.as_ref().map(is_actions).unwrap_or_default();
+    let action_targets: Vec<(IsAct, String, i64)> = actions
+        .iter()
+        .map(|act| {
+            let held = record.as_ref().expect("record");
+            (*act, held.id.clone(), held.version)
+        })
+        .collect();
+    let record_row = record.as_ref().map(is_record_row);
+    let lot_rows = record.as_ref().map(is_lot_rows).unwrap_or_default();
+    let decision_rows = record
+        .as_ref()
+        .map(is_decision_rows)
+        .unwrap_or_default();
+    let top_notice = notice.read().clone();
+    let got_failed = failed.read().clone();
+    let held = busy && got_failed.as_ref().is_some_and(held_retry);
+    let reason_text = s_reason.read().clone();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Initial stock count", &holding_slug)}
+            section { class: "sal-card", aria_label: "Initial stock count",
+                h2 { class: "sal-h2", "Initial stock count" }
+                if let Some(text) = &top_notice {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if missing {
+                    { not_found("Initial stock count") }
+                }
+                if let Some(row) = &record_row {
+                    div { class: "sal-line",
+                        span {
+                            span { class: "sal-row-title", "{row.title}" }
+                            span { class: "sal-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sal-row-amount", "{row.amount}" }
+                    }
+                }
+                if let Some(held_record) = &record {
+                    p { class: "sal-muted",
+                        "Counted {held_record.counted_quantity} · Value {held_record.counted_value} · Version {held_record.version}"
+                    }
+                    if let Some(cost) = &held_record.unit_cost {
+                        p { class: "sal-muted", "Unit cost: {cost}" }
+                    }
+                    if !lot_rows.is_empty() {
+                        p { class: "sal-hint", "Lots" }
+                        div { class: "sal-rows",
+                            for row in lot_rows {
+                                div { key: "{row.id}", class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{row.title}" }
+                                        span { class: "sal-row-sub", "{row.sub}" }
+                                    }
+                                    span { class: "sal-row-amount", "{row.amount}" }
+                                }
+                            }
+                        }
+                    }
+                    if !decision_rows.is_empty() {
+                        p { class: "sal-hint", "Decisions" }
+                        div { class: "sal-rows",
+                            for row in decision_rows {
+                                div { key: "{row.id}", class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{row.title}" }
+                                        span { class: "sal-row-sub", "{row.sub}" }
+                                    }
+                                    span { class: "sal-row-amount", "{row.amount}" }
+                                }
+                            }
+                        }
+                    }
+                    if !actions.is_empty() {
+                        label { class: "sal-label",
+                            "Reason"
+                            textarea {
+                                class: "sal-input",
+                                rows: "2",
+                                value: "{reason_text}",
+                                aria_label: "Initial count decision reason",
+                                oninput: move |e| {
+                                    let mut s = s_reason;
+                                    s.set(e.value());
+                                },
+                            }
+                        }
+                        div { class: "sal-action-row",
+                            for (act, aid, aver) in action_targets {
+                                button {
+                                    key: "{act.as_str()}",
+                                    class: "sal-btn",
+                                    disabled: busy,
+                                    aria_label: "{is_act_text(act)}",
+                                    onclick: move |_| {
+                                        begin_is_action(
+                                            act,
+                                            aid.clone(),
+                                            aver,
+                                            s_reason,
+                                            attempt,
+                                            failed,
+                                            notice,
+                                        );
+                                    },
+                                    "{is_act_text(act)}"
+                                }
+                            }
+                        }
+                        if busy && got_failed.is_none() {
+                            p { class: "sal-muted", role: "status", "Working…" }
+                        }
+                        if held {
+                            p { class: "sal-hint", "{HELD_TEXT}" }
+                        }
+                        if let Some(error) = &got_failed {
+                            { fail_block(error, retry_cmd) }
                         }
                     }
                 }

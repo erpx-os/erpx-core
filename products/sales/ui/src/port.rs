@@ -47,6 +47,8 @@ impl Action {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub id: String,
+    pub product_id: String,
+    pub tax_bps: i64,
     pub sku: String,
     pub description: String,
     pub quantity_milli: i64,
@@ -63,6 +65,9 @@ pub struct Line {
 pub struct Detail {
     pub doc: Doc,
     pub party_id: String,
+    pub warehouse_id: Option<String>,
+    pub price_list_id: Option<String>,
+    pub discount_reason: Option<String>,
     pub version: i64,
     pub order_date: String,
     pub due_date: String,
@@ -114,6 +119,33 @@ pub struct FulfillReceipt {
 pub struct InvoiceReceipt {
     pub id: String,
     pub invoice_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocLineIn {
+    pub product_id: String,
+    pub quantity_milli: i64,
+    pub price_minor: i64,
+    pub tax_bps: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocInput {
+    pub kind: String,
+    pub party_id: String,
+    pub warehouse_id: Option<String>,
+    pub order_date: String,
+    pub due_date: String,
+    pub note: String,
+    pub price_list_id: Option<String>,
+    pub discount_reason: Option<String>,
+    pub lines: Vec<DocLineIn>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocReceipt {
+    pub id: String,
+    pub version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -337,6 +369,621 @@ pub struct FuReceipt {
     pub status: String,
 }
 
+pub const NT_CHANNELS: [&str; 4] = ["phone", "email", "meeting", "other"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NtCustomer {
+    pub id: String,
+    pub name: String,
+    pub code: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NtOrder {
+    pub id: String,
+    pub party_id: String,
+    pub party_name: String,
+    pub number: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NtNote {
+    pub id: String,
+    pub company_id: String,
+    pub customer_id: String,
+    pub order_id: Option<String>,
+    pub channel: String,
+    pub occurred_at: i64,
+    pub body: String,
+    pub status: String,
+    pub version: i64,
+    pub created_by: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub can_change: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NtHistory {
+    pub id: String,
+    pub note_id: String,
+    pub version: i64,
+    pub action: String,
+    pub body: String,
+    pub reason: String,
+    pub actor_id: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotesView {
+    pub customer: NtCustomer,
+    pub order: NtOrder,
+    pub notes: Vec<NtNote>,
+    pub history: Vec<NtHistory>,
+    pub can_create: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NtCreate {
+    pub order_id: String,
+    pub expected_version: i64,
+    pub channel: String,
+    pub occurred_at: i64,
+    pub body: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NtAct {
+    Correct,
+    Archive,
+}
+
+impl NtAct {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NtAct::Correct => "correct",
+            NtAct::Archive => "archive",
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            NtAct::Correct => "active",
+            NtAct::Archive => "archived",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NtChange {
+    pub id: String,
+    pub expected_version: i64,
+    pub action: NtAct,
+    pub body: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NtReceipt {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepFilters {
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub branch_id: Option<String>,
+    pub property_id: Option<String>,
+    pub campaign_id: Option<String>,
+    pub owner_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepAccess {
+    pub crm: bool,
+    pub marketing: bool,
+    pub hotel: bool,
+    pub sales_revenue: bool,
+    pub hotel_revenue: bool,
+    pub costs: bool,
+    pub revision: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RepValue {
+    None,
+    Int(i64),
+    Float(f64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepMetric {
+    pub id: String,
+    pub label: String,
+    pub value: RepValue,
+    pub unit: String,
+    pub formula: String,
+    pub source: String,
+    pub drilldown: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepDef {
+    pub id: String,
+    pub unit: String,
+    pub formula: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepBreak {
+    pub name: String,
+    pub count: i64,
+    pub lead_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepOutcome {
+    pub lead_id: String,
+    pub source: String,
+    pub source_id: String,
+    pub state: String,
+    pub available: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepOption {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepView {
+    pub from: String,
+    pub to: String,
+    pub branch_id: Option<String>,
+    pub property_id: Option<String>,
+    pub campaign_id: Option<String>,
+    pub owner_id: Option<String>,
+    pub access: RepAccess,
+    pub metrics: Vec<RepMetric>,
+    pub definitions: Vec<RepDef>,
+    pub transitions: Vec<RepBreak>,
+    pub loss_reasons: Vec<RepBreak>,
+    pub outcomes: Vec<RepOutcome>,
+    pub branches: Vec<RepOption>,
+    pub properties: Vec<RepOption>,
+    pub campaigns: Vec<RepOption>,
+    pub owners: Vec<RepOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TdFilters {
+    pub kind: String,
+    pub owner: String,
+    pub status: String,
+    pub search: String,
+    pub order_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TdItem {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub href: String,
+    pub status: String,
+    pub queue: String,
+    pub responsible_queue: Option<String>,
+    pub next_action: Option<String>,
+    pub due_at: Option<i64>,
+    pub blocker: Option<String>,
+    pub updated_at: i64,
+    pub relationships: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TdView {
+    pub items: Vec<TdItem>,
+    pub unavailable: Vec<String>,
+    pub observed_at: i64,
+    pub can_create_followup: bool,
+    pub can_read_crm: bool,
+    pub can_read_documents: bool,
+}
+
+pub const PS_CATEGORIES: [&str; 7] = [
+    "asset",
+    "liability",
+    "equity",
+    "revenue",
+    "expense",
+    "other_income",
+    "other_expense",
+];
+
+pub const PS_CONTROL_KINDS: [&str; 4] = ["none", "receivable", "payable", "bank"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsChart {
+    pub id: String,
+    pub name: String,
+    pub base_currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsAccount {
+    pub id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: String,
+    pub control_kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsPeriod {
+    pub id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub state: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsRate {
+    pub id: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub confirmed_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsDefault {
+    pub id: String,
+    pub chart_id: String,
+    pub currency: String,
+    pub receivable_account_id: String,
+    pub revenue_account_id: String,
+    pub tax_account_id: Option<String>,
+    pub status: String,
+    pub version: i64,
+    pub reason: String,
+    pub review_reason: Option<String>,
+    pub can_review: bool,
+    pub can_approve: bool,
+    pub can_reject: bool,
+    pub usable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsView {
+    pub company_id: String,
+    pub available: bool,
+    pub context_key: Option<String>,
+    pub unavailable_reason: Option<String>,
+    pub can_create_chart: bool,
+    pub can_create_account: bool,
+    pub can_create_period: bool,
+    pub can_confirm_rate: bool,
+    pub can_prepare_defaults: bool,
+    pub charts: Vec<PsChart>,
+    pub accounts: Vec<PsAccount>,
+    pub periods: Vec<PsPeriod>,
+    pub rates: Vec<PsRate>,
+    pub defaults: Vec<PsDefault>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PsDecide {
+    Approve,
+    Reject,
+}
+
+impl PsDecide {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PsDecide::Approve => "approve",
+            PsDecide::Reject => "reject",
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            PsDecide::Approve => "approved",
+            PsDecide::Reject => "rejected",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsChartIn {
+    pub context_key: String,
+    pub name: String,
+    pub base_currency: String,
+    pub accounting_basis: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsAccountIn {
+    pub context_key: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: String,
+    pub is_control: bool,
+    pub control_kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsPeriodIn {
+    pub context_key: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsRateIn {
+    pub context_key: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsDefaultsIn {
+    pub context_key: String,
+    pub chart_id: String,
+    pub currency: String,
+    pub receivable_account_id: String,
+    pub revenue_account_id: String,
+    pub tax_account_id: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsDecideIn {
+    pub context_key: String,
+    pub expected_version: i64,
+    pub action: PsDecide,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsReceipt {
+    pub id: String,
+    pub status: Option<String>,
+    pub version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GdConfig {
+    pub chart_id: String,
+    pub currency: String,
+    pub receivable_account_id: String,
+    pub payable_account_id: String,
+    pub revenue_account_id: String,
+    pub inventory_account_id: String,
+    pub clearing_account_id: String,
+    pub cogs_account_id: String,
+    pub input_tax_account_id: String,
+    pub output_tax_account_id: String,
+    pub cash_account_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GdDefaultRef {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GdView {
+    pub company_id: String,
+    pub available: bool,
+    pub configured: Option<bool>,
+    pub version: Option<i64>,
+    pub can_configure: bool,
+    pub context_key: Option<String>,
+    pub configuration: Option<GdConfig>,
+    pub charts: Vec<PsChart>,
+    pub accounts: Vec<PsAccount>,
+    pub expected_sales_defaults: Option<GdDefaultRef>,
+    pub requires_approved_defaults: bool,
+    pub unavailable_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GdIn {
+    pub context_key: String,
+    pub reason: String,
+    pub chart_id: String,
+    pub currency: String,
+    pub receivable_account_id: String,
+    pub payable_account_id: String,
+    pub revenue_account_id: String,
+    pub inventory_account_id: String,
+    pub clearing_account_id: String,
+    pub cogs_account_id: String,
+    pub input_tax_account_id: String,
+    pub output_tax_account_id: String,
+    pub cash_account_id: String,
+    pub expected_sales_defaults: Option<GdDefaultRef>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IsAct {
+    Submit,
+    Approve,
+    Post,
+    Reject,
+    Cancel,
+}
+
+impl IsAct {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IsAct::Submit => "submit",
+            IsAct::Approve => "approve",
+            IsAct::Post => "post",
+            IsAct::Reject => "reject",
+            IsAct::Cancel => "cancel",
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            IsAct::Submit => "submitted",
+            IsAct::Approve => "approved",
+            IsAct::Post => "posted",
+            IsAct::Reject => "rejected",
+            IsAct::Cancel => "cancelled",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsWarehouse {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub branch_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsProduct {
+    pub id: Option<String>,
+    pub sku: Option<String>,
+    pub name: Option<String>,
+    pub unit: Option<String>,
+    pub tracking_mode: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsBranch {
+    pub id: Option<String>,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsSelection {
+    pub warehouse_id: Option<String>,
+    pub product_id: Option<String>,
+    pub count_date: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsLot {
+    pub lot_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub manufactured_date: Option<String>,
+    pub expiry_date: Option<String>,
+    pub counted_quantity: String,
+    pub unit_cost: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsDecision {
+    pub action: String,
+    pub reason: Option<String>,
+    pub actor_name: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsRecord {
+    pub id: String,
+    pub number: String,
+    pub status: String,
+    pub version: i64,
+    pub count_date: String,
+    pub reason: String,
+    pub warehouse_id: String,
+    pub warehouse_name: String,
+    pub product_id: String,
+    pub sku: String,
+    pub product_name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+    pub counted_quantity: String,
+    pub counted_value: String,
+    pub unit_cost: Option<String>,
+    pub journal_id: Option<String>,
+    pub can_submit: bool,
+    pub can_approve: bool,
+    pub can_post: bool,
+    pub can_reject: bool,
+    pub can_cancel: bool,
+    pub lots: Vec<IsLot>,
+    pub decisions: Vec<IsDecision>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsView {
+    pub company_id: String,
+    pub available: bool,
+    pub currency: Option<String>,
+    pub document_currency: Option<String>,
+    pub context_key: Option<String>,
+    pub unavailable_reason: Option<String>,
+    pub can_prepare: bool,
+    pub can_create_warehouse: bool,
+    pub can_create_product: bool,
+    pub selection: IsSelection,
+    pub goods_configured: bool,
+    pub variance_account_available: bool,
+    pub posting_period_available: bool,
+    pub warehouses: Vec<IsWarehouse>,
+    pub branches: Vec<IsBranch>,
+    pub products: Vec<IsProduct>,
+    pub record: Option<IsRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsSeedIn {
+    pub context_key: String,
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub count_date: String,
+    pub reason: String,
+    pub counted_quantity: String,
+    pub unit_cost: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsSeedReceipt {
+    pub count_id: String,
+    pub company_id: String,
+    pub warehouse_id: String,
+    pub branch_id: String,
+    pub product_id: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsTransitionIn {
+    pub expected_version: i64,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SalesError {
     Unauthorized,
@@ -397,6 +1044,18 @@ pub trait SalesPort: Send + Sync {
             ))
         })
     }
+    fn cancel_confirmed_order<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, Receipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "confirmed sales-order cancellation is not available from this source".into(),
+            ))
+        })
+    }
     fn change_reservation<'a>(
         &'a self,
         _id: &'a str,
@@ -440,6 +1099,30 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "fulfillment invoicing is not available from this source".into(),
+            ))
+        })
+    }
+    fn create_document<'a>(
+        &'a self,
+        _input: &'a DocInput,
+        _key: &'a str,
+    ) -> Fut<'a, DocReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "document creation is not available from this source".into(),
+            ))
+        })
+    }
+    fn update_document<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a DocInput,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, DocReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "document update is not available from this source".into(),
             ))
         })
     }
@@ -565,6 +1248,164 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "follow-up change is not available from this source".into(),
+            ))
+        })
+    }
+    fn order_notes<'a>(&'a self, _order_id: &'a str) -> Fut<'a, NotesView> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "document notes are not available from this source".into(),
+            ))
+        })
+    }
+    fn create_note<'a>(&'a self, _input: &'a NtCreate, _key: &'a str) -> Fut<'a, NtReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "contact note creation is not available from this source".into(),
+            ))
+        })
+    }
+    fn change_note<'a>(&'a self, _input: &'a NtChange, _key: &'a str) -> Fut<'a, NtReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "contact note change is not available from this source".into(),
+            ))
+        })
+    }
+    fn sales_report<'a>(&'a self, _filters: &'a RepFilters) -> Fut<'a, RepView> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "sales report is not available from this source".into(),
+            ))
+        })
+    }
+    fn sales_today<'a>(&'a self, _filters: &'a TdFilters) -> Fut<'a, TdView> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "sales today is not available from this source".into(),
+            ))
+        })
+    }
+    fn posting_view<'a>(&'a self) -> Fut<'a, PsView> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "sales posting setup is not available from this source".into(),
+            ))
+        })
+    }
+    fn create_ps_chart<'a>(&'a self, _input: &'a PsChartIn, _key: &'a str) -> Fut<'a, PsReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "chart creation is not available from this source".into(),
+            ))
+        })
+    }
+    fn create_ps_account<'a>(
+        &'a self,
+        _input: &'a PsAccountIn,
+        _key: &'a str,
+    ) -> Fut<'a, PsReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "account creation is not available from this source".into(),
+            ))
+        })
+    }
+    fn create_ps_period<'a>(
+        &'a self,
+        _input: &'a PsPeriodIn,
+        _key: &'a str,
+    ) -> Fut<'a, PsReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "period creation is not available from this source".into(),
+            ))
+        })
+    }
+    fn confirm_ps_rate<'a>(&'a self, _input: &'a PsRateIn, _key: &'a str) -> Fut<'a, PsReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "rate confirmation is not available from this source".into(),
+            ))
+        })
+    }
+    fn prepare_ps_defaults<'a>(
+        &'a self,
+        _input: &'a PsDefaultsIn,
+        _key: &'a str,
+    ) -> Fut<'a, PsReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "sales defaults preparation is not available from this source".into(),
+            ))
+        })
+    }
+    fn decide_ps_default<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a PsDecideIn,
+        _key: &'a str,
+    ) -> Fut<'a, PsReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "sales defaults decision is not available from this source".into(),
+            ))
+        })
+    }
+    fn goods_posting_view<'a>(&'a self) -> Fut<'a, GdView> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "goods posting setup is not available from this source".into(),
+            ))
+        })
+    }
+    fn init_goods_posting<'a>(&'a self, _input: &'a GdIn, _key: &'a str) -> Fut<'a, PsReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "goods posting setup is not available from this source".into(),
+            ))
+        })
+    }
+    fn initial_view<'a>(
+        &'a self,
+        _warehouse_id: Option<&'a str>,
+        _product_id: Option<&'a str>,
+        _count_date: Option<&'a str>,
+    ) -> Fut<'a, IsView> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "initial stock setup is not available from this source".into(),
+            ))
+        })
+    }
+    fn initial_record<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<IsView>> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "initial stock setup is not available from this source".into(),
+            ))
+        })
+    }
+    fn capture_initial_seed<'a>(
+        &'a self,
+        _input: &'a IsSeedIn,
+        _key: &'a str,
+    ) -> Fut<'a, IsSeedReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "initial stock setup is not available from this source".into(),
+            ))
+        })
+    }
+    fn transition_initial<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: IsAct,
+        _input: &'a IsTransitionIn,
+        _key: &'a str,
+    ) -> Fut<'a, IsReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "initial stock setup is not available from this source".into(),
             ))
         })
     }
@@ -820,9 +1661,10 @@ fn line_of(row: &Value) -> Option<Line> {
     if item_type != "stock" && item_type != "service" {
         return None;
     }
-    text_req(row, &["product_id"])?;
     Some(Line {
         id: text_req(row, &["id"])?,
+        product_id: text_req(row, &["product_id"])?,
+        tax_bps,
         sku: row.get("sku").and_then(Value::as_str)?.to_owned(),
         description: row.get("description").and_then(Value::as_str)?.to_owned(),
         quantity_milli: quantity,
@@ -859,6 +1701,16 @@ fn detail_of(data: &Value, kind: &str, id: &str) -> Result<Option<Detail>, Sales
         .filter(|value| *value >= 1)
         .ok_or_else(bad)?;
     let party_id = text_req(row, &["party_id"]).ok_or_else(bad)?;
+    let opt_field = |key: &str| -> Result<Option<String>, SalesError> {
+        match row.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            _ => Err(bad()),
+        }
+    };
+    let warehouse_id = opt_field("warehouse_id")?;
+    let price_list_id = opt_field("price_list_id")?;
+    let discount_reason = opt_field("discount_reason")?;
     let mut lines = Vec::with_capacity(rows.len());
     for item in rows {
         lines.push(line_of(item).ok_or_else(bad)?);
@@ -883,6 +1735,9 @@ fn detail_of(data: &Value, kind: &str, id: &str) -> Result<Option<Detail>, Sales
     Ok(Some(Detail {
         doc,
         party_id,
+        warehouse_id,
+        price_list_id,
+        discount_reason,
         version,
         order_date: opt_text(row, "order_date").ok_or_else(bad)?,
         due_date: opt_text(row, "due_date").ok_or_else(bad)?,
@@ -997,6 +1852,44 @@ fn qty_milli_text(milli: i64) -> String {
     }
 }
 
+fn cancel_receipt_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+) -> Result<Receipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed cancellation receipt".into());
+    let row = data.as_object().ok_or_else(bad)?;
+    if row.len() != 4 {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    if rid != id || rid.len() > 200 {
+        return Err(SalesError::Unavailable(
+            "cancellation receipt id mismatch".into(),
+        ));
+    }
+    let state = text_req(data, &["state"]).ok_or_else(bad)?;
+    if state != "cancelled" {
+        return Err(bad());
+    }
+    let version = num_req(data, "version").ok_or_else(bad)?;
+    let want = expected_version.checked_add(1).ok_or_else(bad)?;
+    if version != want {
+        return Err(SalesError::Unavailable(
+            "cancellation receipt version mismatch".into(),
+        ));
+    }
+    if !matches!(data.get("salesId"), Some(Value::Null)) {
+        return Err(bad());
+    }
+    Ok(Receipt {
+        id: rid,
+        state,
+        version,
+        sales_id: None,
+    })
+}
+
 fn reserve_receipt_of(
     data: &Value,
     id: &str,
@@ -1094,6 +1987,8 @@ fn note_ok(value: &str, limit: usize) -> bool {
 fn id_like(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= 200
+        && !value.contains('/')
+        && !value.contains('\\')
         && !value.chars().any(|character| character.is_control() || character.is_whitespace())
 }
 
@@ -1837,6 +2732,2856 @@ fn fu_change_body(
     Ok(body)
 }
 
+const NT_MAX_VERSION: i64 = 9_007_199_254_740_991;
+
+fn nt_plain(row: &Value, key: &str, limit: usize) -> Option<String> {
+    let text = row.get(key).and_then(Value::as_str)?;
+    if text.chars().count() > limit
+        || text
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+    {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+fn nt_required_text(row: &Value, key: &str, limit: usize) -> Option<String> {
+    let text = nt_plain(row, key, limit)?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some(text)
+}
+
+fn nt_customer_of(row: &Value) -> Option<NtCustomer> {
+    if !exact_keys(row, &["id", "name", "code", "version"]) {
+        return None;
+    }
+    let id = text_req(row, &["id"])?;
+    if !id_like(&id) {
+        return None;
+    }
+    let version = num_req(row, "version")?;
+    if version < 1 {
+        return None;
+    }
+    Some(NtCustomer {
+        id,
+        name: nt_required_text(row, "name", 1024)?,
+        code: nt_plain(row, "code", 200)?,
+        version,
+    })
+}
+
+fn nt_order_of(row: &Value, order_id: &str, customer_id: &str) -> Option<NtOrder> {
+    if !exact_keys(row, &["id", "party_id", "party_name", "number", "version"]) {
+        return None;
+    }
+    let id = text_req(row, &["id"])?;
+    if id != order_id {
+        return None;
+    }
+    let party_id = text_req(row, &["party_id"])?;
+    if party_id != customer_id || !id_like(&party_id) {
+        return None;
+    }
+    let version = num_req(row, "version")?;
+    if version < 1 {
+        return None;
+    }
+    Some(NtOrder {
+        id,
+        party_id,
+        party_name: nt_required_text(row, "party_name", 1024)?,
+        number: nt_required_text(row, "number", 200)?,
+        version,
+    })
+}
+
+fn nt_note_of(
+    row: &Value,
+    order_id: &str,
+    customer_id: &str,
+    company: Option<&str>,
+) -> Option<NtNote> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "company_id",
+            "customer_id",
+            "order_id",
+            "channel",
+            "occurred_at",
+            "body",
+            "status",
+            "version",
+            "created_by",
+            "created_at",
+            "updated_at",
+            "canChange",
+        ],
+    ) {
+        return None;
+    }
+    let id = text_req(row, &["id"])?;
+    let company_id = text_req(row, &["company_id"])?;
+    let note_customer = text_req(row, &["customer_id"])?;
+    if !id_like(&id) || !id_like(&company_id) || note_customer != customer_id {
+        return None;
+    }
+    if company.is_some_and(|held| held != company_id) {
+        return None;
+    }
+    let note_order = match row.get("order_id") {
+        Some(Value::Null) => None,
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => return None,
+    };
+    if note_order.as_deref() != Some(order_id) {
+        return None;
+    }
+    let channel = text_req(row, &["channel"])?;
+    if !NT_CHANNELS.contains(&channel.as_str()) {
+        return None;
+    }
+    let occurred_at = num_req(row, "occurred_at")?;
+    if !(0..=NT_MAX_VERSION).contains(&occurred_at) {
+        return None;
+    }
+    let body = nt_required_text(row, "body", 4000)?;
+    let status = text_req(row, &["status"])?;
+    if !matches!(status.as_str(), "active" | "archived") {
+        return None;
+    }
+    let version = num_req(row, "version")?;
+    if version < 1 {
+        return None;
+    }
+    let created_by = text_req(row, &["created_by"])?;
+    if !id_like(&created_by) {
+        return None;
+    }
+    let created_at = num_req(row, "created_at")?;
+    let updated_at = num_req(row, "updated_at")?;
+    if created_at < 0 || updated_at < 0 {
+        return None;
+    }
+    let can_change = row
+        .get("canChange")
+        .and_then(Value::as_bool)
+        .filter(|held| !*held || status == "active")?;
+    Some(NtNote {
+        id,
+        company_id,
+        customer_id: note_customer,
+        order_id: note_order,
+        channel,
+        occurred_at,
+        body,
+        status,
+        version,
+        created_by,
+        created_at,
+        updated_at,
+        can_change,
+    })
+}
+
+fn nt_history_of(row: &Value, note_ids: &BTreeSet<String>) -> Option<NtHistory> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "note_id",
+            "version",
+            "action",
+            "body",
+            "reason",
+            "actor_id",
+            "created_at",
+        ],
+    ) {
+        return None;
+    }
+    let id = text_req(row, &["id"])?;
+    let note_id = text_req(row, &["note_id"])?;
+    if !id_like(&id) || !note_ids.contains(&note_id) {
+        return None;
+    }
+    let version = num_req(row, "version")?;
+    if version < 1 {
+        return None;
+    }
+    let action = text_req(row, &["action"])?;
+    if !matches!(action.as_str(), "create" | "correct" | "archive") {
+        return None;
+    }
+    let actor_id = text_req(row, &["actor_id"])?;
+    if !id_like(&actor_id) {
+        return None;
+    }
+    let created_at = num_req(row, "created_at")?;
+    if created_at < 0 {
+        return None;
+    }
+    Some(NtHistory {
+        id,
+        note_id,
+        version,
+        action,
+        body: nt_plain(row, "body", 4000)?,
+        reason: nt_plain(row, "reason", 4000)?,
+        actor_id,
+        created_at,
+    })
+}
+
+fn notes_view_of(
+    data: &Value,
+    order_id: &str,
+    company: Option<&str>,
+) -> Result<NotesView, SalesError> {
+    let bad = || SalesError::Unavailable("malformed document notes".into());
+    let object = data.as_object().ok_or_else(bad)?;
+    if object.len() > 5
+        || !["customer", "order", "notes", "history", "canCreate"]
+            .iter()
+            .all(|key| object.contains_key(*key))
+    {
+        return Err(bad());
+    }
+    let can_create = data
+        .get("canCreate")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    let customer = nt_customer_of(data.get("customer").ok_or_else(bad)?).ok_or_else(bad)?;
+    let order = nt_order_of(
+        data.get("order").ok_or_else(bad)?,
+        order_id,
+        &customer.id,
+    )
+    .ok_or_else(bad)?;
+    let rows = data
+        .get("notes")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 5000)
+        .ok_or_else(bad)?;
+    let mut notes = Vec::with_capacity(rows.len());
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    for row in rows {
+        let note = nt_note_of(row, order_id, &customer.id, company).ok_or_else(bad)?;
+        if !ids.insert(note.id.clone()) {
+            return Err(bad());
+        }
+        notes.push(note);
+    }
+    let rows = data
+        .get("history")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or_else(bad)?;
+    let mut history = Vec::with_capacity(rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for row in rows {
+        let event = nt_history_of(row, &ids).ok_or_else(bad)?;
+        if !seen.insert(event.id.clone()) {
+            return Err(bad());
+        }
+        history.push(event);
+    }
+    Ok(NotesView {
+        customer,
+        order,
+        notes,
+        history,
+        can_create,
+    })
+}
+
+fn nt_receipt_of(data: &Value, id: &str, status: &str, version: i64) -> Result<NtReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed contact note receipt".into());
+    if !exact_keys(data, &["id", "version", "status"]) {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    if rid != id {
+        return Err(SalesError::Unavailable(
+            "contact note receipt id mismatch".into(),
+        ));
+    }
+    let found = text_req(data, &["status"]).ok_or_else(bad)?;
+    if found != status {
+        return Err(bad());
+    }
+    let held = num_req(data, "version").ok_or_else(bad)?;
+    if held != version {
+        return Err(SalesError::Unavailable(
+            "contact note receipt version mismatch".into(),
+        ));
+    }
+    Ok(NtReceipt {
+        id: rid,
+        version: held,
+        status: found,
+    })
+}
+
+fn nt_body_text(value: &str, message: &str) -> Result<String, SalesError> {
+    let held = value.trim();
+    if !(3..=4000).contains(&held.chars().count()) || held.chars().any(char::is_control) {
+        return Err(SalesError::Invalid(message.to_owned()));
+    }
+    Ok(held.to_owned())
+}
+
+fn nt_version_ok(version: i64) -> bool {
+    (1..=NT_MAX_VERSION).contains(&version)
+}
+
+fn nt_create_body(input: &NtCreate) -> Result<Value, SalesError> {
+    let order_id = input.order_id.trim();
+    if !id_like(order_id) {
+        return Err(SalesError::Invalid(
+            "A linked quotation or order is required.".into(),
+        ));
+    }
+    if !nt_version_ok(input.expected_version) {
+        return Err(SalesError::Invalid("expected version is required".into()));
+    }
+    let channel = input.channel.trim();
+    if !NT_CHANNELS.contains(&channel) {
+        return Err(SalesError::Invalid(
+            "Choose an available contact channel.".into(),
+        ));
+    }
+    if !(0..=NT_MAX_VERSION).contains(&input.occurred_at) {
+        return Err(SalesError::Invalid(
+            "Record a contact that already happened.".into(),
+        ));
+    }
+    let body = nt_body_text(&input.body, "Record a contact summary between 3 and 4000 characters.")?;
+    Ok(serde_json::json!({
+        "orderId": order_id,
+        "expectedVersion": input.expected_version,
+        "channel": channel,
+        "occurredAt": input.occurred_at,
+        "body": body,
+    }))
+}
+
+fn nt_change_body(input: &NtChange) -> Result<Value, SalesError> {
+    let id = input.id.trim();
+    if !id_like(id) {
+        return Err(SalesError::Invalid("Choose an available contact note.".into()));
+    }
+    if !nt_version_ok(input.expected_version) {
+        return Err(SalesError::Invalid("expected version is required".into()));
+    }
+    let body = nt_body_text(&input.body, "Record a summary and reason between 3 and 4000 characters.")?;
+    let reason = nt_body_text(&input.reason, "Record a summary and reason between 3 and 4000 characters.")?;
+    Ok(serde_json::json!({
+        "id": id,
+        "expectedVersion": input.expected_version,
+        "action": input.action.as_str(),
+        "body": body,
+        "reason": reason,
+    }))
+}
+
+fn rep_text(row: &Value, key: &str, limit: usize, empty_ok: bool) -> Option<String> {
+    let text = row.get(key)?.as_str()?;
+    if text.chars().count() > limit
+        || text.chars().any(char::is_control)
+        || (!empty_ok && text.is_empty())
+    {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+fn rep_access_of(row: &Value) -> Option<RepAccess> {
+    if !exact_keys(
+        row,
+        &[
+            "crm",
+            "marketing",
+            "hotel",
+            "salesRevenue",
+            "hotelRevenue",
+            "costs",
+            "revision",
+        ],
+    ) {
+        return None;
+    }
+    Some(RepAccess {
+        crm: row.get("crm")?.as_bool()?,
+        marketing: row.get("marketing")?.as_bool()?,
+        hotel: row.get("hotel")?.as_bool()?,
+        sales_revenue: row.get("salesRevenue")?.as_bool()?,
+        hotel_revenue: row.get("hotelRevenue")?.as_bool()?,
+        costs: row.get("costs")?.as_bool()?,
+        revision: rep_text(row, "revision", 512, true)?,
+    })
+}
+
+fn rep_ids_of(row: &Value, key: &str, cap: usize) -> Option<Vec<String>> {
+    let rows = row.get(key)?.as_array()?;
+    if rows.len() > cap {
+        return None;
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    for item in rows {
+        let text = item.as_str()?;
+        if text.is_empty() || text.chars().count() > 200 || text.chars().any(char::is_control) {
+            return None;
+        }
+        out.push(text.to_owned());
+    }
+    Some(out)
+}
+
+fn rep_value_of(row: &Value) -> Option<RepValue> {
+    match row.get("value")? {
+        Value::Null => Some(RepValue::None),
+        Value::Number(number) => number
+            .as_i64()
+            .map(RepValue::Int)
+            .or_else(|| number.as_f64().filter(|value| value.is_finite()).map(RepValue::Float)),
+        _ => None,
+    }
+}
+
+fn rep_metric_of(row: &Value, from: &str, to: &str) -> Option<RepMetric> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "unit",
+            "formula",
+            "source",
+            "from",
+            "to",
+            "timezone",
+            "label",
+            "value",
+            "drilldown",
+        ],
+    ) || rep_text(row, "from", 10, false).as_deref() != Some(from)
+        || rep_text(row, "to", 10, false).as_deref() != Some(to)
+        || rep_text(row, "timezone", 32, false).as_deref() != Some("Asia/Bangkok")
+    {
+        return None;
+    }
+    Some(RepMetric {
+        id: rep_text(row, "id", 200, false)?,
+        label: rep_text(row, "label", 512, false)?,
+        value: rep_value_of(row)?,
+        unit: rep_text(row, "unit", 64, false)?,
+        formula: rep_text(row, "formula", 2000, false)?,
+        source: rep_text(row, "source", 512, false)?,
+        drilldown: rep_ids_of(row, "drilldown", 10_000)?,
+    })
+}
+
+fn rep_def_of(row: &Value, from: &str, to: &str) -> Option<RepDef> {
+    if !exact_keys(
+        row,
+        &["id", "unit", "formula", "source", "from", "to", "timezone"],
+    ) || rep_text(row, "from", 10, false).as_deref() != Some(from)
+        || rep_text(row, "to", 10, false).as_deref() != Some(to)
+        || rep_text(row, "timezone", 32, false).as_deref() != Some("Asia/Bangkok")
+    {
+        return None;
+    }
+    Some(RepDef {
+        id: rep_text(row, "id", 200, false)?,
+        unit: rep_text(row, "unit", 64, false)?,
+        formula: rep_text(row, "formula", 2000, false)?,
+        source: rep_text(row, "source", 512, false)?,
+    })
+}
+
+fn rep_break_of(row: &Value, name_key: &str) -> Option<RepBreak> {
+    let keys: [&str; 3] = [name_key, "count", "leadIds"];
+    if !exact_keys(row, &keys) {
+        return None;
+    }
+    let count = num_req(row, "count")?;
+    if count < 0 {
+        return None;
+    }
+    Some(RepBreak {
+        name: rep_text(row, name_key, 512, false)?,
+        count,
+        lead_ids: rep_ids_of(row, "leadIds", 10_000)?,
+    })
+}
+
+fn rep_outcome_of(row: &Value) -> Option<RepOutcome> {
+    if !exact_keys(
+        row,
+        &[
+            "leadId",
+            "source",
+            "sourceId",
+            "currentSourceState",
+            "sourceAvailable",
+        ],
+    ) {
+        return None;
+    }
+    Some(RepOutcome {
+        lead_id: rep_text(row, "leadId", 200, false)?,
+        source: rep_text(row, "source", 200, true)?,
+        source_id: rep_text(row, "sourceId", 200, true)?,
+        state: rep_text(row, "currentSourceState", 512, true)?,
+        available: row.get("sourceAvailable")?.as_bool()?,
+    })
+}
+
+fn rep_option_of(row: &Value) -> Option<RepOption> {
+    if !exact_keys(row, &["id", "name"]) {
+        return None;
+    }
+    Some(RepOption {
+        id: rep_text(row, "id", 200, false)?,
+        name: rep_text(row, "name", 512, true)?,
+    })
+}
+
+fn rep_options_of(
+    row: &Value,
+    key: &str,
+) -> Option<Vec<RepOption>> {
+    let rows = row.get(key)?.as_array()?;
+    if rows.len() > 5000 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for item in rows {
+        let option = rep_option_of(item)?;
+        if !seen.insert(option.id.clone()) {
+            return None;
+        }
+        out.push(option);
+    }
+    Some(out)
+}
+
+fn rep_view_of(root: &Value) -> Result<RepView, SalesError> {
+    let bad = || SalesError::Unavailable("malformed sales report".into());
+    let object = root.as_object().ok_or_else(bad)?;
+    if object.len() > 3
+        || !object.contains_key("data")
+        || !object.contains_key("options")
+        || object
+            .keys()
+            .any(|key| !matches!(key.as_str(), "data" | "options" | "context"))
+        || object
+            .get("context")
+            .is_some_and(|context| !context.is_object())
+    {
+        return Err(bad());
+    }
+    let data = root.get("data").ok_or_else(bad)?;
+    if !exact_keys(
+        data,
+        &[
+            "filters",
+            "access",
+            "metrics",
+            "definitions",
+            "transitions",
+            "lossReasons",
+            "outcomes",
+        ],
+    ) {
+        return Err(bad());
+    }
+    let filters = data.get("filters").ok_or_else(bad)?;
+    let filter_object = filters.as_object().ok_or_else(bad)?;
+    if filter_object
+        .keys()
+        .any(|key| !matches!(key.as_str(), "from" | "to" | "branchId" | "propertyId" | "campaignId" | "ownerId"))
+        || !filter_object.contains_key("from")
+        || !filter_object.contains_key("to")
+    {
+        return Err(bad());
+    }
+    let from = rep_text(filters, "from", 10, false).ok_or_else(bad)?;
+    let to = rep_text(filters, "to", 10, false).ok_or_else(bad)?;
+    if !valid_date(&from) || !valid_date(&to) {
+        return Err(bad());
+    }
+    let echo_id = |key: &str| -> Result<Option<String>, SalesError> {
+        if !filter_object.contains_key(key) {
+            return Ok(None);
+        }
+        rep_text(filters, key, 200, false).map(Some).ok_or_else(bad)
+    };
+    let branch_id = echo_id("branchId")?;
+    let property_id = echo_id("propertyId")?;
+    let campaign_id = echo_id("campaignId")?;
+    let owner_id = echo_id("ownerId")?;
+    let access = rep_access_of(data.get("access").ok_or_else(bad)?).ok_or_else(bad)?;
+    let metric_rows = data
+        .get("metrics")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 100)
+        .ok_or_else(bad)?;
+    let mut metrics = Vec::with_capacity(metric_rows.len());
+    let mut metric_ids: BTreeSet<String> = BTreeSet::new();
+    for row in metric_rows {
+        let metric = rep_metric_of(row, &from, &to).ok_or_else(bad)?;
+        if !metric_ids.insert(metric.id.clone()) {
+            return Err(bad());
+        }
+        metrics.push(metric);
+    }
+    let def_rows = data
+        .get("definitions")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 100)
+        .ok_or_else(bad)?;
+    let mut definitions = Vec::with_capacity(def_rows.len());
+    let mut def_ids: BTreeSet<String> = BTreeSet::new();
+    for row in def_rows {
+        let def = rep_def_of(row, &from, &to).ok_or_else(bad)?;
+        if !def_ids.insert(def.id.clone()) {
+            return Err(bad());
+        }
+        definitions.push(def);
+    }
+    let break_rows = |key: &str, name_key: &str| -> Result<Vec<RepBreak>, SalesError> {
+        let rows = data
+            .get(key)
+            .and_then(Value::as_array)
+            .filter(|rows| rows.len() <= 1000)
+            .ok_or_else(bad)?;
+        let mut out = Vec::with_capacity(rows.len());
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for row in rows {
+            let item = rep_break_of(row, name_key).ok_or_else(bad)?;
+            if !seen.insert(item.name.clone()) {
+                return Err(bad());
+            }
+            out.push(item);
+        }
+        Ok(out)
+    };
+    let transitions = break_rows("transitions", "action")?;
+    let loss_reasons = break_rows("lossReasons", "reason")?;
+    let outcome_rows = data
+        .get("outcomes")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or_else(bad)?;
+    let mut outcomes = Vec::with_capacity(outcome_rows.len());
+    for row in outcome_rows {
+        outcomes.push(rep_outcome_of(row).ok_or_else(bad)?);
+    }
+    let options = root.get("options").ok_or_else(bad)?;
+    if !exact_keys(
+        options,
+        &["branches", "properties", "campaigns", "owners", "access"],
+    ) {
+        return Err(bad());
+    }
+    let options_access = rep_access_of(options.get("access").ok_or_else(bad)?).ok_or_else(bad)?;
+    if options_access != access {
+        return Err(bad());
+    }
+    Ok(RepView {
+        from,
+        to,
+        branch_id,
+        property_id,
+        campaign_id,
+        owner_id,
+        access,
+        metrics,
+        definitions,
+        transitions,
+        loss_reasons,
+        outcomes,
+        branches: rep_options_of(options, "branches").ok_or_else(bad)?,
+        properties: rep_options_of(options, "properties").ok_or_else(bad)?,
+        campaigns: rep_options_of(options, "campaigns").ok_or_else(bad)?,
+        owners: rep_options_of(options, "owners").ok_or_else(bad)?,
+    })
+}
+
+fn rep_date(value: &Option<String>) -> Result<Option<&str>, SalesError> {
+    match value {
+        None => Ok(None),
+        Some(text) => {
+            let held = text.trim();
+            if held.is_empty() {
+                Ok(None)
+            } else if valid_date(held) {
+                Ok(Some(held))
+            } else {
+                Err(SalesError::Invalid(
+                    "Review the report filters and use valid ISO dates.".into(),
+                ))
+            }
+        }
+    }
+}
+
+fn rep_filter_id(value: &Option<String>) -> Result<Option<&str>, SalesError> {
+    match value {
+        None => Ok(None),
+        Some(text) => {
+            let held = text.trim();
+            if held.is_empty() {
+                Ok(None)
+            } else if held.chars().count() > 200 || held.chars().any(char::is_control) {
+                Err(SalesError::Invalid(
+                    "Review the report filters and use valid ISO dates.".into(),
+                ))
+            } else {
+                Ok(Some(held))
+            }
+        }
+    }
+}
+
+fn rep_suffix(filters: &RepFilters) -> Result<String, SalesError> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(value) = rep_date(&filters.from)? {
+        parts.push(format!("from={}", escape(value)));
+    }
+    if let Some(value) = rep_date(&filters.to)? {
+        parts.push(format!("to={}", escape(value)));
+    }
+    if let Some(value) = rep_filter_id(&filters.branch_id)? {
+        parts.push(format!("branchId={}", escape(value)));
+    }
+    if let Some(value) = rep_filter_id(&filters.property_id)? {
+        parts.push(format!("propertyId={}", escape(value)));
+    }
+    if let Some(value) = rep_filter_id(&filters.campaign_id)? {
+        parts.push(format!("campaignId={}", escape(value)));
+    }
+    if let Some(value) = rep_filter_id(&filters.owner_id)? {
+        parts.push(format!("ownerId={}", escape(value)));
+    }
+    let query = parts.join("&");
+    if query.chars().count() > 4096 {
+        return Err(SalesError::Invalid(
+            "Review the report filters and use valid ISO dates.".into(),
+        ));
+    }
+    if query.is_empty() {
+        Ok("/reports/sales-crm".to_owned())
+    } else {
+        Ok(format!("/reports/sales-crm?{query}"))
+    }
+}
+
+const TD_KINDS: [&str; 4] = ["all", "crm", "followups", "documents"];
+
+const TD_TYPES: [&str; 4] = ["crm_lead", "crm_activity", "customer_followup", "order"];
+
+fn td_bounded(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= max
+        && !value.chars().any(char::is_control)
+}
+
+fn td_opt_text(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if td_bounded(text, 500) => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn td_item_of(row: &Value) -> Option<TdItem> {
+    let id = text_req(row, &["id"])?;
+    if !fu_id_ok(&id) {
+        return None;
+    }
+    let kind = text_req(row, &["type"])?;
+    if !TD_TYPES.contains(&kind.as_str()) {
+        return None;
+    }
+    let title = text_req(row, &["title"])?;
+    if !td_bounded(&title, 500) {
+        return None;
+    }
+    let detail = text_req(row, &["detail"])?;
+    if !td_bounded(&detail, 2000) {
+        return None;
+    }
+    let href = text_req(row, &["href"])?;
+    if !href.starts_with('/') || !td_bounded(&href, 500) {
+        return None;
+    }
+    let status = text_req(row, &["status"])?;
+    if !td_bounded(&status, 100) {
+        return None;
+    }
+    let queue = text_req(row, &["queue"])?;
+    if !matches!(queue.as_str(), "todo" | "waiting" | "completed") {
+        return None;
+    }
+    let updated_at = num_req(row, "updatedAt")?;
+    if updated_at < 0 {
+        return None;
+    }
+    let due_at = match row.get("dueAt") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(_)) => Some(num_req(row, "dueAt")?),
+        _ => return None,
+    };
+    if due_at.is_some_and(|due| due < 0) {
+        return None;
+    }
+    let mut relationships = Vec::new();
+    match row.get("relationships") {
+        None => {}
+        Some(Value::Array(raw)) => {
+            if raw.len() > 8 {
+                return None;
+            }
+            for entry in raw {
+                let held = entry.as_str()?;
+                if !matches!(held, "requested" | "assigned" | "approval" | "team") {
+                    return None;
+                }
+                relationships.push(held.to_owned());
+            }
+        }
+        Some(_) => return None,
+    }
+    Some(TdItem {
+        id,
+        kind,
+        title,
+        detail,
+        href,
+        status,
+        queue,
+        responsible_queue: td_opt_text(row, "responsibleQueue")?,
+        next_action: td_opt_text(row, "nextAction")?,
+        due_at,
+        blocker: td_opt_text(row, "blocker")?,
+        updated_at,
+        relationships,
+    })
+}
+
+fn td_view_of(data: &Value) -> Result<TdView, SalesError> {
+    let bad = || SalesError::Unavailable("malformed sales today".into());
+    let object = data.as_object().ok_or_else(bad)?;
+    for key in [
+        "items",
+        "unavailable",
+        "observedAt",
+        "canCreateFollowup",
+        "canReadCrm",
+        "canReadDocuments",
+    ] {
+        if !object.contains_key(key) {
+            return Err(bad());
+        }
+    }
+    let observed_at = num_req(data, "observedAt")
+        .filter(|value| *value >= 0)
+        .ok_or_else(bad)?;
+    let can_create_followup = data
+        .get("canCreateFollowup")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    let can_read_crm = data
+        .get("canReadCrm")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    let can_read_documents = data
+        .get("canReadDocuments")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    let labels = data
+        .get("unavailable")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 100)
+        .ok_or_else(bad)?;
+    let mut unavailable = Vec::with_capacity(labels.len());
+    for label in labels {
+        let text = label.as_str().ok_or_else(bad)?;
+        if !td_bounded(text, 200) {
+            return Err(bad());
+        }
+        unavailable.push(text.to_owned());
+    }
+    let rows = data
+        .get("items")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 5000)
+        .ok_or_else(bad)?;
+    let mut items = Vec::with_capacity(rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for row in rows {
+        let item = td_item_of(row).ok_or_else(bad)?;
+        if !seen.insert(format!("{}:{}", item.kind, item.id)) {
+            return Err(bad());
+        }
+        items.push(item);
+    }
+    Ok(TdView {
+        items,
+        unavailable,
+        observed_at,
+        can_create_followup,
+        can_read_crm,
+        can_read_documents,
+    })
+}
+
+fn td_suffix(filters: &TdFilters) -> Result<String, SalesError> {
+    let invalid = || SalesError::Invalid("Choose an available task filter.".into());
+    let kind = filters.kind.trim();
+    if !TD_KINDS.contains(&kind) {
+        return Err(invalid());
+    }
+    let owner = filters.owner.trim();
+    if !matches!(owner, "mine" | "team") {
+        return Err(invalid());
+    }
+    let status = filters.status.trim();
+    if !matches!(status, "open" | "all") {
+        return Err(invalid());
+    }
+    let search = filters.search.trim();
+    if search.chars().count() > 200 || search.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    let mut suffix = format!(
+        "/sales/today?kind={}&owner={}&status={}",
+        escape(kind),
+        escape(owner),
+        escape(status)
+    );
+    if !search.is_empty() {
+        suffix.push_str(&format!("&q={}", escape(search)));
+    }
+    if let Some(order_id) = &filters.order_id {
+        let held = order_id.trim();
+        if !fu_id_ok(held) {
+            return Err(SalesError::Invalid(
+                "linked quotation or order is invalid".into(),
+            ));
+        }
+        suffix.push_str(&format!("&orderId={}", escape(held)));
+    }
+    Ok(suffix)
+}
+
+fn ps_ctx_ok(value: &str) -> bool {
+    value.chars().count() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn ps_trim(value: &str, min: usize, max: usize) -> Option<String> {
+    let held = value.trim();
+    if (min..=max).contains(&held.chars().count()) && !held.chars().any(char::is_control) {
+        Some(held.to_owned())
+    } else {
+        None
+    }
+}
+
+fn ps_upper3(value: &str) -> Option<String> {
+    let held = value.trim();
+    if held.chars().count() == 3 && !held.chars().any(char::is_control) {
+        Some(held.to_uppercase())
+    } else {
+        None
+    }
+}
+
+fn ps_upper3_strict(value: &str) -> Option<String> {
+    let held = value.trim();
+    if held.len() == 3 && held.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        Some(held.to_owned())
+    } else {
+        None
+    }
+}
+
+fn ps_cur_ok(value: &str) -> bool {
+    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+fn ps_id_text(value: &str) -> Option<String> {
+    let held = ps_trim(value, 1, 200)?;
+    if id_like(&held) {
+        Some(held)
+    } else {
+        None
+    }
+}
+
+fn ps_ctx_req(value: &str) -> Result<String, SalesError> {
+    let held = value.trim();
+    if ps_ctx_ok(held) {
+        Ok(held.to_owned())
+    } else {
+        Err(SalesError::Invalid(
+            "Review current sales posting references before submitting.".into(),
+        ))
+    }
+}
+
+fn ps_chart_of(row: &Value) -> Option<PsChart> {
+    if !exact_keys(row, &["id", "name", "baseCurrency"]) {
+        return None;
+    }
+    let id = rep_text(row, "id", 200, false)?;
+    if !id_like(&id) {
+        return None;
+    }
+    let name = rep_text(row, "name", 512, false)?;
+    let base = rep_text(row, "baseCurrency", 32, false)?;
+    if !ps_cur_ok(&base) {
+        return None;
+    }
+    Some(PsChart {
+        id,
+        name,
+        base_currency: base,
+    })
+}
+
+fn ps_account_of(row: &Value) -> Option<PsAccount> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "chartId",
+            "code",
+            "name",
+            "category",
+            "currency",
+            "controlKind",
+        ],
+    ) {
+        return None;
+    }
+    let id = rep_text(row, "id", 200, false)?;
+    let chart_id = rep_text(row, "chartId", 200, false)?;
+    if !id_like(&id) || !id_like(&chart_id) {
+        return None;
+    }
+    let code = rep_text(row, "code", 512, false)?;
+    let name = rep_text(row, "name", 512, false)?;
+    let category = rep_text(row, "category", 200, false)?;
+    if !PS_CATEGORIES.contains(&category.as_str()) {
+        return None;
+    }
+    let currency = rep_text(row, "currency", 32, true)?;
+    if !currency.is_empty() && !ps_cur_ok(&currency) {
+        return None;
+    }
+    let control_kind = rep_text(row, "controlKind", 200, false)?;
+    if !PS_CONTROL_KINDS.contains(&control_kind.as_str()) {
+        return None;
+    }
+    Some(PsAccount {
+        id,
+        chart_id,
+        code,
+        name,
+        category,
+        currency,
+        control_kind,
+    })
+}
+
+fn ps_period_of(row: &Value) -> Option<PsPeriod> {
+    if !exact_keys(
+        row,
+        &["id", "name", "startDate", "endDate", "state", "version"],
+    ) {
+        return None;
+    }
+    let id = rep_text(row, "id", 200, false)?;
+    if !id_like(&id) {
+        return None;
+    }
+    let name = rep_text(row, "name", 512, false)?;
+    let start = rep_text(row, "startDate", 32, false)?;
+    let end = rep_text(row, "endDate", 32, false)?;
+    if !valid_date(&start) || !valid_date(&end) {
+        return None;
+    }
+    let state = rep_text(row, "state", 200, false)?;
+    let version = num_req(row, "version")?;
+    if version < 0 {
+        return None;
+    }
+    Some(PsPeriod {
+        id,
+        name,
+        start_date: start,
+        end_date: end,
+        state,
+        version,
+    })
+}
+
+fn ps_rate_of(row: &Value) -> Option<PsRate> {
+    if !exact_keys(
+        row,
+        &["id", "currency", "effectiveDate", "currencyPerUsd", "confirmedAt"],
+    ) {
+        return None;
+    }
+    let id = rep_text(row, "id", 200, false)?;
+    if !id_like(&id) {
+        return None;
+    }
+    let currency = rep_text(row, "currency", 32, false)?;
+    let effective = rep_text(row, "effectiveDate", 32, false)?;
+    if !ps_cur_ok(&currency) || !valid_date(&effective) {
+        return None;
+    }
+    let quote = rep_text(row, "currencyPerUsd", 512, false)?;
+    let confirmed = num_req(row, "confirmedAt")?;
+    if confirmed < 0 {
+        return None;
+    }
+    Some(PsRate {
+        id,
+        currency,
+        effective_date: effective,
+        currency_per_usd: quote,
+        confirmed_at: confirmed,
+    })
+}
+
+fn ps_default_of(row: &Value) -> Option<PsDefault> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "chartId",
+            "currency",
+            "receivableAccountId",
+            "revenueAccountId",
+            "taxAccountId",
+            "status",
+            "version",
+            "reason",
+            "reviewReason",
+            "canReview",
+            "canApprove",
+            "canReject",
+            "usable",
+        ],
+    ) {
+        return None;
+    }
+    let id = rep_text(row, "id", 200, false)?;
+    let chart_id = rep_text(row, "chartId", 200, false)?;
+    let receivable = rep_text(row, "receivableAccountId", 200, false)?;
+    let revenue = rep_text(row, "revenueAccountId", 200, false)?;
+    if !id_like(&id) || !id_like(&chart_id) || !id_like(&receivable) || !id_like(&revenue) {
+        return None;
+    }
+    let currency = rep_text(row, "currency", 32, false)?;
+    if !ps_cur_ok(&currency) {
+        return None;
+    }
+    let tax = null_text(row, "taxAccountId")?;
+    if tax.as_deref().is_some_and(|value| !id_like(value)) {
+        return None;
+    }
+    let status = rep_text(row, "status", 200, false)?;
+    if !matches!(
+        status.as_str(),
+        "draft" | "approved" | "rejected" | "superseded"
+    ) {
+        return None;
+    }
+    let version = num_req(row, "version")?;
+    if version < 1 {
+        return None;
+    }
+    let reason = rep_text(row, "reason", 2000, false)?;
+    let review_reason = null_text(row, "reviewReason")?;
+    if review_reason
+        .as_deref()
+        .is_some_and(|value| value.chars().count() > 2000 || value.chars().any(char::is_control))
+    {
+        return None;
+    }
+    let can_review = row.get("canReview").and_then(Value::as_bool)?;
+    let can_approve = row.get("canApprove").and_then(Value::as_bool)?;
+    let can_reject = row.get("canReject").and_then(Value::as_bool)?;
+    let usable = row.get("usable").and_then(Value::as_bool)?;
+    Some(PsDefault {
+        id,
+        chart_id,
+        currency,
+        receivable_account_id: receivable,
+        revenue_account_id: revenue,
+        tax_account_id: tax,
+        status,
+        version,
+        reason,
+        review_reason,
+        can_review,
+        can_approve,
+        can_reject,
+        usable,
+    })
+}
+
+fn ps_bool(data: &Value, key: &str) -> Option<bool> {
+    data.get(key).and_then(Value::as_bool)
+}
+
+fn ps_view_of(data: &Value, company: Option<&str>) -> Result<PsView, SalesError> {
+    let bad = || SalesError::Unavailable("malformed sales posting setup".into());
+    if !exact_keys(
+        data,
+        &[
+            "companyId",
+            "available",
+            "contextKey",
+            "unavailableReason",
+            "canCreateChart",
+            "canCreateAccount",
+            "canCreatePeriod",
+            "canConfirmRate",
+            "canPrepareDefaults",
+            "charts",
+            "accounts",
+            "periods",
+            "rates",
+            "defaults",
+        ],
+    ) {
+        return Err(bad());
+    }
+    let company_id = rep_text(data, "companyId", 200, false).ok_or_else(bad)?;
+    if company.is_some_and(|held| held != company_id) {
+        return Err(bad());
+    }
+    let available = ps_bool(data, "available").ok_or_else(bad)?;
+    let can_chart = ps_bool(data, "canCreateChart").ok_or_else(bad)?;
+    let can_account = ps_bool(data, "canCreateAccount").ok_or_else(bad)?;
+    let can_period = ps_bool(data, "canCreatePeriod").ok_or_else(bad)?;
+    let can_rate = ps_bool(data, "canConfirmRate").ok_or_else(bad)?;
+    let can_defaults = ps_bool(data, "canPrepareDefaults").ok_or_else(bad)?;
+    let context_key = null_text(data, "contextKey").ok_or_else(bad)?;
+    if context_key
+        .as_deref()
+        .is_some_and(|value| !ps_ctx_ok(value))
+    {
+        return Err(bad());
+    }
+    let reason = null_text(data, "unavailableReason").ok_or_else(bad)?;
+    if reason.as_deref().is_some_and(|value| {
+        !matches!(value, "authority-required" | "purchase-required")
+    }) {
+        return Err(bad());
+    }
+    let collect = |key: &str| {
+        data.get(key)
+            .and_then(Value::as_array)
+            .filter(|rows| rows.len() <= 10_000)
+            .ok_or_else(bad)
+    };
+    let chart_rows = collect("charts")?.clone();
+    let account_rows = collect("accounts")?.clone();
+    let period_rows = collect("periods")?.clone();
+    let rate_rows = collect("rates")?.clone();
+    let default_rows = collect("defaults")?.clone();
+    if !available
+        && (context_key.is_some()
+            || can_chart
+            || can_account
+            || can_period
+            || can_rate
+            || can_defaults
+            || !chart_rows.is_empty()
+            || !account_rows.is_empty()
+            || !period_rows.is_empty()
+            || !rate_rows.is_empty()
+            || !default_rows.is_empty()
+            || !matches!(reason.as_deref(), Some("authority-required" | "purchase-required")))
+    {
+        return Err(bad());
+    }
+    if available && (context_key.is_none() || reason.is_some()) {
+        return Err(bad());
+    }
+    let mut charts = Vec::with_capacity(chart_rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for row in &chart_rows {
+        let item = ps_chart_of(row).ok_or_else(bad)?;
+        if !seen.insert(item.id.clone()) {
+            return Err(bad());
+        }
+        charts.push(item);
+    }
+    let mut accounts = Vec::with_capacity(account_rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for row in &account_rows {
+        let item = ps_account_of(row).ok_or_else(bad)?;
+        if !seen.insert(item.id.clone()) {
+            return Err(bad());
+        }
+        accounts.push(item);
+    }
+    let mut periods = Vec::with_capacity(period_rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for row in &period_rows {
+        let item = ps_period_of(row).ok_or_else(bad)?;
+        if !seen.insert(item.id.clone()) {
+            return Err(bad());
+        }
+        periods.push(item);
+    }
+    let mut rates = Vec::with_capacity(rate_rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for row in &rate_rows {
+        let item = ps_rate_of(row).ok_or_else(bad)?;
+        if !seen.insert(item.id.clone()) {
+            return Err(bad());
+        }
+        rates.push(item);
+    }
+    let mut defaults = Vec::with_capacity(default_rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for row in &default_rows {
+        let item = ps_default_of(row).ok_or_else(bad)?;
+        if !seen.insert(item.id.clone()) {
+            return Err(bad());
+        }
+        defaults.push(item);
+    }
+    Ok(PsView {
+        company_id,
+        available,
+        context_key,
+        unavailable_reason: reason,
+        can_create_chart: can_chart,
+        can_create_account: can_account,
+        can_create_period: can_period,
+        can_confirm_rate: can_rate,
+        can_prepare_defaults: can_defaults,
+        charts,
+        accounts,
+        periods,
+        rates,
+        defaults,
+    })
+}
+
+fn gd_config_of(row: &Value) -> Option<GdConfig> {
+    if !exact_keys(
+        row,
+        &[
+            "chartId",
+            "currency",
+            "receivableAccountId",
+            "payableAccountId",
+            "revenueAccountId",
+            "inventoryAccountId",
+            "clearingAccountId",
+            "cogsAccountId",
+            "inputTaxAccountId",
+            "outputTaxAccountId",
+            "cashAccountId",
+        ],
+    ) {
+        return None;
+    }
+    let chart_id = rep_text(row, "chartId", 200, false)?;
+    let currency = rep_text(row, "currency", 32, false)?;
+    if !id_like(&chart_id) || !ps_cur_ok(&currency) {
+        return None;
+    }
+    let receivable = rep_text(row, "receivableAccountId", 200, false)?;
+    let payable = rep_text(row, "payableAccountId", 200, false)?;
+    let revenue = rep_text(row, "revenueAccountId", 200, false)?;
+    let inventory = rep_text(row, "inventoryAccountId", 200, false)?;
+    let clearing = rep_text(row, "clearingAccountId", 200, false)?;
+    let cogs = rep_text(row, "cogsAccountId", 200, false)?;
+    let input_tax = rep_text(row, "inputTaxAccountId", 200, false)?;
+    let output_tax = rep_text(row, "outputTaxAccountId", 200, false)?;
+    let cash = rep_text(row, "cashAccountId", 200, false)?;
+    if ![&receivable, &payable, &revenue, &inventory, &clearing, &cogs, &input_tax, &output_tax, &cash]
+        .iter()
+        .all(|value| id_like(value))
+    {
+        return None;
+    }
+    Some(GdConfig {
+        chart_id,
+        currency,
+        receivable_account_id: receivable,
+        payable_account_id: payable,
+        revenue_account_id: revenue,
+        inventory_account_id: inventory,
+        clearing_account_id: clearing,
+        cogs_account_id: cogs,
+        input_tax_account_id: input_tax,
+        output_tax_account_id: output_tax,
+        cash_account_id: cash,
+    })
+}
+
+fn gd_ref_of(row: &Value) -> Option<GdDefaultRef> {
+    if !exact_keys(row, &["id", "version"]) {
+        return None;
+    }
+    let id = rep_text(row, "id", 200, false)?;
+    if !id_like(&id) {
+        return None;
+    }
+    let version = num_req(row, "version")?;
+    if version < 1 {
+        return None;
+    }
+    Some(GdDefaultRef { id, version })
+}
+
+fn gd_view_of(data: &Value, company: Option<&str>) -> Result<GdView, SalesError> {
+    let bad = || SalesError::Unavailable("malformed goods posting setup".into());
+    if !exact_keys(
+        data,
+        &[
+            "companyId",
+            "available",
+            "configured",
+            "version",
+            "canConfigure",
+            "contextKey",
+            "configuration",
+            "charts",
+            "accounts",
+            "expectedSalesDefaults",
+            "requiresApprovedDefaults",
+            "unavailableReason",
+        ],
+    ) {
+        return Err(bad());
+    }
+    let company_id = rep_text(data, "companyId", 200, false).ok_or_else(bad)?;
+    if company.is_some_and(|held| held != company_id) {
+        return Err(bad());
+    }
+    let available = ps_bool(data, "available").ok_or_else(bad)?;
+    let can_configure = ps_bool(data, "canConfigure").ok_or_else(bad)?;
+    let requires = ps_bool(data, "requiresApprovedDefaults").ok_or_else(bad)?;
+    let context_key = null_text(data, "contextKey").ok_or_else(bad)?;
+    if context_key
+        .as_deref()
+        .is_some_and(|value| !ps_ctx_ok(value))
+    {
+        return Err(bad());
+    }
+    let configured = match data.get("configured") {
+        Some(Value::Null) => None,
+        Some(Value::Bool(held)) => Some(*held),
+        _ => return Err(bad()),
+    };
+    let version = match data.get("version") {
+        Some(Value::Null) => None,
+        Some(Value::Number(number)) => Some(number.as_i64().ok_or_else(bad)?),
+        _ => return Err(bad()),
+    };
+    if !matches!(version, None | Some(0) | Some(1)) {
+        return Err(bad());
+    }
+    let reason = null_text(data, "unavailableReason").ok_or_else(bad)?;
+    if reason.as_deref().is_some_and(|value| {
+        !matches!(
+            value,
+            "authority-required"
+                | "purchase-required"
+                | "goods-history-requires-review"
+                | "sales-defaults-required"
+        )
+    }) {
+        return Err(bad());
+    }
+    let expected = match data.get("expectedSalesDefaults") {
+        Some(Value::Null) => None,
+        Some(row) => Some(gd_ref_of(row).ok_or_else(bad)?),
+        None => return Err(bad()),
+    };
+    let configuration = match data.get("configuration") {
+        Some(Value::Null) => None,
+        Some(row) => Some(gd_config_of(row).ok_or_else(bad)?),
+        None => return Err(bad()),
+    };
+    let chart_rows = data
+        .get("charts")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or_else(bad)?;
+    let account_rows = data
+        .get("accounts")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or_else(bad)?;
+    let mut charts = Vec::with_capacity(chart_rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for row in chart_rows {
+        let item = ps_chart_of(row).ok_or_else(bad)?;
+        if !seen.insert(item.id.clone()) {
+            return Err(bad());
+        }
+        charts.push(item);
+    }
+    let mut accounts = Vec::with_capacity(account_rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for row in account_rows {
+        let item = ps_account_of(row).ok_or_else(bad)?;
+        if !seen.insert(item.id.clone()) {
+            return Err(bad());
+        }
+        accounts.push(item);
+    }
+    if !available {
+        if configured.is_some()
+            || version.is_some()
+            || context_key.is_some()
+            || configuration.is_some()
+            || can_configure
+            || requires
+            || expected.is_some()
+            || !charts.is_empty()
+            || !accounts.is_empty()
+            || !matches!(reason.as_deref(), Some("authority-required" | "purchase-required"))
+        {
+            return Err(bad());
+        }
+    } else {
+        if context_key.is_none() {
+            return Err(bad());
+        }
+        if !matches!(
+            reason.as_deref(),
+            None | Some("goods-history-requires-review" | "sales-defaults-required")
+        ) {
+            return Err(bad());
+        }
+        if can_configure
+            && (reason.is_some() || (requires && expected.is_none()))
+        {
+            return Err(bad());
+        }
+        if configured == Some(true) {
+            if version != Some(1) || can_configure || configuration.is_none() {
+                return Err(bad());
+            }
+        } else if configured == Some(false) {
+            if version != Some(0) || configuration.is_some() {
+                return Err(bad());
+            }
+        } else {
+            return Err(bad());
+        }
+    }
+    Ok(GdView {
+        company_id,
+        available,
+        configured,
+        version,
+        can_configure,
+        context_key,
+        configuration,
+        charts,
+        accounts,
+        expected_sales_defaults: expected,
+        requires_approved_defaults: requires,
+        unavailable_reason: reason,
+    })
+}
+
+fn ps_invalid(message: &str) -> SalesError {
+    SalesError::Invalid(message.to_owned())
+}
+
+fn ps_chart_norm(input: &PsChartIn) -> Result<(String, String, String), SalesError> {
+    let name = ps_trim(&input.name, 1, 160)
+        .ok_or_else(|| ps_invalid("Use a chart name of 1 to 160 characters."))?;
+    let base = ps_upper3(&input.base_currency)
+        .ok_or_else(|| ps_invalid("Use a three-letter base currency."))?;
+    let basis = input.accounting_basis.trim();
+    if basis.chars().count() > 40 || basis.chars().any(char::is_control) {
+        return Err(ps_invalid(
+            "Use an accounting basis of at most 40 characters.",
+        ));
+    }
+    let basis = if basis.is_empty() {
+        "IFRS".to_owned()
+    } else {
+        basis.to_owned()
+    };
+    Ok((name, base, basis))
+}
+
+fn ps_chart_body(input: &PsChartIn) -> Result<Value, SalesError> {
+    let ctx = ps_ctx_req(&input.context_key)?;
+    let (name, base, basis) = ps_chart_norm(input)?;
+    Ok(serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": ctx,
+        "input": {"name": name, "baseCurrency": base, "accountingBasis": basis},
+    }))
+}
+
+struct PsAccountNorm {
+    chart_id: String,
+    code: String,
+    name: String,
+    category: String,
+    currency: String,
+    control_kind: String,
+}
+
+fn ps_account_norm(input: &PsAccountIn) -> Result<PsAccountNorm, SalesError> {
+    let chart_id = ps_id_text(&input.chart_id)
+        .ok_or_else(|| ps_invalid("Use a chart for the account."))?;
+    let code = ps_trim(&input.code, 1, 40)
+        .ok_or_else(|| ps_invalid("Use an account code of 1 to 40 characters."))?;
+    let name = ps_trim(&input.name, 1, 160)
+        .ok_or_else(|| ps_invalid("Use an account name of 1 to 160 characters."))?;
+    let category = input.category.trim().to_owned();
+    if !PS_CATEGORIES.contains(&category.as_str()) {
+        return Err(ps_invalid("Use a known account category."));
+    }
+    let currency = ps_upper3(&input.currency)
+        .ok_or_else(|| ps_invalid("Use a three-letter account currency."))?;
+    let control_kind = input.control_kind.trim().to_owned();
+    if !PS_CONTROL_KINDS.contains(&control_kind.as_str()) {
+        return Err(ps_invalid("Use a known account control kind."));
+    }
+    Ok(PsAccountNorm {
+        chart_id,
+        code,
+        name,
+        category,
+        currency,
+        control_kind,
+    })
+}
+
+fn ps_account_body(input: &PsAccountIn) -> Result<Value, SalesError> {
+    let ctx = ps_ctx_req(&input.context_key)?;
+    let norm = ps_account_norm(input)?;
+    Ok(serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": ctx,
+        "input": {
+            "chartId": norm.chart_id,
+            "code": norm.code,
+            "name": norm.name,
+            "category": norm.category,
+            "currency": norm.currency,
+            "isControl": input.is_control,
+            "controlKind": norm.control_kind,
+        },
+    }))
+}
+
+fn ps_period_body(input: &PsPeriodIn) -> Result<Value, SalesError> {
+    let ctx = ps_ctx_req(&input.context_key)?;
+    let name = ps_trim(&input.name, 1, 100)
+        .ok_or_else(|| ps_invalid("Use a period name of 1 to 100 characters."))?;
+    let start = input.start_date.trim();
+    let end = input.end_date.trim();
+    if !valid_date(start) || !valid_date(end) {
+        return Err(ps_invalid("Use valid period start and end dates."));
+    }
+    Ok(serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": ctx,
+        "input": {"name": name, "startDate": start, "endDate": end},
+    }))
+}
+
+fn ps_rate_quote_ok(value: &str) -> bool {
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (value, None),
+    };
+    (1..=20).contains(&whole.chars().count())
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && match fraction {
+            None => true,
+            Some(fraction) => {
+                (1..=18).contains(&fraction.chars().count())
+                    && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            }
+        }
+}
+
+fn ps_rate_body(input: &PsRateIn) -> Result<Value, SalesError> {
+    let ctx = ps_ctx_req(&input.context_key)?;
+    let currency = ps_upper3_strict(&input.currency)
+        .ok_or_else(|| ps_invalid("Use a current ISO 4217 code."))?;
+    if currency == "USD" {
+        return Err(ps_invalid("USD has a fixed rate of 1."));
+    }
+    let date = input.effective_date.trim();
+    let quote = input.currency_per_usd.trim();
+    if !valid_date(date) || !ps_rate_quote_ok(quote) {
+        return Err(ps_invalid(
+            "Enter a positive decimal rate with a valid effective date.",
+        ));
+    }
+    let note = ps_trim(&input.note, 0, 500)
+        .ok_or_else(|| ps_invalid("Use a rate note of at most 500 characters."))?;
+    Ok(serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": ctx,
+        "input": {
+            "currency": currency,
+            "effectiveDate": date,
+            "currencyPerUsd": quote,
+            "note": note,
+        },
+    }))
+}
+
+fn ps_defaults_body(input: &PsDefaultsIn) -> Result<Value, SalesError> {
+    let ctx = ps_ctx_req(&input.context_key)?;
+    let chart_id = ps_id_text(&input.chart_id)
+        .ok_or_else(|| ps_invalid("Choose a chart and receivable and revenue accounts."))?;
+    let receivable = ps_id_text(&input.receivable_account_id)
+        .ok_or_else(|| ps_invalid("Choose a chart and receivable and revenue accounts."))?;
+    let revenue = ps_id_text(&input.revenue_account_id)
+        .ok_or_else(|| ps_invalid("Choose a chart and receivable and revenue accounts."))?;
+    let currency = ps_upper3(&input.currency)
+        .ok_or_else(|| ps_invalid("Use a three-letter currency."))?;
+    let tax = match &input.tax_account_id {
+        None => None,
+        Some(value) => Some(
+            ps_id_text(value).ok_or_else(|| ps_invalid("Use a VAT account or omit it."))?,
+        ),
+    };
+    let reason = ps_trim(&input.reason, 10, 2000)
+        .ok_or_else(|| ps_invalid("Use a reason of 10 to 2000 characters."))?;
+    let mut inner = serde_json::json!({
+        "chartId": chart_id,
+        "currency": currency,
+        "receivableAccountId": receivable,
+        "revenueAccountId": revenue,
+        "reason": reason,
+    });
+    if let Some(tax) = tax {
+        inner
+            .as_object_mut()
+            .expect("defaults input object")
+            .insert("taxAccountId".to_owned(), Value::String(tax));
+    }
+    Ok(serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": ctx,
+        "input": inner,
+    }))
+}
+
+fn ps_decide_body(input: &PsDecideIn) -> Result<Value, SalesError> {
+    let ctx = ps_ctx_req(&input.context_key)?;
+    if input.expected_version < 1 {
+        return Err(ps_invalid("Use a positive expected version."));
+    }
+    let reason = ps_trim(&input.reason, 10, 2000)
+        .ok_or_else(|| ps_invalid("Use a reason of 10 to 2000 characters."))?;
+    Ok(serde_json::json!({
+        "contextKey": ctx,
+        "input": {
+            "expectedVersion": input.expected_version,
+            "action": input.action.as_str(),
+            "reason": reason,
+        },
+    }))
+}
+
+fn gd_account_text(value: &str) -> Option<String> {
+    ps_trim(value, 1, 180)
+}
+
+fn gd_body(input: &GdIn) -> Result<Value, SalesError> {
+    let ctx = ps_ctx_req(&input.context_key)?;
+    let reason = ps_trim(&input.reason, 3, 1000)
+        .ok_or_else(|| ps_invalid("Use a reason of 3 to 1000 characters."))?;
+    let currency = ps_upper3_strict(&input.currency)
+        .ok_or_else(|| ps_invalid("Use a valid posting setup."))?;
+    let chart_id = gd_account_text(&input.chart_id)
+        .ok_or_else(|| ps_invalid("Use a valid posting setup."))?;
+    let receivable = gd_account_text(&input.receivable_account_id)
+        .ok_or_else(|| ps_invalid("Use a valid posting setup."))?;
+    let payable = gd_account_text(&input.payable_account_id)
+        .ok_or_else(|| ps_invalid("Use a valid posting setup."))?;
+    let revenue = gd_account_text(&input.revenue_account_id)
+        .ok_or_else(|| ps_invalid("Use a valid posting setup."))?;
+    let inventory = gd_account_text(&input.inventory_account_id)
+        .ok_or_else(|| ps_invalid("Use a valid posting setup."))?;
+    let clearing = gd_account_text(&input.clearing_account_id)
+        .ok_or_else(|| ps_invalid("Use a valid posting setup."))?;
+    let cogs = gd_account_text(&input.cogs_account_id)
+        .ok_or_else(|| ps_invalid("Use a valid posting setup."))?;
+    let input_tax = gd_account_text(&input.input_tax_account_id)
+        .ok_or_else(|| ps_invalid("Use a valid posting setup."))?;
+    let output_tax = gd_account_text(&input.output_tax_account_id)
+        .ok_or_else(|| ps_invalid("Use a valid posting setup."))?;
+    let cash = gd_account_text(&input.cash_account_id)
+        .ok_or_else(|| ps_invalid("Use a valid posting setup."))?;
+    let expected = match &input.expected_sales_defaults {
+        None => Value::Null,
+        Some(held) => {
+            let id = ps_id_text(&held.id)
+                .ok_or_else(|| ps_invalid("Use a valid posting setup."))?;
+            if held.version < 1 {
+                return Err(ps_invalid("Use a valid posting setup."));
+            }
+            serde_json::json!({"id": id, "version": held.version})
+        }
+    };
+    Ok(serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": ctx,
+        "reason": reason,
+        "chartId": chart_id,
+        "currency": currency,
+        "receivableAccountId": receivable,
+        "payableAccountId": payable,
+        "revenueAccountId": revenue,
+        "inventoryAccountId": inventory,
+        "clearingAccountId": clearing,
+        "cogsAccountId": cogs,
+        "inputTaxAccountId": input_tax,
+        "outputTaxAccountId": output_tax,
+        "cashAccountId": cash,
+        "expectedSalesDefaults": expected,
+    }))
+}
+
+fn ps_company_ok(data: &Value, company: Option<&str>) -> bool {
+    match text_req(data, &["companyId"]) {
+        Some(held) => company.is_none_or(|want| want == held),
+        None => false,
+    }
+}
+
+fn ps_chart_receipt_of(
+    data: &Value,
+    input: &PsChartIn,
+    company: Option<&str>,
+) -> Result<PsReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed chart receipt".into());
+    if !exact_keys(
+        data,
+        &["id", "name", "baseCurrency", "accountingBasis", "companyId", "version"],
+    ) {
+        return Err(bad());
+    }
+    let (name, base, basis) = ps_chart_norm(input).map_err(|_| bad())?;
+    let id = text_req(data, &["id"]).ok_or_else(bad)?;
+    if !id_like(&id)
+        || !ps_company_ok(data, company)
+        || text_req(data, &["name"]).as_deref() != Some(name.as_str())
+        || text_req(data, &["baseCurrency"]).as_deref() != Some(base.as_str())
+        || text_req(data, &["accountingBasis"]).as_deref() != Some(basis.as_str())
+        || num_req(data, "version") != Some(1)
+    {
+        return Err(SalesError::Unavailable("chart receipt mismatch".into()));
+    }
+    Ok(PsReceipt {
+        id,
+        status: None,
+        version: Some(1),
+    })
+}
+
+fn ps_account_receipt_of(
+    data: &Value,
+    input: &PsAccountIn,
+    company: Option<&str>,
+) -> Result<PsReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed account receipt".into());
+    if !exact_keys(
+        data,
+        &[
+            "id",
+            "chartId",
+            "code",
+            "name",
+            "category",
+            "currency",
+            "isControl",
+            "controlKind",
+            "companyId",
+            "version",
+        ],
+    ) {
+        return Err(bad());
+    }
+    let norm = ps_account_norm(input).map_err(|_| bad())?;
+    let id = text_req(data, &["id"]).ok_or_else(bad)?;
+    if !id_like(&id)
+        || !ps_company_ok(data, company)
+        || text_req(data, &["chartId"]).as_deref() != Some(norm.chart_id.as_str())
+        || text_req(data, &["code"]).as_deref() != Some(norm.code.as_str())
+        || text_req(data, &["name"]).as_deref() != Some(norm.name.as_str())
+        || text_req(data, &["category"]).as_deref() != Some(norm.category.as_str())
+        || text_req(data, &["currency"]).as_deref() != Some(norm.currency.as_str())
+        || data.get("isControl").and_then(Value::as_bool) != Some(input.is_control)
+        || text_req(data, &["controlKind"]).as_deref() != Some(norm.control_kind.as_str())
+        || num_req(data, "version") != Some(1)
+    {
+        return Err(SalesError::Unavailable("account receipt mismatch".into()));
+    }
+    Ok(PsReceipt {
+        id,
+        status: None,
+        version: Some(1),
+    })
+}
+
+fn ps_period_receipt_of(
+    data: &Value,
+    input: &PsPeriodIn,
+    company: Option<&str>,
+) -> Result<PsReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed period receipt".into());
+    if !exact_keys(
+        data,
+        &["id", "name", "startDate", "endDate", "state", "companyId", "version"],
+    ) {
+        return Err(bad());
+    }
+    let name = ps_trim(&input.name, 1, 100).ok_or_else(bad)?;
+    let id = text_req(data, &["id"]).ok_or_else(bad)?;
+    if !id_like(&id)
+        || !ps_company_ok(data, company)
+        || text_req(data, &["name"]).as_deref() != Some(name.as_str())
+        || text_req(data, &["startDate"]).as_deref() != Some(input.start_date.trim())
+        || text_req(data, &["endDate"]).as_deref() != Some(input.end_date.trim())
+        || text_req(data, &["state"]).as_deref() != Some("open")
+        || num_req(data, "version") != Some(0)
+    {
+        return Err(SalesError::Unavailable("period receipt mismatch".into()));
+    }
+    Ok(PsReceipt {
+        id,
+        status: Some("open".to_owned()),
+        version: Some(0),
+    })
+}
+
+fn ps_rate_receipt_of(data: &Value, input: &PsRateIn) -> Result<PsReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed rate receipt".into());
+    if !exact_keys(
+        data,
+        &["id", "currency", "effectiveDate", "currencyPerUsd", "confirmedAt"],
+    ) {
+        return Err(bad());
+    }
+    let id = text_req(data, &["id"]).ok_or_else(bad)?;
+    let confirmed = num_req(data, "confirmedAt").ok_or_else(bad)?;
+    if !id_like(&id)
+        || confirmed < 0
+        || text_req(data, &["currency"]).as_deref() != Some(input.currency.trim())
+        || text_req(data, &["effectiveDate"]).as_deref() != Some(input.effective_date.trim())
+        || text_req(data, &["currencyPerUsd"]).as_deref()
+            != Some(input.currency_per_usd.trim())
+    {
+        return Err(SalesError::Unavailable("rate receipt mismatch".into()));
+    }
+    Ok(PsReceipt {
+        id,
+        status: None,
+        version: None,
+    })
+}
+
+fn ps_defaults_receipt_of(data: &Value, key: &str) -> Result<PsReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed sales defaults receipt".into());
+    if !exact_keys(data, &["id", "status", "version"]) {
+        return Err(bad());
+    }
+    let id = text_req(data, &["id"]).ok_or_else(bad)?;
+    if id != format!("sales-defaults-{key}")
+        || text_req(data, &["status"]).as_deref() != Some("draft")
+        || num_req(data, "version") != Some(1)
+    {
+        return Err(SalesError::Unavailable(
+            "sales defaults receipt mismatch".into(),
+        ));
+    }
+    Ok(PsReceipt {
+        id,
+        status: Some("draft".to_owned()),
+        version: Some(1),
+    })
+}
+
+fn ps_decide_receipt_of(
+    data: &Value,
+    id: &str,
+    input: &PsDecideIn,
+) -> Result<PsReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed sales defaults decision receipt".into());
+    if !exact_keys(data, &["id", "status", "version"]) {
+        return Err(bad());
+    }
+    let want = input
+        .expected_version
+        .checked_add(1)
+        .ok_or_else(|| SalesError::Unavailable("sales defaults receipt mismatch".into()))?;
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    if rid != id
+        || text_req(data, &["status"]).as_deref() != Some(input.action.status())
+        || num_req(data, "version") != Some(want)
+    {
+        return Err(SalesError::Unavailable(
+            "sales defaults decision receipt mismatch".into(),
+        ));
+    }
+    Ok(PsReceipt {
+        id: rid,
+        status: Some(input.action.status().to_owned()),
+        version: Some(want),
+    })
+}
+
+fn gd_receipt_of(data: &Value, company: Option<&str>) -> Result<PsReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed goods posting receipt".into());
+    if !exact_keys(data, &["id", "status", "version"]) {
+        return Err(bad());
+    }
+    let id = text_req(data, &["id"]).ok_or_else(bad)?;
+    if !id_like(&id)
+        || company.is_some_and(|want| want != id)
+        || text_req(data, &["status"]).as_deref() != Some("configured")
+        || num_req(data, "version") != Some(1)
+    {
+        return Err(SalesError::Unavailable("goods posting receipt mismatch".into()));
+    }
+    Ok(PsReceipt {
+        id,
+        status: Some("configured".to_owned()),
+        version: Some(1),
+    })
+}
+
+fn is_bad() -> SalesError {
+    SalesError::Unavailable("malformed initial stock setup".into())
+}
+
+fn is_opt(row: &Value, key: &str, limit: usize) -> Option<Option<String>> {
+    let text = null_text(row, key)?;
+    match text {
+        None => Some(None),
+        Some(held) if held.chars().count() <= limit && !held.chars().any(char::is_control) => {
+            Some(Some(held))
+        }
+        _ => None,
+    }
+}
+
+fn is_decimal(value: &str, digits: usize) -> bool {
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (value, None),
+    };
+    !whole.is_empty()
+        && whole.chars().count() <= 12
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && fraction.is_none_or(|held| {
+            !held.is_empty()
+                && held.chars().count() <= digits
+                && held.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn is_decimal_opt(row: &Value, key: &str, digits: usize) -> Option<Option<String>> {
+    let text = null_text(row, key)?;
+    match text {
+        None => Some(None),
+        Some(held) if is_decimal(&held, digits) => Some(Some(held)),
+        _ => None,
+    }
+}
+
+fn is_warehouse_of(row: &Value) -> Option<IsWarehouse> {
+    if !exact_keys(row, &["id", "name", "branchId"]) {
+        return None;
+    }
+    let id = is_opt(row, "id", 200)?;
+    let name = is_opt(row, "name", 512)?;
+    let branch_id = is_opt(row, "branchId", 200)?;
+    if id.as_deref().is_some_and(|held| !id_like(held))
+        || branch_id.as_deref().is_some_and(|held| !id_like(held))
+    {
+        return None;
+    }
+    Some(IsWarehouse { id, name, branch_id })
+}
+
+fn is_product_of(row: &Value) -> Option<IsProduct> {
+    if !exact_keys(row, &["id", "sku", "name", "unit", "trackingMode"]) {
+        return None;
+    }
+    let id = is_opt(row, "id", 200)?;
+    let sku = is_opt(row, "sku", 512)?;
+    let name = is_opt(row, "name", 512)?;
+    let unit = is_opt(row, "unit", 200)?;
+    let tracking_mode = is_opt(row, "trackingMode", 200)?;
+    if id.as_deref().is_some_and(|held| !id_like(held)) {
+        return None;
+    }
+    Some(IsProduct {
+        id,
+        sku,
+        name,
+        unit,
+        tracking_mode,
+    })
+}
+
+fn is_branch_of(row: &Value) -> Option<IsBranch> {
+    if !exact_keys(row, &["id", "name"]) {
+        return None;
+    }
+    let id = is_opt(row, "id", 200)?;
+    let name = is_opt(row, "name", 512)?;
+    if id.as_deref().is_some_and(|held| !id_like(held)) {
+        return None;
+    }
+    Some(IsBranch { id, name })
+}
+
+fn is_date_opt(row: &Value, key: &str) -> Option<Option<String>> {
+    let text = is_opt(row, key, 32)?;
+    match &text {
+        None => Some(None),
+        Some(held) if held.is_empty() || valid_date(held) => Some(text),
+        _ => None,
+    }
+}
+
+fn is_lot_of(row: &Value) -> Option<IsLot> {
+    if !exact_keys(
+        row,
+        &[
+            "lotCode",
+            "serialNumber",
+            "manufacturedDate",
+            "expiryDate",
+            "countedQuantity",
+            "unitCost",
+        ],
+    ) {
+        return None;
+    }
+    let counted = rep_text(row, "countedQuantity", 32, false)?;
+    if !is_decimal(&counted, 3) {
+        return None;
+    }
+    Some(IsLot {
+        lot_code: is_opt(row, "lotCode", 512)?,
+        serial_number: is_opt(row, "serialNumber", 512)?,
+        manufactured_date: is_date_opt(row, "manufacturedDate")?,
+        expiry_date: is_date_opt(row, "expiryDate")?,
+        counted_quantity: counted,
+        unit_cost: is_decimal_opt(row, "unitCost", 2)?,
+    })
+}
+
+fn is_decision_of(row: &Value) -> Option<IsDecision> {
+    if !exact_keys(row, &["action", "reason", "actorName", "createdAt"]) {
+        return None;
+    }
+    let created = num_req(row, "createdAt").filter(|held| *held >= 0)?;
+    Some(IsDecision {
+        action: rep_text(row, "action", 200, false)?,
+        reason: is_opt(row, "reason", 2000)?,
+        actor_name: rep_text(row, "actorName", 512, false)?,
+        created_at: created,
+    })
+}
+
+fn is_record_of(row: &Value) -> Option<IsRecord> {
+    if !exact_keys(
+        row,
+        &[
+            "sourceKind",
+            "id",
+            "number",
+            "status",
+            "version",
+            "countDate",
+            "reason",
+            "warehouseId",
+            "warehouseName",
+            "productId",
+            "sku",
+            "productName",
+            "unit",
+            "trackingMode",
+            "countedQuantity",
+            "countedValue",
+            "unitCost",
+            "lots",
+            "journalId",
+            "canSubmit",
+            "canApprove",
+            "canPost",
+            "canReject",
+            "canCancel",
+            "decisions",
+        ],
+    ) {
+        return None;
+    }
+    if rep_text(row, "sourceKind", 200, false).as_deref() != Some("initial-physical-stock-count") {
+        return None;
+    }
+    let status = rep_text(row, "status", 200, false)?;
+    if !matches!(
+        status.as_str(),
+        "draft" | "submitted" | "approved" | "rejected" | "cancelled" | "posted"
+    ) {
+        return None;
+    }
+    let version = num_req(row, "version").filter(|held| *held >= 1)?;
+    let count_date = rep_text(row, "countDate", 32, false)?;
+    if !valid_date(&count_date) {
+        return None;
+    }
+    let warehouse_id = rep_text(row, "warehouseId", 200, false)?;
+    let product_id = rep_text(row, "productId", 200, false)?;
+    let id = rep_text(row, "id", 200, false)?;
+    if !id_like(&id) || !id_like(&warehouse_id) || !id_like(&product_id) {
+        return None;
+    }
+    let counted = rep_text(row, "countedQuantity", 32, false)?;
+    let valued = rep_text(row, "countedValue", 32, false)?;
+    if !is_decimal(&counted, 3) || !is_decimal(&valued, 2) {
+        return None;
+    }
+    let journal = is_opt(row, "journalId", 200)?;
+    if journal.as_deref().is_some_and(|held| !id_like(held)) {
+        return None;
+    }
+    let lot_rows = row.get("lots").and_then(Value::as_array)?;
+    if lot_rows.len() > 500 {
+        return None;
+    }
+    let mut lots = Vec::with_capacity(lot_rows.len());
+    for lot in lot_rows {
+        lots.push(is_lot_of(lot)?);
+    }
+    let decision_rows = row.get("decisions").and_then(Value::as_array)?;
+    if decision_rows.len() > 10_000 {
+        return None;
+    }
+    let mut decisions = Vec::with_capacity(decision_rows.len());
+    for decision in decision_rows {
+        decisions.push(is_decision_of(decision)?);
+    }
+    Some(IsRecord {
+        id,
+        number: rep_text(row, "number", 512, false)?,
+        status,
+        version,
+        count_date,
+        reason: rep_text(row, "reason", 2000, false)?,
+        warehouse_id,
+        warehouse_name: rep_text(row, "warehouseName", 512, false)?,
+        product_id,
+        sku: rep_text(row, "sku", 512, false)?,
+        product_name: rep_text(row, "productName", 512, false)?,
+        unit: rep_text(row, "unit", 200, false)?,
+        tracking_mode: rep_text(row, "trackingMode", 200, false)?,
+        counted_quantity: counted,
+        counted_value: valued,
+        unit_cost: is_decimal_opt(row, "unitCost", 2)?,
+        journal_id: journal,
+        can_submit: ps_bool(row, "canSubmit")?,
+        can_approve: ps_bool(row, "canApprove")?,
+        can_post: ps_bool(row, "canPost")?,
+        can_reject: ps_bool(row, "canReject")?,
+        can_cancel: ps_bool(row, "canCancel")?,
+        lots,
+        decisions,
+    })
+}
+
+fn is_selection_of(row: &Value) -> Option<IsSelection> {
+    if !exact_keys(row, &["warehouseId", "productId", "countDate"]) {
+        return None;
+    }
+    let warehouse_id = is_opt(row, "warehouseId", 200)?;
+    let product_id = is_opt(row, "productId", 200)?;
+    let count_date = is_opt(row, "countDate", 32)?;
+    if warehouse_id.as_deref().is_some_and(|held| !id_like(held))
+        || product_id.as_deref().is_some_and(|held| !id_like(held))
+        || count_date.as_deref().is_some_and(|held| !valid_date(held))
+    {
+        return None;
+    }
+    Some(IsSelection {
+        warehouse_id,
+        product_id,
+        count_date,
+    })
+}
+
+fn is_currency_opt(row: &Value, key: &str) -> Option<Option<String>> {
+    let text = null_text(row, key)?;
+    match text {
+        None => Some(None),
+        Some(held) if ps_cur_ok(&held) => Some(Some(held)),
+        _ => None,
+    }
+}
+
+fn is_view_of(data: &Value, company: Option<&str>) -> Result<IsView, SalesError> {
+    let bad = is_bad;
+    if !exact_keys(
+        data,
+        &[
+            "companyId",
+            "available",
+            "currency",
+            "documentCurrency",
+            "contextKey",
+            "unavailableReason",
+            "canPrepare",
+            "canCreateWarehouse",
+            "canCreateProduct",
+            "selection",
+            "readiness",
+            "warehouses",
+            "branches",
+            "products",
+            "record",
+        ],
+    ) {
+        return Err(bad());
+    }
+    let company_id = rep_text(data, "companyId", 200, false).ok_or_else(bad)?;
+    if !id_like(&company_id) || company.is_some_and(|held| held != company_id) {
+        return Err(bad());
+    }
+    let available = ps_bool(data, "available").ok_or_else(bad)?;
+    let can_prepare = ps_bool(data, "canPrepare").ok_or_else(bad)?;
+    let can_create_warehouse = ps_bool(data, "canCreateWarehouse").ok_or_else(bad)?;
+    let can_create_product = ps_bool(data, "canCreateProduct").ok_or_else(bad)?;
+    let currency = is_currency_opt(data, "currency").ok_or_else(bad)?;
+    let document_currency = is_currency_opt(data, "documentCurrency").ok_or_else(bad)?;
+    let context_key = null_text(data, "contextKey").ok_or_else(bad)?;
+    if context_key.as_deref().is_some_and(|held| !ps_ctx_ok(held)) {
+        return Err(bad());
+    }
+    let reason = null_text(data, "unavailableReason").ok_or_else(bad)?;
+    if reason.as_deref().is_some_and(|held| {
+        !matches!(
+            held,
+            "stock-authority-required"
+                | "goods-posting-required"
+                | "selection-required"
+                | "selection-unavailable"
+                | "prior-stock-history"
+                | "variance-account-required"
+                | "period-required"
+        )
+    }) {
+        return Err(bad());
+    }
+    let selection_row = data.get("selection").ok_or_else(bad)?;
+    let selection = is_selection_of(selection_row).ok_or_else(bad)?;
+    let readiness = data.get("readiness").ok_or_else(bad)?;
+    if !exact_keys(
+        readiness,
+        &[
+            "goodsConfigured",
+            "varianceAccountAvailable",
+            "postingPeriodAvailable",
+        ],
+    ) {
+        return Err(bad());
+    }
+    let goods = ps_bool(readiness, "goodsConfigured").ok_or_else(bad)?;
+    let variance = ps_bool(readiness, "varianceAccountAvailable").ok_or_else(bad)?;
+    let period = ps_bool(readiness, "postingPeriodAvailable").ok_or_else(bad)?;
+    let warehouse_rows = data
+        .get("warehouses")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or_else(bad)?;
+    let branch_rows = data
+        .get("branches")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or_else(bad)?;
+    let product_rows = data
+        .get("products")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or_else(bad)?;
+    let mut warehouses = Vec::with_capacity(warehouse_rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for row in warehouse_rows {
+        let item = is_warehouse_of(row).ok_or_else(bad)?;
+        if item.id.as_ref().is_some_and(|held| !seen.insert(held.clone())) {
+            return Err(bad());
+        }
+        warehouses.push(item);
+    }
+    let mut branches = Vec::with_capacity(branch_rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for row in branch_rows {
+        let item = is_branch_of(row).ok_or_else(bad)?;
+        if item.id.as_ref().is_some_and(|held| !seen.insert(held.clone())) {
+            return Err(bad());
+        }
+        branches.push(item);
+    }
+    let mut products = Vec::with_capacity(product_rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for row in product_rows {
+        let item = is_product_of(row).ok_or_else(bad)?;
+        if item.id.as_ref().is_some_and(|held| !seen.insert(held.clone())) {
+            return Err(bad());
+        }
+        products.push(item);
+    }
+    let record = match data.get("record") {
+        Some(Value::Null) => None,
+        Some(row) => Some(is_record_of(row).ok_or_else(bad)?),
+        None => return Err(bad()),
+    };
+    if !available {
+        if currency.is_some()
+            || document_currency.is_some()
+            || context_key.is_some()
+            || can_prepare
+            || can_create_warehouse
+            || can_create_product
+            || goods
+            || variance
+            || period
+            || selection.warehouse_id.is_some()
+            || selection.product_id.is_some()
+            || selection.count_date.is_some()
+            || !warehouses.is_empty()
+            || !branches.is_empty()
+            || !products.is_empty()
+            || record.is_some()
+            || reason.as_deref() != Some("stock-authority-required")
+        {
+            return Err(bad());
+        }
+    } else {
+        if reason.as_deref() == Some("stock-authority-required") {
+            return Err(bad());
+        }
+        if can_prepare && (reason.is_some() || context_key.is_none()) {
+            return Err(bad());
+        }
+        if context_key.is_some() && !can_prepare {
+            return Err(bad());
+        }
+        if !goods
+            && (reason.as_deref() != Some("goods-posting-required")
+                || can_create_warehouse
+                || can_create_product
+                || variance
+                || period)
+        {
+            return Err(bad());
+        }
+        if reason.as_deref() == Some("variance-account-required") && variance {
+            return Err(bad());
+        }
+        if reason.as_deref() == Some("period-required") && (!variance || period) {
+            return Err(bad());
+        }
+        if reason.is_none() && record.is_none() && (!variance || !period) {
+            return Err(bad());
+        }
+    }
+    Ok(IsView {
+        company_id,
+        available,
+        currency,
+        document_currency,
+        context_key,
+        unavailable_reason: reason,
+        can_prepare,
+        can_create_warehouse,
+        can_create_product,
+        selection,
+        goods_configured: goods,
+        variance_account_available: variance,
+        posting_period_available: period,
+        warehouses,
+        branches,
+        products,
+        record,
+    })
+}
+
+fn is_seed_id(value: &str) -> Result<String, SalesError> {
+    let held = ps_id_text(value)
+        .ok_or_else(|| SalesError::Invalid("Use a valid initial stock selection.".into()))?;
+    Ok(held)
+}
+
+fn is_seed_body(input: &IsSeedIn) -> Result<Value, SalesError> {
+    let ctx = input.context_key.trim();
+    if !ps_ctx_ok(ctx) {
+        return Err(SalesError::Invalid(
+            "Refresh initial stock status before submitting.".into(),
+        ));
+    }
+    let warehouse_id = is_seed_id(&input.warehouse_id)?;
+    let product_id = is_seed_id(&input.product_id)?;
+    let count_date = input.count_date.trim();
+    if !valid_date(count_date) {
+        return Err(SalesError::Invalid("Use a valid count date.".into()));
+    }
+    let reason = ps_trim(&input.reason, 5, 2000)
+        .ok_or_else(|| SalesError::Invalid("Use a reason of 5 to 2000 characters.".into()))?;
+    let counted = input.counted_quantity.trim();
+    if !is_decimal(counted, 3) {
+        return Err(SalesError::Invalid(
+            "Enter a counted quantity with up to three decimals.".into(),
+        ));
+    }
+    let unit_cost = match &input.unit_cost {
+        None => Value::Null,
+        Some(held) if held.trim().is_empty() => Value::Null,
+        Some(held) => {
+            let held = held.trim();
+            if !is_decimal(held, 2) {
+                return Err(SalesError::Invalid(
+                    "Enter a unit cost with up to two decimals.".into(),
+                ));
+            }
+            Value::String(held.to_owned())
+        }
+    };
+    Ok(serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": ctx,
+        "input": {
+            "warehouseId": warehouse_id,
+            "countDate": count_date,
+            "reason": reason,
+            "lines": [{
+                "productId": product_id,
+                "countedQuantity": counted,
+                "unitCost": unit_cost,
+            }],
+        },
+    }))
+}
+
+fn is_seed_receipt_of(
+    data: &Value,
+    input: &IsSeedIn,
+    key: &str,
+    company: Option<&str>,
+) -> Result<IsSeedReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed initial stock seed receipt".into());
+    if !exact_keys(data, &["input", "seed"]) || !data["input"].is_object() {
+        return Err(bad());
+    }
+    let seed = data.get("seed").ok_or_else(bad)?;
+    if !exact_keys(seed, &["kind", "proof"]) || seed["kind"] != Value::String("initial".into()) {
+        return Err(bad());
+    }
+    let proof = seed.get("proof").ok_or_else(bad)?;
+    if !exact_keys(
+        proof,
+        &[
+            "kind",
+            "countId",
+            "companyId",
+            "warehouseId",
+            "branchId",
+            "productId",
+            "countCommandId",
+            "goodsSetupCommandId",
+            "goodsSetupRequestHash",
+            "chartId",
+            "inventoryAccountId",
+            "varianceAccountId",
+            "currency",
+        ],
+    ) {
+        return Err(bad());
+    }
+    let count_id = rep_text(proof, "countId", 512, false).ok_or_else(bad)?;
+    let company_id = rep_text(proof, "companyId", 200, false).ok_or_else(bad)?;
+    let warehouse_id = rep_text(proof, "warehouseId", 200, false).ok_or_else(bad)?;
+    let branch_id = rep_text(proof, "branchId", 200, false).ok_or_else(bad)?;
+    let product_id = rep_text(proof, "productId", 200, false).ok_or_else(bad)?;
+    let currency = rep_text(proof, "currency", 32, false).ok_or_else(bad)?;
+    let hashes_ok = ["goodsSetupCommandId", "chartId", "inventoryAccountId", "varianceAccountId"]
+        .iter()
+        .all(|key| rep_text(proof, key, 200, false).is_some_and(|held| id_like(&held)));
+    let request_hash = rep_text(proof, "goodsSetupRequestHash", 512, false);
+    if rep_text(proof, "kind", 200, false).as_deref() != Some("initial-physical-stock-count")
+        || count_id != format!("count-{key}")
+        || rep_text(proof, "countCommandId", 512, false).as_deref() != Some(key)
+        || warehouse_id != input.warehouse_id.trim()
+        || product_id != input.product_id.trim()
+        || company.is_some_and(|held| held != company_id)
+        || !id_like(&company_id)
+        || !id_like(&warehouse_id)
+        || !id_like(&branch_id)
+        || !id_like(&product_id)
+        || !ps_cur_ok(&currency)
+        || !hashes_ok
+        || request_hash.is_none()
+    {
+        return Err(SalesError::Unavailable(
+            "initial stock seed receipt mismatch".into(),
+        ));
+    }
+    Ok(IsSeedReceipt {
+        count_id,
+        company_id,
+        warehouse_id,
+        branch_id,
+        product_id,
+        currency,
+    })
+}
+
+fn is_transition_body(input: &IsTransitionIn) -> Result<Value, SalesError> {
+    if input.expected_version < 1 {
+        return Err(SalesError::Invalid(
+            "Refresh the stock count before continuing.".into(),
+        ));
+    }
+    let mut body = serde_json::json!({"expectedVersion": input.expected_version});
+    if let Some(raw) = &input.reason {
+        let reason = ps_trim(raw, 3, 2000)
+            .ok_or_else(|| SalesError::Invalid("Use a reason of 3 to 2000 characters.".into()))?;
+        body["reason"] = Value::String(reason);
+    }
+    Ok(body)
+}
+
+fn is_receipt_of(
+    data: &Value,
+    id: &str,
+    action: IsAct,
+    expected_version: i64,
+) -> Result<IsReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed initial stock receipt".into());
+    let object = data.as_object().ok_or_else(bad)?;
+    if object.len() < 3
+        || object.len() > 4
+        || !object.contains_key("id")
+        || !object.contains_key("status")
+        || !object.contains_key("version")
+        || (object.len() == 4 && !object.contains_key("journalId"))
+    {
+        return Err(bad());
+    }
+    let journal_ok = match data.get("journalId") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(held)) => !held.is_empty() && held.chars().count() <= 200,
+        Some(_) => false,
+    };
+    let want = expected_version
+        .checked_add(1)
+        .ok_or_else(|| SalesError::Unavailable("initial stock receipt mismatch".into()))?;
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    let status = text_req(data, &["status"]).ok_or_else(bad)?;
+    if rid != id || status != action.status() || num_req(data, "version") != Some(want) || !journal_ok {
+        return Err(SalesError::Unavailable(
+            "initial stock receipt mismatch".into(),
+        ));
+    }
+    Ok(IsReceipt {
+        id: rid,
+        status,
+        version: want,
+    })
+}
+
+fn is_count_id(id: &str) -> Result<String, SalesError> {
+    let held = id.trim();
+    if held.is_empty() || held.chars().count() > 200 || !seg_ok(held) {
+        return Err(SalesError::Invalid(
+            "Use a current stock count.".into(),
+        ));
+    }
+    Ok(held.to_owned())
+}
+
+fn doc_id_text(value: &str, message: &str) -> Result<String, SalesError> {
+    let value = value.trim();
+    if !id_like(value) {
+        return Err(SalesError::Invalid(message.into()));
+    }
+    Ok(value.to_owned())
+}
+
+fn doc_body(input: &DocInput, expected: Option<i64>) -> Result<Value, SalesError> {
+    let kind = input.kind.trim();
+    if !matches!(kind, "quote" | "sales") {
+        return Err(SalesError::Invalid(
+            "Choose a quotation or a sales order.".into(),
+        ));
+    }
+    let party_id = doc_id_text(&input.party_id, "Choose a customer for this document.")?;
+    let warehouse_id = match &input.warehouse_id {
+        Some(value) if !value.trim().is_empty() => Some(doc_id_text(
+            value,
+            "Choose a valid warehouse for this document.",
+        )?),
+        _ => None,
+    };
+    let order_date = input.order_date.trim();
+    let due_date = input.due_date.trim();
+    if !valid_date(order_date) || !valid_date(due_date) {
+        return Err(SalesError::Invalid(
+            "Use order and due dates (YYYY-MM-DD).".into(),
+        ));
+    }
+    if due_date < order_date {
+        return Err(SalesError::Invalid(
+            "The due date must be on or after the order date.".into(),
+        ));
+    }
+    let note = input.note.trim();
+    if !note_ok(note, 2000) {
+        return Err(SalesError::Invalid(
+            "Keep the note to 2,000 characters.".into(),
+        ));
+    }
+    let price_list_id = match &input.price_list_id {
+        Some(value) if !value.trim().is_empty() => Some(doc_id_text(
+            value,
+            "Choose a valid price list for this document.",
+        )?),
+        _ => None,
+    };
+    let discount_reason = match &input.discount_reason {
+        Some(value) if !value.trim().is_empty() => {
+            let value = value.trim();
+            if !note_ok(value, 1000) {
+                return Err(SalesError::Invalid(
+                    "Keep the discount reason to 1,000 characters.".into(),
+                ));
+            }
+            Some(value.to_owned())
+        }
+        _ => None,
+    };
+    if input.lines.is_empty() || input.lines.len() > 20 {
+        return Err(SalesError::Invalid(
+            "Add 1 to 20 product lines to this document.".into(),
+        ));
+    }
+    let mut seen: Vec<String> = Vec::with_capacity(input.lines.len());
+    let mut lines = Vec::with_capacity(input.lines.len());
+    for line in &input.lines {
+        let product_id = doc_id_text(&line.product_id, "Every line needs a product.")?;
+        if seen.iter().any(|held| held == &product_id) {
+            return Err(SalesError::Invalid(
+                "Each product may appear once on a document.".into(),
+            ));
+        }
+        seen.push(product_id.clone());
+        if line.quantity_milli <= 0 {
+            return Err(SalesError::Invalid(
+                "Every line quantity must be above zero.".into(),
+            ));
+        }
+        if line.price_minor < 0 {
+            return Err(SalesError::Invalid(
+                "Line prices cannot be negative.".into(),
+            ));
+        }
+        if !(0..=10_000).contains(&line.tax_bps) {
+            return Err(SalesError::Invalid(
+                "Use a tax rate from 0 to 10000 basis points.".into(),
+            ));
+        }
+        lines.push(serde_json::json!({
+            "productId": product_id,
+            "quantity": qty_milli_text(line.quantity_milli),
+            "price": price_wire(line.price_minor),
+            "taxBps": line.tax_bps,
+        }));
+    }
+    let mut body = serde_json::Map::new();
+    body.insert("kind".into(), Value::String(kind.to_owned()));
+    body.insert("partyId".into(), Value::String(party_id));
+    if let Some(value) = warehouse_id {
+        body.insert("warehouseId".into(), Value::String(value));
+    }
+    body.insert("orderDate".into(), Value::String(order_date.to_owned()));
+    body.insert("dueDate".into(), Value::String(due_date.to_owned()));
+    body.insert("note".into(), Value::String(note.to_owned()));
+    if let Some(value) = price_list_id {
+        body.insert("priceListId".into(), Value::String(value));
+    }
+    if let Some(value) = discount_reason {
+        body.insert("discountReason".into(), Value::String(value));
+    }
+    body.insert("lines".into(), Value::Array(lines));
+    if let Some(value) = expected {
+        if !(1..=9_007_199_254_740_991).contains(&value) {
+            return Err(SalesError::Invalid("expected version is required".into()));
+        }
+        body.insert("expectedVersion".into(), serde_json::json!(value));
+    }
+    Ok(Value::Object(body))
+}
+
+fn doc_receipt_of(data: &Value, id: &str, version: i64) -> Result<DocReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed document receipt".into());
+    if !exact_keys(data, &["id", "version"]) {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    if rid != id {
+        return Err(SalesError::Unavailable(
+            "document receipt id mismatch".into(),
+        ));
+    }
+    let held = num_req(data, "version").ok_or_else(bad)?;
+    if held != version {
+        return Err(SalesError::Unavailable(
+            "document receipt version mismatch".into(),
+        ));
+    }
+    Ok(DocReceipt {
+        id: rid,
+        version: held,
+    })
+}
+
 fn price_wire(minor: i64) -> String {
     format!("{}.{:02}", minor / 100, minor % 100)
 }
@@ -2146,6 +5891,41 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
         })
     }
 
+    fn cancel_confirmed_order<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, Receipt> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SalesError::Invalid("sales order id is required".into()));
+            }
+            if !seg_ok(id) {
+                return Err(SalesError::Invalid("invalid sales order id".into()));
+            }
+            if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": expected_version,
+            });
+            let suffix = format!("/sales/orders/{}/cancel", escape(id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            cancel_receipt_of(&data_of(&reply.body)?, id, expected_version)
+        })
+    }
+
     fn change_reservation<'a>(
         &'a self,
         id: &'a str,
@@ -2340,6 +6120,66 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                 ],
             )?;
             invoice_receipt_of(&data_of(&reply.body)?, key)
+        })
+    }
+
+    fn create_document<'a>(
+        &'a self,
+        input: &'a DocInput,
+        key: &'a str,
+    ) -> Fut<'a, DocReceipt> {
+        Box::pin(async move {
+            if !price_key_ok(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = doc_body(input, None)?;
+            let reply = self.post(
+                "/commerce/orders",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            let want = format!("order-{key}");
+            doc_receipt_of(&data_of(&reply.body)?, &want, 1)
+        })
+    }
+
+    fn update_document<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a DocInput,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, DocReceipt> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SalesError::Invalid("sales order id is required".into()));
+            }
+            if !seg_ok(id) {
+                return Err(SalesError::Invalid("invalid sales order id".into()));
+            }
+            if expected_version < 1 {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if !price_key_ok(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = doc_body(input, Some(expected_version))?;
+            let suffix = format!("/commerce/orders/{}", escape(id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            let want = expected_version.checked_add(1).ok_or_else(|| {
+                SalesError::Unavailable("document receipt version mismatch".into())
+            })?;
+            doc_receipt_of(&data_of(&reply.body)?, id, want)
         })
     }
 
@@ -2584,6 +6424,389 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                 ],
             )?;
             fu_receipt_of(&data_of(&reply.body)?, Some(id), input.action.status())
+        })
+    }
+
+    fn order_notes<'a>(&'a self, order_id: &'a str) -> Fut<'a, NotesView> {
+        Box::pin(async move {
+            if order_id.is_empty() {
+                return Err(SalesError::Invalid("order id is required".into()));
+            }
+            if !seg_ok(order_id) {
+                return Err(SalesError::Invalid("invalid order id".into()));
+            }
+            let suffix = format!("/customer-notes?orderId={}", escape(order_id));
+            let reply = self.get(&suffix)?;
+            notes_view_of(
+                &data_of(&reply.body)?,
+                order_id,
+                self.context.as_ref().map(|held| held.company()),
+            )
+        })
+    }
+
+    fn create_note<'a>(&'a self, input: &'a NtCreate, key: &'a str) -> Fut<'a, NtReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = nt_create_body(input)?;
+            let reply = self.post(
+                "/customer-notes",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            nt_receipt_of(&data_of(&reply.body)?, &format!("contact-{key}"), "active", 1)
+        })
+    }
+
+    fn change_note<'a>(&'a self, input: &'a NtChange, key: &'a str) -> Fut<'a, NtReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = nt_change_body(input)?;
+            let want = input
+                .expected_version
+                .checked_add(1)
+                .ok_or_else(|| SalesError::Invalid("expected version is required".into()))?;
+            let reply = self.post(
+                "/customer-notes",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            nt_receipt_of(
+                &data_of(&reply.body)?,
+                input.id.trim(),
+                input.action.status(),
+                want,
+            )
+        })
+    }
+
+    fn sales_report<'a>(&'a self, filters: &'a RepFilters) -> Fut<'a, RepView> {
+        Box::pin(async move {
+            let suffix = rep_suffix(filters)?;
+            let reply = self.get(&suffix)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| SalesError::Unavailable(error.to_string()))?;
+            rep_view_of(&root)
+        })
+    }
+
+    fn sales_today<'a>(&'a self, filters: &'a TdFilters) -> Fut<'a, TdView> {
+        Box::pin(async move {
+            let suffix = td_suffix(filters)?;
+            let reply = self.get(&suffix)?;
+            td_view_of(&data_of(&reply.body)?)
+        })
+    }
+
+    fn posting_view<'a>(&'a self) -> Fut<'a, PsView> {
+        Box::pin(async move {
+            let reply = self.get("/commerce/sales-posting-setup")?;
+            ps_view_of(
+                &data_of(&reply.body)?,
+                self.context.as_ref().map(|held| held.company()),
+            )
+        })
+    }
+
+    fn create_ps_chart<'a>(&'a self, input: &'a PsChartIn, key: &'a str) -> Fut<'a, PsReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = ps_chart_body(input)?;
+            let reply = self.post(
+                "/commerce/sales-posting-setup/charts",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            ps_chart_receipt_of(
+                &data_of(&reply.body)?,
+                input,
+                self.context.as_ref().map(|held| held.company()),
+            )
+        })
+    }
+
+    fn create_ps_account<'a>(
+        &'a self,
+        input: &'a PsAccountIn,
+        key: &'a str,
+    ) -> Fut<'a, PsReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = ps_account_body(input)?;
+            let reply = self.post(
+                "/commerce/sales-posting-setup/accounts",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            ps_account_receipt_of(
+                &data_of(&reply.body)?,
+                input,
+                self.context.as_ref().map(|held| held.company()),
+            )
+        })
+    }
+
+    fn create_ps_period<'a>(
+        &'a self,
+        input: &'a PsPeriodIn,
+        key: &'a str,
+    ) -> Fut<'a, PsReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = ps_period_body(input)?;
+            let reply = self.post(
+                "/commerce/sales-posting-setup/periods",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            ps_period_receipt_of(
+                &data_of(&reply.body)?,
+                input,
+                self.context.as_ref().map(|held| held.company()),
+            )
+        })
+    }
+
+    fn confirm_ps_rate<'a>(&'a self, input: &'a PsRateIn, key: &'a str) -> Fut<'a, PsReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = ps_rate_body(input)?;
+            let reply = self.post(
+                "/commerce/sales-posting-setup/rates",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            ps_rate_receipt_of(&data_of(&reply.body)?, input)
+        })
+    }
+
+    fn prepare_ps_defaults<'a>(
+        &'a self,
+        input: &'a PsDefaultsIn,
+        key: &'a str,
+    ) -> Fut<'a, PsReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = ps_defaults_body(input)?;
+            let reply = self.post(
+                "/commerce/sales-posting-setup/defaults",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            ps_defaults_receipt_of(&data_of(&reply.body)?, key)
+        })
+    }
+
+    fn decide_ps_default<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a PsDecideIn,
+        key: &'a str,
+    ) -> Fut<'a, PsReceipt> {
+        Box::pin(async move {
+            let held = id.trim();
+            if !id_like(held) {
+                return Err(SalesError::Invalid("sales defaults id is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = ps_decide_body(input)?;
+            let suffix = format!(
+                "/commerce/sales-posting-setup/defaults/{}/decide",
+                escape(held)
+            );
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            ps_decide_receipt_of(&data_of(&reply.body)?, held, input)
+        })
+    }
+
+    fn goods_posting_view<'a>(&'a self) -> Fut<'a, GdView> {
+        Box::pin(async move {
+            let reply = self.get("/commerce/sales-goods-posting-setup")?;
+            gd_view_of(
+                &data_of(&reply.body)?,
+                self.context.as_ref().map(|held| held.company()),
+            )
+        })
+    }
+
+    fn init_goods_posting<'a>(&'a self, input: &'a GdIn, key: &'a str) -> Fut<'a, PsReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = gd_body(input)?;
+            let reply = self.post(
+                "/commerce/sales-goods-posting-setup",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            gd_receipt_of(
+                &data_of(&reply.body)?,
+                self.context.as_ref().map(|held| held.company()),
+            )
+        })
+    }
+
+    fn initial_view<'a>(
+        &'a self,
+        warehouse_id: Option<&'a str>,
+        product_id: Option<&'a str>,
+        count_date: Option<&'a str>,
+    ) -> Fut<'a, IsView> {
+        Box::pin(async move {
+            let mut suffix = "/stock-counts/initial-physical".to_owned();
+            let mut first = true;
+            let push = |suffix: &mut String, first: &mut bool, name: &str, value: &str| {
+                suffix.push(if *first { '?' } else { '&' });
+                *first = false;
+                suffix.push_str(name);
+                suffix.push('=');
+                suffix.push_str(&escape(value));
+            };
+            if let Some(held) = warehouse_id {
+                let held = is_seed_id(held)?;
+                push(&mut suffix, &mut first, "warehouseId", &held);
+            }
+            if let Some(held) = product_id {
+                let held = is_seed_id(held)?;
+                push(&mut suffix, &mut first, "productId", &held);
+            }
+            if let Some(held) = count_date {
+                let held = held.trim();
+                if !valid_date(held) {
+                    return Err(SalesError::Invalid("Use a valid count date.".into()));
+                }
+                push(&mut suffix, &mut first, "countDate", held);
+            }
+            let reply = self.get(&suffix)?;
+            is_view_of(
+                &data_of(&reply.body)?,
+                self.context.as_ref().map(|held| held.company()),
+            )
+        })
+    }
+
+    fn initial_record<'a>(&'a self, id: &'a str) -> Fut<'a, Option<IsView>> {
+        Box::pin(async move {
+            let held = is_count_id(id)?;
+            let suffix = format!("/stock-counts/initial-physical/{}", escape(&held));
+            let Some(reply) = self.get_opt(&suffix, &["COUNT_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let view = is_view_of(
+                &data_of(&reply.body)?,
+                self.context.as_ref().map(|held| held.company()),
+            )?;
+            match &view.record {
+                Some(record) if record.id == held => Ok(Some(view)),
+                _ => Err(SalesError::Unavailable(
+                    "initial stock record mismatch".into(),
+                )),
+            }
+        })
+    }
+
+    fn capture_initial_seed<'a>(
+        &'a self,
+        input: &'a IsSeedIn,
+        key: &'a str,
+    ) -> Fut<'a, IsSeedReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = is_seed_body(input)?;
+            let reply = self.post(
+                "/stock-counts/initial-physical",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            is_seed_receipt_of(
+                &data_of(&reply.body)?,
+                input,
+                key,
+                self.context.as_ref().map(|held| held.company()),
+            )
+        })
+    }
+
+    fn transition_initial<'a>(
+        &'a self,
+        id: &'a str,
+        action: IsAct,
+        input: &'a IsTransitionIn,
+        key: &'a str,
+    ) -> Fut<'a, IsReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let held = is_count_id(id)?;
+            let body = is_transition_body(input)?;
+            let suffix = format!(
+                "/stock-counts/initial-physical/{}/{}",
+                escape(&held),
+                action.as_str()
+            );
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            is_receipt_of(&data_of(&reply.body)?, &held, action, input.expected_version)
         })
     }
 }

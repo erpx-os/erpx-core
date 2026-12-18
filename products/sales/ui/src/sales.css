@@ -50,3 +50,4 @@
 @media (prefers-reduced-motion: reduce){.sal-root *{transition:none;animation:none}}
 .sal-filter{margin:0 0 8px}
 .sal-filter-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.sal-note-body{white-space:pre-wrap;overflow-wrap:anywhere}
