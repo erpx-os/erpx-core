@@ -3,6 +3,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::access::CustomerAccessFor;
+use crate::activity::CustomerActivity;
 use crate::attachments::EvidenceUploadForm;
 use crate::booking::{BookingPanel, BookingPort};
 use crate::forms::{PublicCustomerForm, PublicFormConfig, PublicFormPort};
@@ -1442,6 +1443,9 @@ fn home_body(port: Arc<dyn CustomerPort>, ports: HomePorts, holding_slug: String
                     li {
                         a { class: "cus-link", href: "#customer-public-form", "Contact form" }
                     }
+                    li {
+                        a { class: "cus-link", href: "#customer-activity", "Recent customer activity" }
+                    }
                 }
             }
             section { class: "cus-tiles", aria_label: "Customer summary",
@@ -1494,6 +1498,12 @@ fn home_body(port: Arc<dyn CustomerPort>, ports: HomePorts, holding_slug: String
                     }
                 } else {
                     p { class: "cus-note", "The public contact form opens from its direct holding link; no sign-in is needed there." }
+                }
+            }
+            section { id: "customer-activity", class: "cus-home-section", aria_label: "Recent customer activity",
+                h2 { class: "cus-h2", "Recent customer activity" }
+                div { key: "activity-{stamp}",
+                    { CustomerActivity(port.clone(), holding_slug.clone()) }
                 }
             }
         }

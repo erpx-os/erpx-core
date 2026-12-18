@@ -13,6 +13,10 @@ use crate::access::{
     access_receipt_of, access_request_body, access_workspace_of, bad_access_receipt,
     invitation_receipt_of, invite_body,
 };
+use crate::activity::{
+    ActivityMetric, ActivityMetricQuery, ActivityPage, ActivityQuery, activity_error,
+    activity_metric_of, activity_page_of, activity_suffix, metric_error, metric_suffix,
+};
 use crate::attachments::{AttachmentPort, BytesTransport, HttpAttachmentPort};
 use crate::booking::{BookingPort, HttpBookingPort};
 use crate::duplicates::{
@@ -466,6 +470,25 @@ pub trait CustomerPort: Send + Sync {
         Box::pin(async move {
             Err(CustomerError::Invalid(
                 "Quick access is not available for this account.".into(),
+            ))
+        })
+    }
+    fn list_activity<'a>(&'a self, query: &'a ActivityQuery) -> Fut<'a, ActivityPage> {
+        let _ = query;
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer activity is not available for this account.".into(),
+            ))
+        })
+    }
+    fn activity_metric<'a>(
+        &'a self,
+        query: &'a ActivityMetricQuery,
+    ) -> Fut<'a, ActivityMetric> {
+        let _ = query;
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer activity is not available for this account.".into(),
             ))
         })
     }
@@ -2144,6 +2167,35 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             self.check_generation(generation)?;
             let data = data_of(&reply.body)?;
             thread_ack_of(&data, input)
+        })
+    }
+
+    fn list_activity<'a>(&'a self, query: &'a ActivityQuery) -> Fut<'a, ActivityPage> {
+        Box::pin(async move {
+            if let Some(message) = activity_error(query) {
+                return Err(CustomerError::Invalid(message));
+            }
+            let generation = self.generation();
+            let reply = self.get(&activity_suffix(query))?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            activity_page_of(&data, query.limit)
+        })
+    }
+
+    fn activity_metric<'a>(
+        &'a self,
+        query: &'a ActivityMetricQuery,
+    ) -> Fut<'a, ActivityMetric> {
+        Box::pin(async move {
+            if let Some(message) = metric_error(query) {
+                return Err(CustomerError::Invalid(message));
+            }
+            let generation = self.generation();
+            let reply = self.get(&metric_suffix(query))?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            activity_metric_of(&data, &query.breakdown)
         })
     }
 }

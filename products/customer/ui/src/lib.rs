@@ -1,4 +1,5 @@
 pub mod access;
+pub mod activity;
 pub mod attachments;
 pub mod booking;
 pub mod duplicates;
@@ -24,6 +25,14 @@ pub use access::{
     access_reason_error, access_request_body, access_request_key, access_request_view_for,
     expiry_ms_from_date, invite_body, invite_input_for, invite_key, invite_view_for,
     normalize_access_email,
+};
+pub use activity::{
+    ACTIVITY_LIMIT, ACTIVITY_MONTH, ACTIVITY_SOURCE_TYPE, ACTIVITY_SOURCE_TYPES, ActivityFeedView,
+    ActivityLoad, ActivityMetric, ActivityMetricQuery, ActivityPage, ActivityQuery, ActivityRow,
+    CustomerActivity, MetricFeedView, MetricGroup, activity_error, activity_next,
+    activity_range, activity_suffix, activity_view_for, append_activity, day_ms_from_date,
+    default_from, default_query, metric_error, metric_suffix, metric_total, metric_view_for,
+    now_ms,
 };
 pub use attachments::{
     AttachmentPort, BytesTransport, EvidenceReservation, EvidenceUpload, EvidenceUploadForm,
