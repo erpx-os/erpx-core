@@ -138,6 +138,69 @@ pub struct RunPosted {
     pub net_payable_minor: i64,
 }
 
+pub const CORRECTION_ACTIONS: [&str; 2] = ["approve", "reject"];
+pub const CORRECTION_STATUSES: [&str; 4] = ["pending", "approved", "rejected", "cancelled"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCorrection {
+    pub id: String,
+    pub run_id: String,
+    pub status: String,
+    pub version: i64,
+    pub run_version: i64,
+    pub run_revision: i64,
+    pub reason: String,
+    pub requested_by: String,
+    pub reviewed_by: Option<String>,
+    pub review_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCorrectionView {
+    pub run_id: String,
+    pub run_state: String,
+    pub run_version: i64,
+    pub run_has_digest: bool,
+    pub corrections: Vec<RunCorrection>,
+    pub actor_id: String,
+    pub permissions: Vec<String>,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCorrectionRequest {
+    pub run_id: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub attachment_set_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCorrectionRequested {
+    pub id: String,
+    pub run_id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCorrectionDecision {
+    pub id: String,
+    pub expected_version: i64,
+    pub action: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCorrectionDecided {
+    pub id: String,
+    pub run_id: String,
+    pub status: String,
+    pub version: i64,
+    pub run_status: String,
+}
+
 pub const PAYMENT_FORMATS: [&str; 2] = ["generic-csv", "iso20022"];
 pub const PAYMENT_BATCH_STATUSES: [&str; 6] = [
     "draft",
@@ -478,6 +541,35 @@ pub struct LeaveCommanded {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveCalendar {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveAdminData {
+    pub calendars: Vec<LeaveCalendar>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveCalendarCreate {
+    pub name: String,
+    pub timezone: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveHolidayCreate {
+    pub calendar_id: String,
+    pub date: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveAdminCreated {
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OvertimeDetails {
     pub mode: String,
     pub start_local: String,
@@ -661,6 +753,84 @@ pub struct PersonStatusSaved {
     pub id: String,
     pub status: String,
     pub version: i64,
+}
+
+pub const ACCESS_ROLES: [&str; 36] = [
+    "support_agent",
+    "support_manager",
+    "quality_inspector",
+    "quality_manager",
+    "legal_counsel",
+    "legal_manager",
+    "legal_requester",
+    "executive_author",
+    "pms_reservation",
+    "pms_frontdesk",
+    "pms_cashier",
+    "pms_housekeeping",
+    "pms_supervisor",
+    "pms_maintenance",
+    "pms_night_auditor",
+    "pms_manager",
+    "pos_cashier",
+    "pos_server",
+    "pos_kitchen",
+    "pos_manager",
+    "it_admin",
+    "employee",
+    "people_manager",
+    "hr_admin",
+    "payroll_preparer",
+    "payroll_approver",
+    "finance_preparer",
+    "finance_approver",
+    "treasury",
+    "sales_operator",
+    "sales_manager",
+    "purchasing_operator",
+    "purchasing_manager",
+    "warehouse_manager",
+    "operations_manager",
+    "auditor",
+];
+pub const ACCESS_SCOPES: [&str; 3] = ["holding", "branch", "department"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryGrant {
+    pub person_id: String,
+    pub role: String,
+    pub scope: String,
+    pub expires_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonInvited {
+    pub id: String,
+    pub token: String,
+    pub review_id: String,
+    pub delivery_state: String,
+    pub message: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonAccessCommanded {
+    pub id: String,
+    pub status: String,
+    pub message: Option<String>,
+    pub person_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryRevoke {
+    pub person_id: String,
+    pub assignment_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvitationCommanded {
+    pub id: String,
+    pub status: String,
 }
 
 pub fn record_id_ok(value: &str) -> bool {
@@ -1895,6 +2065,29 @@ pub struct EvaluationWorkspace {
     pub can_approve_compensation: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvaluationGraphRow {
+    pub key: String,
+    pub name: String,
+    pub job_title: String,
+    pub department: Option<String>,
+    pub status: Option<String>,
+    pub fit: Option<f64>,
+    pub performance: Option<f64>,
+    pub difficulty: Option<f64>,
+    pub responsibility: Option<f64>,
+    pub coverage: f64,
+    pub conclusion: String,
+    pub compa_ratio: Option<f64>,
+    pub comp_missing: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvaluationGraphWorkspace {
+    pub rows: Vec<EvaluationGraphRow>,
+    pub can_compensation: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvaluationEvidence {
     pub id: String,
@@ -2062,6 +2255,8 @@ pub struct LifecycleData {
     pub can_prepare: bool,
     pub can_manage: bool,
     pub can_review: bool,
+    pub settings: LifecycleSettings,
+    pub purchase: Option<LifecyclePurchase>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2076,6 +2271,146 @@ pub struct LifecycleTaskDone {
     pub status: String,
     pub version: i64,
     pub warnings: Vec<String>,
+}
+
+pub const LIFECYCLE_KINDS: [&str; 4] = ["onboarding", "transfer", "offboarding", "suspend"];
+
+pub const LIFECYCLE_PLACEMENT_KINDS: [&str; 2] = ["onboarding", "transfer"];
+
+pub const LIFECYCLE_DEPARTURE_REASONS: [&str; 2] = ["retirement", "other"];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LifecycleClearanceOwners {
+    pub equipment: Option<String>,
+    pub payroll: Option<String>,
+    pub finance: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleInput {
+    pub id: Option<String>,
+    pub expected_version: i64,
+    pub kind: String,
+    pub person_id: String,
+    pub engagement_id: String,
+    pub position_id: Option<String>,
+    pub manager_person_id: Option<String>,
+    pub accept_recommended_pay: bool,
+    pub accept_recommended_leave: bool,
+    pub effective_at: i64,
+    pub departure_reason: String,
+    pub timezone: String,
+    pub clearance_owners: LifecycleClearanceOwners,
+    pub last_working_date: Option<String>,
+    pub reason: String,
+}
+
+impl LifecycleInput {
+    pub fn incoming(&self) -> bool {
+        matches!(self.kind.trim(), "onboarding" | "transfer")
+    }
+
+    pub fn outgoing(&self) -> bool {
+        matches!(self.kind.trim(), "offboarding" | "suspend")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleRecommendation {
+    pub level_name: Option<String>,
+    pub currency: Option<String>,
+    pub monthly_amount_minor: Option<i64>,
+    pub annual_days: Option<String>,
+    pub sick_days: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleLegacyCase {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+    pub kind: String,
+    pub effective_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LifecyclePreview {
+    pub recommendation: Option<LifecycleRecommendation>,
+    pub token: String,
+    pub ready: bool,
+    pub blockers: Vec<String>,
+    pub legacy_case_to_supersede: Option<LifecycleLegacyCase>,
+    pub definition: Option<Value>,
+    pub removed: Vec<String>,
+    pub added: Vec<String>,
+    pub accounts: Vec<String>,
+    pub affected_positions: Vec<String>,
+    pub affected_people: Vec<String>,
+    pub affected_computers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleSaved {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LifecycleSettings {
+    pub version: i64,
+    pub it_assignee_id: Option<String>,
+    pub onboarding_tasks: Vec<String>,
+    pub offboarding_tasks: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecyclePurchase {
+    pub new_work: bool,
+    pub settle_existing: bool,
+    pub history: bool,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleSettingsSave {
+    pub expected_version: i64,
+    pub it_assignee_id: Option<String>,
+    pub onboarding_tasks: Vec<String>,
+    pub offboarding_tasks: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleSettingsSaved {
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleRehire {
+    pub person_id: String,
+    pub engagement_id: String,
+    pub position_id: String,
+    pub start_date: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleRehireCreated {
+    pub id: String,
+    pub person_id: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleCancel {
+    pub id: String,
+    pub expected_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleCancelled {
+    pub id: String,
+    pub status: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2129,6 +2464,120 @@ pub struct PayrollSummary {
     pub contractors: i64,
     pub payroll_runs: i64,
     pub pending_leave: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayrollMonthRow {
+    pub pay_month: String,
+    pub currency: String,
+    pub run_count: i64,
+    pub headcount: i64,
+    pub gross_minor: i64,
+    pub deductions_minor: i64,
+    pub employer_cost_minor: i64,
+    pub net_minor: i64,
+}
+
+pub fn payroll_month_ok(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 7 || bytes[4] != b'-' {
+        return false;
+    }
+    if !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let month = i32::from(bytes[5] - b'0') * 10 + i32::from(bytes[6] - b'0');
+    (1..=12).contains(&month)
+}
+
+pub const ACCESS_VIEW_KINDS: [&str; 4] = ["person", "identity", "group", "connection"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessNode {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub kind: String,
+    pub label: String,
+    pub source: String,
+    pub status: String,
+    pub child_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessRoleRow {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessMetadata {
+    pub tree: Vec<AccessNode>,
+    pub root: String,
+    pub full_directory: bool,
+    pub can_manage: bool,
+    pub current_user_id: String,
+    pub roles: Vec<AccessRoleRow>,
+    pub scope_kind: String,
+    pub scope_node_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessEntry {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub email: Option<String>,
+    pub user_id: Option<String>,
+    pub person_id: Option<String>,
+    pub connection_id: Option<String>,
+    pub external_id: Option<String>,
+    pub source: String,
+    pub status: String,
+    pub account: String,
+    pub sync: String,
+    pub access_status: Option<String>,
+    pub nodes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessEntriesPage {
+    pub items: Vec<AccessEntry>,
+    pub total: i64,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessAssignmentRow {
+    pub id: String,
+    pub role: String,
+    pub scope_kind: String,
+    pub scope_node_id: Option<String>,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessMembershipRow {
+    pub connection_id: Option<String>,
+    pub group_id: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessDetail {
+    pub entry: AccessEntry,
+    pub assignments: Vec<AccessAssignmentRow>,
+    pub memberships: Vec<AccessMembershipRow>,
+    pub linked: Vec<AccessEntry>,
+    pub group_edge_count: usize,
+    pub mapping_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessComparison {
+    pub assignments: Vec<AccessAssignmentRow>,
+    pub decision_count: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2420,6 +2869,95 @@ pub struct CountryPackTransitioned {
     pub id: String,
     pub status: String,
     pub record_version: i64,
+}
+
+pub const HOLDING_TEMPLATE_FIELD_TARGETS: [&str; 3] = ["person", "group", "unit"];
+
+pub const HOLDING_TEMPLATE_FIELD_TYPES: [&str; 6] = [
+    "text",
+    "number",
+    "date",
+    "checkbox",
+    "single-select",
+    "multi-select",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldingTemplateField {
+    pub key: String,
+    pub label: String,
+    pub help: String,
+    pub target: String,
+    pub field_type: String,
+    pub required: bool,
+    pub options: Vec<String>,
+    pub archived: bool,
+    pub owner_role: Option<String>,
+    pub read_roles: Option<Vec<String>>,
+    pub write_roles: Option<Vec<String>>,
+    pub branch_override: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldingTemplateDefinition {
+    pub onboarding_tasks: Vec<String>,
+    pub offboarding_tasks: Vec<String>,
+    pub attributes: Vec<HoldingTemplateField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldingTemplate {
+    pub id: String,
+    pub name: String,
+    pub version: i64,
+    pub definition: HoldingTemplateDefinition,
+    pub adopted_version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldingTemplatesData {
+    pub templates: Vec<HoldingTemplate>,
+    pub can_publish: bool,
+    pub can_adopt: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldingTemplatePublish {
+    pub id: Option<String>,
+    pub expected_version: i64,
+    pub name: String,
+    pub definition: HoldingTemplateDefinition,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldingTemplatePublished {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldingTemplatePreview {
+    pub template_id: String,
+    pub revision: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldingTemplateAdopt {
+    pub template_id: String,
+    pub revision: i64,
+    pub reason: String,
+    pub preview_token: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldingTemplateAdopted {
+    pub preview_token: String,
+    pub onboarding_tasks: Vec<String>,
+    pub offboarding_tasks: Vec<String>,
+    pub attributes: Vec<String>,
+    pub message: String,
 }
 
 pub fn country_pack_allowed_transition(from: &str, to: &str) -> bool {
@@ -2825,6 +3363,35 @@ pub trait PeoplePort: Send + Sync {
             ))
         })
     }
+    fn get_leave_admin<'a>(&'a self) -> Fut<'a, LeaveAdminData> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "leave administration is unavailable".into(),
+            ))
+        })
+    }
+    fn create_leave_calendar<'a>(
+        &'a self,
+        _req: &'a LeaveCalendarCreate,
+        _key: &'a str,
+    ) -> Fut<'a, LeaveAdminCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "leave calendar create is unavailable".into(),
+            ))
+        })
+    }
+    fn create_leave_holiday<'a>(
+        &'a self,
+        _req: &'a LeaveHolidayCreate,
+        _key: &'a str,
+    ) -> Fut<'a, LeaveAdminCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "leave holiday create is unavailable".into(),
+            ))
+        })
+    }
     fn list_overtime<'a>(&'a self) -> Fut<'a, OvertimePage> {
         Box::pin(async {
             Err(PeopleError::Unavailable(
@@ -2967,6 +3534,38 @@ pub trait PeoplePort: Send + Sync {
         Box::pin(async {
             Err(PeopleError::Unavailable(
                 "payroll run post is unavailable".into(),
+            ))
+        })
+    }
+    fn get_run_corrections<'a>(
+        &'a self,
+        _run_id: &'a str,
+    ) -> Fut<'a, RunCorrectionView> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll corrections are unavailable".into(),
+            ))
+        })
+    }
+    fn request_run_correction<'a>(
+        &'a self,
+        _req: &'a RunCorrectionRequest,
+        _key: &'a str,
+    ) -> Fut<'a, RunCorrectionRequested> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll correction request is unavailable".into(),
+            ))
+        })
+    }
+    fn decide_run_correction<'a>(
+        &'a self,
+        _req: &'a RunCorrectionDecision,
+        _key: &'a str,
+    ) -> Fut<'a, RunCorrectionDecided> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll correction decision is unavailable".into(),
             ))
         })
     }
@@ -3189,6 +3788,63 @@ pub trait PeoplePort: Send + Sync {
             ))
         })
     }
+    fn invite_person_access<'a>(
+        &'a self,
+        _req: &'a DirectoryGrant,
+        _key: &'a str,
+    ) -> Fut<'a, PersonInvited> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "person invite is unavailable".into(),
+            ))
+        })
+    }
+    fn grant_person_access<'a>(
+        &'a self,
+        _req: &'a DirectoryGrant,
+        _key: &'a str,
+    ) -> Fut<'a, PersonAccessCommanded> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "person access grant is unavailable".into(),
+            ))
+        })
+    }
+    fn revoke_person_access<'a>(
+        &'a self,
+        _req: &'a DirectoryRevoke,
+        _key: &'a str,
+    ) -> Fut<'a, PersonAccessCommanded> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "person access revoke is unavailable".into(),
+            ))
+        })
+    }
+    fn retry_person_invitation<'a>(
+        &'a self,
+        _person_id: &'a str,
+        _invitation_id: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, InvitationCommanded> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "person invitation retry is unavailable".into(),
+            ))
+        })
+    }
+    fn revoke_person_invitation<'a>(
+        &'a self,
+        _person_id: &'a str,
+        _invitation_id: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, InvitationCommanded> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "person invitation revoke is unavailable".into(),
+            ))
+        })
+    }
     fn list_hire_handoffs<'a>(&'a self) -> Fut<'a, Vec<HireHandoffQueueRow>> {
         Box::pin(async {
             Err(PeopleError::Unavailable(
@@ -3319,6 +3975,13 @@ pub trait PeoplePort: Send + Sync {
             ))
         })
     }
+    fn get_evaluation_graph<'a>(&'a self) -> Fut<'a, EvaluationGraphWorkspace> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "evaluation graph is unavailable".into(),
+            ))
+        })
+    }
     fn create_evaluation<'a>(
         &'a self,
         _req: &'a EvaluationCreate,
@@ -3384,6 +4047,77 @@ pub trait PeoplePort: Send + Sync {
             ))
         })
     }
+    fn preview_lifecycle<'a>(
+        &'a self,
+        _req: &'a LifecycleInput,
+        _placement_only: bool,
+        _key: &'a str,
+    ) -> Fut<'a, LifecyclePreview> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "lifecycle preview is unavailable".into(),
+            ))
+        })
+    }
+    fn draft_lifecycle<'a>(
+        &'a self,
+        _req: &'a LifecycleInput,
+        _placement_only: bool,
+        _key: &'a str,
+    ) -> Fut<'a, LifecycleSaved> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "lifecycle draft is unavailable".into(),
+            ))
+        })
+    }
+    fn submit_lifecycle<'a>(
+        &'a self,
+        _req: &'a LifecycleInput,
+        _placement_only: bool,
+        _token: &'a str,
+        _supersede: Option<&'a BatchSupersede>,
+        _key: &'a str,
+    ) -> Fut<'a, LifecycleSaved> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "lifecycle submit is unavailable".into(),
+            ))
+        })
+    }
+    fn save_lifecycle_settings<'a>(
+        &'a self,
+        _req: &'a LifecycleSettingsSave,
+        _key: &'a str,
+    ) -> Fut<'a, LifecycleSettingsSaved> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "lifecycle settings save is unavailable".into(),
+            ))
+        })
+    }
+    fn rehire_lifecycle<'a>(
+        &'a self,
+        _req: &'a LifecycleRehire,
+        _key: &'a str,
+    ) -> Fut<'a, LifecycleRehireCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "lifecycle rehire is unavailable".into(),
+            ))
+        })
+    }
+    fn cancel_lifecycle_case<'a>(
+        &'a self,
+        _req: &'a LifecycleCancel,
+        _key: &'a str,
+    ) -> Fut<'a, LifecycleCancelled> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "lifecycle case cancel is unavailable".into(),
+            ))
+        })
+    }
     fn preview_move_batch<'a>(
         &'a self,
         _req: &'a BatchMoveInput,
@@ -3411,6 +4145,13 @@ pub trait PeoplePort: Send + Sync {
         Box::pin(async {
             Err(PeopleError::Unavailable(
                 "payroll summary is unavailable".into(),
+            ))
+        })
+    }
+    fn get_payroll_month<'a>(&'a self, _month: &'a str) -> Fut<'a, Vec<PayrollMonthRow>> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll month is unavailable".into(),
             ))
         })
     }
@@ -3542,6 +4283,46 @@ pub trait PeoplePort: Send + Sync {
         Box::pin(async {
             Err(PeopleError::Unavailable(
                 "country pack transition is unavailable".into(),
+            ))
+        })
+    }
+    fn get_holding_templates<'a>(&'a self) -> Fut<'a, HoldingTemplatesData> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "holding templates are unavailable".into(),
+            ))
+        })
+    }
+    fn publish_holding_template<'a>(
+        &'a self,
+        _req: &'a HoldingTemplatePublish,
+        _key: &'a str,
+    ) -> Fut<'a, HoldingTemplatePublished> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "holding template publish is unavailable".into(),
+            ))
+        })
+    }
+    fn preview_holding_template<'a>(
+        &'a self,
+        _req: &'a HoldingTemplatePreview,
+        _key: &'a str,
+    ) -> Fut<'a, HoldingTemplateAdopted> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "holding template preview is unavailable".into(),
+            ))
+        })
+    }
+    fn adopt_holding_template<'a>(
+        &'a self,
+        _req: &'a HoldingTemplateAdopt,
+        _key: &'a str,
+    ) -> Fut<'a, HoldingTemplateAdopted> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "holding template adopt is unavailable".into(),
             ))
         })
     }
@@ -3782,6 +4563,39 @@ pub trait PeoplePort: Send + Sync {
         Box::pin(async {
             Err(PeopleError::Unavailable(
                 "pay-group create is unavailable".into(),
+            ))
+        })
+    }
+    fn get_access_metadata<'a>(&'a self) -> Fut<'a, AccessMetadata> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "people access metadata is unavailable".into(),
+            ))
+        })
+    }
+    fn list_access_entries<'a>(
+        &'a self,
+        _node: &'a str,
+        _query: &'a str,
+        _cursor: &'a str,
+    ) -> Fut<'a, AccessEntriesPage> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "people access entries are unavailable".into(),
+            ))
+        })
+    }
+    fn get_access_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, AccessDetail> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "people access detail is unavailable".into(),
+            ))
+        })
+    }
+    fn compare_access<'a>(&'a self, _ids: &'a [String]) -> Fut<'a, AccessComparison> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "people access comparison is unavailable".into(),
             ))
         })
     }
@@ -4880,6 +5694,66 @@ fn run_detail_of(row: &Value) -> Option<RunDetail> {
     })
 }
 
+fn correction_of(row: &Value) -> Option<RunCorrection> {
+    let status = req_str(row, "status")?;
+    if !CORRECTION_STATUSES.contains(&status.as_str()) {
+        return None;
+    }
+    let version = row.get("version").and_then(Value::as_i64)?;
+    let run_version = row.get("run_version").and_then(Value::as_i64)?;
+    let run_revision = row.get("run_revision").and_then(Value::as_i64)?;
+    if version < 1 || run_version < 1 || run_revision < 1 {
+        return None;
+    }
+    Some(RunCorrection {
+        id: id_of(row)?,
+        run_id: req_str(row, "run_id")?,
+        status,
+        version,
+        run_version,
+        run_revision,
+        reason: req_str(row, "reason")?,
+        requested_by: req_str(row, "requested_by")?,
+        reviewed_by: opt_id_of(row, "reviewed_by")?,
+        review_reason: opt_text_of(row, "review_reason")?,
+    })
+}
+
+fn correction_view_of(
+    data: &Value,
+    run_id: &str,
+    actor_id: String,
+    permissions: Vec<String>,
+    branch_id: Option<String>,
+    department_id: Option<String>,
+) -> Option<RunCorrectionView> {
+    let raw_run = data.get("run")?;
+    let run = run_detail_of(raw_run)?;
+    if run.id != run_id {
+        return None;
+    }
+    let raw = data.get("corrections")?.as_array()?;
+    let mut corrections = Vec::with_capacity(raw.len());
+    for row in raw {
+        let entry = correction_of(row)?;
+        if entry.run_id != run_id {
+            return None;
+        }
+        corrections.push(entry);
+    }
+    Some(RunCorrectionView {
+        run_id: run_id.to_owned(),
+        run_has_digest: run.input_digest.is_some(),
+        corrections,
+        actor_id,
+        permissions,
+        branch_id,
+        department_id,
+        run_state: run.state,
+        run_version: run.version,
+    })
+}
+
 fn data_of(body: &str) -> Result<Value, PeopleError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| PeopleError::Unavailable(error.to_string()))?;
@@ -5001,6 +5875,78 @@ fn leave_summary_of(data: &Value) -> Option<LeaveSummary> {
         history: items_of(data, "history")?,
         holidays,
     })
+}
+
+fn leave_calendar_of(row: &Value) -> Option<LeaveCalendar> {
+    let name = req_str(row, "name")?;
+    if !trimmed_in(&name, 1, 100) || name.trim() != name {
+        return None;
+    }
+    Some(LeaveCalendar {
+        id: id_of(row)?,
+        name,
+    })
+}
+
+fn leave_admin_of(data: &Value) -> Option<LeaveAdminData> {
+    let rows = data.get("calendars")?.as_array()?;
+    let mut calendars = Vec::with_capacity(rows.len());
+    for row in rows {
+        calendars.push(leave_calendar_of(row)?);
+    }
+    Some(LeaveAdminData { calendars })
+}
+
+fn check_leave_calendar_create(req: &LeaveCalendarCreate) -> Result<(), PeopleError> {
+    if !trimmed_in(&req.name, 1, 100) {
+        return Err(PeopleError::Invalid(
+            "Enter a calendar name between 1 and 100 characters.".into(),
+        ));
+    }
+    if !trimmed_in(&req.timezone, 1, 80) {
+        return Err(PeopleError::Invalid(
+            "Enter a timezone between 1 and 80 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn leave_calendar_create_value(req: &LeaveCalendarCreate) -> Value {
+    serde_json::json!({
+        "resource": "calendar",
+        "name": req.name.trim(),
+        "timezone": req.timezone.trim(),
+    })
+}
+
+fn check_leave_holiday_create(req: &LeaveHolidayCreate) -> Result<(), PeopleError> {
+    if req.calendar_id.trim().is_empty() {
+        return Err(PeopleError::Invalid("Choose a holiday calendar.".into()));
+    }
+    if !valid_date(req.date.trim()) {
+        return Err(PeopleError::Invalid(
+            "Enter a valid date as YYYY-MM-DD.".into(),
+        ));
+    }
+    if !trimmed_in(&req.name, 1, 100) {
+        return Err(PeopleError::Invalid(
+            "Enter a holiday name between 1 and 100 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn leave_holiday_create_value(req: &LeaveHolidayCreate) -> Value {
+    serde_json::json!({
+        "resource": "holiday",
+        "calendarId": req.calendar_id.trim(),
+        "date": req.date.trim(),
+        "name": req.name.trim(),
+    })
+}
+
+fn leave_admin_created_of(data: &Value) -> Option<LeaveAdminCreated> {
+    Some(LeaveAdminCreated { id: id_of(data)? })
 }
 
 fn leave_preview_of(data: &Value, want: &LeavePreviewRequest) -> Option<LeavePreview> {
@@ -6229,6 +7175,113 @@ fn check_person_status(req: &PersonStatusCommand) -> Result<(), PeopleError> {
     Ok(())
 }
 
+fn check_directory_grant(req: &DirectoryGrant) -> Result<(), PeopleError> {
+    if !record_id_ok(req.person_id.trim()) {
+        return Err(PeopleError::Invalid("person id is required".into()));
+    }
+    if !ACCESS_ROLES.contains(&req.role.trim()) {
+        return Err(PeopleError::Invalid("Choose a valid role.".into()));
+    }
+    if !ACCESS_SCOPES.contains(&req.scope.trim()) {
+        return Err(PeopleError::Invalid("Choose a valid scope.".into()));
+    }
+    if req.role.trim() == "it_admin" && req.scope.trim() != "holding" {
+        return Err(PeopleError::Invalid(
+            "IT administrators require company scope.".into(),
+        ));
+    }
+    if !valid_date(req.expires_at.trim()) {
+        return Err(PeopleError::Invalid("Choose a valid expiry date.".into()));
+    }
+    Ok(())
+}
+
+fn check_directory_revoke(req: &DirectoryRevoke) -> Result<(), PeopleError> {
+    if !record_id_ok(req.person_id.trim()) {
+        return Err(PeopleError::Invalid("person id is required".into()));
+    }
+    if !record_id_ok(req.assignment_id.trim()) {
+        return Err(PeopleError::Invalid("assignment id is required".into()));
+    }
+    Ok(())
+}
+
+fn check_invitation(person_id: &str, invitation_id: &str) -> Result<(), PeopleError> {
+    if !record_id_ok(person_id.trim()) {
+        return Err(PeopleError::Invalid("person id is required".into()));
+    }
+    if !record_id_ok(invitation_id.trim()) {
+        return Err(PeopleError::Invalid("invitation id is required".into()));
+    }
+    Ok(())
+}
+
+fn directory_grant_value(req: &DirectoryGrant) -> Value {
+    serde_json::json!({
+        "role": req.role.trim(),
+        "scope": req.scope.trim(),
+        "expiresAt": req.expires_at.trim(),
+    })
+}
+
+fn invited_of(data: &Value) -> Option<PersonInvited> {
+    let done = PersonInvited {
+        id: id_of(data)?,
+        token: req_str(data, "token")?,
+        review_id: req_str(data, "reviewId")?,
+        delivery_state: req_str(data, "deliveryState")?,
+        message: req_str(data, "message")?,
+        expires_at: int_of(data, "expiresAt")?,
+    };
+    if !record_id_ok(&done.id)
+        || !done.id.starts_with("invite-")
+        || done.token.trim().is_empty()
+        || done.token.trim() != done.token
+        || !record_id_ok(&done.review_id)
+        || done.delivery_state != "awaiting_approval"
+        || done.message.trim().is_empty()
+        || done.expires_at < 1
+    {
+        return None;
+    }
+    Some(done)
+}
+
+fn access_commanded_of(
+    data: &Value,
+    person_id: &str,
+    statuses: &[&str],
+) -> Option<PersonAccessCommanded> {
+    let done = PersonAccessCommanded {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        message: opt_text_of(data, "message")?,
+        person_id: req_str(data, "personId")?,
+    };
+    if !record_id_ok(&done.id)
+        || !statuses.contains(&done.status.as_str())
+        || done.person_id != person_id
+    {
+        return None;
+    }
+    Some(done)
+}
+
+fn invitation_commanded_of(
+    data: &Value,
+    invitation_id: &str,
+    status: &str,
+) -> Option<InvitationCommanded> {
+    let done = InvitationCommanded {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+    };
+    if done.id != invitation_id || done.status != status {
+        return None;
+    }
+    Some(done)
+}
+
 fn person_save_value(req: &PersonSave) -> Value {
     let trimmed = |value: &Option<String>| -> Option<String> {
         value
@@ -6843,6 +7896,56 @@ fn check_run_post(req: &RunPost) -> Result<(), PeopleError> {
                 "Review the payroll posting accounts.".into(),
             ));
         }
+    }
+    Ok(())
+}
+
+fn check_correction_request(req: &RunCorrectionRequest) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.run_id) {
+        return Err(PeopleError::Invalid("payroll run id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the payroll run before requesting a correction.".into(),
+        ));
+    }
+    let reason = req.reason.trim();
+    if reason.len() < 3 || reason.len() > 2000 || reason != req.reason {
+        return Err(PeopleError::Invalid(
+            "Reason must be between 3 and 2000 characters.".into(),
+        ));
+    }
+    if req.attachment_set_ids.len() > 20
+        || req.attachment_set_ids.iter().any(|id| !query_id_ok(id))
+    {
+        return Err(PeopleError::Invalid(
+            "Select at most 20 attachment sets.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_correction_decision(req: &RunCorrectionDecision) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.id) {
+        return Err(PeopleError::Invalid(
+            "payroll correction id is required".into(),
+        ));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the correction request before deciding it.".into(),
+        ));
+    }
+    if !matches!(req.action.as_str(), "approve" | "reject" | "cancel") {
+        return Err(PeopleError::Invalid(
+            "Action must be approve, reject or cancel.".into(),
+        ));
+    }
+    let reason = req.reason.trim();
+    if reason.len() < 3 || reason.len() > 2000 || reason != req.reason {
+        return Err(PeopleError::Invalid(
+            "Reason must be between 3 and 2000 characters.".into(),
+        ));
     }
     Ok(())
 }
@@ -8857,6 +9960,214 @@ fn evaluation_workspace_of(data: &Value) -> Option<EvaluationWorkspace> {
     })
 }
 
+fn evaluation_graph_row_of(row: &Value) -> Option<EvaluationGraphRow> {
+    let employee = evaluation_employee_of(row.get("employee")?)?;
+    let metrics = row.get("metrics")?;
+    let fit = opt_num(metrics, "fit")?;
+    let performance = opt_num(metrics, "performance")?;
+    let difficulty = opt_num(metrics, "difficulty")?;
+    let responsibility = opt_num(metrics, "responsibility")?;
+    let coverage = num_of(metrics, "coverage")?;
+    let conclusion = req_str(metrics, "conclusion")?;
+    if !matches!(
+        conclusion.as_str(),
+        "unassessed" | "insufficient_evidence" | "meets_role" | "confirmed_gap"
+    ) || !coverage.is_finite()
+        || coverage < 0.0
+        || coverage > 100.0
+    {
+        return None;
+    }
+    let comp = row.get("compensation");
+    let (compa_ratio, comp_missing) = match comp {
+        None | Some(Value::Null) => (None, None),
+        Some(value) => {
+            let cm = value.get("metrics")?;
+            let missing = opt_text_of(cm, "missing")?;
+            (opt_num(cm, "compaRatio")?, missing)
+        }
+    };
+    let status = match row.get("assessment")? {
+        Value::Null => None,
+        value => Some(req_str(value, "status")?),
+    };
+    Some(EvaluationGraphRow {
+        key: word_of(row, "key")?,
+        name: employee.name.clone(),
+        job_title: employee.job_title.clone(),
+        department: employee.department.clone(),
+        status,
+        fit,
+        performance,
+        difficulty,
+        responsibility,
+        coverage,
+        conclusion,
+        compa_ratio,
+        comp_missing,
+    })
+}
+
+fn evaluation_graph_of(data: &Value) -> Option<EvaluationGraphWorkspace> {
+    Some(EvaluationGraphWorkspace {
+        rows: benefit_rows(data, "rows", 1000, evaluation_graph_row_of)?,
+        can_compensation: bool_of(data, "canCompensation")?,
+    })
+}
+
+fn payroll_month_row_of(row: &Value) -> Option<PayrollMonthRow> {
+    let pay_month = req_str(row, "pay_month")?;
+    let currency = req_str(row, "currency")?;
+    if !payroll_month_ok(&pay_month) || !currency_ok(&currency) {
+        return None;
+    }
+    Some(PayrollMonthRow {
+        pay_month,
+        currency,
+        run_count: int_of(row, "run_count")?,
+        headcount: int_of(row, "headcount")?,
+        gross_minor: int_of(row, "gross_minor")?,
+        deductions_minor: int_of(row, "deductions_minor")?,
+        employer_cost_minor: int_of(row, "employer_cost_minor")?,
+        net_minor: int_of(row, "net_minor")?,
+    })
+}
+
+fn payroll_months_of(data: &Value) -> Option<Vec<PayrollMonthRow>> {
+    let rows = match data {
+        Value::Array(values) => values,
+        _ => data.get("rows").and_then(Value::as_array)?,
+    };
+    if rows.len() > 100 {
+        return None;
+    }
+    rows.iter().map(payroll_month_row_of).collect()
+}
+
+fn access_node_of(row: &Value) -> Option<AccessNode> {
+    Some(AccessNode {
+        id: word_of(row, "id")?,
+        parent_id: opt_id_of(row, "parentId")?,
+        kind: req_str(row, "kind")?,
+        label: req_str(row, "label")?,
+        source: req_str(row, "source")?,
+        status: req_str(row, "status")?,
+        child_count: int_of(row, "childCount").unwrap_or(0),
+    })
+}
+
+fn access_role_of(row: &Value) -> Option<AccessRoleRow> {
+    Some(AccessRoleRow {
+        id: word_of(row, "id")?,
+        name: req_str(row, "name")?,
+    })
+}
+
+fn access_metadata_of(data: &Value) -> Option<AccessMetadata> {
+    Some(AccessMetadata {
+        tree: benefit_rows(data, "tree", 5000, access_node_of)?,
+        root: word_of(data, "root")?,
+        full_directory: bool_of(data, "fullDirectory")?,
+        can_manage: bool_of(data, "canManage")?,
+        current_user_id: word_of(data, "currentUserId")?,
+        roles: benefit_rows(data, "roles", 500, access_role_of)?,
+        scope_kind: req_str(data, "scopeKind")?,
+        scope_node_id: opt_id_of(data, "scopeNodeId")?,
+    })
+}
+
+fn access_entry_of(row: &Value) -> Option<AccessEntry> {
+    let kind = req_str(row, "kind")?;
+    if !matches!(kind.as_str(), "person" | "identity" | "group") {
+        return None;
+    }
+    let nodes = match row.get("nodes") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(values)) => values
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        Some(_) => return None,
+    };
+    Some(AccessEntry {
+        id: word_of(row, "id")?,
+        kind,
+        label: req_str(row, "label")?,
+        email: opt_text_of(row, "email")?,
+        user_id: opt_id_of(row, "userId")?,
+        person_id: opt_id_of(row, "personId")?,
+        connection_id: opt_id_of(row, "connectionId")?,
+        external_id: opt_text_of(row, "externalId")?,
+        source: req_str(row, "source")?,
+        status: req_str(row, "status")?,
+        account: req_str(row, "account")?,
+        sync: req_str(row, "sync")?,
+        access_status: opt_text_of(row, "accessStatus")?,
+        nodes,
+    })
+}
+
+fn access_page_of(data: &Value) -> Option<AccessEntriesPage> {
+    let total = int_of(data, "total")?;
+    if total < 0 {
+        return None;
+    }
+    Some(AccessEntriesPage {
+        items: benefit_rows(data, "items", 30, access_entry_of)?,
+        total,
+        next_cursor: opt_text_of(data, "nextCursor")?,
+    })
+}
+
+fn access_assignment_of(row: &Value) -> Option<AccessAssignmentRow> {
+    Some(AccessAssignmentRow {
+        id: word_of(row, "id")?,
+        role: req_str(row, "role")?,
+        scope_kind: req_str(row, "scope_kind")?,
+        scope_node_id: opt_id_of(row, "scope_node_id")?,
+        active: bool_of(row, "active")?,
+    })
+}
+
+fn access_membership_of(row: &Value) -> Option<AccessMembershipRow> {
+    Some(AccessMembershipRow {
+        connection_id: opt_id_of(row, "connectionId")?,
+        group_id: req_str(row, "groupId")?,
+        label: req_str(row, "label")?,
+    })
+}
+
+fn access_rows_len(data: &Value, key: &str) -> Option<usize> {
+    match data.get(key) {
+        None | Some(Value::Null) => Some(0),
+        Some(Value::Array(rows)) => Some(rows.len()),
+        Some(_) => None,
+    }
+}
+
+fn access_detail_of(data: &Value, want_id: &str) -> Option<AccessDetail> {
+    let entry = access_entry_of(data.get("entry")?)?;
+    if entry.id != want_id {
+        return None;
+    }
+    Some(AccessDetail {
+        entry,
+        assignments: benefit_rows(data, "assignments", 500, access_assignment_of)?,
+        memberships: benefit_rows(data, "memberships", 1000, access_membership_of)?,
+        linked: benefit_rows(data, "linked", 500, access_entry_of)?,
+        group_edge_count: access_rows_len(data, "groups")?,
+        mapping_count: access_rows_len(data, "mappings")?,
+    })
+}
+
+fn access_comparison_of(data: &Value) -> Option<AccessComparison> {
+    Some(AccessComparison {
+        assignments: benefit_rows(data, "assignments", 4, access_assignment_of)?,
+        decision_count: access_rows_len(data, "decisions")?,
+    })
+}
+
 fn evaluation_evidence_of(row: &Value) -> Option<EvaluationEvidence> {
     let source_type = req_str(row, "source_type")?;
     let observed = date_of(row, "observed_on")?;
@@ -9169,6 +10480,60 @@ fn lifecycle_owner_of(row: &Value) -> Option<LifecycleOwner> {
     })
 }
 
+fn lifecycle_task_list_of(row: &Value, key: &str) -> Option<Vec<String>> {
+    let items = row.get(key)?.as_array()?;
+    if items.len() > 30 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let text = item.as_str()?;
+        if !(2..=300).contains(&text.chars().count()) {
+            return None;
+        }
+        out.push(text.to_owned());
+    }
+    Some(out)
+}
+
+fn lifecycle_settings_of(data: &Value) -> Option<LifecycleSettings> {
+    match data.get("settings") {
+        None | Some(Value::Null) => Some(LifecycleSettings::default()),
+        Some(row) if row.is_object() => Some(LifecycleSettings {
+            version: int_of(row, "version").filter(|value| *value >= 0)?,
+            it_assignee_id: opt_id_of(row, "itAssigneeId")?,
+            onboarding_tasks: lifecycle_task_list_of(row, "onboardingTasks")?,
+            offboarding_tasks: lifecycle_task_list_of(row, "offboardingTasks")?,
+        }),
+        Some(_) => None,
+    }
+}
+
+fn lifecycle_purchase_of(data: &Value) -> Option<Option<LifecyclePurchase>> {
+    let purchases = match data.get("purchases") {
+        None | Some(Value::Null) => return Some(None),
+        Some(value) if value.is_object() => value,
+        Some(_) => return None,
+    };
+    match purchases.get("lifecycle") {
+        None | Some(Value::Null) => Some(None),
+        Some(controls) if controls.is_object() => {
+            let revision = match controls.get("revision") {
+                Some(Value::String(value)) if !value.is_empty() => value.clone(),
+                Some(Value::Number(value)) => value.to_string(),
+                _ => return None,
+            };
+            Some(Some(LifecyclePurchase {
+                new_work: bool_of(controls, "newWork")?,
+                settle_existing: bool_of(controls, "settleExisting")?,
+                history: bool_of(controls, "history")?,
+                revision,
+            }))
+        }
+        Some(_) => None,
+    }
+}
+
 fn lifecycle_data_of(data: &Value) -> Option<LifecycleData> {
     Some(LifecycleData {
         cases: benefit_rows(data, "cases", 1000, lifecycle_case_of)?,
@@ -9180,6 +10545,8 @@ fn lifecycle_data_of(data: &Value) -> Option<LifecycleData> {
         can_prepare: bool_of(data, "canPrepare")?,
         can_manage: bool_of(data, "canManage")?,
         can_review: bool_of(data, "canReview")?,
+        settings: lifecycle_settings_of(data)?,
+        purchase: lifecycle_purchase_of(data)?,
     })
 }
 
@@ -9212,6 +10579,333 @@ fn lifecycle_task_done_of(data: &Value, want_id: &str) -> Option<LifecycleTaskDo
         return None;
     }
     Some(done)
+}
+
+fn check_lifecycle_settings_task_list(tasks: &[String]) -> Result<(), PeopleError> {
+    if tasks.len() > 30 {
+        return Err(PeopleError::Invalid(
+            "Use at most 30 lifecycle handoff tasks per list.".into(),
+        ));
+    }
+    if tasks
+        .iter()
+        .any(|task| !(2..=300).contains(&task.trim().chars().count()))
+    {
+        return Err(PeopleError::Invalid(
+            "Each lifecycle handoff task needs between 2 and 300 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_lifecycle_settings_save(req: &LifecycleSettingsSave) -> Result<(), PeopleError> {
+    if req.expected_version < 0 {
+        return Err(PeopleError::Invalid(
+            "Reload the current lifecycle settings before saving.".into(),
+        ));
+    }
+    if let Some(assignee) = &req.it_assignee_id {
+        if assignee.trim().is_empty() {
+            return Err(PeopleError::Invalid(
+                "Choose the IT owner, or leave the IT queue unassigned.".into(),
+            ));
+        }
+    }
+    check_lifecycle_settings_task_list(&req.onboarding_tasks)?;
+    check_lifecycle_settings_task_list(&req.offboarding_tasks)?;
+    Ok(())
+}
+
+fn check_lifecycle_rehire(req: &LifecycleRehire) -> Result<(), PeopleError> {
+    if !query_id_ok(req.person_id.trim())
+        || !query_id_ok(req.engagement_id.trim())
+        || !query_id_ok(req.position_id.trim())
+    {
+        return Err(PeopleError::Invalid(
+            "Choose the ended engagement and a current position to rehire.".into(),
+        ));
+    }
+    if !valid_date(req.start_date.trim()) {
+        return Err(PeopleError::Invalid(
+            "Enter the rehire start date as YYYY-MM-DD.".into(),
+        ));
+    }
+    if !trimmed_in(&req.reason, 3, 1000) {
+        return Err(PeopleError::Invalid(
+            "Enter a rehire reason between 3 and 1000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_lifecycle_cancel(req: &LifecycleCancel) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("case id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current lifecycle case before cancelling it.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn lifecycle_settings_saved_of(data: &Value) -> Option<LifecycleSettingsSaved> {
+    Some(LifecycleSettingsSaved {
+        version: version_of(data, "version")?,
+    })
+}
+
+fn lifecycle_rehire_created_of(
+    data: &Value,
+    want_person: &str,
+    want_key: &str,
+) -> Option<LifecycleRehireCreated> {
+    let created = LifecycleRehireCreated {
+        id: id_of(data)?,
+        person_id: word_of(data, "personId")?,
+        status: word_of(data, "status")?,
+    };
+    if created.person_id != want_person.trim()
+        || created.status != "onboarding"
+        || created.id != format!("eng-rehire-{want_key}")
+    {
+        return None;
+    }
+    Some(created)
+}
+
+fn lifecycle_cancelled_of(data: &Value, want_id: &str) -> Option<LifecycleCancelled> {
+    let cancelled = LifecycleCancelled {
+        id: id_of(data)?,
+        status: word_of(data, "status")?,
+    };
+    if cancelled.id != want_id.trim() || cancelled.status != "cancelled" {
+        return None;
+    }
+    Some(cancelled)
+}
+
+fn opt_id_ok(value: &Option<String>) -> bool {
+    match value {
+        None => true,
+        Some(text) => query_id_ok(text.trim()),
+    }
+}
+
+fn check_lifecycle_input(req: &LifecycleInput) -> Result<(), PeopleError> {
+    if let Some(id) = &req.id {
+        if !query_id_ok(id.trim()) {
+            return Err(PeopleError::Invalid(
+                "Choose a current case from the list to edit it.".into(),
+            ));
+        }
+    }
+    if req.expected_version < 0 {
+        return Err(PeopleError::Invalid(
+            "Reload the current case before editing it.".into(),
+        ));
+    }
+    if !LIFECYCLE_KINDS.contains(&req.kind.trim()) {
+        return Err(PeopleError::Invalid("Choose a lifecycle case type.".into()));
+    }
+    if !query_id_ok(req.person_id.trim()) || !query_id_ok(req.engagement_id.trim()) {
+        return Err(PeopleError::Invalid(
+            "Choose the current employee and engagement.".into(),
+        ));
+    }
+    if !opt_id_ok(&req.position_id) || !opt_id_ok(&req.manager_person_id) {
+        return Err(PeopleError::Invalid(
+            "Choose a valid position and manager, or leave them empty.".into(),
+        ));
+    }
+    if req.effective_at < 1 {
+        return Err(PeopleError::Invalid(
+            "Choose a future effective time for this case.".into(),
+        ));
+    }
+    let departure = req.departure_reason.trim();
+    if !LIFECYCLE_DEPARTURE_REASONS.contains(&departure) {
+        return Err(PeopleError::Invalid("Choose a departure reason.".into()));
+    }
+    if departure == "retirement" && req.kind.trim() != "offboarding" {
+        return Err(PeopleError::Invalid("Retirement uses offboarding.".into()));
+    }
+    if !batch_timezone_ok(req.timezone.trim()) {
+        return Err(PeopleError::Invalid("Choose a valid timezone.".into()));
+    }
+    if !opt_id_ok(&req.clearance_owners.equipment)
+        || !opt_id_ok(&req.clearance_owners.payroll)
+        || !opt_id_ok(&req.clearance_owners.finance)
+    {
+        return Err(PeopleError::Invalid(
+            "Choose clearance owners from the current list, or leave them empty.".into(),
+        ));
+    }
+    if let Some(last) = &req.last_working_date {
+        if !valid_date(last.trim()) {
+            return Err(PeopleError::Invalid(
+                "Enter the last working date as YYYY-MM-DD.".into(),
+            ));
+        }
+    }
+    if !trimmed_in(&req.reason, 3, 1000) {
+        return Err(PeopleError::Invalid(
+            "Enter a case reason between 3 and 1000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_lifecycle_save(req: &LifecycleInput) -> Result<(), PeopleError> {
+    check_lifecycle_input(req)?;
+    if req.kind.trim() == "offboarding" && req.last_working_date.is_none() {
+        return Err(PeopleError::Invalid(
+            "Specify the last working date.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn lifecycle_opt_id(value: &Option<String>) -> Value {
+    match value {
+        Some(text) => Value::String(text.trim().to_owned()),
+        None => Value::Null,
+    }
+}
+
+fn lifecycle_input_value(
+    req: &LifecycleInput,
+    token: Option<&str>,
+    supersede: Option<&BatchSupersede>,
+) -> Value {
+    let mut body = serde_json::json!({
+        "expectedVersion": req.expected_version,
+        "kind": req.kind.trim(),
+        "personId": req.person_id.trim(),
+        "engagementId": req.engagement_id.trim(),
+        "positionId": lifecycle_opt_id(&req.position_id),
+        "managerPersonId": lifecycle_opt_id(&req.manager_person_id),
+        "acceptRecommendedPay": req.accept_recommended_pay,
+        "acceptRecommendedLeave": req.accept_recommended_leave,
+        "effectiveAt": req.effective_at,
+        "departureReason": req.departure_reason.trim(),
+        "timezone": req.timezone.trim(),
+        "clearanceOwners": {
+            "equipment": lifecycle_opt_id(&req.clearance_owners.equipment),
+            "payroll": lifecycle_opt_id(&req.clearance_owners.payroll),
+            "finance": lifecycle_opt_id(&req.clearance_owners.finance),
+        },
+        "lastWorkingDate": lifecycle_opt_id(&req.last_working_date),
+        "reason": req.reason.trim(),
+    });
+    if let Some(id) = &req.id {
+        body["id"] = Value::String(id.trim().to_owned());
+    }
+    if let Some(token) = token {
+        body["previewToken"] = Value::String(token.trim().to_owned());
+    }
+    if let Some(supersede) = supersede {
+        body["supersedeLegacyCase"] = serde_json::json!({
+            "id": supersede.id.trim(),
+            "expectedVersion": supersede.expected_version,
+        });
+    }
+    body
+}
+
+fn lifecycle_strings_of(row: &Value, key: &str) -> Option<Vec<String>> {
+    let mut values = Vec::new();
+    for value in row.get(key)?.as_array()? {
+        values.push(value.as_str()?.to_owned());
+    }
+    Some(values)
+}
+
+fn lifecycle_recommendation_of(row: &Value) -> Option<Option<LifecycleRecommendation>> {
+    match row.get("recommendation") {
+        None | Some(Value::Null) => Some(None),
+        Some(value) => {
+            let monthly = match value.get("monthlyAmountMinor") {
+                None | Some(Value::Null) => None,
+                Some(number) => Some(number.as_i64()?),
+            };
+            Some(Some(LifecycleRecommendation {
+                level_name: opt_text_of(value, "levelName")?,
+                currency: opt_text_of(value, "currency")?,
+                monthly_amount_minor: monthly,
+                annual_days: opt_text_of(value, "annualDays")?,
+                sick_days: opt_text_of(value, "sickDays")?,
+            }))
+        }
+    }
+}
+
+fn lifecycle_legacy_of(row: &Value) -> Option<Option<LifecycleLegacyCase>> {
+    match row.get("legacyCaseToSupersede") {
+        None | Some(Value::Null) => Some(None),
+        Some(value) => Some(Some(LifecycleLegacyCase {
+            id: id_of(value)?,
+            version: version_of(value, "version")?,
+            status: word_of(value, "status")?,
+            kind: word_of(value, "kind")?,
+            effective_at: int_of(value, "effectiveAt").filter(|value| *value >= 1)?,
+        })),
+    }
+}
+
+fn lifecycle_preview_of(data: &Value) -> Option<LifecyclePreview> {
+    let token = word_of(data, "token")?;
+    if token.chars().count() != 64 {
+        return None;
+    }
+    let ready = bool_of(data, "ready")?;
+    let blockers = lifecycle_strings_of(data, "blockers")?;
+    if ready && !blockers.is_empty() {
+        return None;
+    }
+    if !ready && blockers.is_empty() {
+        return None;
+    }
+    Some(LifecyclePreview {
+        recommendation: lifecycle_recommendation_of(data)?,
+        token,
+        ready,
+        blockers,
+        legacy_case_to_supersede: lifecycle_legacy_of(data)?,
+        definition: match data.get("definition") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.clone()),
+        },
+        removed: lifecycle_strings_of(data, "removed")?,
+        added: lifecycle_strings_of(data, "added")?,
+        accounts: lifecycle_strings_of(data, "accounts")?,
+        affected_positions: lifecycle_strings_of(data, "affectedPositions")?,
+        affected_people: lifecycle_strings_of(data, "affectedPeople")?,
+        affected_computers: lifecycle_strings_of(data, "affectedComputers")?,
+    })
+}
+
+fn lifecycle_saved_of(data: &Value, want_id: Option<&str>) -> Option<LifecycleSaved> {
+    let saved = LifecycleSaved {
+        id: id_of(data)?,
+        version: version_of(data, "version")?,
+        status: word_of(data, "status")?,
+    };
+    if let Some(want) = want_id {
+        if saved.id != want.trim() {
+            return None;
+        }
+    }
+    Some(saved)
+}
+
+fn lifecycle_suffix(placement_only: bool, action: &str) -> String {
+    if placement_only {
+        format!("/people/lifecycle/placements/{action}")
+    } else {
+        format!("/people/lifecycle/cases/{action}")
+    }
 }
 
 fn batch_timezone_ok(value: &str) -> bool {
@@ -10889,6 +12583,446 @@ fn country_pack_transitioned_of(
     Some(done)
 }
 
+fn holding_template_key_ok(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    matches!(bytes.next(), Some(byte) if byte.is_ascii_lowercase())
+        && (2..=61).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-')
+}
+
+fn holding_template_id180(value: &str) -> bool {
+    (1..=180).contains(&value.chars().count())
+}
+
+fn holding_template_tasks_of(row: &Value, key: &str) -> Option<Vec<String>> {
+    let items = row.get(key)?.as_array()?;
+    if items.len() > 50 {
+        return None;
+    }
+    let mut tasks = Vec::with_capacity(items.len());
+    for item in items {
+        let text = item.as_str()?.trim();
+        if !(2..=300).contains(&text.chars().count()) {
+            return None;
+        }
+        tasks.push(text.to_owned());
+    }
+    Some(tasks)
+}
+
+fn holding_template_bool_of(row: &Value, key: &str) -> Option<bool> {
+    match row.get(key) {
+        None => Some(false),
+        Some(Value::Bool(value)) => Some(*value),
+        _ => None,
+    }
+}
+
+fn holding_template_roles_of(row: &Value, key: &str) -> Option<Option<Vec<String>>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Array(items)) => {
+            if items.len() > 100 {
+                return None;
+            }
+            let mut roles = Vec::with_capacity(items.len());
+            for item in items {
+                let text = item.as_str()?;
+                if !holding_template_id180(text) {
+                    return None;
+                }
+                roles.push(text.to_owned());
+            }
+            Some(Some(roles))
+        }
+        _ => None,
+    }
+}
+
+fn holding_template_field_of(row: &Value) -> Option<HoldingTemplateField> {
+    let label = req_str(row, "label")?.trim().to_owned();
+    if !(2..=100).contains(&label.chars().count()) {
+        return None;
+    }
+    let help = match row.get("help") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(value)) if value.chars().count() <= 500 => value.clone(),
+        _ => return None,
+    };
+    let target = req_str(row, "target")?;
+    if !HOLDING_TEMPLATE_FIELD_TARGETS.contains(&target.as_str()) {
+        return None;
+    }
+    let field_type = req_str(row, "type")?;
+    if !HOLDING_TEMPLATE_FIELD_TYPES.contains(&field_type.as_str()) {
+        return None;
+    }
+    let required = holding_template_bool_of(row, "required")?;
+    let options = match row.get("options") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => {
+            if items.len() > 100 {
+                return None;
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let text = item.as_str()?.trim();
+                if !(1..=100).contains(&text.chars().count()) {
+                    return None;
+                }
+                out.push(text.to_owned());
+            }
+            out
+        }
+        _ => return None,
+    };
+    let archived = holding_template_bool_of(row, "archived")?;
+    let owner_role = match row.get("ownerRole") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if holding_template_id180(value) => Some(value.clone()),
+        _ => return None,
+    };
+    let read_roles = holding_template_roles_of(row, "readRoles")?;
+    let write_roles = holding_template_roles_of(row, "writeRoles")?;
+    let branch_override = match row.get("branchOverride") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(value)) => Some(*value),
+        _ => return None,
+    };
+    let key = req_str(row, "key")?;
+    if !holding_template_key_ok(&key) {
+        return None;
+    }
+    if field_type.ends_with("select") {
+        let mut seen = std::collections::BTreeSet::new();
+        if options.is_empty() || options.iter().any(|option| !seen.insert(option.clone())) {
+            return None;
+        }
+    }
+    if let (Some(read), Some(write)) = (&read_roles, &write_roles)
+        && !read.is_empty()
+        && write.iter().any(|role| !read.contains(role))
+    {
+        return None;
+    }
+    Some(HoldingTemplateField {
+        key,
+        label,
+        help,
+        target,
+        field_type,
+        required,
+        options,
+        archived,
+        owner_role,
+        read_roles,
+        write_roles,
+        branch_override,
+    })
+}
+
+fn holding_template_definition_of(value: &Value) -> Option<HoldingTemplateDefinition> {
+    let onboarding_tasks = holding_template_tasks_of(value, "onboardingTasks")?;
+    let offboarding_tasks = holding_template_tasks_of(value, "offboardingTasks")?;
+    let items = value.get("attributes")?.as_array()?;
+    if items.len() > 50 {
+        return None;
+    }
+    let mut attributes = Vec::with_capacity(items.len());
+    for item in items {
+        attributes.push(holding_template_field_of(item)?);
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    if attributes.iter().any(|field| !keys.insert(field.key.clone())) {
+        return None;
+    }
+    Some(HoldingTemplateDefinition {
+        onboarding_tasks,
+        offboarding_tasks,
+        attributes,
+    })
+}
+
+fn holding_template_of(row: &Value) -> Option<HoldingTemplate> {
+    let name = req_str(row, "name")?.trim().to_owned();
+    if !(2..=120).contains(&name.chars().count()) {
+        return None;
+    }
+    let adopted_version = match row.get("adoptedVersion") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let version = value.as_i64()?;
+            if version < 1 {
+                return None;
+            }
+            Some(version)
+        }
+    };
+    Some(HoldingTemplate {
+        id: id_of(row)?,
+        name,
+        version: version_of(row, "version")?,
+        definition: holding_template_definition_of(row.get("definition")?)?,
+        adopted_version,
+    })
+}
+
+fn holding_templates_of(holding: &Value) -> Option<HoldingTemplatesData> {
+    Some(HoldingTemplatesData {
+        templates: benefit_rows(holding, "templates", 1000, holding_template_of)?,
+        can_publish: bool_of(holding, "canPublish")?,
+        can_adopt: bool_of(holding, "canAdopt")?,
+    })
+}
+
+fn holding_template_tasks_ok(tasks: &[String]) -> bool {
+    tasks.len() <= 50
+        && tasks
+            .iter()
+            .all(|task| (2..=300).contains(&task.trim().chars().count()))
+}
+
+fn holding_template_field_ok(field: &HoldingTemplateField) -> bool {
+    if !holding_template_key_ok(&field.key)
+        || !(2..=100).contains(&field.label.trim().chars().count())
+        || field.help.chars().count() > 500
+        || !HOLDING_TEMPLATE_FIELD_TARGETS.contains(&field.target.as_str())
+        || !HOLDING_TEMPLATE_FIELD_TYPES.contains(&field.field_type.as_str())
+        || field.options.len() > 100
+        || field
+            .options
+            .iter()
+            .any(|option| !(1..=100).contains(&option.trim().chars().count()))
+        || field
+            .owner_role
+            .as_ref()
+            .is_some_and(|role| !holding_template_id180(role))
+        || field
+            .read_roles
+            .as_ref()
+            .is_some_and(|roles| roles.len() > 100 || roles.iter().any(|role| !holding_template_id180(role)))
+        || field
+            .write_roles
+            .as_ref()
+            .is_some_and(|roles| roles.len() > 100 || roles.iter().any(|role| !holding_template_id180(role)))
+    {
+        return false;
+    }
+    if field.field_type.ends_with("select") {
+        let mut seen = std::collections::BTreeSet::new();
+        if field.options.is_empty()
+            || field
+                .options
+                .iter()
+                .map(|option| option.trim())
+                .any(|option| !seen.insert(option.to_owned()))
+        {
+            return false;
+        }
+    }
+    if let (Some(read), Some(write)) = (&field.read_roles, &field.write_roles)
+        && !read.is_empty()
+        && write.iter().any(|role| !read.contains(role))
+    {
+        return false;
+    }
+    true
+}
+
+fn check_holding_template_publish(req: &HoldingTemplatePublish) -> Result<(), PeopleError> {
+    if let Some(id) = &req.id {
+        if !holding_template_id180(id.trim()) {
+            return Err(PeopleError::Invalid("template id is required".into()));
+        }
+        if req.expected_version < 1 {
+            return Err(PeopleError::Invalid(
+                "Reload the current template before publishing.".into(),
+            ));
+        }
+    } else if req.expected_version != 0 {
+        return Err(PeopleError::Invalid(
+            "Reload the current template before publishing.".into(),
+        ));
+    }
+    if !trimmed_in(&req.name, 2, 120) {
+        return Err(PeopleError::Invalid(
+            "Enter a template name between 2 and 120 characters.".into(),
+        ));
+    }
+    if !trimmed_in(&req.reason, 3, 1000) {
+        return Err(PeopleError::Invalid(
+            "Enter a publish reason between 3 and 1000 characters.".into(),
+        ));
+    }
+    if !holding_template_tasks_ok(&req.definition.onboarding_tasks)
+        || !holding_template_tasks_ok(&req.definition.offboarding_tasks)
+    {
+        return Err(PeopleError::Invalid(
+            "Use onboarding and offboarding tasks of 2 to 300 characters, at most 50 each.".into(),
+        ));
+    }
+    if req.definition.attributes.len() > 50
+        || req
+            .definition
+            .attributes
+            .iter()
+            .any(|field| !holding_template_field_ok(field))
+    {
+        return Err(PeopleError::Invalid(
+            "Review the shared template fields before publishing.".into(),
+        ));
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    if req
+        .definition
+        .attributes
+        .iter()
+        .any(|field| !keys.insert(field.key.clone()))
+    {
+        return Err(PeopleError::Invalid(
+            "Review the shared template fields before publishing.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn holding_template_field_value(field: &HoldingTemplateField) -> Value {
+    serde_json::json!({
+        "label": field.label.trim(),
+        "help": field.help,
+        "target": field.target.trim(),
+        "type": field.field_type.trim(),
+        "required": field.required,
+        "options": field.options.iter().map(|option| option.trim()).collect::<Vec<_>>(),
+        "archived": field.archived,
+        "ownerRole": field.owner_role,
+        "readRoles": field.read_roles,
+        "writeRoles": field.write_roles,
+        "branchOverride": field.branch_override,
+        "key": field.key.trim(),
+    })
+}
+
+fn holding_template_publish_value(req: &HoldingTemplatePublish) -> Value {
+    serde_json::json!({
+        "id": req.id.as_deref().map(str::trim),
+        "expectedVersion": req.expected_version,
+        "name": req.name.trim(),
+        "definition": {
+            "onboardingTasks": req.definition.onboarding_tasks.iter().map(|task| task.trim()).collect::<Vec<_>>(),
+            "offboardingTasks": req.definition.offboarding_tasks.iter().map(|task| task.trim()).collect::<Vec<_>>(),
+            "attributes": req.definition.attributes.iter().map(holding_template_field_value).collect::<Vec<_>>(),
+        },
+        "reason": req.reason.trim(),
+    })
+}
+
+fn holding_template_published_of(
+    data: &Value,
+    req: &HoldingTemplatePublish,
+) -> Option<HoldingTemplatePublished> {
+    let done = HoldingTemplatePublished {
+        id: id_of(data)?,
+        version: version_of(data, "version")?,
+    };
+    if done.version != req.expected_version + 1 {
+        return None;
+    }
+    if let Some(want) = &req.id
+        && done.id != want.trim()
+    {
+        return None;
+    }
+    Some(done)
+}
+
+fn check_holding_template_preview(req: &HoldingTemplatePreview) -> Result<(), PeopleError> {
+    if !holding_template_id180(req.template_id.trim()) {
+        return Err(PeopleError::Invalid("template id is required".into()));
+    }
+    if req.revision < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current template before previewing.".into(),
+        ));
+    }
+    if !trimmed_in(&req.reason, 3, 1000) {
+        return Err(PeopleError::Invalid(
+            "Enter a preview reason between 3 and 1000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn holding_template_preview_value(req: &HoldingTemplatePreview) -> Value {
+    serde_json::json!({
+        "templateId": req.template_id.trim(),
+        "revision": req.revision,
+        "reason": req.reason.trim(),
+    })
+}
+
+fn check_holding_template_adopt(req: &HoldingTemplateAdopt) -> Result<(), PeopleError> {
+    if !holding_template_id180(req.template_id.trim()) {
+        return Err(PeopleError::Invalid("template id is required".into()));
+    }
+    if req.revision < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current template before adopting.".into(),
+        ));
+    }
+    if !trimmed_in(&req.reason, 3, 1000) {
+        return Err(PeopleError::Invalid(
+            "Enter an adopt reason between 3 and 1000 characters.".into(),
+        ));
+    }
+    if !run_digest_ok(req.preview_token.trim()) {
+        return Err(PeopleError::Invalid(
+            "Preview this template again before adopting.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn holding_template_adopt_value(req: &HoldingTemplateAdopt) -> Value {
+    serde_json::json!({
+        "templateId": req.template_id.trim(),
+        "revision": req.revision,
+        "reason": req.reason.trim(),
+        "previewToken": req.preview_token.trim(),
+    })
+}
+
+fn holding_template_strings_of(row: &Value, key: &str) -> Option<Vec<String>> {
+    let items = row.get(key)?.as_array()?;
+    if items.len() > 1000 {
+        return None;
+    }
+    items
+        .iter()
+        .map(|item| item.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn holding_template_adopted_of(data: &Value) -> Option<HoldingTemplateAdopted> {
+    let token = req_str(data, "previewToken")?;
+    if !run_digest_ok(token.trim()) {
+        return None;
+    }
+    let message = req_str(data, "message")?;
+    if message.trim().is_empty() || message.trim().chars().count() > 1000 {
+        return None;
+    }
+    Some(HoldingTemplateAdopted {
+        preview_token: token.trim().to_owned(),
+        onboarding_tasks: holding_template_strings_of(data, "onboardingTasks")?,
+        offboarding_tasks: holding_template_strings_of(data, "offboardingTasks")?,
+        attributes: holding_template_strings_of(data, "attributes")?,
+        message: message.trim().to_owned(),
+    })
+}
+
 fn time_id_ok(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 200
@@ -11380,6 +13514,45 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
         })
     }
 
+    fn get_leave_admin<'a>(&'a self) -> Fut<'a, LeaveAdminData> {
+        Box::pin(async move {
+            let reply = self.get("/leave/admin")?;
+            let data = data_of(&reply.body)?;
+            leave_admin_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed leave administration".into()))
+        })
+    }
+
+    fn create_leave_calendar<'a>(
+        &'a self,
+        req: &'a LeaveCalendarCreate,
+        key: &'a str,
+    ) -> Fut<'a, LeaveAdminCreated> {
+        Box::pin(async move {
+            check_leave_calendar_create(req)?;
+            let body = leave_calendar_create_value(req).to_string();
+            let reply = self.post("/leave/admin", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            leave_admin_created_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed leave calendar result".into()))
+        })
+    }
+
+    fn create_leave_holiday<'a>(
+        &'a self,
+        req: &'a LeaveHolidayCreate,
+        key: &'a str,
+    ) -> Fut<'a, LeaveAdminCreated> {
+        Box::pin(async move {
+            check_leave_holiday_create(req)?;
+            let body = leave_holiday_create_value(req).to_string();
+            let reply = self.post("/leave/admin", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            leave_admin_created_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed leave holiday result".into()))
+        })
+    }
+
     fn list_overtime<'a>(&'a self) -> Fut<'a, OvertimePage> {
         Box::pin(async move {
             let reply = self.get("/overtime-requests")?;
@@ -11833,6 +14006,110 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                 ));
             }
             Ok(posted)
+        })
+    }
+
+    fn get_run_corrections<'a>(&'a self, run_id: &'a str) -> Fut<'a, RunCorrectionView> {
+        Box::pin(async move {
+            if !query_id_ok(run_id) {
+                return Err(PeopleError::Invalid("payroll run id is required".into()));
+            }
+            let suffix = format!("/people/payroll/runs/{}", escape(run_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let (actor_id, permissions, branch_id, department_id) =
+                payment_context_of(&reply.body)
+                    .ok_or_else(|| PeopleError::Unavailable("malformed payroll corrections".into()))?;
+            correction_view_of(&data, run_id, actor_id, permissions, branch_id, department_id)
+                .ok_or_else(|| PeopleError::Unavailable("malformed payroll corrections".into()))
+        })
+    }
+
+    fn request_run_correction<'a>(
+        &'a self,
+        req: &'a RunCorrectionRequest,
+        key: &'a str,
+    ) -> Fut<'a, RunCorrectionRequested> {
+        Box::pin(async move {
+            check_correction_request(req)?;
+            let body = serde_json::json!({
+                "expectedVersion": req.expected_version,
+                "reason": req.reason,
+                "attachmentSetIds": req.attachment_set_ids,
+            })
+            .to_string();
+            let suffix = format!(
+                "/people/payroll/runs/{}/corrections",
+                escape(&req.run_id)
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let requested = RunCorrectionRequested {
+                id: req_str(&data, "id").unwrap_or_default(),
+                run_id: req_str(&data, "runId").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+            };
+            if requested.id != format!("payroll-correction-{key}")
+                || requested.run_id != req.run_id
+                || requested.status != "pending"
+                || requested.version != 1
+            {
+                return Err(PeopleError::Unavailable(
+                    "malformed payroll correction result".into(),
+                ));
+            }
+            Ok(requested)
+        })
+    }
+
+    fn decide_run_correction<'a>(
+        &'a self,
+        req: &'a RunCorrectionDecision,
+        key: &'a str,
+    ) -> Fut<'a, RunCorrectionDecided> {
+        Box::pin(async move {
+            check_correction_decision(req)?;
+            let body = serde_json::json!({
+                "expectedVersion": req.expected_version,
+                "action": req.action,
+                "reason": req.reason,
+            })
+            .to_string();
+            let suffix = format!(
+                "/people/payroll/corrections/{}/decide",
+                escape(&req.id)
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let decided = RunCorrectionDecided {
+                id: req_str(&data, "id").unwrap_or_default(),
+                run_id: req_str(&data, "runId").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+                run_status: req_str(&data, "runStatus").unwrap_or_default(),
+            };
+            let want_status = match req.action.as_str() {
+                "approve" => "approved",
+                "reject" => "rejected",
+                _ => "cancelled",
+            };
+            let want_run_status = if req.action == "approve" {
+                "calculating"
+            } else {
+                "approved"
+            };
+            if decided.id != req.id
+                || decided.run_id.trim().is_empty()
+                || decided.status != want_status
+                || decided.version != req.expected_version + 1
+                || decided.run_status != want_run_status
+            {
+                return Err(PeopleError::Unavailable(
+                    "malformed payroll correction decision".into(),
+                ));
+            }
+            Ok(decided)
         })
     }
 
@@ -12493,6 +14770,112 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
         })
     }
 
+    fn invite_person_access<'a>(
+        &'a self,
+        req: &'a DirectoryGrant,
+        key: &'a str,
+    ) -> Fut<'a, PersonInvited> {
+        Box::pin(async move {
+            check_directory_grant(req)?;
+            let body = directory_grant_value(req).to_string();
+            let suffix = format!(
+                "/people/directory/{}/invite",
+                escape(req.person_id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            invited_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed invitation result".into())
+            })
+        })
+    }
+
+    fn grant_person_access<'a>(
+        &'a self,
+        req: &'a DirectoryGrant,
+        key: &'a str,
+    ) -> Fut<'a, PersonAccessCommanded> {
+        Box::pin(async move {
+            check_directory_grant(req)?;
+            let body = directory_grant_value(req).to_string();
+            let suffix = format!(
+                "/people/directory/{}/grant",
+                escape(req.person_id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            access_commanded_of(&data, req.person_id.trim(), &["pending"]).ok_or_else(|| {
+                PeopleError::Unavailable("malformed access grant result".into())
+            })
+        })
+    }
+
+    fn revoke_person_access<'a>(
+        &'a self,
+        req: &'a DirectoryRevoke,
+        key: &'a str,
+    ) -> Fut<'a, PersonAccessCommanded> {
+        Box::pin(async move {
+            check_directory_revoke(req)?;
+            let body = serde_json::json!({
+                "assignmentId": req.assignment_id.trim(),
+            })
+            .to_string();
+            let suffix = format!(
+                "/people/directory/{}/revoke",
+                escape(req.person_id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            access_commanded_of(&data, req.person_id.trim(), &["revoked", "pending"])
+                .ok_or_else(|| {
+                    PeopleError::Unavailable("malformed access revoke result".into())
+                })
+        })
+    }
+
+    fn retry_person_invitation<'a>(
+        &'a self,
+        person_id: &'a str,
+        invitation_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, InvitationCommanded> {
+        Box::pin(async move {
+            check_invitation(person_id, invitation_id)?;
+            let suffix = format!(
+                "/people/directory/{}/invitations/{}/retry",
+                escape(person_id.trim()),
+                escape(invitation_id.trim())
+            );
+            let reply = self.post(&suffix, "{}", Some(key))?;
+            let data = data_of(&reply.body)?;
+            invitation_commanded_of(&data, invitation_id.trim(), "queued").ok_or_else(|| {
+                PeopleError::Unavailable("malformed invitation result".into())
+            })
+        })
+    }
+
+    fn revoke_person_invitation<'a>(
+        &'a self,
+        person_id: &'a str,
+        invitation_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, InvitationCommanded> {
+        Box::pin(async move {
+            check_invitation(person_id, invitation_id)?;
+            let suffix = format!(
+                "/people/directory/{}/invitations/{}/revoke",
+                escape(person_id.trim()),
+                escape(invitation_id.trim())
+            );
+            let reply = self.post(&suffix, "{}", Some(key))?;
+            let data = data_of(&reply.body)?;
+            invitation_commanded_of(&data, invitation_id.trim(), "revoked").ok_or_else(|| {
+                PeopleError::Unavailable("malformed invitation result".into())
+            })
+        })
+    }
+
     fn list_hire_handoffs<'a>(&'a self) -> Fut<'a, Vec<HireHandoffQueueRow>> {
         Box::pin(async move {
             let reply = self.get("/people/hire-handoffs")?;
@@ -12706,6 +15089,15 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
         })
     }
 
+    fn get_evaluation_graph<'a>(&'a self) -> Fut<'a, EvaluationGraphWorkspace> {
+        Box::pin(async move {
+            let reply = self.get("/people/evaluation")?;
+            let data = data_of(&reply.body)?;
+            evaluation_graph_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed evaluation graph".into()))
+        })
+    }
+
     fn get_evaluation_detail<'a>(&'a self, id: &'a str) -> Fut<'a, EvaluationDetail> {
         Box::pin(async move {
             if !query_id_ok(id.trim()) {
@@ -12828,6 +15220,160 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
         })
     }
 
+    fn preview_lifecycle<'a>(
+        &'a self,
+        req: &'a LifecycleInput,
+        placement_only: bool,
+        key: &'a str,
+    ) -> Fut<'a, LifecyclePreview> {
+        Box::pin(async move {
+            check_lifecycle_input(req)?;
+            let body = lifecycle_input_value(req, None, None).to_string();
+            let reply = self.post(&lifecycle_suffix(placement_only, "preview"), &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            lifecycle_preview_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed lifecycle preview".into()))
+        })
+    }
+
+    fn draft_lifecycle<'a>(
+        &'a self,
+        req: &'a LifecycleInput,
+        placement_only: bool,
+        key: &'a str,
+    ) -> Fut<'a, LifecycleSaved> {
+        Box::pin(async move {
+            check_lifecycle_save(req)?;
+            let body = lifecycle_input_value(req, None, None).to_string();
+            let reply = self.post(&lifecycle_suffix(placement_only, "draft"), &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let saved = lifecycle_saved_of(&data, req.id.as_deref()).ok_or_else(|| {
+                PeopleError::Unavailable("malformed lifecycle draft result".into())
+            })?;
+            if saved.status != "draft" {
+                return Err(PeopleError::Unavailable(
+                    "malformed lifecycle draft result".into(),
+                ));
+            }
+            Ok(saved)
+        })
+    }
+
+    fn submit_lifecycle<'a>(
+        &'a self,
+        req: &'a LifecycleInput,
+        placement_only: bool,
+        token: &'a str,
+        supersede: Option<&'a BatchSupersede>,
+        key: &'a str,
+    ) -> Fut<'a, LifecycleSaved> {
+        Box::pin(async move {
+            check_lifecycle_save(req)?;
+            let token = token.trim();
+            if token.chars().count() != 64 {
+                return Err(PeopleError::Invalid(
+                    "Preview this lifecycle case before submitting it.".into(),
+                ));
+            }
+            if let Some(supersede) = supersede {
+                if !placement_only {
+                    return Err(PeopleError::Invalid(
+                        "A legacy case can be superseded only when submitting an HR placement."
+                            .into(),
+                    ));
+                }
+                if !query_id_ok(supersede.id.trim()) || supersede.expected_version < 1 {
+                    return Err(PeopleError::Invalid(
+                        "Reload the older case before confirming its supersede.".into(),
+                    ));
+                }
+            }
+            let body = lifecycle_input_value(req, Some(token), supersede).to_string();
+            let reply = self.post(&lifecycle_suffix(placement_only, "submit"), &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let saved = lifecycle_saved_of(&data, req.id.as_deref()).ok_or_else(|| {
+                PeopleError::Unavailable("malformed lifecycle submit result".into())
+            })?;
+            if !matches!(saved.status.as_str(), "scheduled" | "pending_review" | "waiting_it") {
+                return Err(PeopleError::Unavailable(
+                    "malformed lifecycle submit result".into(),
+                ));
+            }
+            Ok(saved)
+        })
+    }
+
+    fn save_lifecycle_settings<'a>(
+        &'a self,
+        req: &'a LifecycleSettingsSave,
+        key: &'a str,
+    ) -> Fut<'a, LifecycleSettingsSaved> {
+        Box::pin(async move {
+            check_lifecycle_settings_save(req)?;
+            let body = serde_json::json!({
+                "expectedVersion": req.expected_version,
+                "itAssigneeId": req.it_assignee_id.as_ref().map(|value| value.trim().to_owned()),
+                "onboardingTasks": req
+                    .onboarding_tasks
+                    .iter()
+                    .map(|task| task.trim().to_owned())
+                    .collect::<Vec<String>>(),
+                "offboardingTasks": req
+                    .offboarding_tasks
+                    .iter()
+                    .map(|task| task.trim().to_owned())
+                    .collect::<Vec<String>>(),
+            })
+            .to_string();
+            let reply = self.post("/people/lifecycle/settings", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            lifecycle_settings_saved_of(&data)
+                .ok_or_else(|| {
+                    PeopleError::Unavailable("malformed lifecycle settings result".into())
+                })
+        })
+    }
+
+    fn rehire_lifecycle<'a>(
+        &'a self,
+        req: &'a LifecycleRehire,
+        key: &'a str,
+    ) -> Fut<'a, LifecycleRehireCreated> {
+        Box::pin(async move {
+            check_lifecycle_rehire(req)?;
+            let body = serde_json::json!({
+                "personId": req.person_id.trim(),
+                "engagementId": req.engagement_id.trim(),
+                "positionId": req.position_id.trim(),
+                "startDate": req.start_date.trim(),
+                "reason": req.reason.trim(),
+            })
+            .to_string();
+            let reply = self.post("/people/lifecycle/rehire", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            lifecycle_rehire_created_of(&data, req.person_id.trim(), key.trim()).ok_or_else(|| {
+                PeopleError::Unavailable("malformed lifecycle rehire result".into())
+            })
+        })
+    }
+
+    fn cancel_lifecycle_case<'a>(
+        &'a self,
+        req: &'a LifecycleCancel,
+        key: &'a str,
+    ) -> Fut<'a, LifecycleCancelled> {
+        Box::pin(async move {
+            check_lifecycle_cancel(req)?;
+            let body = serde_json::json!({"expectedVersion": req.expected_version}).to_string();
+            let suffix = format!("/people/lifecycle/cases/{}/cancel", escape(req.id.trim()));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            lifecycle_cancelled_of(&data, req.id.trim()).ok_or_else(|| {
+                PeopleError::Unavailable("malformed lifecycle cancel result".into())
+            })
+        })
+    }
+
     fn preview_move_batch<'a>(
         &'a self,
         req: &'a BatchMoveInput,
@@ -12874,6 +15420,28 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             let data = data_of(&reply.body)?;
             payroll_summary_of(&data)
                 .ok_or_else(|| PeopleError::Unavailable("malformed payroll summary".into()))
+        })
+    }
+
+    fn get_payroll_month<'a>(&'a self, month: &'a str) -> Fut<'a, Vec<PayrollMonthRow>> {
+        Box::pin(async move {
+            let month = month.trim();
+            if !payroll_month_ok(month) {
+                return Err(PeopleError::Invalid(
+                    "Use a calendar payroll month in YYYY-MM form.".into(),
+                ));
+            }
+            let suffix = format!("/people/payroll/summary?payMonth={}", escape(month));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let rows = payroll_months_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed payroll month".into()))?;
+            if rows.iter().any(|row| row.pay_month != month) {
+                return Err(PeopleError::Unavailable(
+                    "payroll month mismatch".into(),
+                ));
+            }
+            Ok(rows)
         })
     }
 
@@ -13123,6 +15691,72 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             let data = data_of(&reply.body)?;
             country_pack_transitioned_of(&data, req).ok_or_else(|| {
                 PeopleError::Unavailable("malformed country pack transition result".into())
+            })
+        })
+    }
+
+    fn get_holding_templates<'a>(&'a self) -> Fut<'a, HoldingTemplatesData> {
+        Box::pin(async move {
+            let reply = self.get("/people/hr-settings?topic=templates")?;
+            let data = data_of(&reply.body)?;
+            if req_str(&data, "topic").as_deref() != Some("templates") {
+                return Err(PeopleError::Unavailable(
+                    "malformed holding templates".into(),
+                ));
+            }
+            let holding = data
+                .get("holding")
+                .ok_or_else(|| PeopleError::Unavailable("malformed holding templates".into()))?;
+            holding_templates_of(holding).ok_or_else(|| {
+                PeopleError::Unavailable("malformed holding templates".into())
+            })
+        })
+    }
+
+    fn publish_holding_template<'a>(
+        &'a self,
+        req: &'a HoldingTemplatePublish,
+        key: &'a str,
+    ) -> Fut<'a, HoldingTemplatePublished> {
+        Box::pin(async move {
+            check_holding_template_publish(req)?;
+            let body = holding_template_publish_value(req).to_string();
+            let reply = self.post("/people/templates/publish", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            holding_template_published_of(&data, req).ok_or_else(|| {
+                PeopleError::Unavailable("malformed holding template publish result".into())
+            })
+        })
+    }
+
+    fn preview_holding_template<'a>(
+        &'a self,
+        req: &'a HoldingTemplatePreview,
+        key: &'a str,
+    ) -> Fut<'a, HoldingTemplateAdopted> {
+        Box::pin(async move {
+            check_holding_template_preview(req)?;
+            let body = holding_template_preview_value(req).to_string();
+            let reply = self.post("/people/templates/preview", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            holding_template_adopted_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed holding template preview".into())
+            })
+        })
+    }
+
+    fn adopt_holding_template<'a>(
+        &'a self,
+        req: &'a HoldingTemplateAdopt,
+        key: &'a str,
+    ) -> Fut<'a, HoldingTemplateAdopted> {
+        Box::pin(async move {
+            check_holding_template_adopt(req)?;
+            let body = holding_template_adopt_value(req).to_string();
+            let reply = self.post("/people/templates/adopt", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            holding_template_adopted_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed holding template adopt result".into())
             })
         })
     }
@@ -13675,6 +16309,99 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             pay_group_created_of(&data, req).ok_or_else(|| {
                 PeopleError::Unavailable("malformed pay-group result".into())
             })
+        })
+    }
+
+    fn get_access_metadata<'a>(&'a self) -> Fut<'a, AccessMetadata> {
+        Box::pin(async move {
+            let reply = self.get("/people/access/tree")?;
+            let data = data_of(&reply.body)?;
+            access_metadata_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed people access metadata".into())
+            })
+        })
+    }
+
+    fn list_access_entries<'a>(
+        &'a self,
+        node: &'a str,
+        query: &'a str,
+        cursor: &'a str,
+    ) -> Fut<'a, AccessEntriesPage> {
+        Box::pin(async move {
+            let node = node.trim();
+            let query = query.trim();
+            if query.chars().count() > 200 {
+                return Err(PeopleError::Invalid(
+                    "Keep the access search within 200 characters.".into(),
+                ));
+            }
+            let mut suffix = format!(
+                "/people/access/entries?node={}&q={}",
+                escape(node),
+                escape(query)
+            );
+            let cursor = cursor.trim();
+            if !cursor.is_empty() {
+                suffix.push_str(&format!("&cursor={}", escape(cursor)));
+            }
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            access_page_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed people access entries".into())
+            })
+        })
+    }
+
+    fn get_access_detail<'a>(&'a self, id: &'a str) -> Fut<'a, AccessDetail> {
+        Box::pin(async move {
+            let id = id.trim();
+            if id.is_empty() || id.chars().count() > 2000 {
+                return Err(PeopleError::Invalid(
+                    "access object id is required".into(),
+                ));
+            }
+            let suffix = format!("/people/access/objects/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["ACCESS_OBJECT_NOT_FOUND"])? else {
+                return Err(PeopleError::NotFound);
+            };
+            let data = data_of(&reply.body)?;
+            access_detail_of(&data, id)
+                .ok_or_else(|| PeopleError::Unavailable("malformed access detail".into()))
+        })
+    }
+
+    fn compare_access<'a>(&'a self, ids: &'a [String]) -> Fut<'a, AccessComparison> {
+        Box::pin(async move {
+            if ids.is_empty() || ids.len() > 4 {
+                return Err(PeopleError::Invalid(
+                    "Choose one assignment for each of up to four people.".into(),
+                ));
+            }
+            let mut seen = std::collections::HashSet::new();
+            let mut parts = String::new();
+            for id in ids {
+                let id = id.trim();
+                if id.is_empty() || !seen.insert(id.to_owned()) {
+                    return Err(PeopleError::Invalid(
+                        "Choose one assignment for each of up to four people.".into(),
+                    ));
+                }
+                parts.push_str(&format!("assignment={}&", escape(id)));
+            }
+            parts.pop();
+            let suffix = format!("/people/access/compare?{parts}");
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let comparison = access_comparison_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed access comparison".into())
+            })?;
+            if comparison.assignments.len() != ids.len() {
+                return Err(PeopleError::Unavailable(
+                    "access comparison mismatch".into(),
+                ));
+            }
+            Ok(comparison)
         })
     }
 }
@@ -15177,6 +17904,163 @@ mod tests {
         assert!(matches!(err, PeopleError::Unavailable(_)));
     }
 
+    fn correction_view_body(corrections: &str) -> String {
+        let digest = "a".repeat(64);
+        format!(
+            r#"{{"data":{{"run":{{"id":"run-1","status":"approved","mode":"production","version":4,"input_digest":"{digest}","submitted_by":"user-1","approved_by":"user-2","posted_by":null,"adjustment_of_run_id":null}},"corrections":{corrections},"paymentBatch":null,"paymentItems":[]}},"context":{{"userId":"user-2","permissions":["payroll.prepare","payroll.approve"],"branchId":null,"departmentId":null}}}}"#
+        )
+    }
+
+    fn correction_row_json() -> &'static str {
+        r#"{"id":"payroll-correction-abc123","run_id":"run-1","company_id":"company-1","status":"pending","version":1,"run_version":4,"run_revision":2,"input_digest":"digest","totals_json":"{}","reason":"Wrong bank account in source","requested_by":"user-1","reviewed_by":null,"review_reason":null,"created_at":1,"reviewed_at":null,"updated_at":1}"#
+    }
+
+    #[test]
+    fn http_get_run_corrections_parse_and_fail_closed() {
+        let body = correction_view_body(&format!("[{}]", correction_row_json()));
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let view = run(port.get_run_corrections("run-1")).expect("correction view");
+        assert_eq!(view.run_id, "run-1");
+        assert_eq!(view.run_state, "approved");
+        assert_eq!(view.run_version, 4);
+        assert!(view.run_has_digest);
+        assert_eq!(view.actor_id, "user-2");
+        assert!(view.permissions.contains(&"payroll.approve".to_owned()));
+        assert_eq!(view.corrections.len(), 1);
+        assert_eq!(view.corrections[0].status, "pending");
+        assert_eq!(view.corrections[0].requested_by, "user-1");
+        assert_eq!(view.corrections[0].run_revision, 2);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/runs/run-1"));
+
+        let wrong_run = correction_row_json().replace(r#""run_id":"run-1""#, r#""run_id":"run-2""#);
+        let rec = Rec::new(200, &correction_view_body(&format!("[{wrong_run}]")));
+        let port = http(rec.clone());
+        let err = run(port.get_run_corrections("run-1")).expect_err("correction run mismatch");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let bad_status = correction_row_json().replace(r#""status":"pending""#, r#""status":"open""#);
+        let rec = Rec::new(200, &correction_view_body(&format!("[{bad_status}]")));
+        let port = http(rec.clone());
+        let err = run(port.get_run_corrections("run-1")).expect_err("unknown correction status");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let no_context = correction_view_body("[]").replace(
+            r#","context":{"userId":"user-2","permissions":["payroll.prepare","payroll.approve"],"branchId":null,"departmentId":null}"#,
+            "",
+        );
+        let rec = Rec::new(200, &no_context);
+        let port = http(rec.clone());
+        let err = run(port.get_run_corrections("run-1")).expect_err("missing context");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    fn correction_request() -> RunCorrectionRequest {
+        RunCorrectionRequest {
+            run_id: "run-1".to_owned(),
+            expected_version: 4,
+            reason: "Wrong bank account in source".to_owned(),
+            attachment_set_ids: vec!["set-1".to_owned()],
+        }
+    }
+
+    #[test]
+    fn http_request_correction_shape_and_local_validation() {
+        let key = "people-payroll-correction-request:abc123";
+        let reply = format!(
+            r#"{{"data":{{"id":"payroll-correction-{key}","runId":"run-1","status":"pending","version":1}}}}"#
+        );
+        let rec = Rec::new(201, &reply);
+        let port = http(rec.clone());
+        let done = run(port.request_run_correction(&correction_request(), key)).expect("requested");
+        assert_eq!(done.status, "pending");
+        assert_eq!(done.version, 1);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/runs/run-1/corrections"));
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["expectedVersion"], 4);
+        assert_eq!(body["reason"], "Wrong bank account in source");
+        assert_eq!(body["attachmentSetIds"][0], "set-1");
+
+        let rec = Rec::new(201, &reply);
+        let port = http(rec.clone());
+        let err =
+            run(port.request_run_correction(&correction_request(), "people-payroll-correction-request:other9"))
+                .expect_err("minted id mismatch must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let mut short = correction_request();
+        short.reason = "no".to_owned();
+        let rec = Rec::new(200, r#"{"data":{}}"#);
+        let port = http(rec.clone());
+        let err = run(port.request_run_correction(&short, key))
+            .expect_err("short reason must fail locally");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    fn correction_decision(action: &str) -> RunCorrectionDecision {
+        RunCorrectionDecision {
+            id: "payroll-correction-abc123".to_owned(),
+            expected_version: 1,
+            action: action.to_owned(),
+            reason: "Source evidence confirms the correction".to_owned(),
+        }
+    }
+
+    #[test]
+    fn http_decide_correction_shape_and_local_validation() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"payroll-correction-abc123","runId":"run-1","status":"approved","version":2,"runStatus":"calculating"}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(
+            port.decide_run_correction(
+                &correction_decision("approve"),
+                "people-payroll-correction-decide:abc123",
+            ),
+        )
+        .expect("decided");
+        assert_eq!(done.status, "approved");
+        assert_eq!(done.run_status, "calculating");
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/corrections/payroll-correction-abc123/decide"));
+        let body: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["expectedVersion"], 1);
+        assert_eq!(body["action"], "approve");
+
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"payroll-correction-abc123","runId":"run-1","status":"rejected","version":2,"runStatus":"calculating"}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(
+            port.decide_run_correction(
+                &correction_decision("reject"),
+                "people-payroll-correction-decide:abc123",
+            ),
+        )
+        .expect_err("run status mismatch must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let rec = Rec::new(200, r#"{"data":{}}"#);
+        let port = http(rec.clone());
+        let err = run(
+            port.decide_run_correction(
+                &correction_decision("reopen"),
+                "people-payroll-correction-decide:abc123",
+            ),
+        )
+        .expect_err("unknown action must fail locally");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
     fn payment_context() -> &'static str {
         r#""context":{"userId":"user-2","permissions":["payroll.payment.prepare","finance.pay","payroll.payment.execute","payroll.payment.read"],"branchId":null,"departmentId":null}"#
     }
@@ -16175,5 +19059,1389 @@ mod tests {
             .expect_err("bps out of range");
         assert!(matches!(err, PeopleError::Invalid(_)));
         assert!(rec.calls().is_empty());
+    }
+
+    fn directory_grant() -> DirectoryGrant {
+        DirectoryGrant {
+            person_id: "person-1".to_owned(),
+            role: "employee".to_owned(),
+            scope: "branch".to_owned(),
+            expires_at: "2026-06-01".to_owned(),
+        }
+    }
+
+    fn directory_revoke() -> DirectoryRevoke {
+        DirectoryRevoke {
+            person_id: "person-1".to_owned(),
+            assignment_id: "assign-9".to_owned(),
+        }
+    }
+
+    #[test]
+    fn http_invite_person_access_shape_replay_and_parse() {
+        let body = r#"{"data":{"id":"invite-0123456789abcdef0123456789abcdef01","token":"token-abc-123","reviewId":"review-1","deliveryState":"awaiting_approval","message":"Invitation prepared. Independent approval is required before email delivery.","expiresAt":1780272000000}}"#;
+        let rec = Rec::new(200, body);
+        let port = http(rec.clone());
+        let done = run(port.invite_person_access(
+            &directory_grant(),
+            "people-person-invite:abc123",
+        ))
+        .expect("invited");
+        assert_eq!(done.id, "invite-0123456789abcdef0123456789abcdef01");
+        assert_eq!(done.review_id, "review-1");
+        assert_eq!(done.delivery_state, "awaiting_approval");
+        assert_eq!(done.expires_at, 1_780_272_000_000);
+        let calls = rec.calls();
+        assert!(calls[0]
+            .1
+            .ends_with("/people/directory/person-1/invite"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-person-invite:abc123")
+        );
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent["role"], "employee");
+        assert_eq!(sent["scope"], "branch");
+        assert_eq!(sent["expiresAt"], "2026-06-01");
+
+        let wrong = body.replace("awaiting_approval", "queued");
+        let rec = Rec::new(200, &wrong);
+        let port = http(rec.clone());
+        let err = run(port.invite_person_access(
+            &directory_grant(),
+            "people-person-invite:abc123",
+        ))
+        .expect_err("wrong delivery state receipt");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let wrong = body.replace(r#""token":"token-abc-123","#, "");
+        let rec = Rec::new(200, &wrong);
+        let port = http(rec.clone());
+        let err = run(port.invite_person_access(
+            &directory_grant(),
+            "people-person-invite:abc123",
+        ))
+        .expect_err("missing token receipt");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_grant_and_revoke_person_access_shapes() {
+        let grant_body = r#"{"data":{"id":"review-9","status":"pending","message":"Submitted for independent review.","personId":"person-1"}}"#;
+        let rec = Rec::new(200, grant_body);
+        let port = http(rec.clone());
+        let done = run(port.grant_person_access(
+            &directory_grant(),
+            "people-person-grant:abc123",
+        ))
+        .expect("granted");
+        assert_eq!(done.id, "review-9");
+        assert_eq!(done.status, "pending");
+        assert_eq!(done.person_id, "person-1");
+        assert_eq!(
+            done.message.as_deref(),
+            Some("Submitted for independent review.")
+        );
+        let calls = rec.calls();
+        assert!(calls[0]
+            .1
+            .ends_with("/people/directory/person-1/grant"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-person-grant:abc123")
+        );
+
+        let revoke_body =
+            r#"{"data":{"id":"assign-9","status":"revoked","personId":"person-1"}}"#;
+        let rec = Rec::new(200, revoke_body);
+        let port = http(rec.clone());
+        let done = run(port.revoke_person_access(
+            &directory_revoke(),
+            "people-person-revoke-access:abc123",
+        ))
+        .expect("revoked");
+        assert_eq!(done.status, "revoked");
+        assert_eq!(done.message, None);
+        let calls = rec.calls();
+        assert!(calls[0]
+            .1
+            .ends_with("/people/directory/person-1/revoke"));
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent["assignmentId"], "assign-9");
+
+        let wrong = revoke_body.replace(r#""personId":"person-1""#, r#""personId":"person-2""#);
+        let rec = Rec::new(200, &wrong);
+        let port = http(rec.clone());
+        let err = run(port.revoke_person_access(
+            &directory_revoke(),
+            "people-person-revoke-access:abc123",
+        ))
+        .expect_err("wrong person receipt");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let wrong = grant_body.replace(r#""status":"pending""#, r#""status":"revoked""#);
+        let rec = Rec::new(200, &wrong);
+        let port = http(rec.clone());
+        let err = run(port.grant_person_access(
+            &directory_grant(),
+            "people-person-grant:abc123",
+        ))
+        .expect_err("grant must stay pending");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_person_invitation_retry_and_revoke_shapes() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"invite-1","status":"queued"}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.retry_person_invitation(
+            "person-1",
+            "invite-1",
+            "people-person-invitation-retry:abc123",
+        ))
+        .expect("retried");
+        assert_eq!(done.status, "queued");
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with(
+            "/people/directory/person-1/invitations/invite-1/retry"
+        ));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-person-invitation-retry:abc123")
+        );
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent, serde_json::json!({}));
+
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"invite-1","status":"revoked"}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.revoke_person_invitation(
+            "person-1",
+            "invite-1",
+            "people-person-invitation-revoke:abc123",
+        ))
+        .expect("revoked invitation");
+        assert_eq!(done.status, "revoked");
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with(
+            "/people/directory/person-1/invitations/invite-1/revoke"
+        ));
+
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"invite-2","status":"revoked"}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.revoke_person_invitation(
+            "person-1",
+            "invite-1",
+            "people-person-invitation-revoke:abc123",
+        ))
+        .expect_err("wrong invitation receipt");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_directory_access_errors_map_honestly() {
+        let forbidden = r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#;
+        let rec = Rec::new(403, forbidden);
+        let port = http(rec.clone());
+        let err = run(port.invite_person_access(
+            &directory_grant(),
+            "people-person-invite:abc123",
+        ))
+        .expect_err("denied invite");
+        assert!(matches!(err, PeopleError::Unauthorized));
+
+        let missing = r#"{"error":{"code":"PERSON_NOT_FOUND","message":"Person not found in this workspace."}}"#;
+        let rec = Rec::new(404, missing);
+        let port = http(rec.clone());
+        let err = run(port.grant_person_access(
+            &directory_grant(),
+            "people-person-grant:abc123",
+        ))
+        .expect_err("missing person grant");
+        assert!(matches!(err, PeopleError::NotFound));
+
+        let invalid = r#"{"error":{"code":"VALIDATION_FAILED","message":"IT administrators require company scope."}}"#;
+        let rec = Rec::new(422, invalid);
+        let port = http(rec.clone());
+        let err = run(port.grant_person_access(
+            &directory_grant(),
+            "people-person-grant:abc123",
+        ))
+        .expect_err("invalid grant");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+
+        let down = r#"{"error":{"code":"DIRECTORY_ACCESS_PORT_UNAVAILABLE","message":"The native directory access port is unavailable."}}"#;
+        let rec = Rec::new(503, down);
+        let port = http(rec.clone());
+        let err = run(port.retry_person_invitation(
+            "person-1",
+            "invite-1",
+            "people-person-invitation-retry:abc123",
+        ))
+        .expect_err("unavailable retry");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_directory_access_validation_stays_local() {
+        let mut bad_role = directory_grant();
+        bad_role.role = "superuser".to_owned();
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.invite_person_access(&bad_role, "people-person-invite:abc123"))
+            .expect_err("bad role");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut it_branch = directory_grant();
+        it_branch.role = "it_admin".to_owned();
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.grant_person_access(&it_branch, "people-person-grant:abc123"))
+            .expect_err("it admin branch scope");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut bad_date = directory_grant();
+        bad_date.expires_at = "2026-02-30".to_owned();
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.grant_person_access(&bad_date, "people-person-grant:abc123"))
+            .expect_err("bad expiry date");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut blank_assign = directory_revoke();
+        blank_assign.assignment_id = "  ".to_owned();
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.revoke_person_access(
+            &blank_assign,
+            "people-person-revoke-access:abc123",
+        ))
+        .expect_err("blank assignment");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.retry_person_invitation(
+            "person-1",
+            " ",
+            "people-person-invitation-retry:abc123",
+        ))
+        .expect_err("blank invitation");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn payroll_month_http_rejects_bad_month_without_call() {
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.get_payroll_month("2026-13")).expect_err("bad month");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn access_compare_http_rejects_five_ids_without_call() {
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let ids = vec![
+            "a".to_owned(),
+            "b".to_owned(),
+            "c".to_owned(),
+            "d".to_owned(),
+            "e".to_owned(),
+        ];
+        let err = run(port.compare_access(&ids)).expect_err("five ids");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    fn lifecycle_req() -> LifecycleInput {
+        LifecycleInput {
+            id: None,
+            expected_version: 0,
+            kind: "onboarding".to_owned(),
+            person_id: "person-1".to_owned(),
+            engagement_id: "eng-1".to_owned(),
+            position_id: Some("pos-1".to_owned()),
+            manager_person_id: None,
+            accept_recommended_pay: true,
+            accept_recommended_leave: true,
+            effective_at: 1_893_456_000_000,
+            departure_reason: "other".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+            clearance_owners: LifecycleClearanceOwners::default(),
+            last_working_date: None,
+            reason: "Joining the team".to_owned(),
+        }
+    }
+
+    fn lifecycle_preview_body(ready: bool) -> String {
+        let blockers: Vec<String> = if ready {
+            Vec::new()
+        } else {
+            vec!["IT has not prepared this position access package.".to_owned()]
+        };
+        serde_json::json!({
+            "data": {
+                "recommendation": {
+                    "levelName": "Band 2",
+                    "currency": "THB",
+                    "monthlyAmountMinor": 2500000,
+                    "annualDays": "12",
+                    "sickDays": "30"
+                },
+                "token": "a".repeat(64),
+                "ready": ready,
+                "blockers": blockers,
+                "legacyCaseToSupersede": null,
+                "definition": null,
+                "removed": [],
+                "added": ["role-1"],
+                "accounts": ["acct-1"],
+                "affectedPositions": [],
+                "affectedPeople": ["Ada Lovelace"],
+                "affectedComputers": []
+            }
+        })
+        .to_string()
+    }
+
+    fn posted_json(call: &(String, String, Vec<(String, String)>)) -> Value {
+        serde_json::from_str(call.0.strip_prefix("POST ").expect("post")).expect("body json")
+    }
+
+    #[test]
+    fn http_preview_lifecycle_case_shape_and_parse() {
+        let rec = Rec::new(200, &lifecycle_preview_body(true));
+        let port = http(rec.clone());
+        let preview = run(port.preview_lifecycle(
+            &lifecycle_req(),
+            false,
+            "people-lifecycle-preview:abc123",
+        ))
+        .expect("preview");
+        assert!(preview.ready);
+        assert_eq!(preview.token.chars().count(), 64);
+        assert!(preview.blockers.is_empty());
+        assert_eq!(preview.legacy_case_to_supersede, None);
+        let recommendation = preview.recommendation.as_ref().expect("recommendation");
+        assert_eq!(recommendation.level_name.as_deref(), Some("Band 2"));
+        assert_eq!(recommendation.monthly_amount_minor, Some(2500000));
+        assert_eq!(preview.affected_people, vec!["Ada Lovelace".to_owned()]);
+        assert_eq!(preview.added, vec!["role-1".to_owned()]);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/people/lifecycle/cases/preview"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-lifecycle-preview:abc123")
+        );
+        let body = posted_json(&calls[0]);
+        assert_eq!(body["kind"], "onboarding");
+        assert_eq!(body["personId"], "person-1");
+        assert_eq!(body["engagementId"], "eng-1");
+        assert_eq!(body["positionId"], "pos-1");
+        assert_eq!(body["managerPersonId"], Value::Null);
+        assert_eq!(body["effectiveAt"], 1_893_456_000_000_i64);
+        assert_eq!(body["timezone"], "Asia/Bangkok");
+        assert_eq!(body["clearanceOwners"]["equipment"], Value::Null);
+        assert_eq!(body["lastWorkingDate"], Value::Null);
+        assert!(body.get("id").is_none());
+        assert!(body.get("previewToken").is_none());
+        assert!(body.get("supersedeLegacyCase").is_none());
+    }
+
+    #[test]
+    fn http_preview_lifecycle_placement_url_and_local_validation() {
+        let rec = Rec::new(200, &lifecycle_preview_body(false));
+        let port = http(rec.clone());
+        let preview = run(port.preview_lifecycle(
+            &lifecycle_req(),
+            true,
+            "people-lifecycle-preview:abc123",
+        ))
+        .expect("placement preview");
+        assert!(!preview.ready);
+        assert_eq!(preview.blockers.len(), 1);
+        assert!(rec.calls()[0].1.ends_with("/people/lifecycle/placements/preview"));
+
+        let mut bad_kind = lifecycle_req();
+        bad_kind.kind = "bogus".to_owned();
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.preview_lifecycle(
+            &bad_kind,
+            false,
+            "people-lifecycle-preview:abc123",
+        ))
+        .expect_err("bad kind");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut retirement_transfer = lifecycle_req();
+        retirement_transfer.kind = "transfer".to_owned();
+        retirement_transfer.departure_reason = "retirement".to_owned();
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.preview_lifecycle(
+            &retirement_transfer,
+            false,
+            "people-lifecycle-preview:abc123",
+        ))
+        .expect_err("retirement transfer");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut no_effective = lifecycle_req();
+        no_effective.effective_at = 0;
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.preview_lifecycle(
+            &no_effective,
+            false,
+            "people-lifecycle-preview:abc123",
+        ))
+        .expect_err("missing effective");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_draft_lifecycle_shape_and_save_gate() {
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"id\":\"lifecycle-1\",\"version\":1,\"status\":\"draft\"}}",
+        );
+        let port = http(rec.clone());
+        let saved = run(port.draft_lifecycle(
+            &lifecycle_req(),
+            false,
+            "people-lifecycle-draft:abc123",
+        ))
+        .expect("draft");
+        assert_eq!(saved.id, "lifecycle-1");
+        assert_eq!(saved.version, 1);
+        assert_eq!(saved.status, "draft");
+        assert!(rec.calls()[0].1.ends_with("/people/lifecycle/cases/draft"));
+
+        let mut offboarding = lifecycle_req();
+        offboarding.kind = "offboarding".to_owned();
+        offboarding.position_id = None;
+        offboarding.accept_recommended_pay = false;
+        offboarding.accept_recommended_leave = false;
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.draft_lifecycle(
+            &offboarding,
+            false,
+            "people-lifecycle-draft:abc123",
+        ))
+        .expect_err("offboarding needs last working date");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        offboarding.last_working_date = Some("2026-12-31".to_owned());
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"id\":\"lifecycle-2\",\"version\":1,\"status\":\"draft\"}}",
+        );
+        let port = http(rec.clone());
+        let saved = run(port.draft_lifecycle(
+            &offboarding,
+            false,
+            "people-lifecycle-draft:abc123",
+        ))
+        .expect("offboarding draft");
+        assert_eq!(saved.id, "lifecycle-2");
+        let body = posted_json(&rec.calls()[0]);
+        assert_eq!(body["positionId"], Value::Null);
+        assert_eq!(body["lastWorkingDate"], "2026-12-31");
+    }
+
+    #[test]
+    fn http_submit_lifecycle_placement_token_and_supersede() {
+        let token = "b".repeat(64);
+        let supersede = BatchSupersede {
+            id: "case-9".to_owned(),
+            expected_version: 2,
+        };
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"id\":\"lifecycle-3\",\"version\":1,\"status\":\"scheduled\"}}",
+        );
+        let port = http(rec.clone());
+        let saved = run(port.submit_lifecycle(
+            &lifecycle_req(),
+            true,
+            &token,
+            Some(&supersede),
+            "people-lifecycle-submit:abc123",
+        ))
+        .expect("placement submit");
+        assert_eq!(saved.status, "scheduled");
+        assert!(rec.calls()[0].1.ends_with("/people/lifecycle/placements/submit"));
+        let body = posted_json(&rec.calls()[0]);
+        assert_eq!(body["previewToken"], token.as_str());
+        assert_eq!(body["supersedeLegacyCase"]["id"], "case-9");
+        assert_eq!(body["supersedeLegacyCase"]["expectedVersion"], 2);
+
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.submit_lifecycle(
+            &lifecycle_req(),
+            true,
+            "too-short",
+            None,
+            "people-lifecycle-submit:abc123",
+        ))
+        .expect_err("short token");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.submit_lifecycle(
+            &lifecycle_req(),
+            false,
+            &token,
+            Some(&supersede),
+            "people-lifecycle-submit:abc123",
+        ))
+        .expect_err("case supersede locally rejected");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_lifecycle_errors_and_malformed_results_fail_closed() {
+        let rec = Rec::new(
+            403,
+            "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"People access is unavailable for this role.\"}}",
+        );
+        let port = http(rec);
+        let err = run(port.preview_lifecycle(
+            &lifecycle_req(),
+            false,
+            "people-lifecycle-preview:abc123",
+        ))
+        .expect_err("forbidden preview");
+        assert!(matches!(err, PeopleError::Unauthorized));
+
+        let rec = Rec::new(200, "{\"data\":{\"ready\":true,\"blockers\":[]}}");
+        let port = http(rec);
+        let err = run(port.preview_lifecycle(
+            &lifecycle_req(),
+            false,
+            "people-lifecycle-preview:abc123",
+        ))
+        .expect_err("preview without token");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let token = "c".repeat(64);
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"id\":\"lifecycle-4\",\"version\":1,\"status\":\"draft\"}}",
+        );
+        let port = http(rec);
+        let err = run(port.submit_lifecycle(
+            &lifecycle_req(),
+            false,
+            &token,
+            None,
+            "people-lifecycle-submit:abc123",
+        ))
+        .expect_err("submit returning draft");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn lifecycle_preview_parse_rejects_ready_mismatch_and_short_token() {
+        let mut inconsistent = serde_json::json!({
+            "token": "a".repeat(64),
+            "ready": true,
+            "blockers": ["IT must review the position."],
+            "legacyCaseToSupersede": null,
+            "definition": null,
+            "removed": [],
+            "added": [],
+            "accounts": [],
+            "affectedPositions": [],
+            "affectedPeople": [],
+            "affectedComputers": []
+        });
+        assert!(lifecycle_preview_of(&inconsistent).is_none());
+        inconsistent["ready"] = serde_json::json!(false);
+        let parsed = lifecycle_preview_of(&inconsistent).expect("blocked preview");
+        assert!(!parsed.ready);
+        assert_eq!(parsed.recommendation, None);
+        inconsistent["token"] = serde_json::json!("short");
+        assert!(lifecycle_preview_of(&inconsistent).is_none());
+    }
+
+    fn lifecycle_settings_save() -> LifecycleSettingsSave {
+        LifecycleSettingsSave {
+            expected_version: 2,
+            it_assignee_id: Some(" owner-1 ".to_owned()),
+            onboarding_tasks: vec![" Prepare laptop ".to_owned()],
+            offboarding_tasks: Vec::new(),
+        }
+    }
+
+    fn lifecycle_rehire() -> LifecycleRehire {
+        LifecycleRehire {
+            person_id: "person-1".to_owned(),
+            engagement_id: "eng-1".to_owned(),
+            position_id: "pos-1".to_owned(),
+            start_date: "2026-03-02".to_owned(),
+            reason: "Returning engineer".to_owned(),
+        }
+    }
+
+    #[test]
+    fn http_save_lifecycle_settings_shape_and_parse() {
+        let rec = Rec::new(200, "{\"data\":{\"version\":3}}");
+        let port = http(rec.clone());
+        let saved = run(port.save_lifecycle_settings(
+            &lifecycle_settings_save(),
+            "people-lifecycle-settings:abc123",
+        ))
+        .expect("settings saved");
+        assert_eq!(saved.version, 3);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/people/lifecycle/settings"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-lifecycle-settings:abc123")
+        );
+        let body = posted_json(&calls[0]);
+        assert_eq!(body["expectedVersion"], 2);
+        assert_eq!(body["itAssigneeId"], "owner-1");
+        assert_eq!(body["onboardingTasks"], serde_json::json!(["Prepare laptop"]));
+        assert_eq!(body["offboardingTasks"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn http_save_lifecycle_settings_validation_stays_local() {
+        let mut short_task = lifecycle_settings_save();
+        short_task.onboarding_tasks = vec!["a".to_owned()];
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.save_lifecycle_settings(
+            &short_task,
+            "people-lifecycle-settings:abc123",
+        ))
+        .expect_err("short task");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut blank_owner = lifecycle_settings_save();
+        blank_owner.it_assignee_id = Some("  ".to_owned());
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.save_lifecycle_settings(
+            &blank_owner,
+            "people-lifecycle-settings:abc123",
+        ))
+        .expect_err("blank owner");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut stale = lifecycle_settings_save();
+        stale.expected_version = -1;
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.save_lifecycle_settings(
+            &stale,
+            "people-lifecycle-settings:abc123",
+        ))
+        .expect_err("stale version");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_rehire_lifecycle_shape_and_parse() {
+        let key = "people-lifecycle-rehire:abc123";
+        let body = format!(
+            "{{\"data\":{{\"id\":\"eng-rehire-{key}\",\"personId\":\"person-1\",\"status\":\"onboarding\"}}}}"
+        );
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let created = run(port.rehire_lifecycle(&lifecycle_rehire(), key)).expect("rehire");
+        assert_eq!(created.id, format!("eng-rehire-{key}"));
+        assert_eq!(created.person_id, "person-1");
+        assert_eq!(created.status, "onboarding");
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/lifecycle/rehire"));
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+        let sent = posted_json(&calls[0]);
+        assert_eq!(sent["personId"], "person-1");
+        assert_eq!(sent["engagementId"], "eng-1");
+        assert_eq!(sent["positionId"], "pos-1");
+        assert_eq!(sent["startDate"], "2026-03-02");
+        assert_eq!(sent["reason"], "Returning engineer");
+    }
+
+    #[test]
+    fn http_rehire_lifecycle_mismatch_and_local_validation() {
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"id\":\"eng-other\",\"personId\":\"person-1\",\"status\":\"onboarding\"}}",
+        );
+        let port = http(rec.clone());
+        let err = run(port.rehire_lifecycle(
+            &lifecycle_rehire(),
+            "people-lifecycle-rehire:abc123",
+        ))
+        .expect_err("mismatched rehire id");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let mut bad_date = lifecycle_rehire();
+        bad_date.start_date = "2023-02-29".to_owned();
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.rehire_lifecycle(
+            &bad_date,
+            "people-lifecycle-rehire:abc123",
+        ))
+        .expect_err("invalid start date");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut short_reason = lifecycle_rehire();
+        short_reason.reason = "No".to_owned();
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.rehire_lifecycle(
+            &short_reason,
+            "people-lifecycle-rehire:abc123",
+        ))
+        .expect_err("short reason");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_cancel_lifecycle_case_shape_parse_and_forbidden() {
+        let req = LifecycleCancel {
+            id: "case-1".to_owned(),
+            expected_version: 3,
+        };
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"id\":\"case-1\",\"status\":\"cancelled\"}}",
+        );
+        let port = http(rec.clone());
+        let done = run(port.cancel_lifecycle_case(&req, "people-lifecycle-cancel:abc123"))
+            .expect("cancelled");
+        assert_eq!(done.id, "case-1");
+        assert_eq!(done.status, "cancelled");
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/lifecycle/cases/case-1/cancel"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-lifecycle-cancel:abc123")
+        );
+        assert_eq!(posted_json(&calls[0])["expectedVersion"], 3);
+
+        let denied = Rec::new(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+        );
+        let port = http(denied);
+        let err = run(port.cancel_lifecycle_case(&req, "people-lifecycle-cancel:abc123"))
+            .expect_err("forbidden cancel");
+        assert!(matches!(err, PeopleError::Unauthorized));
+
+        let stale = LifecycleCancel {
+            id: "case-1".to_owned(),
+            expected_version: 0,
+        };
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.cancel_lifecycle_case(&stale, "people-lifecycle-cancel:abc123"))
+            .expect_err("stale cancel");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn lifecycle_data_parses_settings_and_purchase() {
+        let base = serde_json::json!({
+            "cases": [], "tasks": [], "positions": [], "nodes": [], "roster": [],
+            "clearanceOwners": [], "canPrepare": false, "canManage": true, "canReview": false
+        });
+        let bare = lifecycle_data_of(&base).expect("bare lifecycle data");
+        assert_eq!(bare.settings, LifecycleSettings::default());
+        assert_eq!(bare.purchase, None);
+
+        let mut full = base.clone();
+        full["settings"] = serde_json::json!({
+            "version": 4, "itAssigneeId": "owner-1",
+            "onboardingTasks": ["Prepare laptop"],
+            "offboardingTasks": ["Return equipment"]
+        });
+        full["purchases"] = serde_json::json!({
+            "lifecycle": {"newWork": true, "settleExisting": false, "history": true, "revision": "rev-1"}
+        });
+        let parsed = lifecycle_data_of(&full).expect("full lifecycle data");
+        assert_eq!(parsed.settings.version, 4);
+        assert_eq!(parsed.settings.it_assignee_id.as_deref(), Some("owner-1"));
+        assert_eq!(parsed.settings.onboarding_tasks, vec!["Prepare laptop"]);
+        let purchase = parsed.purchase.expect("purchase");
+        assert!(purchase.new_work);
+        assert!(!purchase.settle_existing);
+        assert_eq!(purchase.revision, "rev-1");
+
+        let mut bad_task = full.clone();
+        bad_task["settings"]["onboardingTasks"] = serde_json::json!(["a"]);
+        assert!(lifecycle_data_of(&bad_task).is_none());
+    }
+
+    #[test]
+    fn leave_admin_parses_calendars_and_rejects_malformed() {
+        let data = serde_json::json!({
+            "types": [],
+            "policies": [],
+            "calendars": [
+                {"id": "cal-1", "name": "Thailand holidays"},
+                {"id": "cal-2", "name": "Singapore holidays"}
+            ],
+            "engagements": [],
+            "assignments": [],
+            "eligibilities": []
+        });
+        let parsed = leave_admin_of(&data).expect("leave admin");
+        assert_eq!(parsed.calendars.len(), 2);
+        assert_eq!(parsed.calendars[0].id, "cal-1");
+        assert_eq!(parsed.calendars[1].name, "Singapore holidays");
+
+        assert!(leave_admin_of(&serde_json::json!({"types": []})).is_none());
+        assert!(
+            leave_admin_of(&serde_json::json!({"calendars": [{"id": "cal-1"}]})).is_none()
+        );
+        assert!(
+            leave_admin_of(&serde_json::json!({
+                "calendars": [{"id": "cal-1", "name": " Thailand holidays "}]
+            }))
+            .is_none()
+        );
+        assert!(
+            leave_admin_of(&serde_json::json!({
+                "calendars": [{"id": "cal-1", "name": ""}]
+            }))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn leave_admin_checks_match_server_bounds() {
+        let calendar = LeaveCalendarCreate {
+            name: "Thailand holidays".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+        };
+        assert!(check_leave_calendar_create(&calendar).is_ok());
+        let mut long_name = calendar.clone();
+        long_name.name = "x".repeat(101);
+        assert!(matches!(
+            check_leave_calendar_create(&long_name),
+            Err(PeopleError::Invalid(_))
+        ));
+        let mut blank_zone = calendar.clone();
+        blank_zone.timezone = "  ".to_owned();
+        assert!(matches!(
+            check_leave_calendar_create(&blank_zone),
+            Err(PeopleError::Invalid(_))
+        ));
+        let mut long_zone = calendar;
+        long_zone.timezone = "z".repeat(81);
+        assert!(matches!(
+            check_leave_calendar_create(&long_zone),
+            Err(PeopleError::Invalid(_))
+        ));
+
+        let holiday = LeaveHolidayCreate {
+            calendar_id: "cal-1".to_owned(),
+            date: "2026-01-01".to_owned(),
+            name: "New Year".to_owned(),
+        };
+        assert!(check_leave_holiday_create(&holiday).is_ok());
+        let mut leap = holiday.clone();
+        leap.date = "2027-02-29".to_owned();
+        assert!(matches!(
+            check_leave_holiday_create(&leap),
+            Err(PeopleError::Invalid(_))
+        ));
+        let mut unpadded = holiday.clone();
+        unpadded.date = "2026-1-01".to_owned();
+        assert!(matches!(
+            check_leave_holiday_create(&unpadded),
+            Err(PeopleError::Invalid(_))
+        ));
+        let mut no_calendar = holiday.clone();
+        no_calendar.calendar_id = String::new();
+        assert!(matches!(
+            check_leave_holiday_create(&no_calendar),
+            Err(PeopleError::Invalid(_))
+        ));
+        let mut no_name = holiday;
+        no_name.name = String::new();
+        assert!(matches!(
+            check_leave_holiday_create(&no_name),
+            Err(PeopleError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn leave_admin_http_reads_calendars() {
+        let transport = Rec::new(
+            200,
+            r#"{"data":{"types":[],"policies":[],"calendars":[{"id":"cal-1","name":"Thailand holidays"}],"engagements":[],"assignments":[],"eligibilities":[]}}"#,
+        );
+        let port = http(transport.clone());
+        let data = run(async move { port.get_leave_admin().await }).expect("leave admin");
+        assert_eq!(data.calendars.len(), 1);
+        assert_eq!(data.calendars[0].name, "Thailand holidays");
+        let calls = transport.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with("/api/v1/holdings/acme/leave/admin"));
+    }
+
+    #[test]
+    fn leave_admin_http_creates_calendar_and_holiday() {
+        let transport = Rec::new(201, r#"{"data":{"id":"cal-9"}}"#);
+        let port = http(transport.clone());
+        let req = LeaveCalendarCreate {
+            name: " Thailand holidays ".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+        };
+        let created =
+            run(async move { port.create_leave_calendar(&req, "test-leave-key-0001").await })
+                .expect("calendar created");
+        assert_eq!(created.id, "cal-9");
+        let calls = transport.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.contains(r#""resource":"calendar""#));
+        assert!(calls[0].0.contains(r#""name":"Thailand holidays""#));
+        assert!(calls[0].0.contains(r#""timezone":"Asia/Bangkok""#));
+        assert!(calls[0].1.ends_with("/api/v1/holdings/acme/leave/admin"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("test-leave-key-0001")
+        );
+
+        let transport = Rec::new(201, r#"{"data":{"id":"hol-3"}}"#);
+        let port = http(transport.clone());
+        let req = LeaveHolidayCreate {
+            calendar_id: "cal-9".to_owned(),
+            date: "2026-04-13".to_owned(),
+            name: "Songkran".to_owned(),
+        };
+        let created =
+            run(async move { port.create_leave_holiday(&req, "test-leave-key-0002").await })
+                .expect("holiday created");
+        assert_eq!(created.id, "hol-3");
+        let calls = transport.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.contains(r#""resource":"holiday""#));
+        assert!(calls[0].0.contains(r#""calendarId":"cal-9""#));
+        assert!(calls[0].0.contains(r#""date":"2026-04-13""#));
+        assert!(calls[0].0.contains(r#""name":"Songkran""#));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("test-leave-key-0002")
+        );
+    }
+
+    #[test]
+    fn leave_admin_http_rejects_invalid_without_calling() {
+        let transport = Rec::new(201, r#"{"data":{"id":"cal-9"}}"#);
+        let port = http(transport.clone());
+        let req = LeaveCalendarCreate {
+            name: "x".repeat(101),
+            timezone: "Asia/Bangkok".to_owned(),
+        };
+        let result = run(async move { port.create_leave_calendar(&req, "test-leave-key-0003").await });
+        assert!(matches!(result, Err(PeopleError::Invalid(_))));
+        assert!(transport.calls().is_empty());
+
+        let transport = Rec::new(201, r#"{"data":{"id":"hol-3"}}"#);
+        let port = http(transport.clone());
+        let req = LeaveHolidayCreate {
+            calendar_id: "cal-9".to_owned(),
+            date: "2027-02-29".to_owned(),
+            name: "Leap day".to_owned(),
+        };
+        let result = run(async move { port.create_leave_holiday(&req, "test-leave-key-0004").await });
+        assert!(matches!(result, Err(PeopleError::Invalid(_))));
+        assert!(transport.calls().is_empty());
+    }
+
+    fn holding_template_field() -> HoldingTemplateField {
+        HoldingTemplateField {
+            key: "work_email".to_owned(),
+            label: "Work email".to_owned(),
+            help: String::new(),
+            target: "person".to_owned(),
+            field_type: "text".to_owned(),
+            required: false,
+            options: Vec::new(),
+            archived: false,
+            owner_role: None,
+            read_roles: None,
+            write_roles: None,
+            branch_override: None,
+        }
+    }
+
+    fn holding_template_publish_new() -> HoldingTemplatePublish {
+        HoldingTemplatePublish {
+            id: None,
+            expected_version: 0,
+            name: " Standard HR ".to_owned(),
+            definition: HoldingTemplateDefinition {
+                onboarding_tasks: vec!["Welcome aboard".to_owned()],
+                offboarding_tasks: Vec::new(),
+                attributes: Vec::new(),
+            },
+            reason: "Seed the template".to_owned(),
+        }
+    }
+
+    fn holding_token() -> String {
+        "a".repeat(64)
+    }
+
+    #[test]
+    fn http_get_holding_templates_parses_holding_and_gates() {
+        let body = format!(
+            r#"{{"data":{{"topic":"templates","templates":[],"nodes":[],"holding":{{"templates":[{{"id":"tpl-1","name":"Standard HR","version":2,"definition":{{"onboardingTasks":["Welcome aboard"],"offboardingTasks":["Return badge"],"attributes":[{{"key":"work_email","label":"Work email","help":"","target":"person","type":"text","required":false,"options":[],"archived":false}}]}},"adoptedVersion":1}}],"canPublish":true,"canAdopt":false}}}}}}"#
+        );
+        let transport = Rec::new(200, &body);
+        let port = http(transport.clone());
+        let data = run(async move { port.get_holding_templates().await }).expect("holding templates");
+        assert!(data.can_publish);
+        assert!(!data.can_adopt);
+        assert_eq!(data.templates.len(), 1);
+        let template = &data.templates[0];
+        assert_eq!(template.id, "tpl-1");
+        assert_eq!(template.version, 2);
+        assert_eq!(template.adopted_version, Some(1));
+        assert_eq!(template.definition.onboarding_tasks, vec!["Welcome aboard"]);
+        assert_eq!(template.definition.attributes.len(), 1);
+        assert_eq!(template.definition.attributes[0].key, "work_email");
+        assert_eq!(template.definition.attributes[0].field_type, "text");
+        let calls = transport.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with("/api/v1/holdings/acme/people/hr-settings?topic=templates"));
+    }
+
+    #[test]
+    fn http_get_holding_templates_malformed_is_unavailable() {
+        let transport = Rec::new(200, r#"{"data":{"topic":"templates","templates":[],"nodes":[]}}"#);
+        let port = http(transport.clone());
+        let result = run(async move { port.get_holding_templates().await });
+        assert!(matches!(result, Err(PeopleError::Unavailable(_))));
+
+        let body = r#"{"data":{"topic":"templates","holding":{"templates":[{"id":"tpl-1","name":"Standard HR","version":1,"definition":{"onboardingTasks":[],"offboardingTasks":[],"attributes":[{"key":"level","label":"Level","target":"person","type":"single-select","options":[]}]},"adoptedVersion":null}],"canPublish":false,"canAdopt":true}}}"#;
+        let transport = Rec::new(200, body);
+        let port = http(transport.clone());
+        let result = run(async move { port.get_holding_templates().await });
+        assert!(matches!(result, Err(PeopleError::Unavailable(_))));
+    }
+
+    #[test]
+    fn http_publish_holding_template_shape_and_parse() {
+        let transport = Rec::new(201, r#"{"data":{"id":"tpl-9","version":1}}"#);
+        let port = http(transport.clone());
+        let req = holding_template_publish_new();
+        let done = run(async move { port.publish_holding_template(&req, "test-template-key-01").await })
+            .expect("template published");
+        assert_eq!(done.id, "tpl-9");
+        assert_eq!(done.version, 1);
+        let calls = transport.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.contains(r#""expectedVersion":0"#));
+        assert!(calls[0].0.contains(r#""name":"Standard HR""#));
+        assert!(calls[0].0.contains(r#""onboardingTasks":["Welcome aboard"]"#));
+        assert!(calls[0].0.contains(r#""reason":"Seed the template""#));
+        assert!(calls[0].1.ends_with("/api/v1/holdings/acme/people/templates/publish"));
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some("test-template-key-01"));
+
+        let transport = Rec::new(201, r#"{"data":{"id":"tpl-1","version":3}}"#);
+        let port = http(transport.clone());
+        let req = HoldingTemplatePublish {
+            id: Some("tpl-1".to_owned()),
+            expected_version: 2,
+            name: "Standard HR".to_owned(),
+            definition: HoldingTemplateDefinition {
+                onboarding_tasks: vec!["Welcome aboard".to_owned()],
+                offboarding_tasks: Vec::new(),
+                attributes: vec![holding_template_field()],
+            },
+            reason: "Add the work email field".to_owned(),
+        };
+        let done = run(async move { port.publish_holding_template(&req, "test-template-key-02").await })
+            .expect("template revision published");
+        assert_eq!(done.id, "tpl-1");
+        assert_eq!(done.version, 3);
+        let calls = transport.calls();
+        assert!(calls[0].0.contains(r#""id":"tpl-1""#));
+        assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+        assert!(calls[0].0.contains(r#""key":"work_email""#));
+        assert!(calls[0].0.contains(r#""type":"text""#));
+    }
+
+    #[test]
+    fn http_publish_holding_template_rejects_invalid_without_calling() {
+        let mut bad_name = holding_template_publish_new();
+        bad_name.name = "x".to_owned();
+        let transport = Rec::new(201, r#"{"data":{"id":"tpl-9","version":1}}"#);
+        let port = http(transport.clone());
+        let result = run(async move { port.publish_holding_template(&bad_name, "test-template-key-03").await });
+        assert!(matches!(result, Err(PeopleError::Invalid(_))));
+        assert!(transport.calls().is_empty());
+
+        let mut bad_task = holding_template_publish_new();
+        bad_task.definition.onboarding_tasks = vec!["x".to_owned()];
+        let transport = Rec::new(201, r#"{"data":{"id":"tpl-9","version":1}}"#);
+        let port = http(transport.clone());
+        let result = run(async move { port.publish_holding_template(&bad_task, "test-template-key-04").await });
+        assert!(matches!(result, Err(PeopleError::Invalid(_))));
+        assert!(transport.calls().is_empty());
+
+        let mut stale = holding_template_publish_new();
+        stale.id = Some("tpl-1".to_owned());
+        let transport = Rec::new(201, r#"{"data":{"id":"tpl-1","version":1}}"#);
+        let port = http(transport.clone());
+        let result = run(async move { port.publish_holding_template(&stale, "test-template-key-05").await });
+        assert!(matches!(result, Err(PeopleError::Invalid(_))));
+        assert!(transport.calls().is_empty());
+
+        let mut duplicate = holding_template_publish_new();
+        duplicate.definition.attributes = vec![holding_template_field(), holding_template_field()];
+        let transport = Rec::new(201, r#"{"data":{"id":"tpl-9","version":1}}"#);
+        let port = http(transport.clone());
+        let result = run(async move { port.publish_holding_template(&duplicate, "test-template-key-06").await });
+        assert!(matches!(result, Err(PeopleError::Invalid(_))));
+        assert!(transport.calls().is_empty());
+    }
+
+    #[test]
+    fn http_preview_and_adopt_holding_template_shape_and_parse() {
+        let token = holding_token();
+        let body = format!(
+            r#"{{"data":{{"previewToken":"{token}","onboardingTasks":["Welcome aboard"],"offboardingTasks":[],"attributes":["Work email"],"message":"Existing values are retained."}}}}"#
+        );
+        let transport = Rec::new(200, &body);
+        let port = http(transport.clone());
+        let req = HoldingTemplatePreview {
+            template_id: "tpl-1".to_owned(),
+            revision: 2,
+            reason: "Review Holding template adoption".to_owned(),
+        };
+        let done = run(async move { port.preview_holding_template(&req, "test-template-key-07").await })
+            .expect("template previewed");
+        assert_eq!(done.preview_token, token);
+        assert_eq!(done.onboarding_tasks, vec!["Welcome aboard"]);
+        assert_eq!(done.attributes, vec!["Work email"]);
+        let calls = transport.calls();
+        assert!(calls[0].0.contains(r#""templateId":"tpl-1""#));
+        assert!(calls[0].0.contains(r#""revision":2"#));
+        assert!(calls[0].1.ends_with("/api/v1/holdings/acme/people/templates/preview"));
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some("test-template-key-07"));
+
+        let transport = Rec::new(200, &body);
+        let port = http(transport.clone());
+        let req = HoldingTemplateAdopt {
+            template_id: "tpl-1".to_owned(),
+            revision: 2,
+            reason: "Adopt reviewed Holding template".to_owned(),
+            preview_token: token.clone(),
+        };
+        let done = run(async move { port.adopt_holding_template(&req, "test-template-key-08").await })
+            .expect("template adopted");
+        assert_eq!(done.preview_token, token);
+        let calls = transport.calls();
+        assert!(calls[0].0.contains(&format!(r#""previewToken":"{token}""#)));
+        assert!(calls[0].1.ends_with("/api/v1/holdings/acme/people/templates/adopt"));
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some("test-template-key-08"));
+
+        let transport = Rec::new(200, &body);
+        let port = http(transport.clone());
+        let req = HoldingTemplateAdopt {
+            template_id: "tpl-1".to_owned(),
+            revision: 2,
+            reason: "Adopt reviewed Holding template".to_owned(),
+            preview_token: "not-a-token".to_owned(),
+        };
+        let result = run(async move { port.adopt_holding_template(&req, "test-template-key-09").await });
+        assert!(matches!(result, Err(PeopleError::Invalid(_))));
+        assert!(transport.calls().is_empty());
+
+        let transport = Rec::new(200, &body);
+        let port = http(transport.clone());
+        let req = HoldingTemplatePreview {
+            template_id: "tpl-1".to_owned(),
+            revision: 2,
+            reason: "no".to_owned(),
+        };
+        let result = run(async move { port.preview_holding_template(&req, "test-template-key-10").await });
+        assert!(matches!(result, Err(PeopleError::Invalid(_))));
+        assert!(transport.calls().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod exit_tests {
+    use super::*;
+
+    fn graph_data() -> Value {
+        serde_json::json!({
+            "canCompensation": true,
+            "rows": [{
+                "key": "eng-1:role-1",
+                "employee": {
+                    "id": "eng-1", "personId": "person-1", "name": "Ada Lovelace",
+                    "userId": null, "positionId": "pos-1", "levelId": null,
+                    "jobTitle": "Engineer", "department": "Engineering",
+                    "currency": "THB", "startDate": "2026-01-01", "endDate": null, "version": 2
+                },
+                "assessment": {"id": "as-1", "cycleId": "cycle-1", "status": "confirmed", "periodStart": "2026-01-01", "periodEnd": "2026-12-31", "version": 3, "createdBy": "hr-1", "reviewedBy": null, "confirmedBy": "hr-2"},
+                "roleRef": {"id": "role-1", "version": 1},
+                "metrics": {"fit": 90.0, "coverage": 100.0, "conclusion": "meets_role", "criticalGaps": [], "unknown": [], "performance": 4.5, "outperform": true, "targetFit": null, "targetReady": false, "difficulty": 3.0, "responsibility": 4.0},
+                "compensation": {"wage": null, "band": null, "basis": null, "basisVersion": null, "metrics": {"monthlyFteMinor": 100000, "compaRatio": 120.0, "missing": null, "marketStatus": "current"}}
+            }]
+        })
+    }
+
+    #[test]
+    fn evaluation_graph_parses_metrics_and_compensation() {
+        let workspace = evaluation_graph_of(&graph_data()).expect("graph workspace");
+        assert!(workspace.can_compensation);
+        assert_eq!(workspace.rows.len(), 1);
+        let row = &workspace.rows[0];
+        assert_eq!(row.name, "Ada Lovelace");
+        assert_eq!(row.fit, Some(90.0));
+        assert_eq!(row.performance, Some(4.5));
+        assert_eq!(row.difficulty, Some(3.0));
+        assert_eq!(row.responsibility, Some(4.0));
+        assert_eq!(row.coverage, 100.0);
+        assert_eq!(row.conclusion, "meets_role");
+        assert_eq!(row.compa_ratio, Some(120.0));
+        assert_eq!(row.comp_missing, None);
+        assert_eq!(row.status.as_deref(), Some("confirmed"));
+    }
+
+    #[test]
+    fn evaluation_graph_rejects_unknown_metrics_and_bad_coverage() {
+        let mut bad = graph_data();
+        bad["rows"][0]["metrics"]["conclusion"] = serde_json::json!("invented");
+        assert!(evaluation_graph_of(&bad).is_none());
+        let mut bad = graph_data();
+        bad["rows"][0]["metrics"]["coverage"] = serde_json::json!(101.0);
+        assert!(evaluation_graph_of(&bad).is_none());
+        let mut bad = graph_data();
+        bad["rows"][0]["metrics"].as_object_mut().unwrap().remove("fit");
+        let workspace = evaluation_graph_of(&bad).expect("missing fit stays unknown");
+        assert_eq!(workspace.rows[0].fit, None);
+    }
+
+    #[test]
+    fn payroll_month_validation_and_parsing() {
+        assert!(payroll_month_ok("2026-01"));
+        assert!(payroll_month_ok("2026-12"));
+        assert!(!payroll_month_ok("2026-00"));
+        assert!(!payroll_month_ok("2026-13"));
+        assert!(!payroll_month_ok("2026-1"));
+        assert!(!payroll_month_ok("26-01"));
+        let data = serde_json::json!([{
+            "pay_month": "2026-10", "currency": "THB", "run_count": 2, "headcount": 40,
+            "gross_minor": 100000, "deductions_minor": 10000, "employer_cost_minor": 5000, "net_minor": 90000
+        }]);
+        let rows = payroll_months_of(&data).expect("month rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].net_minor, 90000);
+        let wrapped = serde_json::json!({"rows": [{
+            "pay_month": "2026-10", "currency": "USD", "run_count": 1, "headcount": 3,
+            "gross_minor": 1, "deductions_minor": 0, "employer_cost_minor": 0, "net_minor": 1
+        }]});
+        assert_eq!(payroll_months_of(&wrapped).expect("wrapped").len(), 1);
+        let mismatched = serde_json::json!([{
+            "pay_month": "2026-13", "currency": "THB", "run_count": 1, "headcount": 1,
+            "gross_minor": 1, "deductions_minor": 0, "employer_cost_minor": 0, "net_minor": 1
+        }]);
+        assert!(payroll_months_of(&mismatched).is_none());
+    }
+
+    fn access_entry_json() -> Value {
+        serde_json::json!({
+            "id": "person:person-1", "kind": "person", "label": "Ada Lovelace",
+            "email": "ada@example.test", "userId": "user-1", "personId": "person-1",
+            "connectionId": null, "externalId": null, "source": "ERPX",
+            "status": "active", "account": "ERPX account", "sync": "Local record",
+            "accessStatus": "Active ERPX access", "nodes": ["company-1"]
+        })
+    }
+
+    #[test]
+    fn access_metadata_entries_detail_and_compare_parse() {
+        let meta = serde_json::json!({
+            "tree": [{"id": "company-1", "parentId": null, "kind": "company", "label": "Acme", "source": "ERPX", "status": "active", "childCount": 1}],
+            "root": "company-1", "fullDirectory": false, "canManage": true,
+            "currentUserId": "user-9",
+            "roles": [{"id": "hr_admin", "name": "HR Admin"}],
+            "scopeKind": "holding", "scopeNodeId": null
+        });
+        let metadata = access_metadata_of(&meta).expect("metadata");
+        assert_eq!(metadata.root, "company-1");
+        assert_eq!(metadata.tree.len(), 1);
+        assert_eq!(metadata.roles[0].name, "HR Admin");
+        assert!(metadata.can_manage);
+        let page = serde_json::json!({"items": [access_entry_json()], "total": 1, "nextCursor": null});
+        let page = access_page_of(&page).expect("page");
+        assert_eq!(page.items[0].person_id.as_deref(), Some("person-1"));
+        assert_eq!(page.items[0].access_status.as_deref(), Some("Active ERPX access"));
+        let detail = serde_json::json!({
+            "entry": access_entry_json(),
+            "assignments": [{"id": "asg-1", "role": "hr_admin", "scope_kind": "holding", "scope_node_id": null, "active": true}],
+            "decisions": [{"assignmentId": "asg-1"}], "linked": [],
+            "memberships": [{"connectionId": "conn-1", "groupId": "grp-1", "label": "Operators"}],
+            "groups": [], "mappings": []
+        });
+        let detail = access_detail_of(&detail, "person:person-1").expect("detail");
+        assert_eq!(detail.assignments[0].role, "hr_admin");
+        assert_eq!(detail.memberships[0].label, "Operators");
+        assert!(access_detail_of(&detail_json_wrong(), "person:person-1").is_none());
+        let compare = access_comparison_of(&serde_json::json!({
+            "assignments": [{"id": "asg-1", "role": "hr_admin", "scope_kind": "holding", "scope_node_id": null, "active": true}],
+            "decisions": [{"assignmentId": "asg-1"}, {"assignmentId": "asg-1"}]
+        })).expect("compare");
+        assert_eq!(compare.decision_count, 2);
+    }
+
+    fn detail_json_wrong() -> Value {
+        let mut wrong = serde_json::json!({"entry": access_entry_json(), "assignments": [], "memberships": [], "linked": [], "groups": [], "mappings": []});
+        wrong["entry"]["id"] = serde_json::json!("person:other");
+        wrong
     }
 }

@@ -50,3 +50,11 @@
 .ppl-root button:focus-visible,.ppl-root input:focus-visible,.ppl-root select:focus-visible,.ppl-root textarea:focus-visible,.ppl-root summary:focus-visible{outline:3px solid var(--ui-brand,#2f69f5);outline-offset:2px}
 @media (max-width:640px){.ppl-filters{flex-direction:column;align-items:stretch}.ppl-field{flex-direction:column;gap:2px}.ppl-field dd{text-align:left}.ppl-row-amount{white-space:normal;text-align:right}}
 @media (prefers-reduced-motion:reduce){.ppl-row,.ppl-btn{transition:none}}
+.ppl-graph-frame{overflow-x:auto}
+.ppl-graph{width:100%;height:auto;min-width:640px}
+.ppl-graph-bg{fill:var(--ui-card-2,#f3f5f8)}
+.ppl-graph-grid{stroke:var(--ui-line,#dce2e9)}
+.ppl-graph-ref{stroke:var(--ui-red,#a43f39);stroke-dasharray:5 4}
+.ppl-graph-axis{fill:var(--ui-muted,#586577);font-size:12px}
+.ppl-graph-point{fill:var(--ui-brand,#2f69f5);cursor:pointer}
+.ppl-graph-point:focus-visible{outline:3px solid var(--ui-brand,#2f69f5)}

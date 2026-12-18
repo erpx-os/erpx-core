@@ -3,13 +3,19 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    ADVANCE_DECIDE_ACTIONS, AdvanceDecision, AdvanceItem, AdvanceOption, AdvanceRequest,
-    AdvanceWorkspace, BatchMoveInput, BatchMoveItem, BatchMovePreview,
+    ACCESS_ROLES, ACCESS_SCOPES, ADVANCE_DECIDE_ACTIONS, AdvanceDecision, AdvanceItem,
+    AdvanceOption, AdvanceRequest, DirectoryGrant, DirectoryRevoke, InvitationCommanded,
+    PersonAccessCommanded, PersonInvited,
+    AdvanceWorkspace, BatchMoveInput, BatchMoveItem, BatchMovePreview, BatchSupersede,
     EVALUATION_EVIDENCE_SOURCES, EVALUATION_TRANSITIONS, EXPLORER_KINDS, EvaluationCreate,
-    EvaluationDetail, EvaluationEvidenceAdd, EvaluationRow, EvaluationTransition,
-    EvaluationWorkspace, ExplorerDetail, HR_TOPICS, HrTopicData, HrTopicRow, LEAVE_DECIDE_ACTIONS,
-    LeaveCancel, LeaveCommand, LeaveCreate, LeaveDetail, LeaveItem, LeavePreview,
-    LeavePreviewRequest, LeaveSummary, LifecycleData, LifecycleTask, NamedRow, ORG_DRAFT_SAVE_ACTIONS,
+    EvaluationDetail, EvaluationEvidenceAdd, EvaluationGraphRow, EvaluationGraphWorkspace,
+    EvaluationRow, EvaluationTransition, EvaluationWorkspace, ExplorerDetail, HR_TOPICS,
+    HrTopicData, HrTopicRow, LEAVE_DECIDE_ACTIONS,
+    LeaveAdminData, LeaveCalendar, LeaveCalendarCreate, LeaveCancel, LeaveCommand, LeaveCreate,
+    LeaveDetail, LeaveHolidayCreate, LeaveItem, LeavePreview,
+    LeavePreviewRequest, LeaveSummary, LifecycleClearanceOwners, LifecycleData, LifecycleInput,
+    LifecyclePreview, LifecycleTask, LIFECYCLE_DEPARTURE_REASONS, LIFECYCLE_KINDS,
+    LIFECYCLE_PLACEMENT_KINDS, NamedRow, ORG_DRAFT_SAVE_ACTIONS,
     OrgDraft, OrgDraftContinue, OrgDraftItem, OrgDraftPreview, OrgDraftPreviewRequest,
     OrgDraftRequest, OrgDraftSave, OrgDraftSubmit, OrgDraftView, OrgMove, OrgMoveCancel,
     OrgMoveInput, OrgMoveManager, OrgMovePreview, OrgMoveSubmit, OrgRecentDraft, OvertimeCommand,
@@ -21,7 +27,9 @@ use crate::port::{
     ENGAGEMENT_EMPLOYMENT_TYPES, ENGAGEMENT_TRANSITION_STATUSES, ENGAGEMENT_WORKER_TYPES,
     EngagementCreate, EngagementPayGroupAssign, EngagementTransition, PayGroupCreate,
     MAPPING_ACCOUNT_FIELDS, MappingAccount, MappingWorkspace, PayrollMappingRow,
-    PERSON_CURRENCIES, PERSON_EMPLOYMENT_TYPES, PERSON_STATUSES, PayrollSummary, PeopleError,
+    PERSON_CURRENCIES, PERSON_EMPLOYMENT_TYPES, PERSON_STATUSES, PayrollMonthRow, PayrollSummary,
+    PeopleError, AccessAssignmentRow, AccessDetail, AccessEntry, AccessMetadata, AccessNode,
+    AccessRoleRow, payroll_month_ok,
     PeoplePort, Person, PersonDirectoryFacts, PersonPage, PersonProfile, PersonSave, PersonSaved,
     PersonStatusCommand, PersonStatusSaved, PersonUpdate, PostingAccountCreate, PostingChartCreate,
     PostingPeriodCreate, PostingRateCreate, PostingView, ProfileFields,
@@ -32,13 +40,16 @@ use crate::port::{
     RelationshipPreview, RelationshipSubject, RelationshipTeam, RelationshipsSnapshot,
     RosterAssignment, RosterCommand, RosterData, RosterPurchase, RosterRequest, RosterShift,
     RosterTemplate, RosterWeek, Run, RunApprove, RunApproved, RunCalculate, RunCalculated,
-    RunCancel, RunCancelled, RunCreate, RunDetail, RunPage, RunPost, RunPosted,
+    RunCancel, RunCancelled, CORRECTION_ACTIONS, RunCorrection, RunCorrectionDecision,
+    RunCorrectionRequest, RunCorrectionView, RunCreate, RunDetail, RunPage, RunPost, RunPosted,
     RunSubmitReview, RunSubmitted,
     BenefitCommand, BenefitDependent, BenefitDependentCreate, BenefitDetail, BenefitElection,
     BenefitElectionCreate, BenefitPlan, BenefitPurchase, BenefitWindow, BenefitWorkspace,
     HIRE_PAY_GROUP_FREQUENCIES, HIRE_PRORATION_METHODS, HireConsume, HireHandoffQueueRow,
     HirePayGroupCreate, HirePayGroupOption, HirePersonMatch, HirePurchase, HireWorkspace,
-    CountryPack, CountryPackCreate, CountryPackTransition, PAYMENT_FORMATS, PaymentApprove,
+    CountryPack, CountryPackCreate, CountryPackTransition, HoldingTemplate, HoldingTemplateAdopt,
+    HoldingTemplateAdopted, HoldingTemplateDefinition, HoldingTemplatePreview,
+    HoldingTemplatePublish, HoldingTemplatesData, PAYMENT_FORMATS, PaymentApprove,
     PaymentBatch, PaymentBatchView, PaymentConfirm, PaymentConfirmRow, PaymentCreate,
     PaymentExport, PaymentImport, PaymentItem, PaymentRetry, PayslipDetail, PayslipItem,
     TimeEntryApprove, TimeEntryCreate, TimeEntryReview, TimeEntryUpdate,
@@ -878,6 +889,7 @@ pub fn PersonRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String)
                 {profile_block(&id, &asked, &profile_paired, profile_ready, view_profile, retry_profile)}
             }
             {PersonManageForm(port.clone(), id.clone())}
+            {PersonAccessPanel(port.clone(), id.clone())}
         }
     }
 }
@@ -1151,6 +1163,218 @@ pub fn plan_person_status(
     }
     let key = mint_key_for("people-person-status")?;
     Some(PersonStatusDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessGrantForm {
+    pub role: String,
+    pub scope: String,
+    pub expires_at: String,
+}
+
+impl AccessGrantForm {
+    pub fn new() -> Self {
+        Self {
+            role: "employee".to_owned(),
+            scope: "branch".to_owned(),
+            expires_at: String::new(),
+        }
+    }
+
+    pub fn error(&self) -> Option<String> {
+        if !ACCESS_ROLES.contains(&self.role.trim()) {
+            return Some("Choose a valid role.".to_owned());
+        }
+        if !ACCESS_SCOPES.contains(&self.scope.trim()) {
+            return Some("Choose a valid scope.".to_owned());
+        }
+        if self.role.trim() == "it_admin" && self.scope.trim() != "holding" {
+            return Some("IT administrators require company scope.".to_owned());
+        }
+        if !valid_date(self.expires_at.trim()) {
+            return Some("Choose a valid expiry date.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self) -> bool {
+        self.error().is_none()
+    }
+
+    pub fn request(&self, person_id: &str) -> DirectoryGrant {
+        DirectoryGrant {
+            person_id: person_id.trim().to_owned(),
+            role: self.role.trim().to_owned(),
+            scope: self.scope.trim().to_owned(),
+            expires_at: self.expires_at.trim().to_owned(),
+        }
+    }
+}
+
+fn access_placement_ok(facts: &PersonDirectoryFacts, scope: &str) -> bool {
+    match scope {
+        "holding" => true,
+        "branch" => !facts.branch_id.trim().is_empty(),
+        "department" => facts
+            .department_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty()),
+        _ => false,
+    }
+}
+
+pub fn can_invite_person_access(facts: &PersonDirectoryFacts, scope: &str) -> bool {
+    can_manage_person_directory(facts)
+        && facts.status == "active"
+        && facts.engagement_status.as_deref() == Some("active")
+        && person_email_ok(facts.email.trim())
+        && access_placement_ok(facts, scope)
+}
+
+pub fn can_grant_person_access(facts: &PersonDirectoryFacts, scope: &str) -> bool {
+    can_manage_person_directory(facts)
+        && facts.status == "active"
+        && facts.engagement_status.as_deref() == Some("active")
+        && access_placement_ok(facts, scope)
+}
+
+pub fn can_act_on_person_invitation(
+    facts: &PersonDirectoryFacts,
+    invitation_id: &str,
+) -> bool {
+    can_manage_person_directory(facts) && record_id_ok(invitation_id.trim())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonInviteDraft {
+    pub req: DirectoryGrant,
+    pub key: String,
+}
+
+pub fn plan_person_invite(
+    current: &Option<PersonInviteDraft>,
+    facts: &PersonDirectoryFacts,
+    form: &AccessGrantForm,
+    asked_id: &str,
+) -> Option<PersonInviteDraft> {
+    if facts.person_id != asked_id
+        || !form.ok()
+        || !can_invite_person_access(facts, form.scope.trim())
+    {
+        return None;
+    }
+    let req = form.request(&facts.person_id);
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-person-invite")?;
+    Some(PersonInviteDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonGrantDraft {
+    pub req: DirectoryGrant,
+    pub key: String,
+}
+
+pub fn plan_person_grant(
+    current: &Option<PersonGrantDraft>,
+    facts: &PersonDirectoryFacts,
+    form: &AccessGrantForm,
+    asked_id: &str,
+) -> Option<PersonGrantDraft> {
+    if facts.person_id != asked_id
+        || !form.ok()
+        || !can_grant_person_access(facts, form.scope.trim())
+    {
+        return None;
+    }
+    let req = form.request(&facts.person_id);
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-person-grant")?;
+    Some(PersonGrantDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonRevokeAccessDraft {
+    pub req: DirectoryRevoke,
+    pub key: String,
+}
+
+pub fn plan_person_revoke_access(
+    current: &Option<PersonRevokeAccessDraft>,
+    facts: &PersonDirectoryFacts,
+    assignment_id: &str,
+    asked_id: &str,
+) -> Option<PersonRevokeAccessDraft> {
+    if facts.person_id != asked_id
+        || !can_manage_person_directory(facts)
+        || !record_id_ok(assignment_id.trim())
+    {
+        return None;
+    }
+    let req = DirectoryRevoke {
+        person_id: facts.person_id.clone(),
+        assignment_id: assignment_id.trim().to_owned(),
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-person-revoke-access")?;
+    Some(PersonRevokeAccessDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonInvitationDraft {
+    pub action: String,
+    pub person_id: String,
+    pub invitation_id: String,
+    pub key: String,
+}
+
+pub fn plan_person_invitation(
+    current: &Option<PersonInvitationDraft>,
+    facts: &PersonDirectoryFacts,
+    action: &str,
+    invitation_id: &str,
+    asked_id: &str,
+) -> Option<PersonInvitationDraft> {
+    if facts.person_id != asked_id
+        || !matches!(action, "retry" | "revoke")
+        || !can_act_on_person_invitation(facts, invitation_id)
+    {
+        return None;
+    }
+    let want = PersonInvitationDraft {
+        action: action.to_owned(),
+        person_id: facts.person_id.clone(),
+        invitation_id: invitation_id.trim().to_owned(),
+        key: String::new(),
+    };
+    if let Some(held) = current {
+        if held.action == want.action
+            && held.person_id == want.person_id
+            && held.invitation_id == want.invitation_id
+            && key_ok(&held.key)
+        {
+            return Some(held.clone());
+        }
+    }
+    let prefix = if action == "retry" {
+        "people-person-invitation-retry"
+    } else {
+        "people-person-invitation-revoke"
+    };
+    let key = mint_key_for(prefix)?;
+    Some(PersonInvitationDraft { key, ..want })
 }
 
 fn person_select_field(
@@ -1795,6 +2019,470 @@ pub fn PersonManageForm(port: Arc<dyn PeoplePort>, id: String) -> Element {
     }
 }
 
+fn access_field_setter(
+    mut edit: Signal<Option<AccessGrantForm>>,
+    base: AccessGrantForm,
+    apply: fn(&mut AccessGrantForm, String),
+) -> Callback<String> {
+    Callback::new(move |value: String| {
+        let mut form = base.clone();
+        apply(&mut form, value);
+        edit.set(Some(form));
+    })
+}
+
+#[allow(non_snake_case)]
+pub fn PersonAccessPanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
+    let mut grant_edit = use_signal(|| None::<AccessGrantForm>);
+    let mut invite_held = use_signal(|| None::<PersonInviteDraft>);
+    let mut grant_held = use_signal(|| None::<PersonGrantDraft>);
+    let mut revoke_held = use_signal(|| None::<PersonRevokeAccessDraft>);
+    let mut invitation_held = use_signal(|| None::<PersonInvitationDraft>);
+    let mut assignment_id = use_signal(String::new);
+    let mut invitation_id = use_signal(String::new);
+    let first = port.clone();
+    let want = id.clone();
+    let facts = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_person_directory(&want).await }
+    });
+    let second = port.clone();
+    let invited = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match invite_held.read().clone() {
+                Some(draft) => {
+                    let result = p.invite_person_access(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let third = port.clone();
+    let granted = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match grant_held.read().clone() {
+                Some(draft) => {
+                    let result = p.grant_person_access(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let fourth = port.clone();
+    let revoked = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match revoke_held.read().clone() {
+                Some(draft) => {
+                    let result = p.revoke_person_access(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let fifth = port.clone();
+    let invitationed = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            match invitation_held.read().clone() {
+                Some(draft) => {
+                    let result = if draft.action == "retry" {
+                        p.retry_person_invitation(
+                            &draft.person_id,
+                            &draft.invitation_id,
+                            &draft.key,
+                        )
+                        .await
+                    } else {
+                        p.revoke_person_invitation(
+                            &draft.person_id,
+                            &draft.invitation_id,
+                            &draft.key,
+                        )
+                        .await
+                    };
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got_facts = facts.read();
+    let facts_view = view((*got_facts).as_ref());
+    let facts_now: Option<PersonDirectoryFacts> = match &facts_view {
+        View::Ready(facts) if facts.person_id == id => Some((*facts).clone()),
+        _ => None,
+    };
+    let form_now = grant_edit.read().clone().unwrap_or_else(AccessGrantForm::new);
+    let hint = if grant_edit.read().is_some() {
+        form_now.error()
+    } else {
+        None
+    };
+    let invite_held_now = invite_held.read().clone();
+    let got_invited = invited.read();
+    let invited_paired = (*got_invited).clone().flatten();
+    let invite_result = match (&invited_paired, &invite_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => {
+            Some(result.clone())
+        }
+        _ => None,
+    };
+    let invite_done: Option<PersonInvited> = match &invite_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let invite_error: Option<PeopleError> = match &invite_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let invite_busy = invite_held_now.is_some() && invite_result.is_none();
+    let grant_held_now = grant_held.read().clone();
+    let got_granted = granted.read();
+    let granted_paired = (*got_granted).clone().flatten();
+    let grant_result = match (&granted_paired, &grant_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => {
+            Some(result.clone())
+        }
+        _ => None,
+    };
+    let grant_done: Option<PersonAccessCommanded> = match &grant_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let grant_error: Option<PeopleError> = match &grant_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let grant_busy = grant_held_now.is_some() && grant_result.is_none();
+    let revoke_held_now = revoke_held.read().clone();
+    let got_revoked = revoked.read();
+    let revoked_paired = (*got_revoked).clone().flatten();
+    let revoke_result = match (&revoked_paired, &revoke_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => {
+            Some(result.clone())
+        }
+        _ => None,
+    };
+    let revoke_done: Option<PersonAccessCommanded> = match &revoke_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let revoke_error: Option<PeopleError> = match &revoke_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let revoke_busy = revoke_held_now.is_some() && revoke_result.is_none();
+    let invitation_held_now = invitation_held.read().clone();
+    let got_invitation = invitationed.read();
+    let invitation_paired = (*got_invitation).clone().flatten();
+    let invitation_result = match (&invitation_paired, &invitation_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => {
+            Some(result.clone())
+        }
+        _ => None,
+    };
+    let invitation_done: Option<InvitationCommanded> = match &invitation_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let invitation_error: Option<PeopleError> = match &invitation_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let invitation_busy = invitation_held_now.is_some() && invitation_result.is_none();
+    let assignment_now = assignment_id.read().clone();
+    let invitation_now = invitation_id.read().clone();
+    let retry_facts = {
+        let mut facts = facts;
+        Callback::new(move |_: ()| {
+            let mut r = facts;
+            r.restart();
+        })
+    };
+    let retry_invite = {
+        let mut invited = invited;
+        Callback::new(move |_: ()| {
+            let mut r = invited;
+            r.restart();
+        })
+    };
+    let retry_grant = {
+        let mut granted = granted;
+        Callback::new(move |_: ()| {
+            let mut r = granted;
+            r.restart();
+        })
+    };
+    let retry_revoke = {
+        let mut revoked = revoked;
+        Callback::new(move |_: ()| {
+            let mut r = revoked;
+            r.restart();
+        })
+    };
+    let retry_invitation = {
+        let mut invitationed = invitationed;
+        Callback::new(move |_: ()| {
+            let mut r = invitationed;
+            r.restart();
+        })
+    };
+    let submit_invite = {
+        let mut invite_held = invite_held;
+        let mut invited = invited;
+        let facts_now = facts_now.clone();
+        let form_now = form_now.clone();
+        let asked = id.clone();
+        Callback::new(move |_: ()| {
+            let Some(facts) = &facts_now else { return };
+            let held_now = invite_held.read().clone();
+            match plan_person_invite(&held_now, facts, &form_now, &asked) {
+                Some(draft) => {
+                    invite_held.set(Some(draft));
+                    let mut r = invited;
+                    r.restart();
+                }
+                None => {}
+            }
+        })
+    };
+    let submit_grant = {
+        let mut grant_held = grant_held;
+        let mut granted = granted;
+        let facts_now = facts_now.clone();
+        let form_now = form_now.clone();
+        let asked = id.clone();
+        Callback::new(move |_: ()| {
+            let Some(facts) = &facts_now else { return };
+            let held_now = grant_held.read().clone();
+            match plan_person_grant(&held_now, facts, &form_now, &asked) {
+                Some(draft) => {
+                    grant_held.set(Some(draft));
+                    let mut r = granted;
+                    r.restart();
+                }
+                None => {}
+            }
+        })
+    };
+    let submit_revoke = {
+        let mut revoke_held = revoke_held;
+        let mut revoked = revoked;
+        let facts_now = facts_now.clone();
+        let assignment_now = assignment_now.clone();
+        let asked = id.clone();
+        Callback::new(move |_: ()| {
+            let Some(facts) = &facts_now else { return };
+            let held_now = revoke_held.read().clone();
+            match plan_person_revoke_access(&held_now, facts, &assignment_now, &asked) {
+                Some(draft) => {
+                    revoke_held.set(Some(draft));
+                    let mut r = revoked;
+                    r.restart();
+                }
+                None => {}
+            }
+        })
+    };
+    let submit_invitation = {
+        let mut invitation_held = invitation_held;
+        let mut invitationed = invitationed;
+        let facts_now = facts_now.clone();
+        let invitation_now = invitation_now.clone();
+        let asked = id.clone();
+        Callback::new(move |action: String| {
+            let Some(facts) = &facts_now else { return };
+            let held_now = invitation_held.read().clone();
+            match plan_person_invitation(&held_now, facts, &action, &invitation_now, &asked) {
+                Some(draft) => {
+                    invitation_held.set(Some(draft));
+                    let mut r = invitationed;
+                    r.restart();
+                }
+                None => {}
+            }
+        })
+    };
+    let reload = {
+        let mut facts = facts;
+        Callback::new(move |_: ()| {
+            grant_edit.set(None);
+            invite_held.set(None);
+            grant_held.set(None);
+            revoke_held.set(None);
+            invitation_held.set(None);
+            assignment_id.set(String::new());
+            invitation_id.set(String::new());
+            let mut r = facts;
+            r.restart();
+        })
+    };
+    let set_assignment = {
+        let mut assignment_id = assignment_id;
+        Callback::new(move |value: String| assignment_id.set(value))
+    };
+    let set_invitation = {
+        let mut invitation_id = invitation_id;
+        Callback::new(move |value: String| invitation_id.set(value))
+    };
+    rsx! {
+        section { class: "ppl-card", aria_label: "Person access",
+            div { class: "ppl-detail-head",
+                h2 { class: "ppl-h2", "Person access" }
+                button {
+                    class: "ppl-btn ppl-btn-ghost",
+                    onclick: move |_| reload.call(()),
+                    "Reload person"
+                }
+            }
+            match &facts_view {
+                View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry_facts),
+                View::Ready(facts) => {
+                    if facts.person_id != id {
+                        rsx! { p { class: "ppl-muted", "Loading…" } }
+                    } else {
+                        rsx! {
+                            div { class: "ppl-fields",
+                                {person_select_field(
+                                    "Role",
+                                    "ppl-access-role",
+                                    &form_now.role,
+                                    &ACCESS_ROLES,
+                                    access_field_setter(grant_edit, form_now.clone(), |f, v| f.role = v),
+                                )}
+                                {person_select_field(
+                                    "Scope",
+                                    "ppl-access-scope",
+                                    &form_now.scope,
+                                    &ACCESS_SCOPES,
+                                    access_field_setter(grant_edit, form_now.clone(), |f, v| f.scope = v),
+                                )}
+                                {roster_text_field(
+                                    "Access expiry",
+                                    "ppl-access-expires",
+                                    &form_now.expires_at,
+                                    "text",
+                                    "YYYY-MM-DD",
+                                    access_field_setter(grant_edit, form_now.clone(), |f, v| f.expires_at = v),
+                                )}
+                            }
+                            if let Some(text) = &hint {
+                                p { class: "ppl-muted", aria_live: "polite", "{text}" }
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: invite_busy || !form_now.ok() || !can_invite_person_access(facts, form_now.scope.trim()),
+                                    onclick: move |_| submit_invite.call(()),
+                                    "Invite person"
+                                }
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: grant_busy || !form_now.ok() || !can_grant_person_access(facts, form_now.scope.trim()),
+                                    onclick: move |_| submit_grant.call(()),
+                                    "Grant access"
+                                }
+                            }
+                            if let Some(done) = &invite_done {
+                                p {
+                                    class: "ppl-muted",
+                                    aria_live: "polite",
+                                    "Invitation {done.id} prepared — {done.message} Review {done.review_id}."
+                                }
+                            }
+                            if let Some(error) = &invite_error {
+                                {fail_block(error, retry_invite)}
+                            }
+                            if let Some(done) = &grant_done {
+                                p {
+                                    class: "ppl-muted",
+                                    aria_live: "polite",
+                                    "Access grant {done.status} — {done.id}."
+                                }
+                                if let Some(message) = &done.message {
+                                    p { class: "ppl-muted", aria_live: "polite", "{message}" }
+                                }
+                            }
+                            if let Some(error) = &grant_error {
+                                {fail_block(error, retry_grant)}
+                            }
+                            div { class: "ppl-fields",
+                                {roster_text_field(
+                                    "Assignment ID",
+                                    "ppl-access-assignment",
+                                    &assignment_now,
+                                    "text",
+                                    "",
+                                    set_assignment,
+                                )}
+                                {roster_text_field(
+                                    "Invitation ID",
+                                    "ppl-access-invitation",
+                                    &invitation_now,
+                                    "text",
+                                    "",
+                                    set_invitation,
+                                )}
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: revoke_busy || !record_id_ok(assignment_now.trim()) || !can_manage_person_directory(facts),
+                                    onclick: move |_| submit_revoke.call(()),
+                                    "Revoke access"
+                                }
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: invitation_busy || !can_act_on_person_invitation(facts, &invitation_now),
+                                    onclick: move |_| submit_invitation.call("retry".to_owned()),
+                                    "Retry invitation"
+                                }
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    disabled: invitation_busy || !can_act_on_person_invitation(facts, &invitation_now),
+                                    onclick: move |_| submit_invitation.call("revoke".to_owned()),
+                                    "Revoke invitation"
+                                }
+                            }
+                            if let Some(done) = &revoke_done {
+                                p {
+                                    class: "ppl-muted",
+                                    aria_live: "polite",
+                                    "Access revoke {done.status} — {done.id}."
+                                }
+                                if let Some(message) = &done.message {
+                                    p { class: "ppl-muted", aria_live: "polite", "{message}" }
+                                }
+                            }
+                            if let Some(error) = &revoke_error {
+                                {fail_block(error, retry_revoke)}
+                            }
+                            if let Some(done) = &invitation_done {
+                                p {
+                                    class: "ppl-muted",
+                                    aria_live: "polite",
+                                    "Invitation {done.id} — {done.status}."
+                                }
+                            }
+                            if let Some(error) = &invitation_error {
+                                {fail_block(error, retry_invitation)}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn mint_key_for(prefix: &str) -> Option<String> {
     let nonce = erpx_client::new_intent_nonce()?;
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -2093,6 +2781,186 @@ pub fn plan_run_post(
     }
     let key = mint_key_for("people-payroll-post")?;
     Some(RunPostDraft { req, key })
+}
+
+fn correction_scope(view: &RunCorrectionView) -> bool {
+    !view.actor_id.trim().is_empty()
+        && view.branch_id.is_none()
+        && view.department_id.is_none()
+}
+
+fn correction_perm(view: &RunCorrectionView, permission: &str) -> bool {
+    view.permissions.iter().any(|held| held == permission)
+}
+
+pub fn correction_pending(view: &RunCorrectionView) -> Option<&RunCorrection> {
+    view.corrections
+        .iter()
+        .find(|entry| entry.status == "pending")
+}
+
+pub fn can_request_correction(view: &RunCorrectionView) -> bool {
+    view.run_state == "approved"
+        && view.run_has_digest
+        && view.run_version >= 1
+        && !view.run_id.trim().is_empty()
+        && correction_scope(view)
+        && correction_perm(view, "payroll.prepare")
+        && correction_pending(view).is_none()
+}
+
+pub fn can_decide_correction(
+    view: &RunCorrectionView,
+    correction: &RunCorrection,
+    action: &str,
+) -> bool {
+    CORRECTION_ACTIONS.contains(&action)
+        && correction.status == "pending"
+        && correction.version >= 1
+        && !correction.id.trim().is_empty()
+        && correction.run_id == view.run_id
+        && correction_scope(view)
+        && correction_perm(view, "payroll.approve")
+        && correction.requested_by != view.actor_id
+}
+
+pub fn can_cancel_correction(view: &RunCorrectionView, correction: &RunCorrection) -> bool {
+    correction.status == "pending"
+        && correction.version >= 1
+        && !correction.id.trim().is_empty()
+        && correction.run_id == view.run_id
+        && correction_scope(view)
+        && correction_perm(view, "payroll.prepare")
+        && correction.requested_by == view.actor_id
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunCorrectionForm {
+    pub reason: String,
+    pub attachment_set_ids: String,
+}
+
+impl RunCorrectionForm {
+    fn attachments(&self) -> Vec<String> {
+        self.attachment_set_ids
+            .split(',')
+            .map(|item| item.trim().to_owned())
+            .filter(|item| !item.is_empty())
+            .collect()
+    }
+
+    pub fn error(&self) -> Option<String> {
+        let reason = self.reason.trim();
+        if reason.len() < 3 || reason.len() > 2000 {
+            return Some("Reason must be between 3 and 2000 characters.".to_owned());
+        }
+        let attachments = self.attachments();
+        if attachments.len() > 20 || attachments.iter().any(|id| !payment_id_ok(id)) {
+            return Some("Select at most 20 attachment sets.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self) -> bool {
+        self.error().is_none()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCorrectionRequestDraft {
+    pub req: RunCorrectionRequest,
+    pub key: String,
+}
+
+pub fn plan_correction_request(
+    current: &Option<RunCorrectionRequestDraft>,
+    view: &RunCorrectionView,
+    form: &RunCorrectionForm,
+) -> Option<RunCorrectionRequestDraft> {
+    if !can_request_correction(view) || !form.ok() {
+        return None;
+    }
+    let req = RunCorrectionRequest {
+        run_id: view.run_id.clone(),
+        expected_version: view.run_version,
+        reason: form.reason.trim().to_owned(),
+        attachment_set_ids: form.attachments(),
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payroll-correction-request")?;
+    Some(RunCorrectionRequestDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCorrectionDecisionDraft {
+    pub req: RunCorrectionDecision,
+    pub key: String,
+}
+
+pub fn plan_correction_decide(
+    current: &Option<RunCorrectionDecisionDraft>,
+    view: &RunCorrectionView,
+    correction: &RunCorrection,
+    action: &str,
+    reason: &str,
+) -> Option<RunCorrectionDecisionDraft> {
+    if !can_decide_correction(view, correction, action) {
+        return None;
+    }
+    let reason = reason.trim().to_owned();
+    if reason.len() < 3 || reason.len() > 2000 {
+        return None;
+    }
+    let req = RunCorrectionDecision {
+        id: correction.id.clone(),
+        expected_version: correction.version,
+        action: action.to_owned(),
+        reason,
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payroll-correction-decide")?;
+    Some(RunCorrectionDecisionDraft { req, key })
+}
+
+pub fn plan_correction_cancel(
+    current: &Option<RunCorrectionDecisionDraft>,
+    view: &RunCorrectionView,
+    correction: &RunCorrection,
+) -> Option<RunCorrectionDecisionDraft> {
+    if !can_cancel_correction(view, correction) {
+        return None;
+    }
+    let req = RunCorrectionDecision {
+        id: correction.id.clone(),
+        expected_version: correction.version,
+        action: "cancel".to_owned(),
+        reason: "Correction request withdrawn before review".to_owned(),
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payroll-correction-cancel")?;
+    Some(RunCorrectionDecisionDraft { req, key })
+}
+
+fn correction_sub(entry: &RunCorrection) -> String {
+    let mut sub = format!("source revision {}", entry.run_revision);
+    if let Some(reason) = &entry.review_reason {
+        if !reason.trim().is_empty() {
+            sub = format!("{sub} · Decision: {reason}");
+        }
+    }
+    sub
 }
 
 fn run_approve_view(
@@ -3134,6 +4002,7 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
                                             submit_post_now,
                                             retry_post,
                                         )}
+                                        {RunCorrectionsPanel(port.clone(), run.id.clone())}
                                         if detail.state == "posted" {
                                             {PaymentBatchPanel(port.clone(), run.id.clone())}
                                         }
@@ -13213,6 +14082,148 @@ mod tests {
         assert_eq!(dated.req.entry_date.as_deref(), Some("2026-02-10"));
         assert_ne!(dated.key, post.key);
     }
+
+    fn correction_entry(status: &str, requested_by: &str) -> RunCorrection {
+        RunCorrection {
+            id: "payroll-correction-abc123".to_owned(),
+            run_id: "run-1".to_owned(),
+            status: status.to_owned(),
+            version: 1,
+            run_version: 4,
+            run_revision: 2,
+            reason: "Wrong bank account in source".to_owned(),
+            requested_by: requested_by.to_owned(),
+            reviewed_by: None,
+            review_reason: None,
+        }
+    }
+
+    fn correction_view(
+        actor_id: &str,
+        permissions: &[&str],
+        corrections: Vec<RunCorrection>,
+    ) -> RunCorrectionView {
+        RunCorrectionView {
+            run_id: "run-1".to_owned(),
+            run_state: "approved".to_owned(),
+            run_version: 4,
+            run_has_digest: true,
+            corrections,
+            actor_id: actor_id.to_owned(),
+            permissions: permissions.iter().map(|item| item.to_string()).collect(),
+            branch_id: None,
+            department_id: None,
+        }
+    }
+
+    #[test]
+    fn correction_gates_match_server_authorization() {
+        let preparer = correction_view("user-1", &["payroll.prepare"], vec![]);
+        assert!(can_request_correction(&preparer));
+
+        let approver_only = correction_view("user-2", &["payroll.approve"], vec![]);
+        assert!(!can_request_correction(&approver_only));
+
+        let mut scoped = correction_view("user-1", &["payroll.prepare"], vec![]);
+        scoped.branch_id = Some("branch-1".to_owned());
+        assert!(!can_request_correction(&scoped));
+
+        let mut no_digest = correction_view("user-1", &["payroll.prepare"], vec![]);
+        no_digest.run_has_digest = false;
+        assert!(!can_request_correction(&no_digest));
+
+        let pending = correction_entry("pending", "user-1");
+        let busy = correction_view(
+            "user-1",
+            &["payroll.prepare", "payroll.approve"],
+            vec![pending.clone()],
+        );
+        assert!(!can_request_correction(&busy));
+        assert_eq!(correction_pending(&busy).map(|entry| entry.id.as_str()), Some("payroll-correction-abc123"));
+
+        let reviewer = correction_view(
+            "user-2",
+            &["payroll.approve"],
+            vec![correction_entry("pending", "user-1")],
+        );
+        let seen = &reviewer.corrections[0];
+        assert!(can_decide_correction(&reviewer, seen, "approve"));
+        assert!(can_decide_correction(&reviewer, seen, "reject"));
+        assert!(!can_decide_correction(&reviewer, seen, "cancel"));
+        assert!(!can_cancel_correction(&reviewer, seen));
+
+        let self_review = correction_view(
+            "user-1",
+            &["payroll.prepare", "payroll.approve"],
+            vec![correction_entry("pending", "user-1")],
+        );
+        let own = &self_review.corrections[0];
+        assert!(!can_decide_correction(&self_review, own, "approve"));
+        assert!(can_cancel_correction(&self_review, own));
+
+        let decided = correction_entry("approved", "user-1");
+        assert!(!can_decide_correction(&reviewer, &decided, "approve"));
+        assert!(!can_cancel_correction(&self_review, &decided));
+    }
+
+    #[test]
+    fn correction_plans_validate_and_reuse_keys() {
+        let view = correction_view("user-1", &["payroll.prepare"], vec![]);
+        let form = RunCorrectionForm {
+            reason: "  Wrong bank account in source  ".to_owned(),
+            attachment_set_ids: " set-1, set-2 ".to_owned(),
+        };
+        let draft = plan_correction_request(&None, &view, &form).expect("request draft");
+        assert!(key_ok(&draft.key));
+        assert_eq!(draft.req.expected_version, 4);
+        assert_eq!(draft.req.reason, "Wrong bank account in source");
+        assert_eq!(draft.req.attachment_set_ids, vec!["set-1", "set-2"]);
+        let again = plan_correction_request(&Some(draft.clone()), &view, &form).expect("reused");
+        assert_eq!(again.key, draft.key);
+
+        let short = RunCorrectionForm {
+            reason: "no".to_owned(),
+            attachment_set_ids: String::new(),
+        };
+        assert_eq!(plan_correction_request(&None, &view, &short), None);
+
+        let entry = correction_entry("pending", "user-1");
+        let reviewer = correction_view("user-2", &["payroll.approve"], vec![entry.clone()]);
+        let decided = plan_correction_decide(
+            &None,
+            &reviewer,
+            &entry,
+            "approve",
+            "  Source evidence confirms it  ",
+        )
+        .expect("decide draft");
+        assert!(key_ok(&decided.key));
+        assert_eq!(decided.req.expected_version, 1);
+        assert_eq!(decided.req.reason, "Source evidence confirms it");
+        let decided_again = plan_correction_decide(
+            &Some(decided.clone()),
+            &reviewer,
+            &entry,
+            "approve",
+            "Source evidence confirms it",
+        )
+        .expect("reused decide");
+        assert_eq!(decided_again.key, decided.key);
+        assert_eq!(
+            plan_correction_decide(&None, &reviewer, &entry, "approve", "no"),
+            None
+        );
+        assert_eq!(
+            plan_correction_decide(&None, &reviewer, &entry, "cancel", "Source evidence confirms it"),
+            None
+        );
+
+        let owner = correction_view("user-1", &["payroll.prepare"], vec![entry.clone()]);
+        let cancelled = plan_correction_cancel(&None, &owner, &entry).expect("cancel draft");
+        assert_eq!(cancelled.req.action, "cancel");
+        assert_eq!(cancelled.req.reason, "Correction request withdrawn before review");
+        assert_eq!(plan_correction_cancel(&None, &reviewer, &entry), None);
+    }
 }
 
 pub fn advance_row(item: &AdvanceItem) -> Row {
@@ -16253,6 +17264,654 @@ pub fn HrSettingsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
     }
 }
 
+pub fn leave_calendar_row(calendar: &LeaveCalendar) -> Row {
+    Row {
+        id: calendar.id.clone(),
+        title: calendar.name.clone(),
+        sub: String::new(),
+        amount: String::new(),
+    }
+}
+
+pub fn leave_calendar_rows(data: &LeaveAdminData) -> Vec<Row> {
+    data.calendars.iter().map(leave_calendar_row).collect()
+}
+
+pub fn filter_leave_calendars(data: &LeaveAdminData, query: &str) -> Vec<LeaveCalendar> {
+    let needle = query.trim().to_lowercase();
+    data.calendars
+        .iter()
+        .filter(|calendar| {
+            needle.is_empty()
+                || [calendar.id.as_str(), calendar.name.as_str()]
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(&needle))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn selected_leave_calendar<'a>(
+    data: &'a LeaveAdminData,
+    id: &str,
+) -> Option<&'a LeaveCalendar> {
+    data.calendars.iter().find(|calendar| calendar.id == id)
+}
+
+pub fn can_add_leave_holiday(data: &LeaveAdminData, calendar_id: &str) -> bool {
+    selected_leave_calendar(data, calendar_id.trim()).is_some()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeaveCalendarForm {
+    pub name: String,
+    pub timezone: String,
+}
+
+impl LeaveCalendarForm {
+    pub fn error(&self) -> Option<String> {
+        if !(1..=100).contains(&self.name.trim().chars().count()) {
+            return Some("Enter a calendar name between 1 and 100 characters.".to_owned());
+        }
+        if !(1..=80).contains(&self.timezone.trim().chars().count()) {
+            return Some("Enter a timezone between 1 and 80 characters.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self) -> bool {
+        self.error().is_none()
+    }
+
+    pub fn request(&self) -> Option<LeaveCalendarCreate> {
+        if !self.ok() {
+            return None;
+        }
+        Some(LeaveCalendarCreate {
+            name: self.name.trim().to_owned(),
+            timezone: self.timezone.trim().to_owned(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveCalendarDraft {
+    pub req: LeaveCalendarCreate,
+    pub key: String,
+}
+
+pub fn plan_leave_calendar_create(
+    current: &Option<LeaveCalendarDraft>,
+    form: &LeaveCalendarForm,
+) -> Option<LeaveCalendarDraft> {
+    let req = form.request()?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-leave-calendar")?;
+    Some(LeaveCalendarDraft { req, key })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeaveHolidayForm {
+    pub calendar_id: String,
+    pub date: String,
+    pub name: String,
+}
+
+impl LeaveHolidayForm {
+    pub fn error(&self, data: &LeaveAdminData) -> Option<String> {
+        if !can_add_leave_holiday(data, &self.calendar_id) {
+            return Some("Choose a holiday calendar.".to_owned());
+        }
+        if !valid_date(self.date.trim()) {
+            return Some("Enter a valid date as YYYY-MM-DD.".to_owned());
+        }
+        if !(1..=100).contains(&self.name.trim().chars().count()) {
+            return Some("Enter a holiday name between 1 and 100 characters.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self, data: &LeaveAdminData) -> bool {
+        self.error(data).is_none()
+    }
+
+    pub fn request(&self, data: &LeaveAdminData) -> Option<LeaveHolidayCreate> {
+        if !self.ok(data) {
+            return None;
+        }
+        Some(LeaveHolidayCreate {
+            calendar_id: self.calendar_id.trim().to_owned(),
+            date: self.date.trim().to_owned(),
+            name: self.name.trim().to_owned(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveHolidayDraft {
+    pub req: LeaveHolidayCreate,
+    pub key: String,
+}
+
+pub fn plan_leave_holiday_create(
+    current: &Option<LeaveHolidayDraft>,
+    data: &LeaveAdminData,
+    form: &LeaveHolidayForm,
+) -> Option<LeaveHolidayDraft> {
+    let req = form.request(data)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-leave-holiday")?;
+    Some(LeaveHolidayDraft { req, key })
+}
+
+#[allow(non_snake_case)]
+pub fn LeaveAdmin(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_leave_admin().await }
+    });
+    let mut query = use_signal(String::new);
+    let mut page_no = use_signal(|| 0usize);
+    let mut c_name = use_signal(String::new);
+    let mut c_timezone = use_signal(|| "Asia/Bangkok".to_owned());
+    let mut c_held = use_signal(|| None::<LeaveCalendarDraft>);
+    let mut c_note = use_signal(String::new);
+    let mut h_calendar = use_signal(String::new);
+    let mut h_date = use_signal(String::new);
+    let mut h_name = use_signal(String::new);
+    let mut h_held = use_signal(|| None::<LeaveHolidayDraft>);
+    let mut h_note = use_signal(String::new);
+    let second = port.clone();
+    let c_sent = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match c_held.read().clone() {
+                Some(draft) => {
+                    let result = p.create_leave_calendar(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let third = port.clone();
+    let h_sent = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match h_held.read().clone() {
+                Some(draft) => {
+                    let result = p.create_leave_holiday(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = loaded.read();
+    let data_now = match view((*got).as_ref()) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let total = data_now
+        .as_ref()
+        .map(|found| found.calendars.len())
+        .unwrap_or(0);
+    let query_text = query.read().clone();
+    let filtered = data_now
+        .as_ref()
+        .map(|found| filter_leave_calendars(found, &query_text))
+        .unwrap_or_default();
+    let filtered_total = filtered.len();
+    let page_now = clamp_page(filtered_total, *page_no.read());
+    let page_rows = page_slice(&leave_calendar_rows(&LeaveAdminData {
+        calendars: filtered.clone(),
+    }), page_now);
+    let filtered_active = !query_text.trim().is_empty();
+    let clear_search = Callback::new(move |_: ()| {
+        query.set(String::new());
+        page_no.set(0);
+    });
+    let prev_page = Callback::new(move |_: ()| {
+        let now = clamp_page(filtered_total, *page_no.read()).saturating_sub(1);
+        page_no.set(now);
+    });
+    let next_page = Callback::new(move |_: ()| {
+        let now = clamp_page(filtered_total, *page_no.read()) + 1;
+        page_no.set(now);
+    });
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let c_held_now = c_held.read().clone();
+    let c_paired = (*c_sent.read()).clone().flatten();
+    let c_result = match (&c_paired, &c_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let c_busy = c_held_now.is_some() && c_result.is_none();
+    let h_held_now = h_held.read().clone();
+    let h_paired = (*h_sent.read()).clone().flatten();
+    let h_result = match (&h_paired, &h_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let h_busy = h_held_now.is_some() && h_result.is_none();
+    let c_done = match &c_result {
+        Some(Ok(done)) => Some(format!("Holiday calendar created · {}", done.id)),
+        _ => None,
+    };
+    let c_error = match &c_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+    let h_done = match &h_result {
+        Some(Ok(done)) => Some(format!("Holiday added · {}", done.id)),
+        _ => None,
+    };
+    let h_error = match &h_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+    let submit_calendar = {
+        let sent_res = c_sent;
+        Callback::new(move |_: ()| {
+            if c_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            c_note.set(String::new());
+            let form = LeaveCalendarForm {
+                name: c_name.read().clone(),
+                timezone: c_timezone.read().clone(),
+            };
+            let held_now = c_held.read().clone();
+            match plan_leave_calendar_create(&held_now, &form) {
+                Some(draft) => {
+                    c_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    c_note.set(
+                        form.error()
+                            .unwrap_or_else(|| "Review this calendar and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let submit_holiday = {
+        let data_snap = data_now.clone();
+        let sent_res = h_sent;
+        Callback::new(move |_: ()| {
+            if h_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            h_note.set(String::new());
+            let Some(data) = data_snap.clone() else {
+                return;
+            };
+            let form = LeaveHolidayForm {
+                calendar_id: h_calendar.read().clone(),
+                date: h_date.read().clone(),
+                name: h_name.read().clone(),
+            };
+            let held_now = h_held.read().clone();
+            match plan_leave_holiday_create(&held_now, &data, &form) {
+                Some(draft) => {
+                    h_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    h_note.set(
+                        form.error(&data)
+                            .unwrap_or_else(|| "Review this holiday and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let c_name_text = c_name.read().clone();
+    let c_timezone_text = c_timezone.read().clone();
+    let c_note_text = c_note.read().clone();
+    let h_calendar_text = h_calendar.read().clone();
+    let h_date_text = h_date.read().clone();
+    let h_name_text = h_name.read().clone();
+    let h_note_text = h_note.read().clone();
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Leave administration", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Leave administration",
+                h2 { class: "ppl-h2", "Leave administration" }
+                p { class: "ppl-muted", "Holiday calendars shape leave balances and working days. Managing them requires the leave administration permission for your role." }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_list),
+                    View::Ready(_) => rsx! {
+                        if let Some(data) = &data_now {
+                            if total > 0 {
+                                div { class: "ppl-filters", role: "search",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-leave-cal-search", "Search calendars" }
+                                        input {
+                                            id: "ppl-leave-cal-search",
+                                            class: "ppl-input",
+                                            r#type: "search",
+                                            placeholder: "Calendar name or reference",
+                                            value: "{query_text}",
+                                            oninput: move |event| {
+                                                query.set(event.value());
+                                                page_no.set(0);
+                                            },
+                                        }
+                                    }
+                                    if filtered_active {
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost ppl-filter-clear",
+                                            onclick: move |_| clear_search.call(()),
+                                            "Clear search"
+                                        }
+                                    }
+                                }
+                                p { class: "ppl-muted ppl-count", aria_live: "polite", "{filtered_total} of {total} calendars" }
+                            }
+                            if total == 0 {
+                                div { class: "ppl-empty",
+                                    p { class: "ppl-empty-title", "No holiday calendars yet" }
+                                    p { class: "ppl-muted", "Create the first calendar below, then add holidays to it." }
+                                }
+                            }
+                            if total > 0 && page_rows.is_empty() {
+                                div { class: "ppl-empty",
+                                    p { class: "ppl-empty-title", "No calendars match" }
+                                    p { class: "ppl-muted", "Try a different search or clear it." }
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        onclick: move |_| clear_search.call(()),
+                                        "Clear search"
+                                    }
+                                }
+                            }
+                            div { class: "ppl-rows",
+                                for row in page_rows.clone() {
+                                    div { key: "{row.id}", class: "ppl-row",
+                                        span {
+                                            span { class: "ppl-row-title", "{row.title}" }
+                                            span { class: "ppl-row-sub", "{row.sub}" }
+                                        }
+                                        span { class: "ppl-row-amount", "{row.amount}" }
+                                    }
+                                }
+                            }
+                            {pager(filtered_total, page_now, prev_page, next_page)}
+                            h3 { class: "ppl-h2", "Create a holiday calendar" }
+                            div { class: "ppl-filters",
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-leave-cal-name", "Calendar name" }
+                                    input {
+                                        id: "ppl-leave-cal-name",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        value: "{c_name_text}",
+                                        oninput: move |event| c_name.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-leave-cal-tz", "Timezone" }
+                                    input {
+                                        id: "ppl-leave-cal-tz",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        placeholder: "Asia/Bangkok",
+                                        value: "{c_timezone_text}",
+                                        oninput: move |event| c_timezone.set(event.value()),
+                                    }
+                                }
+                            }
+                            if !c_note_text.is_empty() {
+                                p { class: "ppl-error", role: "alert", "{c_note_text}" }
+                            }
+                            if let Some(text) = c_done {
+                                p { class: "ppl-muted", role: "status", "{text}" }
+                            }
+                            if let Some(text) = c_error {
+                                p { class: "ppl-error", role: "alert", "{text}" }
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: c_busy,
+                                    onclick: move |_| submit_calendar.call(()),
+                                    if c_busy { "Creating…" } else { "Create calendar" }
+                                }
+                            }
+                            h3 { class: "ppl-h2", "Add a holiday" }
+                            div { class: "ppl-filters",
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-leave-hol-cal", "Holiday calendar" }
+                                    select {
+                                        id: "ppl-leave-hol-cal",
+                                        class: "ppl-input",
+                                        value: "{h_calendar_text}",
+                                        onchange: move |event| h_calendar.set(event.value()),
+                                        option { value: "", "Choose a calendar" }
+                                        for calendar in data.calendars.clone() {
+                                            option { key: "{calendar.id}", value: "{calendar.id}", "{calendar.name}" }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-leave-hol-date", "Date" }
+                                    input {
+                                        id: "ppl-leave-hol-date",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        placeholder: "YYYY-MM-DD",
+                                        value: "{h_date_text}",
+                                        oninput: move |event| h_date.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-leave-hol-name", "Holiday name" }
+                                    input {
+                                        id: "ppl-leave-hol-name",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        value: "{h_name_text}",
+                                        oninput: move |event| h_name.set(event.value()),
+                                    }
+                                }
+                            }
+                            if !h_note_text.is_empty() {
+                                p { class: "ppl-error", role: "alert", "{h_note_text}" }
+                            }
+                            if let Some(text) = h_done {
+                                p { class: "ppl-muted", role: "status", "{text}" }
+                            }
+                            if let Some(text) = h_error {
+                                p { class: "ppl-error", role: "alert", "{text}" }
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: h_busy,
+                                    onclick: move |_| submit_holiday.call(()),
+                                    if h_busy { "Adding…" } else { "Add holiday" }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod leave_admin_tests {
+    use super::*;
+
+    fn data() -> LeaveAdminData {
+        LeaveAdminData {
+            calendars: vec![
+                LeaveCalendar {
+                    id: "cal-1".to_owned(),
+                    name: "Thailand holidays".to_owned(),
+                },
+                LeaveCalendar {
+                    id: "cal-2".to_owned(),
+                    name: "Singapore holidays".to_owned(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn leave_calendar_form_bounds_match_server() {
+        let empty = LeaveCalendarForm::default();
+        assert_eq!(
+            empty.error().as_deref(),
+            Some("Enter a calendar name between 1 and 100 characters.")
+        );
+        assert!(!empty.ok());
+        assert!(empty.request().is_none());
+
+        let long_name = LeaveCalendarForm {
+            name: "x".repeat(101),
+            timezone: "Asia/Bangkok".to_owned(),
+        };
+        assert!(long_name.error().is_some());
+        assert!(long_name.request().is_none());
+
+        let long_zone = LeaveCalendarForm {
+            name: "Thailand holidays".to_owned(),
+            timezone: "z".repeat(81),
+        };
+        assert_eq!(
+            long_zone.error().as_deref(),
+            Some("Enter a timezone between 1 and 80 characters.")
+        );
+
+        let valid = LeaveCalendarForm {
+            name: "  Thailand holidays  ".to_owned(),
+            timezone: " Asia/Bangkok ".to_owned(),
+        };
+        assert!(valid.ok());
+        let req = valid.request().expect("request");
+        assert_eq!(req.name, "Thailand holidays");
+        assert_eq!(req.timezone, "Asia/Bangkok");
+    }
+
+    #[test]
+    fn plan_leave_calendar_create_reuses_key_until_input_changes() {
+        let form = LeaveCalendarForm {
+            name: "Thailand holidays".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+        };
+        let first = plan_leave_calendar_create(&None, &form).expect("draft");
+        assert!(key_ok(&first.key));
+        let again = plan_leave_calendar_create(&Some(first.clone()), &form).expect("draft");
+        assert_eq!(again.key, first.key);
+        let mut changed = form.clone();
+        changed.name = "Singapore holidays".to_owned();
+        let reminted = plan_leave_calendar_create(&Some(first.clone()), &changed).expect("draft");
+        assert_ne!(reminted.key, first.key);
+        let invalid = LeaveCalendarForm::default();
+        assert!(plan_leave_calendar_create(&None, &invalid).is_none());
+    }
+
+    #[test]
+    fn leave_holiday_form_gates_on_known_calendar_and_date() {
+        let found = data();
+        assert!(can_add_leave_holiday(&found, "cal-1"));
+        assert!(can_add_leave_holiday(&found, " cal-2 "));
+        assert!(!can_add_leave_holiday(&found, "cal-9"));
+        assert!(!can_add_leave_holiday(&found, ""));
+
+        let no_calendar = LeaveHolidayForm {
+            calendar_id: String::new(),
+            date: "2026-01-01".to_owned(),
+            name: "New Year".to_owned(),
+        };
+        assert_eq!(
+            no_calendar.error(&found).as_deref(),
+            Some("Choose a holiday calendar.")
+        );
+
+        let bad_date = LeaveHolidayForm {
+            calendar_id: "cal-1".to_owned(),
+            date: "2027-02-29".to_owned(),
+            name: "Leap day".to_owned(),
+        };
+        assert_eq!(
+            bad_date.error(&found).as_deref(),
+            Some("Enter a valid date as YYYY-MM-DD.")
+        );
+        assert!(bad_date.request(&found).is_none());
+
+        let valid = LeaveHolidayForm {
+            calendar_id: "cal-1".to_owned(),
+            date: "2026-01-01".to_owned(),
+            name: " New Year ".to_owned(),
+        };
+        assert!(valid.ok(&found));
+        let req = valid.request(&found).expect("request");
+        assert_eq!(req.calendar_id, "cal-1");
+        assert_eq!(req.date, "2026-01-01");
+        assert_eq!(req.name, "New Year");
+    }
+
+    #[test]
+    fn plan_leave_holiday_create_reuses_key_until_input_changes() {
+        let found = data();
+        let form = LeaveHolidayForm {
+            calendar_id: "cal-1".to_owned(),
+            date: "2026-01-01".to_owned(),
+            name: "New Year".to_owned(),
+        };
+        let first = plan_leave_holiday_create(&None, &found, &form).expect("draft");
+        assert!(key_ok(&first.key));
+        let again = plan_leave_holiday_create(&Some(first.clone()), &found, &form).expect("draft");
+        assert_eq!(again.key, first.key);
+        let mut changed = form.clone();
+        changed.date = "2026-04-13".to_owned();
+        let reminted =
+            plan_leave_holiday_create(&Some(first.clone()), &found, &changed).expect("draft");
+        assert_ne!(reminted.key, first.key);
+        let mut denied = form.clone();
+        denied.calendar_id = "cal-9".to_owned();
+        assert!(plan_leave_holiday_create(&None, &found, &denied).is_none());
+    }
+
+    #[test]
+    fn leave_calendar_filter_and_selection() {
+        let found = data();
+        assert_eq!(leave_calendar_rows(&found).len(), 2);
+        assert_eq!(filter_leave_calendars(&found, "").len(), 2);
+        assert_eq!(filter_leave_calendars(&found, "singapore").len(), 1);
+        assert_eq!(filter_leave_calendars(&found, "cal-2").len(), 1);
+        assert!(filter_leave_calendars(&found, "missing").is_empty());
+        assert_eq!(
+            selected_leave_calendar(&found, "cal-1").map(|c| c.name.as_str()),
+            Some("Thailand holidays")
+        );
+        assert!(selected_leave_calendar(&found, "cal-9").is_none());
+        let empty = LeaveAdminData { calendars: Vec::new() };
+        assert!(!can_add_leave_holiday(&empty, "cal-1"));
+    }
+}
+
 pub fn retirement_cases(data: &LifecycleData) -> Vec<crate::port::LifecycleCase> {
     data.cases
         .iter()
@@ -16945,6 +18604,1690 @@ pub fn MoveBatchReview(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
                                             onclick: move |_| submit_move.call(()),
                                             if s_busy { "Submitting…" } else { "Submit batch" }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub fn can_manage_lifecycle(data: &LifecycleData) -> bool {
+    data.can_manage
+}
+
+pub fn lifecycle_kind_ok(kind: &str, placement_only: bool) -> bool {
+    if placement_only {
+        LIFECYCLE_PLACEMENT_KINDS.contains(&kind.trim())
+    } else {
+        LIFECYCLE_KINDS.contains(&kind.trim())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LifecycleForm {
+    pub case_id: String,
+    pub kind: String,
+    pub person_id: String,
+    pub position_id: String,
+    pub manager_person_id: String,
+    pub accept_recommended_pay: bool,
+    pub accept_recommended_leave: bool,
+    pub effective_at: String,
+    pub departure_reason: String,
+    pub timezone: String,
+    pub clearance_equipment: String,
+    pub clearance_payroll: String,
+    pub clearance_finance: String,
+    pub last_working_date: String,
+    pub reason: String,
+}
+
+impl LifecycleForm {
+    pub fn incoming(&self) -> bool {
+        matches!(self.kind.trim(), "onboarding" | "transfer")
+    }
+
+    pub fn outgoing(&self) -> bool {
+        matches!(self.kind.trim(), "offboarding" | "suspend")
+    }
+
+    pub fn departure(&self) -> &str {
+        let departure = self.departure_reason.trim();
+        if departure.is_empty() {
+            "other"
+        } else {
+            departure
+        }
+    }
+
+    pub fn error(&self, data: &LifecycleData, placement_only: bool) -> Option<String> {
+        if !can_manage_lifecycle(data) {
+            return Some("Your role cannot prepare lifecycle placements or cases.".to_owned());
+        }
+        if !lifecycle_kind_ok(&self.kind, placement_only) {
+            return Some(if placement_only {
+                "Choose an onboarding or transfer placement.".to_owned()
+            } else {
+                "Choose a lifecycle case type.".to_owned()
+            });
+        }
+        let person_id = self.person_id.trim();
+        let person = data.roster.iter().find(|person| person.person_id == person_id);
+        let Some(person) = person else {
+            return Some("Choose an employee from the current roster.".to_owned());
+        };
+        let Some(engagement_id) = person.engagement_id.as_deref() else {
+            return Some("Choose an employee with a current engagement.".to_owned());
+        };
+        let case_id = self.case_id.trim();
+        if !case_id.is_empty() {
+            let found = data.cases.iter().find(|case| case.id == case_id);
+            let Some(found) = found else {
+                return Some("Choose a current draft or waiting case from the list.".to_owned());
+            };
+            let editable = matches!(found.status.as_str(), "draft" | "waiting_it")
+                && found.person_id == person_id
+                && found.kind == self.kind.trim()
+                && found.engagement_id == engagement_id;
+            if !editable {
+                return Some(
+                    "Only this person's draft or waiting case with the same type and engagement can be edited."
+                        .to_owned(),
+                );
+            }
+        }
+        let position_id = self.position_id.trim();
+        if self.incoming() {
+            let active = data
+                .positions
+                .iter()
+                .any(|position| position.id == position_id && position.active);
+            if !active {
+                return Some("Choose an active target position.".to_owned());
+            }
+        } else if !position_id.is_empty()
+            && !data.positions.iter().any(|position| position.id == position_id)
+        {
+            return Some(
+                "Choose a position from the current list or leave it empty.".to_owned(),
+            );
+        }
+        let manager = self.manager_person_id.trim();
+        if !manager.is_empty()
+            && !data.roster.iter().any(|person| person.person_id == manager)
+        {
+            return Some("Choose the manager from the current roster or leave it unchanged.".to_owned());
+        }
+        if self.outgoing() && (self.accept_recommended_pay || self.accept_recommended_leave) {
+            return Some("Recommended pay and leave apply only to incoming placements.".to_owned());
+        }
+        match self.effective_at.trim().parse::<i64>() {
+            Ok(value) if value >= 1 => {}
+            _ => return Some("Enter the effective time as epoch milliseconds.".to_owned()),
+        }
+        let timezone = self.timezone.trim();
+        if !timezone.is_empty()
+            && (timezone.chars().count() > 80
+                || !timezone
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+' | '/')))
+        {
+            return Some("Choose a valid timezone.".to_owned());
+        }
+        let departure = self.departure();
+        if !LIFECYCLE_DEPARTURE_REASONS.contains(&departure) {
+            return Some("Choose a departure reason.".to_owned());
+        }
+        if departure == "retirement" && self.kind.trim() != "offboarding" {
+            return Some("Retirement uses offboarding.".to_owned());
+        }
+        let last_working = self.last_working_date.trim();
+        if !last_working.is_empty() && !valid_date(last_working) {
+            return Some("Enter the last working date as YYYY-MM-DD.".to_owned());
+        }
+        for owner in [
+            self.clearance_equipment.trim(),
+            self.clearance_payroll.trim(),
+            self.clearance_finance.trim(),
+        ] {
+            if !owner.is_empty()
+                && !data.clearance_owners.iter().any(|found| found.id == owner)
+            {
+                return Some(
+                    "Choose clearance owners from the current list or leave them empty."
+                        .to_owned(),
+                );
+            }
+        }
+        if !(3..=1000).contains(&self.reason.trim().chars().count()) {
+            return Some("Enter a case reason between 3 and 1000 characters.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self, data: &LifecycleData, placement_only: bool) -> bool {
+        self.error(data, placement_only).is_none()
+    }
+
+    pub fn request(
+        &self,
+        data: &LifecycleData,
+        placement_only: bool,
+    ) -> Option<LifecycleInput> {
+        if !self.ok(data, placement_only) {
+            return None;
+        }
+        let person_id = self.person_id.trim();
+        let person = data.roster.iter().find(|person| person.person_id == person_id)?;
+        let engagement_id = person.engagement_id.clone()?;
+        let case_id = self.case_id.trim();
+        let (id, expected_version) = if case_id.is_empty() {
+            (None, 0)
+        } else {
+            let found = data.cases.iter().find(|case| case.id == case_id)?;
+            (Some(found.id.clone()), found.version)
+        };
+        let opt = |value: &str| {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        };
+        let timezone = self.timezone.trim();
+        Some(LifecycleInput {
+            id,
+            expected_version,
+            kind: self.kind.trim().to_owned(),
+            person_id: person_id.to_owned(),
+            engagement_id,
+            position_id: opt(&self.position_id),
+            manager_person_id: opt(&self.manager_person_id),
+            accept_recommended_pay: self.accept_recommended_pay,
+            accept_recommended_leave: self.accept_recommended_leave,
+            effective_at: self.effective_at.trim().parse().ok()?,
+            departure_reason: self.departure().to_owned(),
+            timezone: if timezone.is_empty() {
+                "Asia/Bangkok".to_owned()
+            } else {
+                timezone.to_owned()
+            },
+            clearance_owners: LifecycleClearanceOwners {
+                equipment: opt(&self.clearance_equipment),
+                payroll: opt(&self.clearance_payroll),
+                finance: opt(&self.clearance_finance),
+            },
+            last_working_date: opt(&self.last_working_date),
+            reason: self.reason.trim().to_owned(),
+        })
+    }
+}
+
+fn lifecycle_save_ready(req: &LifecycleInput) -> bool {
+    req.kind.trim() != "offboarding" || req.last_working_date.is_some()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecyclePreviewDraft {
+    pub req: LifecycleInput,
+    pub placement_only: bool,
+    pub key: String,
+}
+
+pub fn plan_lifecycle_preview(
+    current: &Option<LifecyclePreviewDraft>,
+    data: &LifecycleData,
+    form: &LifecycleForm,
+    placement_only: bool,
+) -> Option<LifecyclePreviewDraft> {
+    let req = form.request(data, placement_only)?;
+    if let Some(held) = current {
+        if held.req == req && held.placement_only == placement_only && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-lifecycle-preview")?;
+    Some(LifecyclePreviewDraft {
+        req,
+        placement_only,
+        key,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleSaveDraft {
+    pub req: LifecycleInput,
+    pub placement_only: bool,
+    pub key: String,
+}
+
+pub fn plan_lifecycle_draft(
+    current: &Option<LifecycleSaveDraft>,
+    data: &LifecycleData,
+    form: &LifecycleForm,
+    placement_only: bool,
+) -> Option<LifecycleSaveDraft> {
+    let req = form.request(data, placement_only)?;
+    if !lifecycle_save_ready(&req) {
+        return None;
+    }
+    if let Some(held) = current {
+        if held.req == req && held.placement_only == placement_only && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-lifecycle-draft")?;
+    Some(LifecycleSaveDraft {
+        req,
+        placement_only,
+        key,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleSubmitDraft {
+    pub req: LifecycleInput,
+    pub placement_only: bool,
+    pub token: String,
+    pub supersede: Option<BatchSupersede>,
+    pub key: String,
+}
+
+pub fn plan_lifecycle_submit(
+    current: &Option<LifecycleSubmitDraft>,
+    preview_draft: &LifecyclePreviewDraft,
+    preview: &LifecyclePreview,
+) -> Option<LifecycleSubmitDraft> {
+    let token = preview.token.trim();
+    if token.chars().count() != 64 {
+        return None;
+    }
+    let req = preview_draft.req.clone();
+    if !lifecycle_save_ready(&req) {
+        return None;
+    }
+    let supersede = if preview_draft.placement_only {
+        if !preview.ready {
+            return None;
+        }
+        match &preview.legacy_case_to_supersede {
+            Some(legacy) => {
+                if req.id.as_deref() == Some(legacy.id.as_str()) {
+                    return None;
+                }
+                Some(BatchSupersede {
+                    id: legacy.id.clone(),
+                    expected_version: legacy.version,
+                })
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    let token = token.to_owned();
+    if let Some(held) = current {
+        if held.req == req
+            && held.placement_only == preview_draft.placement_only
+            && held.token == token
+            && held.supersede == supersede
+            && key_ok(&held.key)
+        {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-lifecycle-submit")?;
+    Some(LifecycleSubmitDraft {
+        req,
+        placement_only: preview_draft.placement_only,
+        token,
+        supersede,
+        key,
+    })
+}
+
+#[allow(non_snake_case)]
+pub fn LifecycleOpen(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_lifecycle().await }
+    });
+    let mut f_mode = use_signal(|| "case".to_owned());
+    let mut f_case = use_signal(String::new);
+    let mut f_kind = use_signal(|| "onboarding".to_owned());
+    let mut f_person = use_signal(String::new);
+    let mut f_position = use_signal(String::new);
+    let mut f_manager = use_signal(String::new);
+    let mut f_pay = use_signal(|| false);
+    let mut f_leave = use_signal(|| false);
+    let mut f_effective = use_signal(String::new);
+    let mut f_timezone = use_signal(|| "Asia/Bangkok".to_owned());
+    let mut f_departure = use_signal(|| "other".to_owned());
+    let mut f_last = use_signal(String::new);
+    let mut f_clear_eq = use_signal(String::new);
+    let mut f_clear_pay = use_signal(String::new);
+    let mut f_clear_fin = use_signal(String::new);
+    let mut f_reason = use_signal(String::new);
+    let mut p_held = use_signal(|| None::<LifecyclePreviewDraft>);
+    let mut p_note = use_signal(String::new);
+    let second = port.clone();
+    let p_sent = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match p_held.read().clone() {
+                Some(draft) => {
+                    let result = p
+                        .preview_lifecycle(&draft.req, draft.placement_only, &draft.key)
+                        .await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut d_held = use_signal(|| None::<LifecycleSaveDraft>);
+    let mut d_note = use_signal(String::new);
+    let third = port.clone();
+    let d_sent = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match d_held.read().clone() {
+                Some(draft) => {
+                    let result = p
+                        .draft_lifecycle(&draft.req, draft.placement_only, &draft.key)
+                        .await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut s_held = use_signal(|| None::<LifecycleSubmitDraft>);
+    let mut s_note = use_signal(String::new);
+    let fourth = port.clone();
+    let s_sent = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match s_held.read().clone() {
+                Some(draft) => {
+                    let result = p
+                        .submit_lifecycle(
+                            &draft.req,
+                            draft.placement_only,
+                            &draft.token,
+                            draft.supersede.as_ref(),
+                            &draft.key,
+                        )
+                        .await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = loaded.read();
+    let data_now = match view((*got).as_ref()) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let p_result = match (&(*p_sent.read()).clone().flatten(), &p_held.read().clone()) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let d_result = match (&(*d_sent.read()).clone().flatten(), &d_held.read().clone()) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let s_result = match (&(*s_sent.read()).clone().flatten(), &s_held.read().clone()) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let preview_now = match &p_result {
+        Some(Ok(found)) => Some(found.clone()),
+        _ => None,
+    };
+    let preview_draft = p_held.read().clone();
+    let submit_ready = match (&preview_draft, &preview_now) {
+        (Some(draft), Some(preview)) => {
+            plan_lifecycle_submit(&s_held.read().clone(), draft, preview).is_some()
+        }
+        _ => false,
+    };
+    let mode_now = f_mode.read().clone();
+    let placement_only_now = mode_now == "placement";
+    let kind_now = f_kind.read().clone();
+    let incoming_now = matches!(kind_now.as_str(), "onboarding" | "transfer");
+    let offboarding_now = kind_now == "offboarding";
+    let retirement_now = offboarding_now && f_departure.read().clone() == "retirement";
+    let preview_cb = {
+        let data_snap = data_now.clone();
+        let p_sent_res = p_sent;
+        Callback::new(move |_: ()| {
+            if p_held.read().is_some() && (*p_sent_res.read()).is_none() {
+                return;
+            }
+            p_note.set(String::new());
+            s_held.set(None);
+            let Some(found) = data_snap.clone() else {
+                return;
+            };
+            let form = LifecycleForm {
+                case_id: f_case.read().clone(),
+                kind: f_kind.read().clone(),
+                person_id: f_person.read().clone(),
+                position_id: f_position.read().clone(),
+                manager_person_id: f_manager.read().clone(),
+                accept_recommended_pay: *f_pay.read(),
+                accept_recommended_leave: *f_leave.read(),
+                effective_at: f_effective.read().clone(),
+                timezone: f_timezone.read().clone(),
+                departure_reason: f_departure.read().clone(),
+                clearance_equipment: f_clear_eq.read().clone(),
+                clearance_payroll: f_clear_pay.read().clone(),
+                clearance_finance: f_clear_fin.read().clone(),
+                last_working_date: f_last.read().clone(),
+                reason: f_reason.read().clone(),
+            };
+            let held_now = p_held.read().clone();
+            match plan_lifecycle_preview(&held_now, &found, &form, placement_only_now) {
+                Some(draft) => {
+                    p_held.set(Some(draft));
+                    let mut r = p_sent_res;
+                    r.restart();
+                }
+                None => {
+                    p_note.set(
+                        form.error(&found, placement_only_now)
+                            .unwrap_or_else(|| "Review this case and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let draft_cb = {
+        let data_snap = data_now.clone();
+        let d_sent_res = d_sent;
+        Callback::new(move |_: ()| {
+            if d_held.read().is_some() && (*d_sent_res.read()).is_none() {
+                return;
+            }
+            d_note.set(String::new());
+            let Some(found) = data_snap.clone() else {
+                return;
+            };
+            let form = LifecycleForm {
+                case_id: f_case.read().clone(),
+                kind: f_kind.read().clone(),
+                person_id: f_person.read().clone(),
+                position_id: f_position.read().clone(),
+                manager_person_id: f_manager.read().clone(),
+                accept_recommended_pay: *f_pay.read(),
+                accept_recommended_leave: *f_leave.read(),
+                effective_at: f_effective.read().clone(),
+                timezone: f_timezone.read().clone(),
+                departure_reason: f_departure.read().clone(),
+                clearance_equipment: f_clear_eq.read().clone(),
+                clearance_payroll: f_clear_pay.read().clone(),
+                clearance_finance: f_clear_fin.read().clone(),
+                last_working_date: f_last.read().clone(),
+                reason: f_reason.read().clone(),
+            };
+            let held_now = d_held.read().clone();
+            match plan_lifecycle_draft(&held_now, &found, &form, placement_only_now) {
+                Some(draft) => {
+                    d_held.set(Some(draft));
+                    let mut r = d_sent_res;
+                    r.restart();
+                }
+                None => {
+                    d_note.set(
+                        form.error(&found, placement_only_now).unwrap_or_else(|| {
+                            "An offboarding case needs a last working date before it can be saved."
+                                .to_owned()
+                        }),
+                    );
+                }
+            }
+        })
+    };
+    let submit_cb = {
+        let draft_snap = preview_draft.clone();
+        let preview_snap = preview_now.clone();
+        let s_sent_res = s_sent;
+        Callback::new(move |_: ()| {
+            if s_held.read().is_some() && (*s_sent_res.read()).is_none() {
+                return;
+            }
+            s_note.set(String::new());
+            let (Some(draft), Some(preview)) = (draft_snap.clone(), preview_snap.clone()) else {
+                s_note.set("Preview this case before submitting it.".to_owned());
+                return;
+            };
+            let held_now = s_held.read().clone();
+            match plan_lifecycle_submit(&held_now, &draft, &preview) {
+                Some(submit_draft) => {
+                    s_held.set(Some(submit_draft));
+                    let mut r = s_sent_res;
+                    r.restart();
+                }
+                None => {
+                    s_note.set(
+                        "This preview cannot be submitted yet. Resolve its blockers and preview again."
+                            .to_owned(),
+                    );
+                }
+            }
+        })
+    };
+    let f_case_text = f_case.read().clone();
+    let f_person_text = f_person.read().clone();
+    let f_position_text = f_position.read().clone();
+    let f_manager_text = f_manager.read().clone();
+    let f_pay_now = *f_pay.read();
+    let f_leave_now = *f_leave.read();
+    let f_effective_text = f_effective.read().clone();
+    let f_timezone_text = f_timezone.read().clone();
+    let f_departure_text = f_departure.read().clone();
+    let f_last_text = f_last.read().clone();
+    let f_clear_eq_text = f_clear_eq.read().clone();
+    let f_clear_pay_text = f_clear_pay.read().clone();
+    let f_clear_fin_text = f_clear_fin.read().clone();
+    let f_reason_text = f_reason.read().clone();
+    let p_note_text = p_note.read().clone();
+    let d_note_text = d_note.read().clone();
+    let s_note_text = s_note.read().clone();
+    let p_busy = p_held.read().is_some() && p_result.is_none();
+    let d_busy = d_held.read().is_some() && d_result.is_none();
+    let s_busy = s_held.read().is_some() && s_result.is_none();
+    let recommendation_text = preview_now
+        .as_ref()
+        .and_then(|preview| preview.recommendation.as_ref())
+        .map(|rec| {
+            let mut parts = Vec::new();
+            if let Some(level) = &rec.level_name {
+                if !level.is_empty() {
+                    parts.push(level.clone());
+                }
+            }
+            if let Some(amount) = rec.monthly_amount_minor {
+                parts.push(money(amount, rec.currency.as_deref().unwrap_or("")));
+            }
+            let annual = rec.annual_days.clone().unwrap_or_default();
+            let sick = rec.sick_days.clone().unwrap_or_default();
+            if !annual.is_empty() || !sick.is_empty() {
+                parts.push(format!("leave {annual}/{sick}"));
+            }
+            parts.join(" · ")
+        });
+    let affected_text = preview_now
+        .as_ref()
+        .map(|preview| preview.affected_people.join("; "))
+        .unwrap_or_default();
+    let removed_text = preview_now
+        .as_ref()
+        .map(|preview| preview.removed.join("; "))
+        .unwrap_or_default();
+    let added_text = preview_now
+        .as_ref()
+        .map(|preview| preview.added.join("; "))
+        .unwrap_or_default();
+    let legacy_text = preview_now
+        .as_ref()
+        .and_then(|preview| preview.legacy_case_to_supersede.as_ref())
+        .map(|legacy| format!("Older case {legacy_id} will be cancelled on submit.", legacy_id = legacy.id))
+        .unwrap_or_default();
+    let preview_placement_only = preview_draft
+        .as_ref()
+        .map(|draft| draft.placement_only)
+        .unwrap_or(false);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head(if placement_only_now { "New placement" } else { "New lifecycle case" }, &holding_slug)}
+            section { class: "ppl-card", aria_label: "Lifecycle placement or case",
+                h2 { class: "ppl-h2", "Open a placement or lifecycle case" }
+                p { class: "ppl-muted", "Preview first, then submit. A placement submit needs a ready preview; a case submit can be sent for review while IT preparation is still pending. You can also save a draft without previewing." }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(_) => rsx! {
+                        if let Some(found) = &data_now {
+                            if !can_manage_lifecycle(found) {
+                                div { class: "ppl-empty",
+                                    p { class: "ppl-empty-title", "Lifecycle cases unavailable" }
+                                    p { class: "ppl-muted", "Your role cannot prepare lifecycle placements or cases." }
+                                }
+                            } else {
+                                div { class: "ppl-filters",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-mode", "Open" }
+                                        select {
+                                            id: "ppl-lifecycle-mode",
+                                            class: "ppl-input",
+                                            value: "{mode_now}",
+                                            onchange: move |event| {
+                                                let value = event.value();
+                                                if value == "placement"
+                                                    && !matches!(f_kind.read().clone().as_str(), "onboarding" | "transfer")
+                                                {
+                                                    f_kind.set("onboarding".to_owned());
+                                                }
+                                                f_mode.set(value);
+                                            },
+                                            option { value: "case", "Lifecycle case" }
+                                            option { value: "placement", "HR placement" }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-case", "Existing case to edit" }
+                                        select {
+                                            id: "ppl-lifecycle-case",
+                                            class: "ppl-input",
+                                            value: "{f_case_text}",
+                                            onchange: move |event| f_case.set(event.value()),
+                                            option { value: "", "New case" }
+                                            for case in found.cases.clone() {
+                                                if matches!(case.status.as_str(), "draft" | "waiting_it") {
+                                                    option { key: "{case.id}", value: "{case.id}", "{case.kind} · {case.status} · {case.id}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-kind", "Type" }
+                                        select {
+                                            id: "ppl-lifecycle-kind",
+                                            class: "ppl-input",
+                                            value: "{kind_now}",
+                                            onchange: move |event| f_kind.set(event.value()),
+                                            if placement_only_now {
+                                                option { value: "onboarding", "Onboarding" }
+                                                option { value: "transfer", "Transfer" }
+                                            } else {
+                                                option { value: "onboarding", "Onboarding" }
+                                                option { value: "transfer", "Transfer" }
+                                                option { value: "offboarding", "Offboarding" }
+                                                option { value: "suspend", "Suspend" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-person", "Employee" }
+                                        select {
+                                            id: "ppl-lifecycle-person",
+                                            class: "ppl-input",
+                                            value: "{f_person_text}",
+                                            onchange: move |event| f_person.set(event.value()),
+                                            option { value: "", "Choose employee" }
+                                            for person in found.roster.clone() {
+                                                if person.engagement_id.is_some() {
+                                                    option { key: "{person.person_id}", value: "{person.person_id}", "{person.name}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-position", if incoming_now { "Target position" } else { "Position (optional)" } }
+                                        select {
+                                            id: "ppl-lifecycle-position",
+                                            class: "ppl-input",
+                                            value: "{f_position_text}",
+                                            onchange: move |event| f_position.set(event.value()),
+                                            option { value: "", "Choose position" }
+                                            for position in found.positions.clone() {
+                                                if !incoming_now || position.active {
+                                                    option { key: "{position.id}", value: "{position.id}", "{position.title}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-manager", "Manager" }
+                                        select {
+                                            id: "ppl-lifecycle-manager",
+                                            class: "ppl-input",
+                                            value: "{f_manager_text}",
+                                            onchange: move |event| f_manager.set(event.value()),
+                                            option { value: "", "Unchanged" }
+                                            for person in found.roster.clone() {
+                                                option { key: "{person.person_id}", value: "{person.person_id}", "{person.name}" }
+                                            }
+                                        }
+                                    }
+                                    if incoming_now {
+                                        div { class: "ppl-filter",
+                                            label { class: "ppl-label", r#for: "ppl-lifecycle-pay", "Accept recommended pay" }
+                                            input {
+                                                id: "ppl-lifecycle-pay",
+                                                class: "ppl-input",
+                                                r#type: "checkbox",
+                                                checked: f_pay_now,
+                                                onchange: move |event| f_pay.set(event.checked()),
+                                            }
+                                        }
+                                        div { class: "ppl-filter",
+                                            label { class: "ppl-label", r#for: "ppl-lifecycle-leave", "Accept recommended leave" }
+                                            input {
+                                                id: "ppl-lifecycle-leave",
+                                                class: "ppl-input",
+                                                r#type: "checkbox",
+                                                checked: f_leave_now,
+                                                onchange: move |event| f_leave.set(event.checked()),
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-effective", "Effective at (epoch ms)" }
+                                        input {
+                                            id: "ppl-lifecycle-effective",
+                                            class: "ppl-input",
+                                            r#type: "text",
+                                            inputmode: "numeric",
+                                            value: "{f_effective_text}",
+                                            oninput: move |event| f_effective.set(event.value()),
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-timezone", "Timezone" }
+                                        input {
+                                            id: "ppl-lifecycle-timezone",
+                                            class: "ppl-input",
+                                            r#type: "text",
+                                            value: "{f_timezone_text}",
+                                            oninput: move |event| f_timezone.set(event.value()),
+                                        }
+                                    }
+                                    if offboarding_now {
+                                        div { class: "ppl-filter",
+                                            label { class: "ppl-label", r#for: "ppl-lifecycle-departure", "Departure reason" }
+                                            select {
+                                                id: "ppl-lifecycle-departure",
+                                                class: "ppl-input",
+                                                value: "{f_departure_text}",
+                                                onchange: move |event| f_departure.set(event.value()),
+                                                option { value: "other", "Other" }
+                                                option { value: "retirement", "Retirement" }
+                                            }
+                                        }
+                                        div { class: "ppl-filter",
+                                            label { class: "ppl-label", r#for: "ppl-lifecycle-last", "Last working date" }
+                                            input {
+                                                id: "ppl-lifecycle-last",
+                                                class: "ppl-input",
+                                                r#type: "text",
+                                                placeholder: "YYYY-MM-DD",
+                                                value: "{f_last_text}",
+                                                oninput: move |event| f_last.set(event.value()),
+                                            }
+                                        }
+                                    }
+                                    if retirement_now {
+                                        div { class: "ppl-filter",
+                                            label { class: "ppl-label", r#for: "ppl-lifecycle-clear-eq", "Equipment clearance owner" }
+                                            select {
+                                                id: "ppl-lifecycle-clear-eq",
+                                                class: "ppl-input",
+                                                value: "{f_clear_eq_text}",
+                                                onchange: move |event| f_clear_eq.set(event.value()),
+                                                option { value: "", "Unassigned" }
+                                                for owner in found.clearance_owners.clone() {
+                                                    option { key: "{owner.id}", value: "{owner.id}", "{owner.name}" }
+                                                }
+                                            }
+                                        }
+                                        div { class: "ppl-filter",
+                                            label { class: "ppl-label", r#for: "ppl-lifecycle-clear-pay", "Payroll clearance owner" }
+                                            select {
+                                                id: "ppl-lifecycle-clear-pay",
+                                                class: "ppl-input",
+                                                value: "{f_clear_pay_text}",
+                                                onchange: move |event| f_clear_pay.set(event.value()),
+                                                option { value: "", "Unassigned" }
+                                                for owner in found.clearance_owners.clone() {
+                                                    option { key: "{owner.id}", value: "{owner.id}", "{owner.name}" }
+                                                }
+                                            }
+                                        }
+                                        div { class: "ppl-filter",
+                                            label { class: "ppl-label", r#for: "ppl-lifecycle-clear-fin", "Finance clearance owner" }
+                                            select {
+                                                id: "ppl-lifecycle-clear-fin",
+                                                class: "ppl-input",
+                                                value: "{f_clear_fin_text}",
+                                                onchange: move |event| f_clear_fin.set(event.value()),
+                                                option { value: "", "Unassigned" }
+                                                for owner in found.clearance_owners.clone() {
+                                                    option { key: "{owner.id}", value: "{owner.id}", "{owner.name}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-reason", "Reason" }
+                                        textarea {
+                                            id: "ppl-lifecycle-reason",
+                                            class: "ppl-input ppl-textarea",
+                                            value: "{f_reason_text}",
+                                            placeholder: "Explain why this case is being opened.",
+                                            oninput: move |event| f_reason.set(event.value()),
+                                        }
+                                    }
+                                }
+                                if !p_note_text.is_empty() {
+                                    p { class: "ppl-error", role: "alert", "{p_note_text}" }
+                                }
+                                if !d_note_text.is_empty() {
+                                    p { class: "ppl-error", role: "alert", "{d_note_text}" }
+                                }
+                                if let Some(Err(error)) = &p_result {
+                                    p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                                }
+                                if let Some(Ok(done)) = &d_result {
+                                    p { class: "ppl-muted", role: "status", "Draft saved · {done.status} · version {done.version} · {done.id}" }
+                                }
+                                if let Some(Err(error)) = &d_result {
+                                    p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                                }
+                                div { class: "ppl-form-actions",
+                                    button {
+                                        class: "ppl-btn",
+                                        disabled: p_busy,
+                                        onclick: move |_| preview_cb.call(()),
+                                        if p_busy { "Previewing…" } else { "Preview case" }
+                                    }
+                                    button {
+                                        class: "ppl-btn",
+                                        disabled: d_busy,
+                                        onclick: move |_| draft_cb.call(()),
+                                        if d_busy { "Saving draft…" } else { "Save draft" }
+                                    }
+                                }
+                                if let Some(preview) = &preview_now {
+                                    h3 { class: "ppl-h2", if preview.ready { "Preview ready" } else { "Preview blocked" } }
+                                    if !preview.blockers.is_empty() {
+                                        div { class: "ppl-rows",
+                                            for blocker in preview.blockers.clone() {
+                                                div { key: "{blocker}", class: "ppl-row",
+                                                    span {
+                                                        span { class: "ppl-row-title", "{blocker}" }
+                                                    }
+                                                    span { class: "ppl-row-amount", "blocked" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let Some(text) = &recommendation_text {
+                                        if !text.is_empty() {
+                                            p { class: "ppl-muted", "Recommendation · {text}" }
+                                        }
+                                    }
+                                    if !affected_text.is_empty() {
+                                        p { class: "ppl-muted", "Affected · {affected_text}" }
+                                    }
+                                    if !removed_text.is_empty() {
+                                        p { class: "ppl-muted", "Access removed · {removed_text}" }
+                                    }
+                                    if !added_text.is_empty() {
+                                        p { class: "ppl-muted", "Access added · {added_text}" }
+                                    }
+                                    if !legacy_text.is_empty() {
+                                        p { class: "ppl-muted", "{legacy_text}" }
+                                    }
+                                    if !s_note_text.is_empty() {
+                                        p { class: "ppl-error", role: "alert", "{s_note_text}" }
+                                    }
+                                    if let Some(Ok(done)) = &s_result {
+                                        p { class: "ppl-muted", role: "status", "Submitted · {done.status} · version {done.version} · {done.id}" }
+                                    }
+                                    if let Some(Err(error)) = &s_result {
+                                        p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                                    }
+                                    div { class: "ppl-form-actions",
+                                        button {
+                                            class: "ppl-btn",
+                                            disabled: s_busy || !submit_ready,
+                                            onclick: move |_| submit_cb.call(()),
+                                            if s_busy { "Submitting…" } else if preview_placement_only { "Submit placement" } else { "Submit case" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub fn lifecycle_purchase_allows(
+    purchase: Option<&crate::port::LifecyclePurchase>,
+    new_work: bool,
+) -> bool {
+    match purchase {
+        None => true,
+        Some(controls) => {
+            if new_work {
+                controls.new_work
+            } else {
+                controls.settle_existing
+            }
+        }
+    }
+}
+
+pub fn lifecycle_purchase_note(data: &LifecycleData) -> Option<String> {
+    let controls = data.purchase.as_ref()?;
+    if controls.new_work {
+        None
+    } else if controls.settle_existing {
+        Some(
+            "New lifecycle work is unavailable under the current package. Existing lifecycle cases can still be settled."
+                .to_owned(),
+        )
+    } else {
+        Some(
+            "Existing lifecycle history remains available. This package is read only for lifecycle cases."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn can_cancel_lifecycle_case(
+    data: &LifecycleData,
+    case: &crate::port::LifecycleCase,
+) -> bool {
+    data.can_manage
+        && lifecycle_purchase_allows(data.purchase.as_ref(), false)
+        && case.version >= 1
+        && !case.id.trim().is_empty()
+        && !case.cutoff_effective
+        && !matches!(case.status.as_str(), "completed" | "cancelled")
+}
+
+pub fn cancellable_lifecycle_cases(
+    data: &LifecycleData,
+) -> Vec<crate::port::LifecycleCase> {
+    data.cases
+        .iter()
+        .filter(|case| can_cancel_lifecycle_case(data, case))
+        .cloned()
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleCancelDraft {
+    pub req: crate::port::LifecycleCancel,
+    pub key: String,
+}
+
+pub fn plan_lifecycle_cancel(
+    current: &Option<LifecycleCancelDraft>,
+    data: &LifecycleData,
+    case: &crate::port::LifecycleCase,
+) -> Option<LifecycleCancelDraft> {
+    if !can_cancel_lifecycle_case(data, case) {
+        return None;
+    }
+    let req = crate::port::LifecycleCancel {
+        id: case.id.clone(),
+        expected_version: case.version,
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-lifecycle-cancel")?;
+    Some(LifecycleCancelDraft { req, key })
+}
+
+pub fn can_rehire_lifecycle_person(
+    data: &LifecycleData,
+    person: &crate::port::LifecycleRoster,
+) -> bool {
+    data.can_manage
+        && lifecycle_purchase_allows(data.purchase.as_ref(), true)
+        && person.engagement_id.is_some()
+        && person.status == "ended"
+}
+
+pub fn lifecycle_rehire_candidates(
+    data: &LifecycleData,
+) -> Vec<crate::port::LifecycleRoster> {
+    data.roster
+        .iter()
+        .filter(|person| can_rehire_lifecycle_person(data, person))
+        .cloned()
+        .collect()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LifecycleRehireForm {
+    pub engagement_id: String,
+    pub position_id: String,
+    pub start_date: String,
+    pub reason: String,
+}
+
+impl LifecycleRehireForm {
+    pub fn error(&self, data: &LifecycleData) -> Option<String> {
+        if !lifecycle_rehire_candidates(data)
+            .iter()
+            .any(|person| person.engagement_id.as_deref() == Some(self.engagement_id.trim()))
+        {
+            return Some("Choose an employee whose previous engagement has ended.".to_owned());
+        }
+        if !data
+            .positions
+            .iter()
+            .any(|position| position.active && position.id == self.position_id.trim())
+        {
+            return Some("Choose a current position for the new engagement.".to_owned());
+        }
+        if !valid_date(self.start_date.trim()) {
+            return Some("Enter the rehire start date as YYYY-MM-DD.".to_owned());
+        }
+        if !(3..=1000).contains(&self.reason.trim().chars().count()) {
+            return Some("Enter a rehire reason between 3 and 1000 characters.".to_owned());
+        }
+        None
+    }
+
+    pub fn request(&self, data: &LifecycleData) -> Option<crate::port::LifecycleRehire> {
+        if self.error(data).is_some() {
+            return None;
+        }
+        let person = lifecycle_rehire_candidates(data)
+            .into_iter()
+            .find(|row| row.engagement_id.as_deref() == Some(self.engagement_id.trim()))?;
+        Some(crate::port::LifecycleRehire {
+            person_id: person.person_id,
+            engagement_id: self.engagement_id.trim().to_owned(),
+            position_id: self.position_id.trim().to_owned(),
+            start_date: self.start_date.trim().to_owned(),
+            reason: self.reason.trim().to_owned(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleRehireDraft {
+    pub req: crate::port::LifecycleRehire,
+    pub key: String,
+}
+
+pub fn plan_lifecycle_rehire(
+    current: &Option<LifecycleRehireDraft>,
+    data: &LifecycleData,
+    form: &LifecycleRehireForm,
+) -> Option<LifecycleRehireDraft> {
+    let req = form.request(data)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-lifecycle-rehire")?;
+    Some(LifecycleRehireDraft { req, key })
+}
+
+pub fn can_save_lifecycle_settings(data: &LifecycleData, topics: &[String]) -> bool {
+    data.can_manage
+        && topics.iter().any(|topic| topic == "lifecycle")
+        && lifecycle_purchase_allows(data.purchase.as_ref(), true)
+}
+
+pub fn lifecycle_settings_lines(text: &str) -> Vec<String> {
+    text.split('\n')
+        .map(|line| line.trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LifecycleSettingsForm {
+    pub it_assignee_id: String,
+    pub onboarding_text: String,
+    pub offboarding_text: String,
+}
+
+impl LifecycleSettingsForm {
+    pub fn onboarding_tasks(&self) -> Vec<String> {
+        lifecycle_settings_lines(&self.onboarding_text)
+    }
+
+    pub fn offboarding_tasks(&self) -> Vec<String> {
+        lifecycle_settings_lines(&self.offboarding_text)
+    }
+
+    pub fn error(&self, data: &LifecycleData, topics: &[String]) -> Option<String> {
+        if !can_save_lifecycle_settings(data, topics) {
+            return Some(
+                "Your role cannot save lifecycle settings from the Company workspace."
+                    .to_owned(),
+            );
+        }
+        if !self.it_assignee_id.trim().is_empty()
+            && !data
+                .clearance_owners
+                .iter()
+                .any(|owner| owner.id == self.it_assignee_id.trim())
+            && data.settings.it_assignee_id.as_deref() != Some(self.it_assignee_id.trim())
+        {
+            return Some(
+                "Choose the IT owner from the current owners, or leave it empty.".to_owned(),
+            );
+        }
+        for tasks in [self.onboarding_tasks(), self.offboarding_tasks()] {
+            if tasks.len() > 30
+                || tasks
+                    .iter()
+                    .any(|task| !(2..=300).contains(&task.chars().count()))
+            {
+                return Some(
+                    "Use at most 30 handoff tasks per list, each between 2 and 300 characters."
+                        .to_owned(),
+                );
+            }
+        }
+        None
+    }
+
+    pub fn request(
+        &self,
+        data: &LifecycleData,
+        topics: &[String],
+    ) -> Option<crate::port::LifecycleSettingsSave> {
+        if self.error(data, topics).is_some() {
+            return None;
+        }
+        let assignee = self.it_assignee_id.trim();
+        Some(crate::port::LifecycleSettingsSave {
+            expected_version: data.settings.version,
+            it_assignee_id: if assignee.is_empty() {
+                None
+            } else {
+                Some(assignee.to_owned())
+            },
+            onboarding_tasks: self.onboarding_tasks(),
+            offboarding_tasks: self.offboarding_tasks(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleSettingsSaveDraft {
+    pub req: crate::port::LifecycleSettingsSave,
+    pub key: String,
+}
+
+pub fn plan_lifecycle_settings_save(
+    current: &Option<LifecycleSettingsSaveDraft>,
+    data: &LifecycleData,
+    topics: &[String],
+    form: &LifecycleSettingsForm,
+) -> Option<LifecycleSettingsSaveDraft> {
+    let req = form.request(data, topics)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-lifecycle-settings")?;
+    Some(LifecycleSettingsSaveDraft { req, key })
+}
+
+pub fn lifecycle_settings_owner_label(data: &LifecycleData) -> String {
+    match &data.settings.it_assignee_id {
+        None => "Unassigned IT queue".to_owned(),
+        Some(id) => data
+            .clearance_owners
+            .iter()
+            .find(|owner| &owner.id == id)
+            .map(|owner| owner.name.clone())
+            .unwrap_or_else(|| id.clone()),
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_lifecycle().await }
+    });
+    let second = port.clone();
+    let topics_res = use_resource(move || {
+        let p = second.clone();
+        async move { p.list_hr_topics().await }
+    });
+    let mut c_pick = use_signal(String::new);
+    let mut c_held = use_signal(|| None::<LifecycleCancelDraft>);
+    let mut c_note = use_signal(String::new);
+    let third = port.clone();
+    let c_sent = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match c_held.read().clone() {
+                Some(draft) => {
+                    let result = p.cancel_lifecycle_case(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut r_engagement = use_signal(String::new);
+    let mut r_position = use_signal(String::new);
+    let mut r_start = use_signal(String::new);
+    let mut r_reason = use_signal(String::new);
+    let mut r_held = use_signal(|| None::<LifecycleRehireDraft>);
+    let mut r_note = use_signal(String::new);
+    let fourth = port.clone();
+    let r_sent = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match r_held.read().clone() {
+                Some(draft) => {
+                    let result = p.rehire_lifecycle(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut s_owner = use_signal(|| None::<String>);
+    let mut s_onb = use_signal(|| None::<String>);
+    let mut s_off = use_signal(|| None::<String>);
+    let mut s_held = use_signal(|| None::<LifecycleSettingsSaveDraft>);
+    let mut s_note = use_signal(String::new);
+    let fifth = port.clone();
+    let s_sent = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            match s_held.read().clone() {
+                Some(draft) => {
+                    let result = p.save_lifecycle_settings(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = loaded.read();
+    let data_now = match view((*got).as_ref()) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let got_topics = topics_res.read();
+    let topics_now: Vec<String> = match view((*got_topics).as_ref()) {
+        View::Ready(found) => found.clone(),
+        _ => Vec::new(),
+    };
+    let cancellable = data_now
+        .as_ref()
+        .map(cancellable_lifecycle_cases)
+        .unwrap_or_default();
+    let candidates = data_now
+        .as_ref()
+        .map(lifecycle_rehire_candidates)
+        .unwrap_or_default();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let c_held_now = c_held.read().clone();
+    let c_paired = (*c_sent.read()).clone().flatten();
+    let c_result = match (&c_paired, &c_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let c_busy = c_held_now.is_some() && c_result.is_none();
+    let c_submit = {
+        let data_snap = data_now.clone();
+        let cases_snap = cancellable.clone();
+        let sent_res = c_sent;
+        Callback::new(move |_: ()| {
+            if c_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            c_note.set(String::new());
+            let (Some(found), Some(case)) = (
+                data_snap.clone(),
+                cases_snap
+                    .iter()
+                    .find(|candidate| candidate.id == c_pick.read().trim())
+                    .cloned(),
+            ) else {
+                c_note.set("Choose the current lifecycle case to cancel.".to_owned());
+                return;
+            };
+            let held_now = c_held.read().clone();
+            match plan_lifecycle_cancel(&held_now, &found, &case) {
+                Some(draft) => {
+                    c_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    c_note.set("This lifecycle case cannot be cancelled now.".to_owned());
+                }
+            }
+        })
+    };
+    let r_held_now = r_held.read().clone();
+    let r_paired = (*r_sent.read()).clone().flatten();
+    let r_result = match (&r_paired, &r_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let r_busy = r_held_now.is_some() && r_result.is_none();
+    let r_submit = {
+        let data_snap = data_now.clone();
+        let sent_res = r_sent;
+        Callback::new(move |_: ()| {
+            if r_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            r_note.set(String::new());
+            let Some(found) = data_snap.clone() else {
+                return;
+            };
+            let form = LifecycleRehireForm {
+                engagement_id: r_engagement.read().clone(),
+                position_id: r_position.read().clone(),
+                start_date: r_start.read().clone(),
+                reason: r_reason.read().clone(),
+            };
+            let held_now = r_held.read().clone();
+            match plan_lifecycle_rehire(&held_now, &found, &form) {
+                Some(draft) => {
+                    r_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    r_note.set(form.error(&found).unwrap_or_else(|| {
+                        "Review this rehire and try again.".to_owned()
+                    }));
+                }
+            }
+        })
+    };
+    let s_held_now = s_held.read().clone();
+    let s_paired = (*s_sent.read()).clone().flatten();
+    let s_result = match (&s_paired, &s_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let s_busy = s_held_now.is_some() && s_result.is_none();
+    let s_form_now = LifecycleSettingsForm {
+        it_assignee_id: s_owner.read().clone().unwrap_or_else(|| {
+            data_now
+                .as_ref()
+                .and_then(|found| found.settings.it_assignee_id.clone())
+                .unwrap_or_default()
+        }),
+        onboarding_text: s_onb.read().clone().unwrap_or_else(|| {
+            data_now
+                .as_ref()
+                .map(|found| found.settings.onboarding_tasks.join("\n"))
+                .unwrap_or_default()
+        }),
+        offboarding_text: s_off.read().clone().unwrap_or_else(|| {
+            data_now
+                .as_ref()
+                .map(|found| found.settings.offboarding_tasks.join("\n"))
+                .unwrap_or_default()
+        }),
+    };
+    let s_submit = {
+        let data_snap = data_now.clone();
+        let topics_snap = topics_now.clone();
+        let form_snap = s_form_now.clone();
+        let sent_res = s_sent;
+        Callback::new(move |_: ()| {
+            if s_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            s_note.set(String::new());
+            let Some(found) = data_snap.clone() else {
+                return;
+            };
+            let held_now = s_held.read().clone();
+            match plan_lifecycle_settings_save(&held_now, &found, &topics_snap, &form_snap) {
+                Some(draft) => {
+                    s_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    s_note.set(form_snap.error(&found, &topics_snap).unwrap_or_else(|| {
+                        "Review these lifecycle settings and try again.".to_owned()
+                    }));
+                }
+            }
+        })
+    };
+    let c_pick_text = c_pick.read().clone();
+    let c_note_text = c_note.read().clone();
+    let r_engagement_text = r_engagement.read().clone();
+    let r_position_text = r_position.read().clone();
+    let r_start_text = r_start.read().clone();
+    let r_reason_text = r_reason.read().clone();
+    let r_note_text = r_note.read().clone();
+    let s_note_text = s_note.read().clone();
+    let purchase_note = data_now
+        .as_ref()
+        .and_then(lifecycle_purchase_note)
+        .unwrap_or_default();
+    let c_label = cancellable
+        .iter()
+        .find(|case| case.id == c_pick_text.trim())
+        .map(|case| {
+            if case.status == "draft" {
+                "Cancel draft"
+            } else {
+                "Cancel scheduled change"
+            }
+        })
+        .unwrap_or("Cancel case");
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Lifecycle actions", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Lifecycle actions",
+                h2 { class: "ppl-h2", "Lifecycle actions" }
+                p { class: "ppl-muted", "Cancel a lifecycle case before it takes effect, rehire an employee whose previous engagement ended, or save the lifecycle handoff settings. Previous employment and revoked access remain in history." }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(_) => rsx! {
+                        if let Some(found) = &data_now {
+                            if !purchase_note.is_empty() {
+                                p { class: "ppl-muted", role: "status", "{purchase_note}" }
+                            }
+                            if !cancellable.is_empty() {
+                                h3 { class: "ppl-h2", "Cancel a lifecycle case" }
+                                div { class: "ppl-filters",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-cancel-case", "Case" }
+                                        select {
+                                            id: "ppl-lifecycle-cancel-case",
+                                            class: "ppl-input",
+                                            value: "{c_pick_text}",
+                                            onchange: move |event| c_pick.set(event.value()),
+                                            option { value: "", "Choose case" }
+                                            for case in cancellable.clone() {
+                                                option { key: "{case.id}", value: "{case.id}", "{case.kind} · {case.status} · {case.id}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !c_note_text.is_empty() {
+                                    p { class: "ppl-error", role: "alert", "{c_note_text}" }
+                                }
+                                if let Some(Ok(done)) = &c_result {
+                                    p { class: "ppl-muted", role: "status", "Case cancelled · {done.id}" }
+                                }
+                                if let Some(Err(error)) = &c_result {
+                                    p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                                }
+                                div { class: "ppl-form-actions",
+                                    button {
+                                        class: "ppl-btn",
+                                        disabled: c_busy,
+                                        onclick: move |_| c_submit.call(()),
+                                        if c_busy { "Cancelling…" } else { "{c_label}" }
+                                    }
+                                }
+                            }
+                            if !candidates.is_empty() {
+                                h3 { class: "ppl-h2", "Rehire employee" }
+                                div { class: "ppl-filters",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-rehire-person", "Employee" }
+                                        select {
+                                            id: "ppl-lifecycle-rehire-person",
+                                            class: "ppl-input",
+                                            value: "{r_engagement_text}",
+                                            onchange: move |event| r_engagement.set(event.value()),
+                                            option { value: "", "Choose employee" }
+                                            for person in candidates.clone() {
+                                                option { key: "{person.engagement_id.clone().unwrap_or_default()}", value: "{person.engagement_id.clone().unwrap_or_default()}", "{person.name}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-rehire-position", "New position" }
+                                        select {
+                                            id: "ppl-lifecycle-rehire-position",
+                                            class: "ppl-input",
+                                            value: "{r_position_text}",
+                                            onchange: move |event| r_position.set(event.value()),
+                                            option { value: "", "Choose position" }
+                                            for position in found.positions.clone() {
+                                                if position.active {
+                                                    option { key: "{position.id}", value: "{position.id}", "{position.title}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-rehire-start", "Start date" }
+                                        input {
+                                            id: "ppl-lifecycle-rehire-start",
+                                            class: "ppl-input",
+                                            r#type: "date",
+                                            value: "{r_start_text}",
+                                            onchange: move |event| r_start.set(event.value()),
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-rehire-reason", "Reason" }
+                                        input {
+                                            id: "ppl-lifecycle-rehire-reason",
+                                            class: "ppl-input",
+                                            r#type: "text",
+                                            value: "{r_reason_text}",
+                                            oninput: move |event| r_reason.set(event.value()),
+                                        }
+                                    }
+                                }
+                                if !r_note_text.is_empty() {
+                                    p { class: "ppl-error", role: "alert", "{r_note_text}" }
+                                }
+                                if let Some(Ok(done)) = &r_result {
+                                    p { class: "ppl-muted", role: "status", "Rehire engagement created · {done.status} · {done.id}" }
+                                }
+                                if let Some(Err(error)) = &r_result {
+                                    p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                                }
+                                div { class: "ppl-form-actions",
+                                    button {
+                                        class: "ppl-btn",
+                                        disabled: r_busy,
+                                        onclick: move |_| r_submit.call(()),
+                                        if r_busy { "Creating…" } else { "Create rehire engagement" }
+                                    }
+                                }
+                            }
+                            if can_save_lifecycle_settings(found, &topics_now) {
+                                h3 { class: "ppl-h2", "Lifecycle handoff settings" }
+                                dl { class: "ppl-fields",
+                                    div { class: "ppl-field",
+                                        dt { "IT owner" }
+                                        dd { "{lifecycle_settings_owner_label(found)}" }
+                                    }
+                                    div { class: "ppl-field",
+                                        dt { "Preparation tasks" }
+                                        dd { "{found.settings.onboarding_tasks.len()} onboarding · {found.settings.offboarding_tasks.len()} offboarding" }
+                                    }
+                                }
+                                div { class: "ppl-filters",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-settings-owner", "IT owner" }
+                                        select {
+                                            id: "ppl-lifecycle-settings-owner",
+                                            class: "ppl-input",
+                                            value: "{s_form_now.it_assignee_id}",
+                                            onchange: move |event| s_owner.set(Some(event.value())),
+                                            option { value: "", "Unassigned IT queue" }
+                                            if let Some(current) = &found.settings.it_assignee_id {
+                                                if !found.clearance_owners.iter().any(|owner| &owner.id == current) {
+                                                    option { key: "{current}", value: "{current}", "Current assigned owner" }
+                                                }
+                                            }
+                                            for owner in found.clearance_owners.clone() {
+                                                option { key: "{owner.id}", value: "{owner.id}", "{owner.name}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-settings-onboarding", "Onboarding tasks, one per line" }
+                                        textarea {
+                                            id: "ppl-lifecycle-settings-onboarding",
+                                            class: "ppl-input ppl-textarea",
+                                            value: "{s_form_now.onboarding_text}",
+                                            oninput: move |event| s_onb.set(Some(event.value())),
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-lifecycle-settings-offboarding", "Offboarding tasks, one per line" }
+                                        textarea {
+                                            id: "ppl-lifecycle-settings-offboarding",
+                                            class: "ppl-input ppl-textarea",
+                                            value: "{s_form_now.offboarding_text}",
+                                            oninput: move |event| s_off.set(Some(event.value())),
+                                        }
+                                    }
+                                }
+                                if !s_note_text.is_empty() {
+                                    p { class: "ppl-error", role: "alert", "{s_note_text}" }
+                                }
+                                if let Some(Ok(done)) = &s_result {
+                                    p { class: "ppl-muted", role: "status", "Lifecycle settings saved · version {done.version}" }
+                                }
+                                if let Some(Err(error)) = &s_result {
+                                    p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                                }
+                                div { class: "ppl-form-actions",
+                                    button {
+                                        class: "ppl-btn",
+                                        disabled: s_busy,
+                                        onclick: move |_| s_submit.call(()),
+                                        if s_busy { "Saving…" } else { "Save lifecycle handoff" }
                                     }
                                 }
                             }
@@ -20982,6 +24325,336 @@ fn payment_with_line(
         apply(line);
     }
     next
+}
+
+#[allow(non_snake_case)]
+pub fn RunCorrectionsPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
+    let first = port.clone();
+    let want = run_id.clone();
+    let view_res = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_run_corrections(&want).await }
+    });
+    let mut request_held = use_signal(|| None::<RunCorrectionRequestDraft>);
+    let mut request_error = use_signal(String::new);
+    let mut reason_text = use_signal(String::new);
+    let mut attachments_text = use_signal(String::new);
+    let second = port.clone();
+    let request_res = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match request_held.read().clone() {
+                Some(draft) => {
+                    let result = p.request_run_correction(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut decide_held = use_signal(|| None::<RunCorrectionDecisionDraft>);
+    let mut decide_error = use_signal(String::new);
+    let mut decide_action = use_signal(|| "approve".to_owned());
+    let mut decide_reason = use_signal(String::new);
+    let third = port.clone();
+    let decide_res = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match decide_held.read().clone() {
+                Some(draft) => {
+                    let result = p.decide_run_correction(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = view_res.read();
+    let retry_view = Callback::new(move |_: ()| {
+        let mut r = view_res;
+        r.restart();
+    });
+    let view_now = match view((*got).as_ref()) {
+        View::Ready(found) if found.run_id == run_id => Some(found.clone()),
+        _ => None,
+    };
+    let pending_now = view_now
+        .as_ref()
+        .and_then(|found| correction_pending(found).cloned());
+    let request_held_now = request_held.read().clone();
+    let got_request = request_res.read();
+    let request_paired = (*got_request).clone().flatten();
+    let request_result = match (&request_paired, &request_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let request_done = match &request_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let request_call_error = match &request_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let requesting = request_held_now.is_some() && request_result.is_none();
+    let decide_held_now = decide_held.read().clone();
+    let got_decide = decide_res.read();
+    let decide_paired = (*got_decide).clone().flatten();
+    let decide_result = match (&decide_paired, &decide_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let decide_done = match &decide_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let decide_call_error = match &decide_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let deciding = decide_held_now.is_some() && decide_result.is_none();
+    let submit_request = {
+        let view_now_c = view_now.clone();
+        let res = request_res;
+        Callback::new(move |_: ()| {
+            if request_held.read().is_some() && (*res.read()).is_none() {
+                return;
+            }
+            request_error.set(String::new());
+            let Some(found) = view_now_c.clone() else {
+                return;
+            };
+            let form = RunCorrectionForm {
+                reason: reason_text.read().clone(),
+                attachment_set_ids: attachments_text.read().clone(),
+            };
+            let held_now = request_held.read().clone();
+            match plan_correction_request(&held_now, &found, &form) {
+                Some(draft) => {
+                    request_held.set(Some(draft));
+                    let mut r = res;
+                    r.restart();
+                }
+                None => {
+                    request_error.set(
+                        "Reload the payroll run, then give the correction reason and valid source evidence."
+                            .to_owned(),
+                    );
+                }
+            }
+        })
+    };
+    let submit_decide = {
+        let view_now_c = view_now.clone();
+        let pending_c = pending_now.clone();
+        let res = decide_res;
+        Callback::new(move |_: ()| {
+            if decide_held.read().is_some() && (*res.read()).is_none() {
+                return;
+            }
+            decide_error.set(String::new());
+            let (Some(found), Some(entry)) = (view_now_c.clone(), pending_c.clone()) else {
+                return;
+            };
+            let held_now = decide_held.read().clone();
+            match plan_correction_decide(
+                &held_now,
+                &found,
+                &entry,
+                &decide_action.read().clone(),
+                &decide_reason.read().clone(),
+            ) {
+                Some(draft) => {
+                    decide_held.set(Some(draft));
+                    let mut r = res;
+                    r.restart();
+                }
+                None => {
+                    decide_error.set(
+                        "Reload the correction request, then record an independent decision."
+                            .to_owned(),
+                    );
+                }
+            }
+        })
+    };
+    let submit_cancel = {
+        let view_now_c = view_now.clone();
+        let pending_c = pending_now.clone();
+        let res = decide_res;
+        Callback::new(move |_: ()| {
+            if decide_held.read().is_some() && (*res.read()).is_none() {
+                return;
+            }
+            decide_error.set(String::new());
+            let (Some(found), Some(entry)) = (view_now_c.clone(), pending_c.clone()) else {
+                return;
+            };
+            let held_now = decide_held.read().clone();
+            match plan_correction_cancel(&held_now, &found, &entry) {
+                Some(draft) => {
+                    decide_held.set(Some(draft));
+                    let mut r = res;
+                    r.restart();
+                }
+                None => {
+                    decide_error.set(
+                        "Reload the correction request before cancelling it.".to_owned(),
+                    );
+                }
+            }
+        })
+    };
+    let retry_request = Callback::new(move |_: ()| {
+        let mut r = request_res;
+        r.restart();
+    });
+    let retry_decide = Callback::new(move |_: ()| {
+        let mut r = decide_res;
+        r.restart();
+    });
+    let reload_panel = Callback::new(move |_: ()| {
+        request_held.set(None);
+        decide_held.set(None);
+        request_error.set(String::new());
+        decide_error.set(String::new());
+        let mut r = view_res;
+        r.restart();
+    });
+    let reason_now = reason_text.read().clone();
+    let attachments_now = attachments_text.read().clone();
+    let decide_action_now = decide_action.read().clone();
+    let decide_reason_now = decide_reason.read().clone();
+    let request_note = request_error.read().clone();
+    let decide_note = decide_error.read().clone();
+    rsx! {
+        section { class: "ppl-card", aria_label: "Reviewed corrections",
+            p { class: "ppl-label ppl-section-label", "Reviewed corrections" }
+            p { class: "ppl-muted", "An approved preview remains locked until a different approver authorizes reopening it. Prior exports remain as revision evidence." }
+            match view((*got).as_ref()) {
+                View::Wait => rsx! { p { class: "ppl-muted", "Loading corrections…" } },
+                View::Fail(error) => fail_block(error, retry_view),
+                View::Ready(found) => {
+                    if found.run_id != run_id {
+                        rsx! { p { class: "ppl-muted", "Loading corrections…" } }
+                    } else {
+                        rsx! {
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    onclick: move |_| reload_panel.call(()),
+                                    "Reload corrections"
+                                }
+                            }
+                            if found.corrections.is_empty() {
+                                p { class: "ppl-muted", "No reviewed corrections." }
+                            }
+                            for entry in found.corrections.iter() {
+                                dl { class: "ppl-fields", key: "{entry.id}",
+                                    div { class: "ppl-field", dt { "Correction" } dd { "{entry.status} · {correction_sub(entry)}" } }
+                                    div { class: "ppl-field", dt { "Reason" } dd { "{entry.reason}" } }
+                                }
+                            }
+                            if can_request_correction(found) {
+                                div { class: "ppl-fields",
+                                    div { class: "ppl-field",
+                                        label { class: "ppl-label", r#for: "ppl-correction-reason", "Correction reason and source evidence" }
+                                        textarea {
+                                            id: "ppl-correction-reason",
+                                            class: "ppl-input ppl-textarea",
+                                            value: "{reason_now}",
+                                            oninput: move |event| reason_text.set(event.value()),
+                                        }
+                                    }
+                                    div { class: "ppl-field",
+                                        label { class: "ppl-label", r#for: "ppl-correction-attachments", "Correction support attachment sets (optional)" }
+                                        input {
+                                            id: "ppl-correction-attachments",
+                                            class: "ppl-input",
+                                            value: "{attachments_now}",
+                                            placeholder: "Attachment sets, comma separated",
+                                            oninput: move |event| attachments_text.set(event.value()),
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-form-actions",
+                                    button {
+                                        class: "ppl-btn",
+                                        disabled: requesting,
+                                        onclick: move |_| submit_request.call(()),
+                                        if requesting { "Requesting…" } else { "Request controlled correction" }
+                                    }
+                                }
+                            }
+                            if !request_note.is_empty() {
+                                p { class: "ppl-error", role: "alert", "{request_note}" }
+                            }
+                            if let Some(done) = &request_done {
+                                p { class: "ppl-muted", aria_live: "polite", "Correction requested — {done.status} (version {done.version})" }
+                            }
+                            if let Some(error) = &request_call_error {
+                                {fail_block(error, retry_request)}
+                            }
+                            if let Some(entry) = &pending_now {
+                                if can_cancel_correction(found, entry) {
+                                    div { class: "ppl-form-actions",
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost",
+                                            disabled: deciding,
+                                            onclick: move |_| submit_cancel.call(()),
+                                            "Cancel correction request"
+                                        }
+                                    }
+                                }
+                                if can_decide_correction(found, entry, &decide_action_now) {
+                                    div { class: "ppl-fields",
+                                        div { class: "ppl-field",
+                                            label { class: "ppl-label", r#for: "ppl-correction-action", "Independent decision" }
+                                            select {
+                                                id: "ppl-correction-action",
+                                                class: "ppl-input",
+                                                value: "{decide_action_now}",
+                                                onchange: move |event| decide_action.set(event.value()),
+                                                option { value: "approve", "Approve and reopen calculation" }
+                                                option { value: "reject", "Reject correction request" }
+                                            }
+                                        }
+                                        div { class: "ppl-field",
+                                            label { class: "ppl-label", r#for: "ppl-correction-decide-reason", "Decision evidence" }
+                                            textarea {
+                                                id: "ppl-correction-decide-reason",
+                                                class: "ppl-input ppl-textarea",
+                                                value: "{decide_reason_now}",
+                                                oninput: move |event| decide_reason.set(event.value()),
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-form-actions",
+                                        button {
+                                            class: "ppl-btn",
+                                            disabled: deciding,
+                                            onclick: move |_| submit_decide.call(()),
+                                            if deciding { "Recording…" } else { "Record correction decision" }
+                                        }
+                                    }
+                                }
+                            }
+                            if !decide_note.is_empty() {
+                                p { class: "ppl-error", role: "alert", "{decide_note}" }
+                            }
+                            if let Some(done) = &decide_done {
+                                p { class: "ppl-muted", aria_live: "polite", "Correction {done.status} — run {done.run_status} (version {done.version})" }
+                            }
+                            if let Some(error) = &decide_call_error {
+                                {fail_block(error, retry_decide)}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[allow(non_snake_case)]
@@ -25686,6 +29359,2850 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     }
 }
 
+pub fn selected_benefit_plan<'a>(
+    workspace: &'a BenefitWorkspace,
+    id: &str,
+) -> Option<&'a BenefitPlan> {
+    workspace.plans.iter().find(|plan| plan.id == id)
+}
+
+pub fn benefit_plan_elections<'a>(
+    workspace: &'a BenefitWorkspace,
+    plan_id: &str,
+) -> Vec<&'a BenefitElection> {
+    workspace
+        .elections
+        .iter()
+        .filter(|election| election.plan_id == plan_id)
+        .collect()
+}
+
+fn benefit_plan_detail(plan: &BenefitPlan) -> Element {
+    rsx! {
+        dl { class: "ppl-fields",
+            div { class: "ppl-field", dt { "Plan" } dd { "{plan.name}" } }
+            div { class: "ppl-field", dt { "Provider" } dd { "{plan.provider}" } }
+            div { class: "ppl-field", dt { "Coverage" } dd { "{plan.coverage_type}" } }
+            div { class: "ppl-field", dt { "Status" } dd { "{plan.status} · version {plan.version}" } }
+            div { class: "ppl-field", dt { "Employee deduction" } dd { "{money(plan.employee_deduction_minor, &plan.currency)}" } }
+            div { class: "ppl-field", dt { "Employer cost" } dd { "{money(plan.employer_cost_minor, &plan.currency)}" } }
+            div { class: "ppl-field", dt { "Effective from" } dd { "{plan.effective_from}" } }
+            if let Some(to) = &plan.effective_to {
+                div { class: "ppl-field", dt { "Effective to" } dd { "{to}" } }
+            }
+            div { class: "ppl-field", dt { "Created by" } dd { "{plan.created_by}" } }
+            if let Some(reviewer) = &plan.reviewed_by {
+                div { class: "ppl-field", dt { "Reviewed by" } dd { "{reviewer}" } }
+            }
+            if let Some(code) = &plan.required_eligibility_code {
+                div { class: "ppl-field", dt { "Eligibility" } dd { "{code}" } }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BenefitPlanRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_benefits(false).await }
+    });
+    let mut act_reason = use_signal(String::new);
+    let mut act_provider = use_signal(String::new);
+    let mut act_held = use_signal(|| None::<BenefitCommandDraft>);
+    let mut act_error = use_signal(String::new);
+    let second = port.clone();
+    let acted = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match act_held.read().clone() {
+                Some(draft) => {
+                    let result = p.command_benefit(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let workspace_now = match view((*got).as_ref()) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let plan_now = workspace_now
+        .as_ref()
+        .and_then(|found| selected_benefit_plan(found, &id).cloned());
+    let enrollees = match (&workspace_now, &plan_now) {
+        (Some(found), Some(plan)) => benefit_plan_elections(found, &plan.id)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<BenefitElection>>(),
+        _ => Vec::new(),
+    };
+    let held_now = act_held.read().clone();
+    let got_act = acted.read();
+    let act_paired = (*got_act).clone().flatten();
+    let act_result = match (&act_paired, &held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let act_done = match &act_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let act_call_error = match &act_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let act_busy = held_now.is_some() && act_result.is_none();
+    let act_note = act_error.read().clone();
+    let act_reason_text = act_reason.read().clone();
+    let act_provider_text = act_provider.read().clone();
+    let retry_act = Callback::new(move |_: ()| {
+        let mut r = acted;
+        r.restart();
+    });
+    let plan_actions_now = plan_now
+        .as_ref()
+        .and_then(|plan| {
+            workspace_now
+                .as_ref()
+                .map(|found| plan_actions(found, plan))
+        })
+        .unwrap_or_default();
+    let act_plan = {
+        let workspace_snap = workspace_now.clone();
+        let plan_snap = plan_now.clone();
+        let acted_res = acted;
+        Callback::new(move |action: String| {
+            if act_held.read().is_some() && (*acted_res.read()).is_none() {
+                return;
+            }
+            act_error.set(String::new());
+            let (Some(found), Some(plan)) = (workspace_snap.clone(), plan_snap.clone()) else {
+                return;
+            };
+            let reason_now = act_reason.read().clone();
+            let provider_now = act_provider.read().clone();
+            let held_now = act_held.read().clone();
+            match plan_benefit_record_action(
+                &held_now,
+                &found,
+                "plan",
+                &plan.id,
+                &action,
+                &reason_now,
+                &provider_now,
+            ) {
+                Some(draft) => {
+                    act_held.set(Some(draft));
+                    let mut r = acted_res;
+                    r.restart();
+                }
+                None => {
+                    act_error.set(
+                        "Review the reason and reload this plan before acting.".to_owned(),
+                    );
+                }
+            }
+        })
+    };
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Benefit plan", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Benefit plan record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(_) => rsx! {
+                        if let Some(plan) = &plan_now {
+                            {benefit_plan_detail(plan)}
+                            if let Some(found) = &workspace_now {
+                                if let Some(note) = benefit_purchase_note(found.purchase.as_ref()) {
+                                    p { class: "ppl-muted", "{note}" }
+                                }
+                            }
+                            div { class: "ppl-fields",
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "bpl-reason", "Reason" }
+                                    input {
+                                        id: "bpl-reason",
+                                        class: "ppl-input",
+                                        value: "{act_reason_text}",
+                                        oninput: move |event| act_reason.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "bpl-provider", "Provider reference" }
+                                    input {
+                                        id: "bpl-provider",
+                                        class: "ppl-input",
+                                        value: "{act_provider_text}",
+                                        oninput: move |event| act_provider.set(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "ppl-form-actions",
+                                for action in plan_actions_now.clone() {
+                                    button {
+                                        key: "{action}",
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        disabled: act_busy,
+                                        onclick: move |_| act_plan.call(action.to_owned()),
+                                        "{benefit_action_label(action)}"
+                                    }
+                                }
+                            }
+                            if !act_note.is_empty() {
+                                p { class: "ppl-error", role: "alert", "{act_note}" }
+                            }
+                            if let Some(done) = &act_done {
+                                p { class: "ppl-muted", aria_live: "polite", "Updated — {done.status} (version {done.version})" }
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    onclick: move |_| retry.call(()),
+                                    "Reload plan"
+                                }
+                            }
+                            if let Some(error) = &act_call_error {
+                                {fail_block(error, retry_act)}
+                            }
+                            h3 { class: "ppl-h2", "Enrollments in this plan" }
+                            if enrollees.is_empty() {
+                                p { class: "ppl-muted", "No enrollments in this plan." }
+                            }
+                            div { class: "ppl-rows",
+                                for election in enrollees.clone() {
+                                    {
+                                        let row = election_row(&election);
+                                        rsx! {
+                                            div { key: "{row.id}", class: "ppl-row ppl-row-static",
+                                                span {
+                                                    span { class: "ppl-row-title", "{row.title}" }
+                                                    span { class: "ppl-row-sub", "{row.sub}" }
+                                                }
+                                                span { class: "ppl-row-amount", "{row.amount}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            {not_found("Benefit plan")}
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub fn selected_clearance_case<'a>(
+    data: &'a LifecycleData,
+    id: &str,
+) -> Option<&'a crate::port::LifecycleCase> {
+    data.cases.iter().find(|case| case.id == id)
+}
+
+pub fn clearance_case_tasks<'a>(
+    data: &'a LifecycleData,
+    case_id: &str,
+) -> Vec<&'a LifecycleTask> {
+    data.tasks
+        .iter()
+        .filter(|task| task.case_id.as_deref() == Some(case_id))
+        .collect()
+}
+
+pub fn clearance_owner_flags(owner: &crate::port::LifecycleOwner) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if owner.payroll {
+        out.push("payroll");
+    }
+    if owner.finance {
+        out.push("finance");
+    }
+    if owner.equipment {
+        out.push("equipment");
+    }
+    out
+}
+
+#[allow(non_snake_case)]
+pub fn ClearanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_lifecycle().await }
+    });
+    let mut task_pick = use_signal(String::new);
+    let mut held = use_signal(|| None::<ClearanceCompleteDraft>);
+    let mut note = use_signal(String::new);
+    let second = port.clone();
+    let sent = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match held.read().clone() {
+                Some(draft) => {
+                    let result = p.complete_lifecycle_task(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let data_now = match view((*got).as_ref()) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let case_now = data_now
+        .as_ref()
+        .and_then(|found| selected_clearance_case(found, &id).cloned());
+    let tasks_now: Vec<LifecycleTask> = match (&data_now, &case_now) {
+        (Some(found), Some(case)) => clearance_case_tasks(found, &case.id)
+            .into_iter()
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    let held_now = held.read().clone();
+    let got_sent = sent.read();
+    let paired = (*got_sent).clone().flatten();
+    let result_now = match (&paired, &held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => {
+            Some(result.clone())
+        }
+        _ => None,
+    };
+    let busy = held_now.is_some() && result_now.is_none();
+    let task_text = task_pick.read().clone();
+    let note_text = note.read().clone();
+    let submit = {
+        let data_snap = data_now.clone();
+        let tasks_snap = tasks_now.clone();
+        let sent_res = sent;
+        Callback::new(move |_: ()| {
+            if held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            note.set(String::new());
+            let (Some(found), Some(task)) = (
+                data_snap.clone(),
+                tasks_snap
+                    .iter()
+                    .find(|candidate| candidate.id == task_pick.read().trim())
+                    .cloned(),
+            ) else {
+                note.set("Choose the current clearance task to complete.".to_owned());
+                return;
+            };
+            let held_now = held.read().clone();
+            match plan_clearance_complete(&held_now, &found, &task) {
+                Some(draft) => {
+                    held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    note.set("This clearance task cannot be completed now.".to_owned());
+                }
+            }
+        })
+    };
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Retirement clearance", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Clearance record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(_) => rsx! {
+                        if let Some(found) = &data_now {
+                            if let Some(case) = &case_now {
+                                p { class: "ppl-muted", "Track all departments in one case. Source approvals, posting and payments remain in their original workflows." }
+                                dl { class: "ppl-fields",
+                                    div { class: "ppl-field", dt { "Case" } dd { "{case.id}" } }
+                                    div { class: "ppl-field", dt { "Status" } dd { "{case.kind} · {case.status} · version {case.version}" } }
+                                    div { class: "ppl-field", dt { "Person" } dd { "{case.person_id}" } }
+                                    div { class: "ppl-field", dt { "Engagement" } dd { "{case.engagement_id}" } }
+                                    div { class: "ppl-field", dt { "Effective at" } dd { "{case.effective_at}" } }
+                                    if let Some(reason) = &case.departure_reason {
+                                        div { class: "ppl-field", dt { "Departure reason" } dd { "{reason}" } }
+                                    }
+                                    div { class: "ppl-field", dt { "Cut-off effective" } dd { if case.cutoff_effective { "Yes" } else { "No" } } }
+                                }
+                                h3 { class: "ppl-h2", "Clearance tasks" }
+                                if tasks_now.is_empty() {
+                                    p { class: "ppl-muted", "No clearance tasks in this case." }
+                                }
+                                div { class: "ppl-rows",
+                                    for task in tasks_now.clone() {
+                                        {
+                                            let row = clearance_task_row(&task);
+                                            rsx! {
+                                                div { key: "{row.id}", class: "ppl-row ppl-row-static",
+                                                    span {
+                                                        span { class: "ppl-row-title", "{row.title}" }
+                                                        span { class: "ppl-row-sub", "{row.sub}" }
+                                                    }
+                                                    span { class: "ppl-row-amount", "{row.amount}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                {
+                                    let pending: Vec<LifecycleTask> = tasks_now
+                                        .iter()
+                                        .filter(|task| can_complete_clearance_task(found, task))
+                                        .cloned()
+                                        .collect();
+                                    if !pending.is_empty() {
+                                        rsx! {
+                                            h3 { class: "ppl-h2", "Complete a clearance task" }
+                                            div { class: "ppl-filters",
+                                                div { class: "ppl-filter",
+                                                    label { class: "ppl-label", r#for: "ppl-clear-task", "Task" }
+                                                    select {
+                                                        id: "ppl-clear-task",
+                                                        class: "ppl-input",
+                                                        value: "{task_text}",
+                                                        onchange: move |event| task_pick.set(event.value()),
+                                                        option { value: "", "Choose task" }
+                                                        for task in pending.clone() {
+                                                            option { key: "{task.id}", value: "{task.id}", "{task.title} · {task.clearance_type.clone().unwrap_or_default()}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if !note_text.is_empty() {
+                                                p { class: "ppl-error", role: "alert", "{note_text}" }
+                                            }
+                                            if let Some(Ok(done)) = &result_now {
+                                                p { class: "ppl-muted", role: "status", "Task completed · {done.status} · version {done.version}" }
+                                            }
+                                            if let Some(Err(error)) = &result_now {
+                                                p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                                            }
+                                            div { class: "ppl-form-actions",
+                                                button {
+                                                    class: "ppl-btn",
+                                                    disabled: busy,
+                                                    onclick: move |_| submit.call(()),
+                                                    if busy { "Completing…" } else { "Complete task" }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        rsx! {}
+                                    }
+                                }
+                                h3 { class: "ppl-h2", "Clearance owners" }
+                                if found.clearance_owners.is_empty() {
+                                    p { class: "ppl-muted", "No clearance owners in this view." }
+                                }
+                                div { class: "ppl-rows",
+                                    for owner in found.clearance_owners.clone() {
+                                        {
+                                            let flags = clearance_owner_flags(&owner).join(" · ");
+                                            rsx! {
+                                                div { key: "{owner.id}", class: "ppl-row ppl-row-static",
+                                                    span {
+                                                        span { class: "ppl-row-title", "{owner.name}" }
+                                                        span { class: "ppl-row-sub", "{flags}" }
+                                                    }
+                                                    span { class: "ppl-row-amount", "{owner.id}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                {not_found("Clearance case")}
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub const GRAPH_KINDS: [&str; 3] = ["pay", "skill", "work"];
+
+pub fn graph_kinds(can_compensation: bool) -> Vec<&'static str> {
+    GRAPH_KINDS
+        .into_iter()
+        .filter(|kind| can_compensation || *kind == "skill")
+        .collect()
+}
+
+pub fn graph_default_kind(can_compensation: bool) -> &'static str {
+    if can_compensation {
+        "pay"
+    } else {
+        "skill"
+    }
+}
+
+pub fn graph_kind_ok(kind: &str, can_compensation: bool) -> bool {
+    graph_kinds(can_compensation).contains(&kind.trim())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GraphPoint {
+    pub key: String,
+    pub name: String,
+    pub x: f64,
+    pub y: f64,
+    pub radius: f64,
+    pub at_or_above_x_ref: bool,
+    pub at_or_above_y_ref: bool,
+    pub conclusion: String,
+    pub coverage: f64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GraphAxes {
+    pub x_max: f64,
+    pub y_max: f64,
+    pub x_ref: f64,
+    pub y_ref: f64,
+    pub x_label: &'static str,
+    pub y_label: &'static str,
+}
+
+fn graph_pair(row: &EvaluationGraphRow, kind: &str, responsibility_axis: bool) -> Option<(f64, f64)> {
+    let x = match kind {
+        "skill" => row.fit?,
+        "work" => {
+            if responsibility_axis {
+                row.responsibility?
+            } else {
+                row.difficulty?
+            }
+        }
+        _ => row.compa_ratio?,
+    };
+    let y = if kind == "work" {
+        row.compa_ratio?
+    } else {
+        row.performance?
+    };
+    if x.is_finite() && y.is_finite() {
+        Some((x, y))
+    } else {
+        None
+    }
+}
+
+pub fn graph_points(
+    workspace: &EvaluationGraphWorkspace,
+    kind: &str,
+    responsibility_axis: bool,
+) -> Vec<GraphPoint> {
+    let kind = kind.trim();
+    if !graph_kind_ok(kind, workspace.can_compensation) {
+        return Vec::new();
+    }
+    let axes_ref = match kind {
+        "pay" => (100.0, 3.0),
+        "skill" => (80.0, 3.0),
+        _ => (3.0, 100.0),
+    };
+    workspace
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let (x, y) = graph_pair(row, kind, responsibility_axis)?;
+            let radius = if kind == "work" {
+                5.0 + row.responsibility.unwrap_or(1.0) * 2.0
+            } else {
+                8.0
+            };
+            Some(GraphPoint {
+                key: row.key.clone(),
+                name: row.name.clone(),
+                x,
+                y,
+                radius,
+                at_or_above_x_ref: x >= axes_ref.0,
+                at_or_above_y_ref: y >= axes_ref.1,
+                conclusion: row.conclusion.clone(),
+                coverage: row.coverage,
+                status: row.status.clone().unwrap_or_else(|| "Not assessed".to_owned()),
+            })
+        })
+        .collect()
+}
+
+pub fn graph_axes(kind: &str, responsibility_axis: bool, points: &[GraphPoint]) -> GraphAxes {
+    let kind = kind.trim();
+    let ceil25 = |value: f64| -> f64 { (value / 25.0).ceil() * 25.0 };
+    let (x_max, y_max, x_ref, y_ref, x_label, y_label) = match kind {
+        "pay" => (
+            points
+                .iter()
+                .map(|point| point.x)
+                .fold(150.0f64, |acc: f64, value: f64| acc.max(ceil25(value))),
+            5.0,
+            100.0,
+            3.0,
+            "Compa-ratio (%)",
+            "Performance (1-5)",
+        ),
+        "work" => (
+            5.0,
+            points
+                .iter()
+                .map(|point| point.y)
+                .fold(150.0f64, |acc: f64, value: f64| acc.max(ceil25(value))),
+            3.0,
+            100.0,
+            if responsibility_axis {
+                "Responsibility (1-5)"
+            } else {
+                "Difficulty (1-5)"
+            },
+            "Compa-ratio (%)",
+        ),
+        _ => (100.0, 5.0, 80.0, 3.0, "Skill fit (%)", "Performance (1-5)"),
+    };
+    GraphAxes {
+        x_max,
+        y_max,
+        x_ref,
+        y_ref,
+        x_label,
+        y_label,
+    }
+}
+
+pub fn graph_missing(
+    workspace: &EvaluationGraphWorkspace,
+    kind: &str,
+    responsibility_axis: bool,
+) -> Vec<(String, String)> {
+    let plotted: Vec<String> = graph_points(workspace, kind, responsibility_axis)
+        .into_iter()
+        .map(|point| point.key)
+        .collect();
+    workspace
+        .rows
+        .iter()
+        .filter(|row| !plotted.contains(&row.key))
+        .map(|row| {
+            let reason = if kind.trim() != "skill" {
+                row.comp_missing
+                    .clone()
+                    .unwrap_or_else(|| "Unassessed skill fit, performance or actual work".to_owned())
+            } else {
+                "Unassessed skill fit, performance or actual work".to_owned()
+            };
+            (row.name.clone(), reason)
+        })
+        .collect()
+}
+
+pub fn graph_coord_x(value: f64, x_max: f64) -> f64 {
+    if x_max <= 0.0 || !x_max.is_finite() {
+        return 85.0;
+    }
+    85.0 + value / x_max * 740.0
+}
+
+pub fn graph_coord_y(value: f64, y_max: f64) -> f64 {
+    if y_max <= 0.0 || !y_max.is_finite() {
+        return 440.0;
+    }
+    440.0 - value / y_max * 375.0
+}
+
+pub fn graph_num(value: f64) -> String {
+    if !value.is_finite() {
+        return "—".to_owned();
+    }
+    if (value - value.trunc()).abs() < 0.000_001 && value.abs() < 1_000_000_000_000.0 {
+        format!("{}", value.trunc() as i64)
+    } else {
+        let text = format!("{value:.2}");
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
+}
+
+pub fn graph_conclusion_label(conclusion: &str) -> &'static str {
+    match conclusion.trim() {
+        "unassessed" => "Not assessed",
+        "insufficient_evidence" => "Insufficient evidence",
+        "meets_role" => "Meets role requirements",
+        "confirmed_gap" => "Confirmed skill gap",
+        _ => "Not assessed",
+    }
+}
+
+pub fn graph_point_title(point: &GraphPoint) -> String {
+    format!(
+        "{} · {} / {} · {} · {} · evidence {}%",
+        point.name,
+        graph_num(point.x),
+        graph_num(point.y),
+        point.status,
+        graph_conclusion_label(&point.conclusion),
+        graph_num(point.coverage)
+    )
+}
+
+pub fn graph_kind_label(kind: &str) -> &'static str {
+    match kind.trim() {
+        "pay" => "Performance & compensation",
+        "work" => "Work difficulty & compensation",
+        _ => "Skills & performance",
+    }
+}
+
+fn graph_opt_text(value: Option<f64>) -> String {
+    value.map(graph_num).unwrap_or_else(|| "Not assessed".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn EvaluationGraph(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_evaluation_graph().await }
+    });
+    let mut kind_pick = use_signal(String::new);
+    let mut resp_axis = use_signal(|| false);
+    let mut selected = use_signal(String::new);
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let workspace_now = match view((*got).as_ref()) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let kind_now = {
+        let picked = kind_pick.read().clone();
+        match (&workspace_now, picked.is_empty()) {
+            (Some(found), true) => graph_default_kind(found.can_compensation).to_owned(),
+            _ => picked,
+        }
+    };
+    let resp_now = *resp_axis.read();
+    let points = workspace_now
+        .as_ref()
+        .map(|found| graph_points(found, &kind_now, resp_now))
+        .unwrap_or_default();
+    let axes = graph_axes(&kind_now, resp_now, &points);
+    let missing = workspace_now
+        .as_ref()
+        .map(|found| graph_missing(found, &kind_now, resp_now))
+        .unwrap_or_default();
+    let kinds_now = workspace_now
+        .as_ref()
+        .map(|found| graph_kinds(found.can_compensation))
+        .unwrap_or_else(|| vec!["skill"]);
+    let total = workspace_now.as_ref().map(|found| found.rows.len()).unwrap_or(0);
+    let omitted = total.saturating_sub(points.len());
+    let selected_row = workspace_now.as_ref().and_then(|found| {
+        let key = selected.read().clone();
+        found.rows.iter().find(|row| row.key == key).cloned()
+    });
+    let selected_role_text = selected_row
+        .as_ref()
+        .map(|row| match &row.department {
+            Some(department) => format!("{} \u{b7} {}", row.job_title, department),
+            None => row.job_title.clone(),
+        })
+        .unwrap_or_default();
+    let svg_label = format!(
+        "{} versus {}; reference lines {} and {}",
+        axes.x_label,
+        axes.y_label,
+        graph_num(axes.x_ref),
+        graph_num(axes.y_ref)
+    );
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Evaluation quadrants", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Evaluation quadrant graph",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(_) => rsx! {
+                        if let Some(found) = &workspace_now {
+                            div { class: "ppl-filters",
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-graph-kind", "Quadrant" }
+                                    select {
+                                        id: "ppl-graph-kind",
+                                        class: "ppl-input",
+                                        value: "{kind_now}",
+                                        onchange: move |event| {
+                                            kind_pick.set(event.value());
+                                            selected.set(String::new());
+                                        },
+                                        for kind in kinds_now.clone() {
+                                            option { key: "{kind}", value: "{kind}", "{graph_kind_label(kind)}" }
+                                        }
+                                    }
+                                }
+                                if kind_now == "work" {
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-graph-resp", "Use responsibility on the X axis" }
+                                        input {
+                                            id: "ppl-graph-resp",
+                                            r#type: "checkbox",
+                                            checked: resp_now,
+                                            onchange: move |event| resp_axis.set(event.checked()),
+                                        }
+                                    }
+                                }
+                            }
+                            p { class: "ppl-muted",
+                                "{points.len()} plotted of {total} matching role periods, across all table pages. {omitted} omitted because an axis has no assessed or comparable data."
+                                if kind_now == "work" { " Point size represents responsibility." }
+                            }
+                            p { class: "ppl-muted",
+                                "References: {axes.x_label} {graph_num(axes.x_ref)} · {axes.y_label} {graph_num(axes.y_ref)}. Skill coverage and confirmed critical gaps remain separate from plotted fit."
+                            }
+                            div { class: "ppl-graph-frame", tabindex: "0", role: "region", aria_label: "Scrollable quadrant graph",
+                                svg {
+                                    class: "ppl-graph",
+                                    view_box: "0 0 900 510",
+                                    role: "img",
+                                    title { "{axes.x_label} versus {axes.y_label}" }
+                                    rect { x: "85", y: "65", width: "740", height: "375", class: "ppl-graph-bg" }
+                                    for i in 0..=5 {
+                                        {
+                                            let frac = i as f64 / 5.0;
+                                            let gy = graph_coord_y(frac * axes.y_max, axes.y_max);
+                                            let gx = graph_coord_x(frac * axes.x_max, axes.x_max);
+                                            rsx! {
+                                                line { x1: "85", y1: "{gy:.1}", x2: "825", y2: "{gy:.1}", class: "ppl-graph-grid" }
+                                                text { x: "72", y: "{gy + 4.0:.1}", class: "ppl-graph-axis", text_anchor: "end", "{graph_num(frac * axes.y_max)}" }
+                                                text { x: "{gx:.1}", y: "463", class: "ppl-graph-axis", text_anchor: "middle", "{graph_num(frac * axes.x_max)}" }
+                                            }
+                                        }
+                                    }
+                                    line {
+                                        x1: "{graph_coord_x(axes.x_ref, axes.x_max):.1}",
+                                        y1: "65",
+                                        x2: "{graph_coord_x(axes.x_ref, axes.x_max):.1}",
+                                        y2: "440",
+                                        class: "ppl-graph-ref",
+                                    }
+                                    line {
+                                        x1: "85",
+                                        y1: "{graph_coord_y(axes.y_ref, axes.y_max):.1}",
+                                        x2: "825",
+                                        y2: "{graph_coord_y(axes.y_ref, axes.y_max):.1}",
+                                        class: "ppl-graph-ref",
+                                    }
+                                    text { x: "{graph_coord_x(axes.x_ref, axes.x_max) + 5.0:.1}", y: "53", class: "ppl-graph-axis", "Reference {graph_num(axes.x_ref)}" }
+                                    text { x: "830", y: "{graph_coord_y(axes.y_ref, axes.y_max) - 5.0:.1}", class: "ppl-graph-axis", text_anchor: "end", "Ref {graph_num(axes.y_ref)}" }
+                                    text { x: "450", y: "497", class: "ppl-graph-axis", text_anchor: "middle", "{axes.x_label}" }
+                                    text { x: "22", y: "255", class: "ppl-graph-axis", text_anchor: "middle", transform: "translate(22 255) rotate(-90)", "{axes.y_label}" }
+                                    for point in points.clone() {
+                                        {
+                                            let cx = graph_coord_x(point.x, axes.x_max);
+                                            let cy = graph_coord_y(point.y, axes.y_max);
+                                            let point_key = point.key.clone();
+                                            rsx! {
+                                                circle {
+                                                    key: "{point.key}",
+                                                    class: "ppl-graph-point",
+                                                    cx: "{cx:.1}",
+                                                    cy: "{cy:.1}",
+                                                    r: "{point.radius:.1}",
+                                                    role: "button",
+                                                    tabindex: "0",
+                                                    onclick: move |_| selected.set(point_key.clone()),
+                                                    title { "{graph_point_title(&point)}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if points.is_empty() {
+                                p { class: "ppl-muted", role: "status", "No complete pairs for this graph. Review evidence, wage basis and pay bands." }
+                            }
+                            if let Some(row) = &selected_row {
+                                dl { class: "ppl-fields",
+                                    div { class: "ppl-field", dt { "Employee" } dd { "{row.name}" } }
+                                    div { class: "ppl-field", dt { "Role period" } dd { "{selected_role_text}" } }
+                                    div { class: "ppl-field", dt { "Status" } dd { "{row.status.clone().unwrap_or_else(|| \"Not assessed\".to_owned())}" } }
+                                    div { class: "ppl-field", dt { "Conclusion" } dd { "{graph_conclusion_label(&row.conclusion)} · evidence {graph_num(row.coverage)}%" } }
+                                    div { class: "ppl-field", dt { "Skill fit" } dd { "{graph_opt_text(row.fit)}" } }
+                                    div { class: "ppl-field", dt { "Performance" } dd { "{graph_opt_text(row.performance)}" } }
+                                    div { class: "ppl-field", dt { "Difficulty" } dd { "{graph_opt_text(row.difficulty)}" } }
+                                    div { class: "ppl-field", dt { "Responsibility" } dd { "{graph_opt_text(row.responsibility)}" } }
+                                    if found.can_compensation {
+                                        div { class: "ppl-field", dt { "Compa-ratio" } dd { "{graph_opt_text(row.compa_ratio)}" } }
+                                    }
+                                }
+                            }
+                            details {
+                                summary { "Missing data ({missing.len()})" }
+                                for (name, reason) in missing.clone() {
+                                    p { class: "ppl-muted", key: "{name}", "{name} · {reason}" }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub fn payroll_month_currencies(rows: &[PayrollMonthRow]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for row in rows {
+        if !out.contains(&row.currency) {
+            out.push(row.currency.clone());
+        }
+    }
+    out
+}
+
+pub fn payroll_month_row<'a>(rows: &'a [PayrollMonthRow], currency: &str) -> Option<&'a PayrollMonthRow> {
+    rows.iter().find(|row| row.currency == currency.trim())
+}
+
+pub fn payroll_month_rows(rows: &[PayrollMonthRow]) -> Vec<Row> {
+    rows.iter()
+        .map(|row| Row {
+            id: row.currency.clone(),
+            title: format!("Posted payroll · {}", row.pay_month),
+            sub: join_bits(&[
+                &row.currency,
+                &format!("{} runs", row.run_count),
+                &format!("{} people", row.headcount),
+            ]),
+            amount: money(row.net_minor, &row.currency),
+        })
+        .collect()
+}
+
+#[allow(non_snake_case)]
+pub fn PayrollMonthRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_payroll_month(&want).await }
+    });
+    let mut currency_pick = use_signal(String::new);
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let rows_now = match view((*got).as_ref()) {
+        View::Ready(found) => found.clone(),
+        _ => Vec::new(),
+    };
+    let currencies = payroll_month_currencies(&rows_now);
+    let picked = currency_pick.read().clone();
+    let currency_now = if picked.trim().is_empty() {
+        currencies.first().cloned().unwrap_or_default()
+    } else {
+        picked
+    };
+    let row_now = payroll_month_row(&rows_now, &currency_now).cloned();
+    let month_ok = payroll_month_ok(&id);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Posted payroll", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Posted payroll month",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(_) => rsx! {
+                        if !month_ok {
+                            div { class: "ppl-empty",
+                                p { class: "ppl-empty-title", "Posted payroll month" }
+                                p { class: "ppl-muted", "Use a calendar payroll month in YYYY-MM form." }
+                            }
+                        } else if rows_now.is_empty() {
+                            {not_found("Posted payroll")}
+                        } else {
+                            if currencies.len() > 1 {
+                                div { class: "ppl-filters",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-month-currency", "Currency" }
+                                        select {
+                                            id: "ppl-month-currency",
+                                            class: "ppl-input",
+                                            value: "{currency_now}",
+                                            onchange: move |event| currency_pick.set(event.value()),
+                                            for currency in currencies.clone() {
+                                                option { key: "{currency}", value: "{currency}", "{currency}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(row) = &row_now {
+                                dl { class: "ppl-fields",
+                                    div { class: "ppl-field", dt { "Month" } dd { "{row.pay_month}" } }
+                                    div { class: "ppl-field", dt { "Currency" } dd { "{row.currency}" } }
+                                    div { class: "ppl-field", dt { "Runs" } dd { "{row.run_count}" } }
+                                    div { class: "ppl-field", dt { "Headcount" } dd { "{row.headcount}" } }
+                                    div { class: "ppl-field", dt { "Gross" } dd { "{money(row.gross_minor, &row.currency)}" } }
+                                    div { class: "ppl-field", dt { "Deductions" } dd { "{money(row.deductions_minor, &row.currency)}" } }
+                                    div { class: "ppl-field", dt { "Employer cost" } dd { "{money(row.employer_cost_minor, &row.currency)}" } }
+                                    div { class: "ppl-field", dt { "Net" } dd { "{money(row.net_minor, &row.currency)}" } }
+                                }
+                            }
+                            if currencies.len() > 1 {
+                                div { class: "ppl-rows",
+                                    for row in payroll_month_rows(&rows_now) {
+                                        div { key: "{row.id}", class: "ppl-row ppl-row-static",
+                                            span {
+                                                span { class: "ppl-row-title", "{row.title}" }
+                                                span { class: "ppl-row-sub", "{row.sub}" }
+                                            }
+                                            span { class: "ppl-row-amount", "{row.amount}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub fn move_review_pair_ok(kind: &str, target_kind: &str) -> bool {
+    matches!(
+        (kind.trim(), target_kind.trim()),
+        ("person", "position") | ("position", "department" | "level") | ("department", "branch")
+    )
+}
+
+pub fn move_review_supported(kind: &str, target_kind: &str) -> bool {
+    kind.trim() == "position" && matches!(target_kind.trim(), "department" | "level")
+}
+
+pub fn move_review_form(
+    kind: &str,
+    id: &str,
+    target_kind: &str,
+    target_id: &str,
+) -> Option<OrgMoveForm> {
+    if !move_review_supported(kind, target_kind) || !id_text_ok(id) || !id_text_ok(target_id) {
+        return None;
+    }
+    Some(OrgMoveForm {
+        position_id: id.trim().to_owned(),
+        target_kind: target_kind.trim().to_owned(),
+        target_id: target_id.trim().to_owned(),
+        timezone: "Asia/Bangkok".to_owned(),
+        ..OrgMoveForm::default()
+    })
+}
+
+#[allow(non_snake_case)]
+pub fn MoveReview(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    kind: String,
+    id: String,
+    target_kind: String,
+    target_id: String,
+) -> Element {
+    let pair_ok = move_review_pair_ok(&kind, &target_kind) && id_text_ok(&id) && id_text_ok(&target_id);
+    let supported = move_review_supported(&kind, &target_kind);
+    let seed = move_review_form(&kind, &id, &target_kind, &target_id).unwrap_or_default();
+    let mut ver_text = use_signal(String::new);
+    let mut eff_text = use_signal(String::new);
+    let mut tz_text = use_signal(|| seed.timezone.clone());
+    let mut reports_text = use_signal(String::new);
+    let mut managers_text = use_signal(String::new);
+    let mut reason_text = use_signal(String::new);
+    let mut preview_held = use_signal(|| None::<OrgMoveInput>);
+    let mut preview_note = use_signal(String::new);
+    let second = port.clone();
+    let previewed = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match preview_held.read().clone() {
+                Some(input) => {
+                    let result = p.preview_org_move(&input).await;
+                    Some((input, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut submit_held = use_signal(|| None::<OrgMoveSubmitDraft>);
+    let mut submit_note = use_signal(String::new);
+    let third = port.clone();
+    let submitted = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match submit_held.read().clone() {
+                Some(draft) => {
+                    let result = p.submit_org_move(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let form_now = OrgMoveForm {
+        position_id: seed.position_id.clone(),
+        expected_version: ver_text.read().clone(),
+        target_kind: seed.target_kind.clone(),
+        target_id: seed.target_id.clone(),
+        effective_at: eff_text.read().clone(),
+        timezone: tz_text.read().clone(),
+        reports_to_position_id: reports_text.read().clone(),
+        manager_assignments: managers_text.read().clone(),
+        reason: reason_text.read().clone(),
+    };
+    let preview_held_now = preview_held.read().clone();
+    let got_preview = previewed.read();
+    let preview_paired = (*got_preview).clone().flatten();
+    let preview_result = match (&preview_paired, &preview_held_now) {
+        (Some((input, result)), Some(held)) if input == held => Some(result.clone()),
+        _ => None,
+    };
+    let previewing = preview_held_now.is_some() && preview_result.is_none();
+    let preview_done = match &preview_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let preview_error = match &preview_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let preview_call_note = preview_note.read().clone();
+    let submit_held_now = submit_held.read().clone();
+    let got_submit = submitted.read();
+    let submit_paired = (*got_submit).clone().flatten();
+    let submit_result = match (&submit_paired, &submit_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let submitting = submit_held_now.is_some() && submit_result.is_none();
+    let submit_done = match &submit_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let submit_error = match &submit_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let submit_call_note = submit_note.read().clone();
+    let can_submit_now = match (&preview_held_now, &preview_done) {
+        (Some(input), Some(preview)) => can_submit_org_move(input, preview),
+        _ => false,
+    };
+    let preview_now = {
+        let form_val = form_now.clone();
+        let previewed_res = previewed;
+        Callback::new(move |_: ()| {
+            if preview_held.read().is_some() && (*previewed_res.read()).is_none() {
+                return;
+            }
+            preview_note.set(String::new());
+            match plan_org_move_preview(&form_val) {
+                Some(input) => {
+                    submit_held.set(None);
+                    preview_held.set(Some(input));
+                    let mut r = previewed_res;
+                    r.restart();
+                }
+                None => {
+                    preview_note.set(
+                        form_val
+                            .error()
+                            .unwrap_or_else(|| "Review this move and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let submit_now = {
+        let input_val = preview_held_now.clone();
+        let preview_val = preview_done.clone();
+        let submitted_res = submitted;
+        Callback::new(move |_: ()| {
+            if submit_held.read().is_some() && (*submitted_res.read()).is_none() {
+                return;
+            }
+            submit_note.set(String::new());
+            let (Some(input_val), Some(preview_val)) = (input_val.clone(), preview_val.clone())
+            else {
+                return;
+            };
+            let held_now = submit_held.read().clone();
+            match plan_org_move_submit(&held_now, &input_val, &preview_val) {
+                Some(draft) => {
+                    submit_held.set(Some(draft));
+                    let mut r = submitted_res;
+                    r.restart();
+                }
+                None => {
+                    submit_note.set("Preview this move before submitting.".to_owned());
+                }
+            }
+        })
+    };
+    let retry_preview = Callback::new(move |_: ()| {
+        let mut r = previewed;
+        r.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut r = submitted;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Move review", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Move review",
+                if !pair_ok {
+                    {not_found("Move review")}
+                } else {
+                    dl { class: "ppl-fields",
+                        div { class: "ppl-field", dt { "Source" } dd { "{kind.trim()} {id.trim()}" } }
+                        div { class: "ppl-field", dt { "Destination" } dd { "{target_kind.trim()} {target_id.trim()}" } }
+                    }
+                    if !supported {
+                        p { class: "ppl-muted", role: "status", "This destination is valid, but the position-move preview cannot review it yet. Open the source record to start the move there." }
+                    } else {
+                        div { class: "ppl-fields",
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-review-ver", "Expected version" }
+                                input {
+                                    id: "ppl-review-ver",
+                                    class: "ppl-input",
+                                    r#type: "number",
+                                    min: "1",
+                                    value: "{form_now.expected_version}",
+                                    oninput: move |event| ver_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-review-eff", "Effective time (epoch ms)" }
+                                input {
+                                    id: "ppl-review-eff",
+                                    class: "ppl-input",
+                                    r#type: "number",
+                                    min: "1",
+                                    value: "{form_now.effective_at}",
+                                    oninput: move |event| eff_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-review-zone", "Timezone" }
+                                input {
+                                    id: "ppl-review-zone",
+                                    class: "ppl-input",
+                                    value: "{form_now.timezone}",
+                                    oninput: move |event| tz_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-review-reports", "Reports to position (optional)" }
+                                input {
+                                    id: "ppl-review-reports",
+                                    class: "ppl-input",
+                                    value: "{form_now.reports_to_position_id}",
+                                    oninput: move |event| reports_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-review-mgrs", "Manager assignments (optional)" }
+                                input {
+                                    id: "ppl-review-mgrs",
+                                    class: "ppl-input",
+                                    placeholder: "engagement:manager; engagement:",
+                                    value: "{form_now.manager_assignments}",
+                                    oninput: move |event| managers_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-review-reason", "Reason" }
+                                input {
+                                    id: "ppl-review-reason",
+                                    class: "ppl-input",
+                                    value: "{form_now.reason}",
+                                    oninput: move |event| reason_text.set(event.value()),
+                                }
+                            }
+                        }
+                        div { class: "ppl-form-actions",
+                            button {
+                                class: "ppl-btn",
+                                disabled: previewing,
+                                onclick: move |_| preview_now.call(()),
+                                "Preview move"
+                            }
+                        }
+                        if !preview_call_note.is_empty() {
+                            p { class: "ppl-error", role: "alert", "{preview_call_note}" }
+                        }
+                        if let Some(error) = &preview_error {
+                            {fail_block(error, retry_preview)}
+                        }
+                        if let Some(done) = &preview_done {
+                            {org_move_preview_view(done)}
+                        }
+                        if can_submit_now {
+                            if !submit_call_note.is_empty() {
+                                p { class: "ppl-error", role: "alert", "{submit_call_note}" }
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: submitting,
+                                    onclick: move |_| submit_now.call(()),
+                                    "Submit move"
+                                }
+                            }
+                        }
+                        if let Some(done) = &submit_done {
+                            p { class: "ppl-muted", aria_live: "polite", "Scheduled position move {done.id} — {done.status} (version {done.version})" }
+                        }
+                        if let Some(error) = &submit_error {
+                            {fail_block(error, retry_submit)}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub const ACCESS_VIEWS: [&str; 4] = ["users", "roles", "teams", "organizations"];
+
+pub fn access_view_ok(view: &str) -> bool {
+    view.trim().is_empty() || ACCESS_VIEWS.contains(&view.trim())
+}
+
+pub fn access_view_kind(view: &str) -> Option<&'static str> {
+    match view.trim() {
+        "users" => Some("person"),
+        "teams" => Some("group"),
+        "organizations" => Some("identity"),
+        _ => None,
+    }
+}
+
+pub fn filter_access_entries(items: &[AccessEntry], view: &str) -> Vec<AccessEntry> {
+    match access_view_kind(view) {
+        Some(kind) => items
+            .iter()
+            .filter(|item| item.kind == kind)
+            .cloned()
+            .collect(),
+        None => items.to_vec(),
+    }
+}
+
+pub fn access_entry_row(entry: &AccessEntry) -> Row {
+    Row {
+        id: entry.id.clone(),
+        title: entry.label.clone(),
+        sub: join_bits(&[
+            &entry.kind,
+            &entry.status,
+            entry.email.as_deref().unwrap_or(""),
+        ]),
+        amount: entry
+            .access_status
+            .clone()
+            .unwrap_or_else(|| entry.account.clone()),
+    }
+}
+
+pub fn access_node_label(meta: &AccessMetadata, node: &str) -> String {
+    meta.tree
+        .iter()
+        .find(|item| item.id == node.trim())
+        .map(|item| item.label.clone())
+        .unwrap_or_else(|| "Company".to_owned())
+}
+
+pub fn access_role_name(meta: &AccessMetadata, role: &str) -> String {
+    meta.roles
+        .iter()
+        .find(|item| item.id == role.trim())
+        .map(|item| item.name.clone())
+        .unwrap_or_else(|| role.trim().to_owned())
+}
+
+pub fn access_assignment_label(meta: &AccessMetadata, assignment: &AccessAssignmentRow) -> String {
+    format!(
+        "{} · {} · {} · {}",
+        access_role_name(meta, &assignment.role),
+        assignment.scope_kind,
+        assignment
+            .scope_node_id
+            .as_deref()
+            .map(|node| access_node_label(meta, node))
+            .unwrap_or_else(|| "Company".to_owned()),
+        if assignment.active { "active" } else { "inactive" }
+    )
+}
+
+pub fn plan_access_compare(tray: &[String]) -> Option<Vec<String>> {
+    if tray.is_empty() || tray.len() > 4 {
+        return None;
+    }
+    let mut out: Vec<String> = Vec::new();
+    for id in tray {
+        let id = id.trim().to_owned();
+        if id.is_empty() || out.contains(&id) {
+            return None;
+        }
+        out.push(id);
+    }
+    Some(out)
+}
+
+pub fn access_tray_add(tray: &[String], assignment_id: &str) -> Option<Vec<String>> {
+    let id = assignment_id.trim().to_owned();
+    if id.is_empty() || tray.iter().any(|item| item.trim() == id) {
+        return None;
+    }
+    if tray.len() >= 4 {
+        return None;
+    }
+    let mut out = tray.to_vec();
+    out.push(id);
+    Some(out)
+}
+
+#[allow(non_snake_case)]
+pub fn UsersAccess(port: Arc<dyn PeoplePort>, holding_slug: String, preset: String) -> Element {
+    let view = preset;
+    let view_ok = access_view_ok(&view);
+    let mut node_pick = use_signal(String::new);
+    let mut query_text = use_signal(String::new);
+    let mut query_held = use_signal(String::new);
+    let mut cursor_held = use_signal(String::new);
+    let mut detail_asked = use_signal(|| None::<String>);
+    let mut detail_note = use_signal(String::new);
+    let mut tray = use_signal(Vec::<String>::new);
+    let mut compare_held = use_signal(|| None::<Vec<String>>);
+    let mut compare_note = use_signal(String::new);
+    let first = port.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let meta = p.get_access_metadata().await?;
+            let picked = node_pick.read().trim().to_owned();
+            let node = if picked.is_empty() {
+                meta.root.clone()
+            } else {
+                picked
+            };
+            let query = query_held.read().clone();
+            let cursor = cursor_held.read().clone();
+            let page = p.list_access_entries(&node, &query, &cursor).await?;
+            Ok::<_, PeopleError>((meta, page))
+        }
+    });
+    let second = port.clone();
+    let detail_res = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match detail_asked.read().clone() {
+                Some(id) => {
+                    let result = p.get_access_detail(&id).await;
+                    Some((id, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let third = port.clone();
+    let compare_res = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match compare_held.read().clone() {
+                Some(ids) => {
+                    let result = p.compare_access(&ids).await;
+                    Some((ids, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let pair_now = match crate::screens::view((*got).as_ref()) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let meta_now = pair_now.as_ref().map(|found| found.0.clone());
+    let page_now = pair_now.as_ref().map(|found| found.1.clone());
+    let shown = page_now
+        .as_ref()
+        .map(|page| filter_access_entries(&page.items, &view))
+        .unwrap_or_default();
+    let query_now = query_text.read().clone();
+    let query_held_now = query_held.read().clone();
+    let node_now = node_pick.read().clone();
+    let tray_now = tray.read().clone();
+    let compare_note_now = compare_note.read().clone();
+    let detail_note_now = detail_note.read().clone();
+    let detail_asked_now = detail_asked.read().clone();
+    let got_detail = detail_res.read();
+    let detail_paired = (*got_detail).clone().flatten();
+    let detail_result = match (&detail_paired, &detail_asked_now) {
+        (Some((id, result)), Some(asked)) if id == asked => Some(result.clone()),
+        _ => None,
+    };
+    let detail_now = match &detail_result {
+        Some(Ok(found)) => Some(found.clone()),
+        _ => None,
+    };
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut r = detail_res;
+        r.restart();
+    });
+    let compare_held_now = compare_held.read().clone();
+    let got_compare = compare_res.read();
+    let compare_paired = (*got_compare).clone().flatten();
+    let compare_result = match (&compare_paired, &compare_held_now) {
+        (Some((ids, result)), Some(held)) if ids == held => Some(result.clone()),
+        _ => None,
+    };
+    let retry_compare = Callback::new(move |_: ()| {
+        let mut r = compare_res;
+        r.restart();
+    });
+    let apply_search = {
+        let loaded_res = loaded;
+        Callback::new(move |_: ()| {
+            query_held.set(query_text.read().clone());
+            cursor_held.set(String::new());
+            let mut r = loaded_res;
+            r.restart();
+        })
+    };
+    let clear_search = {
+        let loaded_res = loaded;
+        Callback::new(move |_: ()| {
+            query_text.set(String::new());
+            query_held.set(String::new());
+            cursor_held.set(String::new());
+            let mut r = loaded_res;
+            r.restart();
+        })
+    };
+    let pick_node = {
+        let loaded_res = loaded;
+        Callback::new(move |node: String| {
+            node_pick.set(node);
+            cursor_held.set(String::new());
+            let mut r = loaded_res;
+            r.restart();
+        })
+    };
+    let load_more = {
+        let loaded_res = loaded;
+        let next = page_now
+            .as_ref()
+            .and_then(|page| page.next_cursor.clone())
+            .unwrap_or_default();
+        Callback::new(move |_: ()| {
+            if next.is_empty() {
+                return;
+            }
+            cursor_held.set(next.clone());
+            let mut r = loaded_res;
+            r.restart();
+        })
+    };
+    let open_entry = {
+        let detail_res2 = detail_res;
+        Callback::new(move |id: String| {
+            detail_note.set(String::new());
+            detail_asked.set(Some(id));
+            let mut r = detail_res2;
+            r.restart();
+        })
+    };
+    let add_compare = {
+        let compare_res2 = compare_res;
+        Callback::new(move |assignment_id: String| {
+            compare_note.set(String::new());
+            let current = tray.read().clone();
+            match access_tray_add(&current, &assignment_id) {
+                Some(next) => {
+                    compare_held.set(plan_access_compare(&next));
+                    tray.set(next);
+                    let mut r = compare_res2;
+                    r.restart();
+                }
+                None => {
+                    compare_note.set(
+                        "Choose up to four different assignments to compare.".to_owned(),
+                    );
+                }
+            }
+        })
+    };
+    let clear_compare = {
+        let compare_res2 = compare_res;
+        Callback::new(move |_: ()| {
+            tray.set(Vec::new());
+            compare_held.set(None);
+            compare_note.set(String::new());
+            let mut r = compare_res2;
+            r.restart();
+        })
+    };
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Users and access", &holding_slug)}
+            section { class: "ppl-card", aria_label: "People access explorer",
+                if !view_ok {
+                    {not_found("Users and access")}
+                } else {
+                    match crate::screens::view((*got).as_ref()) {
+                        View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry),
+                        View::Ready(_) => rsx! {
+                            if let (Some(meta), Some(page)) = (&meta_now, &page_now) {
+                                p { class: "ppl-muted",
+                                    if meta.full_directory {
+                                        "Organization and connected directories · external objects are read-only"
+                                    } else {
+                                        "Your ERPX subtree and linked directory identities"
+                                    }
+                                }
+                                div { class: "ppl-filters", role: "search",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-access-node", "Directory node" }
+                                        select {
+                                            id: "ppl-access-node",
+                                            class: "ppl-input",
+                                            value: "{node_now}",
+                                            onchange: move |event| pick_node.call(event.value()),
+                                            option { value: "", "Company root" }
+                                            for node in meta.tree.clone() {
+                                                option { key: "{node.id}", value: "{node.id}", "{node.label} · {node.kind}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-access-search", "Search people and groups" }
+                                        input {
+                                            id: "ppl-access-search",
+                                            class: "ppl-input",
+                                            r#type: "search",
+                                            value: "{query_now}",
+                                            oninput: move |event| query_text.set(event.value()),
+                                        }
+                                    }
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost ppl-filter-clear",
+                                        onclick: move |_| apply_search.call(()),
+                                        "Search"
+                                    }
+                                    if !query_held_now.is_empty() {
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost ppl-filter-clear",
+                                            onclick: move |_| clear_search.call(()),
+                                            "Clear search"
+                                        }
+                                    }
+                                }
+                                if view.trim() == "roles" {
+                                    h3 { class: "ppl-h2", "Roles in this workspace" }
+                                    if meta.roles.is_empty() {
+                                        p { class: "ppl-muted", "No roles are available to grant in this workspace." }
+                                    }
+                                    div { class: "ppl-rows",
+                                        for role in meta.roles.clone() {
+                                            div { key: "{role.id}", class: "ppl-row ppl-row-static",
+                                                span {
+                                                    span { class: "ppl-row-title", "{role.name}" }
+                                                }
+                                                span { class: "ppl-row-amount", "{role.id}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                p { class: "ppl-muted ppl-count", aria_live: "polite", "{shown.len()} shown · {page.total} results" }
+                                if shown.is_empty() {
+                                    p { class: "ppl-muted", "No people or groups match this view." }
+                                }
+                                div { class: "ppl-rows",
+                                    for entry in shown.clone() {
+                                        {
+                                            let row = access_entry_row(&entry);
+                                            let entry_id = entry.id.clone();
+                                            rsx! {
+                                                button {
+                                                    key: "{row.id}",
+                                                    class: "ppl-row",
+                                                    onclick: move |_| open_entry.call(entry_id.clone()),
+                                                    span {
+                                                        span { class: "ppl-row-title", "{row.title}" }
+                                                        span { class: "ppl-row-sub", "{row.sub}" }
+                                                    }
+                                                    span { class: "ppl-row-amount", "{row.amount}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if page.next_cursor.is_some() {
+                                    div { class: "ppl-form-actions",
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost",
+                                            onclick: move |_| load_more.call(()),
+                                            "Load more"
+                                        }
+                                    }
+                                }
+                                if !detail_note_now.is_empty() {
+                                    p { class: "ppl-error", role: "alert", "{detail_note_now}" }
+                                }
+                                if detail_asked_now.is_some() && detail_result.is_none() {
+                                    p { class: "ppl-muted", "Loading access object…" }
+                                }
+                                if let Some(Err(error)) = &detail_result {
+                                    {fail_block(error, retry_detail)}
+                                }
+                                if let Some(detail) = &detail_now {
+                                    {access_detail_view(detail, meta, add_compare)}
+                                    if let Some(person_id) = detail.entry.person_id.clone() {
+                                        h3 { class: "ppl-h2", "Person access" }
+                                        {PersonAccessPanel(port.clone(), person_id)}
+                                    }
+                                }
+                                if !tray_now.is_empty() {
+                                    h3 { class: "ppl-h2", "Compare assignments ({tray_now.len()} of 4)" }
+                                    div { class: "ppl-rows",
+                                        for assignment_id in tray_now.clone() {
+                                            div { key: "{assignment_id}", class: "ppl-row ppl-row-static",
+                                                span {
+                                                    span { class: "ppl-row-title", "{assignment_id}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !compare_note_now.is_empty() {
+                                        p { class: "ppl-error", role: "alert", "{compare_note_now}" }
+                                    }
+                                    if let Some(Err(error)) = &compare_result {
+                                        {fail_block(error, retry_compare)}
+                                    }
+                                    if let Some(Ok(comparison)) = &compare_result {
+                                        p { class: "ppl-muted", role: "status", "{comparison.decision_count} access decisions across the selected assignments." }
+                                        div { class: "ppl-rows",
+                                            for assignment in comparison.assignments.clone() {
+                                                div { key: "{assignment.id}", class: "ppl-row ppl-row-static",
+                                                    span {
+                                                        span { class: "ppl-row-title", "{access_assignment_label(meta, &assignment)}" }
+                                                    }
+                                                    span { class: "ppl-row-amount", "{assignment.id}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-form-actions",
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost",
+                                            onclick: move |_| clear_compare.call(()),
+                                            "Clear comparison"
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn access_detail_view(
+    detail: &AccessDetail,
+    meta: &AccessMetadata,
+    add_compare: Callback<String>,
+) -> Element {
+    let entry = &detail.entry;
+    rsx! {
+        h3 { class: "ppl-h2", "Access object" }
+        dl { class: "ppl-fields",
+            div { class: "ppl-field", dt { "Label" } dd { "{entry.label}" } }
+            div { class: "ppl-field", dt { "Kind" } dd { "{entry.kind}" } }
+            if let Some(email) = &entry.email {
+                div { class: "ppl-field", dt { "Email" } dd { "{email}" } }
+            }
+            div { class: "ppl-field", dt { "Status" } dd { "{entry.status}" } }
+            div { class: "ppl-field", dt { "Account" } dd { "{entry.account}" } }
+            div { class: "ppl-field", dt { "Source" } dd { "{entry.source}" } }
+            div { class: "ppl-field", dt { "Sync" } dd { "{entry.sync}" } }
+            if let Some(notice) = &entry.access_status {
+                div { class: "ppl-field", dt { "Access" } dd { "{notice}" } }
+            }
+        }
+        h3 { class: "ppl-h2", "Work context" }
+        if detail.assignments.is_empty() {
+            p { class: "ppl-muted", "No ERPX assignments in this work context." }
+        }
+        div { class: "ppl-rows",
+            for assignment in detail.assignments.clone() {
+                {
+                    let assignment_id = assignment.id.clone();
+                    let add_compare = add_compare.clone();
+                    rsx! {
+                        div { key: "{assignment.id}", class: "ppl-row ppl-row-static",
+                            span {
+                                span { class: "ppl-row-title", "{access_assignment_label(meta, &assignment)}" }
+                            }
+                            button {
+                                class: "ppl-btn ppl-btn-ghost",
+                                onclick: move |_| add_compare.call(assignment_id.clone()),
+                                "Compare"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !detail.memberships.is_empty() {
+            h3 { class: "ppl-h2", "Directory memberships" }
+            div { class: "ppl-rows",
+                for membership in detail.memberships.clone() {
+                    div { key: "{membership.group_id}", class: "ppl-row ppl-row-static",
+                        span {
+                            span { class: "ppl-row-title", "{membership.label}" }
+                        }
+                        span { class: "ppl-row-amount", "{membership.group_id}" }
+                    }
+                }
+            }
+        }
+        if !detail.linked.is_empty() {
+            h3 { class: "ppl-h2", "Linked directory identities" }
+            div { class: "ppl-rows",
+                for linked in detail.linked.clone() {
+                    {
+                        let row = access_entry_row(&linked);
+                        rsx! {
+                            div { key: "{row.id}", class: "ppl-row ppl-row-static",
+                                span {
+                                    span { class: "ppl-row-title", "{row.title}" }
+                                    span { class: "ppl-row-sub", "{row.sub}" }
+                                }
+                                span { class: "ppl-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if detail.group_edge_count > 0 || detail.mapping_count > 0 {
+            p { class: "ppl-muted", "Group edges {detail.group_edge_count} · ERPX mappings {detail.mapping_count}" }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn UsersAccessUsers(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    UsersAccess(port, holding_slug, "users".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn UsersAccessRoles(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    UsersAccess(port, holding_slug, "roles".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn UsersAccessTeams(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    UsersAccess(port, holding_slug, "teams".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn UsersAccessOrganizations(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    UsersAccess(port, holding_slug, "organizations".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn BenefitsEnrollmentsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_benefits(false).await }
+    });
+    let mut query = use_signal(String::new);
+    let mut state_pick = use_signal(String::new);
+    let mut plan_pick = use_signal(String::new);
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let workspace_now = match view((*got).as_ref()) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let query_text = query.read().clone();
+    let state_text = state_pick.read().clone();
+    let plan_text = plan_pick.read().clone();
+    let filtered = workspace_now
+        .as_ref()
+        .map(|found| {
+            filter_elections(found, &query_text, &state_text)
+                .into_iter()
+                .filter(|item| plan_text.trim().is_empty() || item.plan_id == plan_text.trim())
+                .collect::<Vec<BenefitElection>>()
+        })
+        .unwrap_or_default();
+    let total = workspace_now.as_ref().map(|found| found.elections.len()).unwrap_or(0);
+    let plans = workspace_now
+        .as_ref()
+        .map(|found| {
+            found
+                .plans
+                .iter()
+                .map(|plan| (plan.id.clone(), plan.name.clone()))
+                .collect::<Vec<(String, String)>>()
+        })
+        .unwrap_or_default();
+    let states = workspace_now
+        .as_ref()
+        .map(election_statuses_of)
+        .unwrap_or_default();
+    let clear_filters = Callback::new(move |_: ()| {
+        query.set(String::new());
+        state_pick.set(String::new());
+        plan_pick.set(String::new());
+    });
+    let filtered_active =
+        !query_text.trim().is_empty() || !state_text.trim().is_empty() || !plan_text.trim().is_empty();
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Benefit enrollments", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Benefit enrollments",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(_) => rsx! {
+                        if let Some(found) = &workspace_now {
+                            if let Some(note) = benefit_purchase_note(found.purchase.as_ref()) {
+                                p { class: "ppl-muted", "{note}" }
+                            }
+                            if total > 0 {
+                                div { class: "ppl-filters", role: "search",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-enroll-search", "Search enrollments" }
+                                        input {
+                                            id: "ppl-enroll-search",
+                                            class: "ppl-input",
+                                            r#type: "search",
+                                            placeholder: "Employee, plan or reference",
+                                            value: "{query_text}",
+                                            oninput: move |event| query.set(event.value()),
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-enroll-plan", "Plan" }
+                                        select {
+                                            id: "ppl-enroll-plan",
+                                            class: "ppl-input",
+                                            value: "{plan_text}",
+                                            onchange: move |event| plan_pick.set(event.value()),
+                                            option { value: "", "All plans" }
+                                            for (plan_id, plan_name) in plans.clone() {
+                                                option { key: "{plan_id}", value: "{plan_id}", "{plan_name}" }
+                                            }
+                                        }
+                                    }
+                                    if states.len() > 1 {
+                                        div { class: "ppl-filter",
+                                            label { class: "ppl-label", r#for: "ppl-enroll-state", "State" }
+                                            select {
+                                                id: "ppl-enroll-state",
+                                                class: "ppl-input",
+                                                value: "{state_text}",
+                                                onchange: move |event| state_pick.set(event.value()),
+                                                option { value: "", "All states" }
+                                                for state in states.clone() {
+                                                    option { key: "{state}", value: "{state}", "{state}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if filtered_active {
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost ppl-filter-clear",
+                                            onclick: move |_| clear_filters.call(()),
+                                            "Clear search"
+                                        }
+                                    }
+                                }
+                                p { class: "ppl-muted ppl-count", aria_live: "polite", "{filtered.len()} of {total} enrollments" }
+                            }
+                            if total == 0 {
+                                div { class: "ppl-empty",
+                                    p { class: "ppl-empty-title", "No enrollments yet" }
+                                    p { class: "ppl-muted", "Benefit enrollments in your scope will appear here." }
+                                }
+                            }
+                            if total > 0 && filtered.is_empty() {
+                                div { class: "ppl-empty",
+                                    p { class: "ppl-empty-title", "No enrollments match" }
+                                    p { class: "ppl-muted", "Try a different search or clear the filters." }
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        onclick: move |_| clear_filters.call(()),
+                                        "Clear search"
+                                    }
+                                }
+                            }
+                            div { class: "ppl-rows",
+                                for election in filtered.clone() {
+                                    {
+                                        let row = election_row(&election);
+                                        rsx! {
+                                            div { key: "{row.id}", class: "ppl-row ppl-row-static",
+                                                span {
+                                                    span { class: "ppl-row-title", "{row.title}" }
+                                                    span { class: "ppl-row-sub", "{row.sub}" }
+                                                }
+                                                span { class: "ppl-row-amount", "{row.amount}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub fn holding_template_row(template: &HoldingTemplate) -> Row {
+    let adopted = match template.adopted_version {
+        Some(version) => format!("Company uses v{version}"),
+        None => "Not adopted".to_owned(),
+    };
+    Row {
+        id: template.id.clone(),
+        title: format!("{} · v{}", template.name, template.version),
+        sub: format!(
+            "{adopted} · {} shared fields",
+            template.definition.attributes.len()
+        ),
+        amount: format!("record v{}", template.version),
+    }
+}
+
+pub fn holding_template_rows(data: &HoldingTemplatesData) -> Vec<Row> {
+    data.templates.iter().map(holding_template_row).collect()
+}
+
+pub fn selected_holding_template<'a>(
+    data: &'a HoldingTemplatesData,
+    id: &str,
+) -> Option<&'a HoldingTemplate> {
+    data.templates.iter().find(|template| template.id == id)
+}
+
+pub fn can_publish_holding_template(data: &HoldingTemplatesData) -> bool {
+    data.can_publish
+}
+
+pub fn can_preview_holding_template(
+    data: &HoldingTemplatesData,
+    template: &HoldingTemplate,
+) -> bool {
+    data.can_adopt
+        && (template.definition.attributes.is_empty() || data.can_publish)
+}
+
+pub fn can_adopt_holding_template(
+    data: &HoldingTemplatesData,
+    template: &HoldingTemplate,
+    preview: &HoldingTemplateAdopted,
+) -> bool {
+    can_preview_holding_template(data, template) && run_digest_ok(preview.preview_token.trim())
+}
+
+fn holding_template_task_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|line| line.trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+fn holding_template_tasks_error(tasks: &[String]) -> bool {
+    tasks.len() > 50
+        || tasks
+            .iter()
+            .any(|task| !(2..=300).contains(&task.chars().count()))
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HoldingTemplateForm {
+    pub name: String,
+    pub onboarding_text: String,
+    pub offboarding_text: String,
+    pub reason: String,
+}
+
+impl HoldingTemplateForm {
+    pub fn from_template(template: &HoldingTemplate) -> Self {
+        Self {
+            name: template.name.clone(),
+            onboarding_text: template.definition.onboarding_tasks.join("\n"),
+            offboarding_text: template.definition.offboarding_tasks.join("\n"),
+            reason: String::new(),
+        }
+    }
+
+    pub fn error(&self) -> Option<String> {
+        if !(2..=120).contains(&self.name.trim().chars().count()) {
+            return Some("Enter a template name between 2 and 120 characters.".to_owned());
+        }
+        if holding_template_tasks_error(&holding_template_task_lines(&self.onboarding_text))
+            || holding_template_tasks_error(&holding_template_task_lines(&self.offboarding_text))
+        {
+            return Some(
+                "Use onboarding and offboarding tasks of 2 to 300 characters, at most 50 each."
+                    .to_owned(),
+            );
+        }
+        if !(3..=1000).contains(&self.reason.trim().chars().count()) {
+            return Some("Enter a publish reason between 3 and 1000 characters.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self) -> bool {
+        self.error().is_none()
+    }
+
+    pub fn request(&self, template: Option<&HoldingTemplate>) -> Option<HoldingTemplatePublish> {
+        if !self.ok() {
+            return None;
+        }
+        Some(HoldingTemplatePublish {
+            id: template.map(|found| found.id.clone()),
+            expected_version: template.map(|found| found.version).unwrap_or(0),
+            name: self.name.trim().to_owned(),
+            definition: HoldingTemplateDefinition {
+                onboarding_tasks: holding_template_task_lines(&self.onboarding_text),
+                offboarding_tasks: holding_template_task_lines(&self.offboarding_text),
+                attributes: template
+                    .map(|found| found.definition.attributes.clone())
+                    .unwrap_or_default(),
+            },
+            reason: self.reason.trim().to_owned(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldingTemplatePublishDraft {
+    pub req: HoldingTemplatePublish,
+    pub key: String,
+}
+
+pub fn plan_holding_template_publish(
+    current: &Option<HoldingTemplatePublishDraft>,
+    template: Option<&HoldingTemplate>,
+    form: &HoldingTemplateForm,
+) -> Option<HoldingTemplatePublishDraft> {
+    let req = form.request(template)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-holding-template-publish")?;
+    Some(HoldingTemplatePublishDraft { req, key })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HoldingTemplatePreviewForm {
+    pub reason: String,
+}
+
+impl HoldingTemplatePreviewForm {
+    pub fn error(&self) -> Option<String> {
+        if !(3..=1000).contains(&self.reason.trim().chars().count()) {
+            return Some("Enter a preview reason between 3 and 1000 characters.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self) -> bool {
+        self.error().is_none()
+    }
+
+    pub fn request(&self, template: &HoldingTemplate) -> Option<HoldingTemplatePreview> {
+        if !self.ok() || template.version < 1 {
+            return None;
+        }
+        Some(HoldingTemplatePreview {
+            template_id: template.id.clone(),
+            revision: template.version,
+            reason: self.reason.trim().to_owned(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldingTemplatePreviewDraft {
+    pub req: HoldingTemplatePreview,
+    pub key: String,
+}
+
+pub fn plan_holding_template_preview(
+    current: &Option<HoldingTemplatePreviewDraft>,
+    template: &HoldingTemplate,
+    form: &HoldingTemplatePreviewForm,
+) -> Option<HoldingTemplatePreviewDraft> {
+    let req = form.request(template)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-holding-template-preview")?;
+    Some(HoldingTemplatePreviewDraft { req, key })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HoldingTemplateAdoptForm {
+    pub reason: String,
+}
+
+impl HoldingTemplateAdoptForm {
+    pub fn error(&self) -> Option<String> {
+        if !(3..=1000).contains(&self.reason.trim().chars().count()) {
+            return Some("Enter an adopt reason between 3 and 1000 characters.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self) -> bool {
+        self.error().is_none()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldingTemplateAdoptDraft {
+    pub req: HoldingTemplateAdopt,
+    pub key: String,
+}
+
+pub fn plan_holding_template_adopt(
+    current: &Option<HoldingTemplateAdoptDraft>,
+    preview_draft: &HoldingTemplatePreviewDraft,
+    preview: &HoldingTemplateAdopted,
+    form: &HoldingTemplateAdoptForm,
+) -> Option<HoldingTemplateAdoptDraft> {
+    if !form.ok() || !run_digest_ok(preview.preview_token.trim()) {
+        return None;
+    }
+    let req = HoldingTemplateAdopt {
+        template_id: preview_draft.req.template_id.clone(),
+        revision: preview_draft.req.revision,
+        reason: form.reason.trim().to_owned(),
+        preview_token: preview.preview_token.trim().to_owned(),
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-holding-template-adopt")?;
+    Some(HoldingTemplateAdoptDraft { req, key })
+}
+
+fn holding_template_detail(template: &HoldingTemplate) -> Element {
+    let adopted = match template.adopted_version {
+        Some(version) => format!("Company uses v{version}"),
+        None => "Not adopted".to_owned(),
+    };
+    let onboarding = template.definition.onboarding_tasks.join(", ");
+    let offboarding = template.definition.offboarding_tasks.join(", ");
+    let fields = template
+        .definition
+        .attributes
+        .iter()
+        .map(|field| field.label.clone())
+        .collect::<Vec<_>>()
+        .join(", ");
+    rsx! {
+        dl { class: "ppl-fields",
+            div { class: "ppl-field", dt { "Name" } dd { "{template.name} · v{template.version}" } }
+            div { class: "ppl-field", dt { "Adoption" } dd { "{adopted}" } }
+            div { class: "ppl-field", dt { "Onboarding tasks" } dd { if onboarding.is_empty() { "None" } else { "{onboarding}" } } }
+            div { class: "ppl-field", dt { "Offboarding tasks" } dd { if offboarding.is_empty() { "None" } else { "{offboarding}" } } }
+            div { class: "ppl-field", dt { "Shared fields" } dd { if fields.is_empty() { "None" } else { "{fields}" } } }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn HoldingTemplatesList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_holding_templates().await }
+    });
+    let mut selected = use_signal(String::new);
+    let mut edit_id = use_signal(String::new);
+    let mut p_name = use_signal(String::new);
+    let mut p_onboard = use_signal(String::new);
+    let mut p_offboard = use_signal(String::new);
+    let mut p_reason = use_signal(String::new);
+    let mut p_held = use_signal(|| None::<HoldingTemplatePublishDraft>);
+    let mut p_note = use_signal(String::new);
+    let mut pv_reason = use_signal(String::new);
+    let mut pv_held = use_signal(|| None::<HoldingTemplatePreviewDraft>);
+    let mut pv_note = use_signal(String::new);
+    let mut ad_reason = use_signal(String::new);
+    let mut ad_held = use_signal(|| None::<HoldingTemplateAdoptDraft>);
+    let mut ad_note = use_signal(String::new);
+    let second = port.clone();
+    let p_sent = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match p_held.read().clone() {
+                Some(draft) => {
+                    let result = p.publish_holding_template(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let third = port.clone();
+    let pv_sent = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match pv_held.read().clone() {
+                Some(draft) => {
+                    let result = p.preview_holding_template(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let fourth = port.clone();
+    let ad_sent = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match ad_held.read().clone() {
+                Some(draft) => {
+                    let result = p.adopt_holding_template(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = loaded.read();
+    let data_now = match view((*got).as_ref()) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let can_publish_now = data_now
+        .as_ref()
+        .map(can_publish_holding_template)
+        .unwrap_or(false);
+    let can_adopt_now = data_now.as_ref().map(|found| found.can_adopt).unwrap_or(false);
+    let selected_text = selected.read().clone();
+    let selected_template = data_now
+        .as_ref()
+        .and_then(|found| selected_holding_template(found, &selected_text))
+        .cloned();
+    let edit_text = edit_id.read().clone();
+    let edit_template = data_now
+        .as_ref()
+        .and_then(|found| selected_holding_template(found, &edit_text))
+        .cloned();
+    let p_held_now = p_held.read().clone();
+    let p_paired = (*p_sent.read()).clone().flatten();
+    let p_result = match (&p_paired, &p_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let p_busy = p_held_now.is_some() && p_result.is_none();
+    let p_done = match &p_result {
+        Some(Ok(done)) => Some(format!("Published · {} · v{}", done.id, done.version)),
+        _ => None,
+    };
+    let p_call_error = match &p_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+    let pv_held_now = pv_held.read().clone();
+    let pv_paired = (*pv_sent.read()).clone().flatten();
+    let pv_result = match (&pv_paired, &pv_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let pv_busy = pv_held_now.is_some() && pv_result.is_none();
+    let pv_preview_now = match &pv_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let pv_call_error = match &pv_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+    let ad_held_now = ad_held.read().clone();
+    let ad_paired = (*ad_sent.read()).clone().flatten();
+    let ad_result = match (&ad_paired, &ad_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let ad_busy = ad_held_now.is_some() && ad_result.is_none();
+    let ad_done = match &ad_result {
+        Some(Ok(done)) => Some(format!("Adopted for this Company · {}", done.message)),
+        _ => None,
+    };
+    let ad_call_error = match &ad_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let submit_publish = {
+        let sent_res = p_sent;
+        let edit_snap = edit_template.clone();
+        let allowed = can_publish_now;
+        Callback::new(move |_: ()| {
+            if !allowed {
+                return;
+            }
+            if p_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            p_note.set(String::new());
+            let form = HoldingTemplateForm {
+                name: p_name.read().clone(),
+                onboarding_text: p_onboard.read().clone(),
+                offboarding_text: p_offboard.read().clone(),
+                reason: p_reason.read().clone(),
+            };
+            let held_now = p_held.read().clone();
+            match plan_holding_template_publish(&held_now, edit_snap.as_ref(), &form) {
+                Some(draft) => {
+                    p_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    p_note.set(
+                        form.error()
+                            .unwrap_or_else(|| "Review this template and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let submit_preview = {
+        let sent_res = pv_sent;
+        let template_snap = selected_template.clone();
+        let data_snap = data_now.clone();
+        Callback::new(move |_: ()| {
+            if pv_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            pv_note.set(String::new());
+            let (Some(found), Some(template)) = (data_snap.clone(), template_snap.clone())
+            else {
+                return;
+            };
+            if !can_preview_holding_template(&found, &template) {
+                pv_note.set("Your role cannot preview this template for adoption.".to_owned());
+                return;
+            }
+            let form = HoldingTemplatePreviewForm {
+                reason: pv_reason.read().clone(),
+            };
+            let held_now = pv_held.read().clone();
+            match plan_holding_template_preview(&held_now, &template, &form) {
+                Some(draft) => {
+                    ad_held.set(None);
+                    ad_note.set(String::new());
+                    pv_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    pv_note.set(
+                        form.error()
+                            .unwrap_or_else(|| "Review this template and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let submit_adopt = {
+        let sent_res = ad_sent;
+        let draft_snap = pv_held_now.clone();
+        let preview_snap = pv_preview_now.clone();
+        Callback::new(move |_: ()| {
+            if ad_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            ad_note.set(String::new());
+            let (Some(draft), Some(preview)) = (draft_snap.clone(), preview_snap.clone())
+            else {
+                ad_note.set("Preview this template again before adopting.".to_owned());
+                return;
+            };
+            let form = HoldingTemplateAdoptForm {
+                reason: ad_reason.read().clone(),
+            };
+            let held_now = ad_held.read().clone();
+            match plan_holding_template_adopt(&held_now, &draft, &preview, &form) {
+                Some(adopt_draft) => {
+                    ad_held.set(Some(adopt_draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    ad_note.set(
+                        form.error()
+                            .unwrap_or_else(|| "Preview this template again before adopting.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let open_template = Callback::new(move |id: String| {
+        selected.set(id);
+        pv_held.set(None);
+        pv_note.set(String::new());
+        ad_held.set(None);
+        ad_note.set(String::new());
+    });
+    let edit_template_open = {
+        let data_snap = data_now.clone();
+        Callback::new(move |id: String| {
+            let Some(found) = data_snap.clone() else {
+                return;
+            };
+            let Some(template) = selected_holding_template(&found, &id) else {
+                return;
+            };
+            let form = HoldingTemplateForm::from_template(template);
+            edit_id.set(id);
+            p_name.set(form.name);
+            p_onboard.set(form.onboarding_text);
+            p_offboard.set(form.offboarding_text);
+            p_reason.set(form.reason);
+            p_held.set(None);
+            p_note.set(String::new());
+        })
+    };
+    let new_template = Callback::new(move |_: ()| {
+        edit_id.set(String::new());
+        p_name.set(String::new());
+        p_onboard.set(String::new());
+        p_offboard.set(String::new());
+        p_reason.set(String::new());
+        p_held.set(None);
+        p_note.set(String::new());
+    });
+    let p_name_text = p_name.read().clone();
+    let p_onboard_text = p_onboard.read().clone();
+    let p_offboard_text = p_offboard.read().clone();
+    let p_reason_text = p_reason.read().clone();
+    let p_note_text = p_note.read().clone();
+    let pv_reason_text = pv_reason.read().clone();
+    let pv_note_text = pv_note.read().clone();
+    let ad_reason_text = ad_reason.read().clone();
+    let ad_note_text = ad_note.read().clone();
+    let rows_now = data_now
+        .as_ref()
+        .map(holding_template_rows)
+        .unwrap_or_default();
+    let preview_allowed_now = match (&data_now, &selected_template) {
+        (Some(found), Some(template)) => can_preview_holding_template(found, template),
+        _ => false,
+    };
+    let adopt_allowed_now = match (&data_now, &selected_template, &pv_preview_now) {
+        (Some(found), Some(template), Some(preview)) => {
+            can_adopt_holding_template(found, template, preview)
+        }
+        _ => false,
+    };
+    let preview_onboard_text = pv_preview_now
+        .as_ref()
+        .map(|preview| preview.onboarding_tasks.join(", "))
+        .unwrap_or_default();
+    let preview_offboard_text = pv_preview_now
+        .as_ref()
+        .map(|preview| preview.offboarding_tasks.join(", "))
+        .unwrap_or_default();
+    let preview_fields_text = pv_preview_now
+        .as_ref()
+        .map(|preview| preview.attributes.join(", "))
+        .unwrap_or_default();
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Holding HR templates", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Holding HR templates",
+                h2 { class: "ppl-h2", "Holding HR templates" }
+                p { class: "ppl-muted", "Holding templates carry onboarding and offboarding tasks and shared person fields. Publishing needs the roles-manage permission. Adopting a template for this Company needs organization-manage and a fresh preview first." }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_list),
+                    View::Ready(_) => rsx! {
+                        if let Some(found) = &data_now {
+                            if found.templates.is_empty() {
+                                div { class: "ppl-empty",
+                                    p { class: "ppl-empty-title", "No Holding templates yet" }
+                                    p { class: "ppl-muted", "Published Holding templates in your scope will appear here." }
+                                }
+                            }
+                            div { class: "ppl-rows",
+                                for row in rows_now.clone() {
+                                    div { key: "{row.id}", class: "ppl-row",
+                                        span {
+                                            span { class: "ppl-row-title", "{row.title}" }
+                                            span { class: "ppl-row-sub", "{row.sub}" }
+                                        }
+                                        span { class: "ppl-row-amount", "{row.amount}" }
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost",
+                                            onclick: {
+                                                let row_id = row.id.clone();
+                                                move |_| open_template.call(row_id.clone())
+                                            },
+                                            "Open"
+                                        }
+                                        if can_publish_now {
+                                            button {
+                                                class: "ppl-btn ppl-btn-ghost",
+                                                onclick: {
+                                                    let row_id = row.id.clone();
+                                                    move |_| edit_template_open.call(row_id.clone())
+                                                },
+                                                "Edit"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(template) = &selected_template {
+                                {holding_template_detail(template)}
+                                h3 { class: "ppl-h2", "Preview adoption" }
+                                if !can_adopt_now {
+                                    p { class: "ppl-muted", "Your role cannot adopt Holding templates for this Company." }
+                                } else if !preview_allowed_now {
+                                    p { class: "ppl-muted", "This template has shared fields. Previewing and adopting it also needs the roles-manage permission." }
+                                } else {
+                                    div { class: "ppl-filters",
+                                        div { class: "ppl-filter",
+                                            label { class: "ppl-label", r#for: "ppl-htemplate-preview-reason", "Preview reason" }
+                                            input {
+                                                id: "ppl-htemplate-preview-reason",
+                                                class: "ppl-input",
+                                                r#type: "text",
+                                                value: "{pv_reason_text}",
+                                                oninput: move |event| pv_reason.set(event.value()),
+                                            }
+                                        }
+                                    }
+                                    if !pv_note_text.is_empty() {
+                                        p { class: "ppl-error", role: "alert", "{pv_note_text}" }
+                                    }
+                                    if let Some(text) = pv_call_error {
+                                        p { class: "ppl-error", role: "alert", "{text}" }
+                                    }
+                                    div { class: "ppl-form-actions",
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost",
+                                            disabled: pv_busy,
+                                            onclick: move |_| submit_preview.call(()),
+                                            if pv_busy { "Previewing…" } else { "Preview adoption" }
+                                        }
+                                    }
+                                }
+                                if let Some(preview) = &pv_preview_now {
+                                    h3 { class: "ppl-h2", "Review Company adoption" }
+                                    p { class: "ppl-muted", "{preview.message}" }
+                                    dl { class: "ppl-fields",
+                                        div { class: "ppl-field", dt { "Onboarding tasks" } dd { "{preview_onboard_text}" } }
+                                        div { class: "ppl-field", dt { "Offboarding tasks" } dd { "{preview_offboard_text}" } }
+                                        div { class: "ppl-field", dt { "Shared fields" } dd { "{preview_fields_text}" } }
+                                    }
+                                    if adopt_allowed_now {
+                                        div { class: "ppl-filters",
+                                            div { class: "ppl-filter",
+                                                label { class: "ppl-label", r#for: "ppl-htemplate-adopt-reason", "Adopt reason" }
+                                                input {
+                                                    id: "ppl-htemplate-adopt-reason",
+                                                    class: "ppl-input",
+                                                    r#type: "text",
+                                                    value: "{ad_reason_text}",
+                                                    oninput: move |event| ad_reason.set(event.value()),
+                                                }
+                                            }
+                                        }
+                                        if !ad_note_text.is_empty() {
+                                            p { class: "ppl-error", role: "alert", "{ad_note_text}" }
+                                        }
+                                        if let Some(text) = ad_done {
+                                            p { class: "ppl-muted", role: "status", "{text}" }
+                                            button {
+                                                class: "ppl-btn ppl-btn-ghost",
+                                                onclick: move |_| retry_list.call(()),
+                                                "Reload templates"
+                                            }
+                                        }
+                                        if let Some(text) = ad_call_error {
+                                            p { class: "ppl-error", role: "alert", "{text}" }
+                                        }
+                                        div { class: "ppl-form-actions",
+                                            button {
+                                                class: "ppl-btn",
+                                                disabled: ad_busy,
+                                                onclick: move |_| submit_adopt.call(()),
+                                                if ad_busy { "Adopting…" } else { "Adopt for Company" }
+                                            }
+                                        }
+                                    } else {
+                                        p { class: "ppl-muted", "Preview this template again before adopting." }
+                                    }
+                                }
+                            }
+                            h3 { class: "ppl-h2",
+                                if edit_text.is_empty() { "Create a Holding template" } else { "Publish a new revision" }
+                            }
+                            if !can_publish_now {
+                                p { class: "ppl-muted", "Your role cannot publish Holding templates." }
+                            } else {
+                                div { class: "ppl-filters",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-htemplate-name", "Name" }
+                                        input {
+                                            id: "ppl-htemplate-name",
+                                            class: "ppl-input",
+                                            r#type: "text",
+                                            value: "{p_name_text}",
+                                            oninput: move |event| p_name.set(event.value()),
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-htemplate-reason", "Publish reason" }
+                                        input {
+                                            id: "ppl-htemplate-reason",
+                                            class: "ppl-input",
+                                            r#type: "text",
+                                            value: "{p_reason_text}",
+                                            oninput: move |event| p_reason.set(event.value()),
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-fields",
+                                    div { class: "ppl-field",
+                                        label { class: "ppl-label", r#for: "ppl-htemplate-onboarding", "Onboarding tasks" }
+                                        textarea {
+                                            id: "ppl-htemplate-onboarding",
+                                            class: "ppl-input ppl-textarea",
+                                            value: "{p_onboard_text}",
+                                            placeholder: "One task per line",
+                                            oninput: move |event| p_onboard.set(event.value()),
+                                        }
+                                    }
+                                    div { class: "ppl-field",
+                                        label { class: "ppl-label", r#for: "ppl-htemplate-offboarding", "Offboarding tasks" }
+                                        textarea {
+                                            id: "ppl-htemplate-offboarding",
+                                            class: "ppl-input ppl-textarea",
+                                            value: "{p_offboard_text}",
+                                            placeholder: "One task per line",
+                                            oninput: move |event| p_offboard.set(event.value()),
+                                        }
+                                    }
+                                }
+                                if !p_note_text.is_empty() {
+                                    p { class: "ppl-error", role: "alert", "{p_note_text}" }
+                                }
+                                if let Some(text) = p_done {
+                                    p { class: "ppl-muted", role: "status", "{text}" }
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        onclick: move |_| retry_list.call(()),
+                                        "Reload templates"
+                                    }
+                                }
+                                if let Some(text) = p_call_error {
+                                    p { class: "ppl-error", role: "alert", "{text}" }
+                                }
+                                div { class: "ppl-form-actions",
+                                    button {
+                                        class: "ppl-btn",
+                                        disabled: p_busy,
+                                        onclick: move |_| submit_publish.call(()),
+                                        if p_busy { "Publishing…" } else { "Publish template" }
+                                    }
+                                    if !edit_text.is_empty() {
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost",
+                                            onclick: move |_| new_template.call(()),
+                                            "Create new instead"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod mapping_tests {
     use super::*;
@@ -26296,5 +32813,1283 @@ mod core_setup_tests {
         let second = plan_pay_group_create(&Some(first.clone()), &pg).expect("pg plan 2");
         assert_eq!(first.key, second.key);
         assert!(key_ok(&first.key));
+    }
+
+    fn access_facts(
+        status: &str,
+        engagement_status: Option<&str>,
+    ) -> PersonDirectoryFacts {
+        let mut found = facts(Some("eng-1"));
+        found.status = status.to_owned();
+        found.engagement_status = engagement_status.map(str::to_owned);
+        found
+    }
+
+    fn access_form() -> AccessGrantForm {
+        AccessGrantForm {
+            role: "employee".to_owned(),
+            scope: "branch".to_owned(),
+            expires_at: "2026-06-01".to_owned(),
+        }
+    }
+
+    #[test]
+    fn access_form_gates_match_server() {
+        assert!(access_form().ok());
+        let mut form = access_form();
+        form.role = "superuser".to_owned();
+        assert!(!form.ok());
+        let mut form = access_form();
+        form.scope = "world".to_owned();
+        assert!(!form.ok());
+        let mut form = access_form();
+        form.role = "it_admin".to_owned();
+        assert!(!form.ok());
+        form.scope = "holding".to_owned();
+        assert!(form.ok());
+        let mut form = access_form();
+        form.expires_at = "2026-02-30".to_owned();
+        assert!(!form.ok());
+        let req = access_form().request(" person-1 ");
+        assert_eq!(req.person_id, "person-1");
+        assert_eq!(req.role, "employee");
+    }
+
+    #[test]
+    fn person_access_gate_matrix() {
+        let ready = access_facts("active", Some("active"));
+        assert!(can_invite_person_access(&ready, "branch"));
+        assert!(can_grant_person_access(&ready, "branch"));
+        assert!(can_invite_person_access(&ready, "department"));
+        assert!(can_invite_person_access(&ready, "holding"));
+
+        let inactive = access_facts("inactive", Some("active"));
+        assert!(!can_invite_person_access(&inactive, "branch"));
+        assert!(!can_grant_person_access(&inactive, "branch"));
+
+        let ended = access_facts("active", Some("ended"));
+        assert!(!can_invite_person_access(&ended, "branch"));
+        assert!(!can_grant_person_access(&ended, "branch"));
+
+        let mut no_email = access_facts("active", Some("active"));
+        no_email.email = String::new();
+        assert!(!can_invite_person_access(&no_email, "branch"));
+        assert!(can_grant_person_access(&no_email, "branch"));
+
+        let mut no_department = access_facts("active", Some("active"));
+        no_department.department_id = None;
+        assert!(!can_invite_person_access(&no_department, "department"));
+        assert!(!can_grant_person_access(&no_department, "department"));
+        assert!(can_grant_person_access(&no_department, "branch"));
+
+        assert!(!can_invite_person_access(&ready, "world"));
+        assert!(can_act_on_person_invitation(&ready, "invite-1"));
+        assert!(!can_act_on_person_invitation(&ready, " "));
+        assert!(can_act_on_person_invitation(&inactive, "invite-1"));
+    }
+
+    #[test]
+    fn plan_person_access_gates_and_key_replay() {
+        let ready = access_facts("active", Some("active"));
+        let form = access_form();
+        let invite = plan_person_invite(&None, &ready, &form, "person-1").expect("invite");
+        let again = plan_person_invite(&Some(invite.clone()), &ready, &form, "person-1")
+            .expect("invite replay");
+        assert_eq!(invite.key, again.key);
+        assert!(key_ok(&invite.key));
+        let mut changed = form.clone();
+        changed.expires_at = "2026-07-01".to_owned();
+        let reminted =
+            plan_person_invite(&Some(invite.clone()), &ready, &changed, "person-1")
+                .expect("invite remint");
+        assert_ne!(invite.key, reminted.key);
+        assert!(plan_person_invite(&None, &ready, &form, "person-2").is_none());
+        let ended = access_facts("active", Some("ended"));
+        assert!(plan_person_invite(&None, &ended, &form, "person-1").is_none());
+        assert!(plan_person_grant(&None, &ended, &form, "person-1").is_none());
+
+        let grant = plan_person_grant(&None, &ready, &form, "person-1").expect("grant");
+        let grant_again = plan_person_grant(&Some(grant.clone()), &ready, &form, "person-1")
+            .expect("grant replay");
+        assert_eq!(grant.key, grant_again.key);
+        assert_ne!(grant.key, invite.key);
+
+        let revoke =
+            plan_person_revoke_access(&None, &ready, "assign-9", "person-1").expect("revoke");
+        let revoke_again =
+            plan_person_revoke_access(&Some(revoke.clone()), &ready, "assign-9", "person-1")
+                .expect("revoke replay");
+        assert_eq!(revoke.key, revoke_again.key);
+        assert!(plan_person_revoke_access(&None, &ready, " ", "person-1").is_none());
+        assert!(plan_person_revoke_access(&None, &ready, "assign-9", "person-2").is_none());
+
+        let retry = plan_person_invitation(&None, &ready, "retry", "invite-1", "person-1")
+            .expect("retry");
+        let retry_again =
+            plan_person_invitation(&Some(retry.clone()), &ready, "retry", "invite-1", "person-1")
+                .expect("retry replay");
+        assert_eq!(retry.key, retry_again.key);
+        let revoke_inv =
+            plan_person_invitation(&Some(retry.clone()), &ready, "revoke", "invite-1", "person-1")
+                .expect("revoke invitation");
+        assert_ne!(retry.key, revoke_inv.key);
+        assert!(plan_person_invitation(&None, &ready, "resend", "invite-1", "person-1").is_none());
+        assert!(plan_person_invitation(&None, &ready, "retry", " ", "person-1").is_none());
+    }
+}
+
+#[cfg(test)]
+mod exit_screen_tests {
+    use super::*;
+
+    fn graph_row(key: &str, fit: Option<f64>, performance: Option<f64>) -> EvaluationGraphRow {
+        EvaluationGraphRow {
+            key: key.to_owned(),
+            name: format!("Person {key}"),
+            job_title: "Engineer".to_owned(),
+            department: Some("Engineering".to_owned()),
+            status: Some("confirmed".to_owned()),
+            fit,
+            performance,
+            difficulty: Some(2.0),
+            responsibility: Some(4.0),
+            coverage: 80.0,
+            conclusion: "meets_role".to_owned(),
+            compa_ratio: Some(110.0),
+            comp_missing: None,
+        }
+    }
+
+    #[test]
+    fn graph_points_gate_compensation_and_use_axes() {
+        let denied = EvaluationGraphWorkspace {
+            rows: vec![graph_row("eng-1", Some(90.0), Some(4.0))],
+            can_compensation: false,
+        };
+        assert!(graph_points(&denied, "pay", false).is_empty());
+        assert!(graph_points(&denied, "work", false).is_empty());
+        assert_eq!(graph_points(&denied, "skill", false).len(), 1);
+        assert_eq!(graph_kinds(false), vec!["skill"]);
+        assert_eq!(graph_default_kind(false), "skill");
+        assert_eq!(graph_default_kind(true), "pay");
+        let allowed = EvaluationGraphWorkspace {
+            rows: vec![
+                graph_row("eng-1", Some(90.0), Some(4.0)),
+                graph_row("eng-2", None, Some(3.0)),
+            ],
+            can_compensation: true,
+        };
+        let skill = graph_points(&allowed, "skill", false);
+        assert_eq!(skill.len(), 1);
+        assert!(skill[0].at_or_above_x_ref && skill[0].at_or_above_y_ref);
+        assert_eq!(skill[0].radius, 8.0);
+        let work = graph_points(&allowed, "work", false);
+        assert_eq!(work.len(), 2);
+        assert_eq!(work[0].radius, 13.0);
+        let work_resp = graph_points(&allowed, "work", true);
+        assert_eq!(work_resp[0].x, 4.0);
+        assert_eq!(graph_missing(&allowed, "skill", false).len(), 1);
+        let axes = graph_axes("pay", false, &graph_points(&allowed, "pay", false));
+        assert_eq!(axes.x_ref, 100.0);
+        assert!(axes.x_max >= 150.0);
+        assert_eq!(graph_coord_x(axes.x_max, axes.x_max), 825.0);
+        assert_eq!(graph_coord_y(0.0, axes.y_max), 440.0);
+        assert_eq!(graph_num(4.5), "4.5");
+        assert_eq!(graph_num(100.0), "100");
+        assert!(graph_point_title(&skill[0]).contains("Person eng-1"));
+    }
+
+    #[test]
+    fn move_review_pairs_support_and_form() {
+        assert!(move_review_pair_ok("person", "position"));
+        assert!(move_review_pair_ok("position", "department"));
+        assert!(move_review_pair_ok("position", "level"));
+        assert!(move_review_pair_ok("department", "branch"));
+        assert!(!move_review_pair_ok("person", "department"));
+        assert!(!move_review_pair_ok("position", "branch"));
+        assert!(move_review_supported("position", "level"));
+        assert!(!move_review_supported("person", "position"));
+        let form = move_review_form("position", "pos-1", "level", "lvl-1").expect("form");
+        assert_eq!(form.position_id, "pos-1");
+        assert_eq!(form.target_id, "lvl-1");
+        assert_eq!(form.timezone, "Asia/Bangkok");
+        assert!(move_review_form("person", "p1", "position", "pos-1").is_none());
+        assert!(move_review_form("position", " ", "level", "lvl-1").is_none());
+    }
+
+    fn access_entry(id: &str, kind: &str) -> AccessEntry {
+        AccessEntry {
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            label: id.to_owned(),
+            email: None,
+            user_id: None,
+            person_id: None,
+            connection_id: None,
+            external_id: None,
+            source: "ERPX".to_owned(),
+            status: "active".to_owned(),
+            account: "ERPX account".to_owned(),
+            sync: "Local record".to_owned(),
+            access_status: None,
+            nodes: vec!["company-1".to_owned()],
+        }
+    }
+
+    #[test]
+    fn access_views_filter_and_tray_rules() {
+        assert!(access_view_ok(""));
+        assert!(access_view_ok("users"));
+        assert!(!access_view_ok("devices"));
+        assert_eq!(access_view_kind("users"), Some("person"));
+        assert_eq!(access_view_kind("teams"), Some("group"));
+        assert_eq!(access_view_kind("organizations"), Some("identity"));
+        assert_eq!(access_view_kind("roles"), None);
+        let items = vec![
+            access_entry("person:1", "person"),
+            access_entry("group:1", "group"),
+            access_entry("identity:1", "identity"),
+        ];
+        assert_eq!(filter_access_entries(&items, "users").len(), 1);
+        assert_eq!(filter_access_entries(&items, "teams")[0].id, "group:1");
+        assert_eq!(filter_access_entries(&items, "").len(), 3);
+        let meta = AccessMetadata {
+            tree: vec![AccessNode {
+                id: "company-1".to_owned(),
+                parent_id: None,
+                kind: "company".to_owned(),
+                label: "Acme".to_owned(),
+                source: "ERPX".to_owned(),
+                status: "active".to_owned(),
+                child_count: 0,
+            }],
+            root: "company-1".to_owned(),
+            full_directory: false,
+            can_manage: false,
+            current_user_id: "user-1".to_owned(),
+            roles: vec![AccessRoleRow {
+                id: "hr_admin".to_owned(),
+                name: "HR Admin".to_owned(),
+            }],
+            scope_kind: "holding".to_owned(),
+            scope_node_id: None,
+        };
+        assert_eq!(access_node_label(&meta, "company-1"), "Acme");
+        assert_eq!(access_node_label(&meta, "missing"), "Company");
+        assert_eq!(access_role_name(&meta, "hr_admin"), "HR Admin");
+        assert_eq!(access_tray_add(&[], "asg-1").expect("add").len(), 1);
+        assert!(access_tray_add(&["asg-1".to_owned()], "asg-1").is_none());
+        let full = vec!["a".into(), "b".into(), "c".into(), "d".into()];
+        assert!(access_tray_add(&full, "e").is_none());
+        assert_eq!(
+            plan_access_compare(&["asg-1".to_owned()]).expect("plan"),
+            vec!["asg-1".to_owned()]
+        );
+        assert!(plan_access_compare(&[]).is_none());
+        assert!(plan_access_compare(&["a".into(), "a".into()]).is_none());
+    }
+
+    #[test]
+    fn payroll_month_helpers_pick_currency() {
+        let rows = vec![
+            PayrollMonthRow {
+                pay_month: "2026-10".to_owned(),
+                currency: "THB".to_owned(),
+                run_count: 1,
+                headcount: 2,
+                gross_minor: 100,
+                deductions_minor: 10,
+                employer_cost_minor: 5,
+                net_minor: 90,
+            },
+            PayrollMonthRow {
+                pay_month: "2026-10".to_owned(),
+                currency: "USD".to_owned(),
+                run_count: 1,
+                headcount: 1,
+                gross_minor: 50,
+                deductions_minor: 0,
+                employer_cost_minor: 0,
+                net_minor: 50,
+            },
+        ];
+        assert_eq!(payroll_month_currencies(&rows), vec!["THB", "USD"]);
+        assert_eq!(payroll_month_row(&rows, "USD").expect("usd").net_minor, 50);
+        assert!(payroll_month_row(&rows, "EUR").is_none());
+        assert_eq!(payroll_month_rows(&rows).len(), 2);
+    }
+
+    fn plan() -> BenefitPlan {
+        BenefitPlan {
+            id: "plan-1".to_owned(),
+            name: "Health".to_owned(),
+            provider: "Provider".to_owned(),
+            coverage_type: "family".to_owned(),
+            currency: "THB".to_owned(),
+            employee_deduction_minor: 100,
+            employer_cost_minor: 200,
+            effective_from: "2026-01-01".to_owned(),
+            effective_to: None,
+            status: "draft".to_owned(),
+            version: 2,
+            created_by: "creator-1".to_owned(),
+            reviewed_by: None,
+            created_at: 1,
+            updated_at: 1,
+            required_eligibility_code: None,
+        }
+    }
+
+    #[test]
+    fn benefit_plan_record_helpers_and_action_gate() {
+        let workspace = BenefitWorkspace {
+            actor_id: "reviewer-1".to_owned(),
+            can_write: true,
+            can_review: true,
+            can_manage_documents: false,
+            work_context: "a".repeat(64),
+            plans: vec![plan()],
+            windows: Vec::new(),
+            dependents: Vec::new(),
+            elections: Vec::new(),
+            purchase: None,
+        };
+        let found = selected_benefit_plan(&workspace, "plan-1").expect("plan");
+        assert_eq!(found.name, "Health");
+        assert!(selected_benefit_plan(&workspace, "missing").is_none());
+        assert!(benefit_plan_elections(&workspace, "plan-1").is_empty());
+        assert_eq!(plan_actions(&workspace, found), vec!["publish", "reject"]);
+        let draft = plan_benefit_record_action(
+            &None,
+            &workspace,
+            "plan",
+            "plan-1",
+            "publish",
+            "Confirmed by HR",
+            "",
+        )
+        .expect("draft");
+        assert_eq!(draft.req.entity, "plan");
+        assert_eq!(draft.req.expected_version, 2);
+        assert!(key_ok(&draft.key));
+        let own = BenefitWorkspace {
+            actor_id: "creator-1".to_owned(),
+            ..workspace.clone()
+        };
+        assert!(plan_benefit_record_action(
+            &None,
+            &own,
+            "plan",
+            "plan-1",
+            "publish",
+            "Confirmed by HR",
+            "",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn clearance_record_helpers_scope_tasks_and_owners() {
+        let data = LifecycleData {
+            cases: vec![crate::port::LifecycleCase {
+                id: "case-1".to_owned(),
+                kind: "offboarding".to_owned(),
+                status: "scheduled".to_owned(),
+                version: 3,
+                person_id: "person-1".to_owned(),
+                engagement_id: "eng-1".to_owned(),
+                effective_at: 1000,
+                departure_reason: Some("retirement".to_owned()),
+                cutoff_effective: false,
+            }],
+            tasks: vec![
+                LifecycleTask {
+                    id: "task-1".to_owned(),
+                    position_id: None,
+                    case_id: Some("case-1".to_owned()),
+                    clearance_type: Some("payroll".to_owned()),
+                    title: "Payroll check".to_owned(),
+                    status: "pending".to_owned(),
+                    version: 1,
+                },
+                LifecycleTask {
+                    id: "task-2".to_owned(),
+                    position_id: None,
+                    case_id: Some("other".to_owned()),
+                    clearance_type: Some("kit".to_owned()),
+                    title: "Kit".to_owned(),
+                    status: "pending".to_owned(),
+                    version: 1,
+                },
+            ],
+            positions: Vec::new(),
+            nodes: Vec::new(),
+            roster: Vec::new(),
+            clearance_owners: vec![crate::port::LifecycleOwner {
+                id: "owner-1".to_owned(),
+                name: "Pat".to_owned(),
+                payroll: true,
+                finance: false,
+                equipment: true,
+            }],
+            can_prepare: false,
+            can_manage: true,
+            can_review: false,
+            settings: crate::port::LifecycleSettings::default(),
+            purchase: None,
+        };
+        assert!(selected_clearance_case(&data, "case-1").is_some());
+        assert!(selected_clearance_case(&data, "missing").is_none());
+        let tasks = clearance_case_tasks(&data, "case-1");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].id, "task-1");
+        assert!(can_complete_clearance_task(&data, tasks[0]));
+        assert_eq!(
+            clearance_owner_flags(&data.clearance_owners[0]),
+            vec!["payroll", "equipment"]
+        );
+        let draft = plan_clearance_complete(&None, &data, tasks[0]).expect("draft");
+        assert_eq!(draft.req.expected_version, 1);
+        assert!(key_ok(&draft.key));
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_open_tests {
+    use super::*;
+
+    fn data(can_manage: bool) -> LifecycleData {
+        LifecycleData {
+            cases: vec![
+                crate::port::LifecycleCase {
+                    id: "case-draft".to_owned(),
+                    kind: "onboarding".to_owned(),
+                    status: "draft".to_owned(),
+                    version: 3,
+                    person_id: "person-1".to_owned(),
+                    engagement_id: "eng-1".to_owned(),
+                    effective_at: 1_893_456_000_000,
+                    departure_reason: Some("other".to_owned()),
+                    cutoff_effective: false,
+                },
+                crate::port::LifecycleCase {
+                    id: "case-done".to_owned(),
+                    kind: "onboarding".to_owned(),
+                    status: "scheduled".to_owned(),
+                    version: 2,
+                    person_id: "person-1".to_owned(),
+                    engagement_id: "eng-1".to_owned(),
+                    effective_at: 1_893_456_000_000,
+                    departure_reason: None,
+                    cutoff_effective: false,
+                },
+            ],
+            tasks: Vec::new(),
+            positions: vec![
+                crate::port::LifecyclePosition {
+                    id: "pos-1".to_owned(),
+                    title: "Engineer".to_owned(),
+                    version: 1,
+                    package_id: None,
+                    branch_id: None,
+                    department_id: None,
+                    level_id: Some("lvl-1".to_owned()),
+                    active: true,
+                },
+                crate::port::LifecyclePosition {
+                    id: "pos-old".to_owned(),
+                    title: "Legacy role".to_owned(),
+                    version: 1,
+                    package_id: None,
+                    branch_id: None,
+                    department_id: None,
+                    level_id: Some("lvl-1".to_owned()),
+                    active: false,
+                },
+            ],
+            nodes: Vec::new(),
+            roster: vec![
+                crate::port::LifecycleRoster {
+                    person_id: "person-1".to_owned(),
+                    name: "Ada Lovelace".to_owned(),
+                    engagement_id: Some("eng-1".to_owned()),
+                    position_id: Some("pos-old".to_owned()),
+                    manager_person_id: None,
+                    status: "active".to_owned(),
+                },
+                crate::port::LifecycleRoster {
+                    person_id: "person-2".to_owned(),
+                    name: "Pat Manager".to_owned(),
+                    engagement_id: Some("eng-2".to_owned()),
+                    position_id: None,
+                    manager_person_id: None,
+                    status: "active".to_owned(),
+                },
+                crate::port::LifecycleRoster {
+                    person_id: "person-3".to_owned(),
+                    name: "Sam No Engagement".to_owned(),
+                    engagement_id: None,
+                    position_id: None,
+                    manager_person_id: None,
+                    status: "active".to_owned(),
+                },
+            ],
+            clearance_owners: vec![crate::port::LifecycleOwner {
+                id: "owner-1".to_owned(),
+                name: "Pat".to_owned(),
+                payroll: true,
+                finance: false,
+                equipment: true,
+            }],
+            can_prepare: false,
+            can_manage,
+            can_review: false,
+            settings: crate::port::LifecycleSettings::default(),
+            purchase: None,
+        }
+    }
+
+    fn valid_form() -> LifecycleForm {
+        LifecycleForm {
+            case_id: String::new(),
+            kind: "onboarding".to_owned(),
+            person_id: "person-1".to_owned(),
+            position_id: "pos-1".to_owned(),
+            manager_person_id: String::new(),
+            accept_recommended_pay: false,
+            accept_recommended_leave: true,
+            effective_at: "1893456000000".to_owned(),
+            departure_reason: "other".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+            clearance_equipment: String::new(),
+            clearance_payroll: String::new(),
+            clearance_finance: String::new(),
+            last_working_date: String::new(),
+            reason: "Joining the team".to_owned(),
+        }
+    }
+
+    fn preview(
+        ready: bool,
+        legacy: Option<crate::port::LifecycleLegacyCase>,
+    ) -> LifecyclePreview {
+        LifecyclePreview {
+            recommendation: None,
+            token: "a".repeat(64),
+            ready,
+            blockers: if ready {
+                Vec::new()
+            } else {
+                vec!["IT has not prepared access.".to_owned()]
+            },
+            legacy_case_to_supersede: legacy,
+            definition: None,
+            removed: Vec::new(),
+            added: Vec::new(),
+            accounts: Vec::new(),
+            affected_positions: Vec::new(),
+            affected_people: vec!["Ada Lovelace".to_owned()],
+            affected_computers: Vec::new(),
+        }
+    }
+
+    fn offboarding_form() -> LifecycleForm {
+        let mut form = valid_form();
+        form.kind = "offboarding".to_owned();
+        form.position_id = String::new();
+        form.accept_recommended_pay = false;
+        form.accept_recommended_leave = false;
+        form.last_working_date = "2026-12-31".to_owned();
+        form
+    }
+
+    #[test]
+    fn lifecycle_form_gates_match_server() {
+        let found = data(true);
+        let form = valid_form();
+        assert!(form.ok(&found, true));
+        assert!(form.ok(&found, false));
+        let req = form.request(&found, false).expect("request");
+        assert_eq!(req.person_id, "person-1");
+        assert_eq!(req.engagement_id, "eng-1");
+        assert_eq!(req.position_id.as_deref(), Some("pos-1"));
+        assert_eq!(req.manager_person_id, None);
+        assert_eq!(req.expected_version, 0);
+        assert_eq!(req.id, None);
+        assert_eq!(req.effective_at, 1_893_456_000_000);
+        assert_eq!(req.departure_reason, "other");
+
+        let denied = data(false);
+        assert!(!can_manage_lifecycle(&denied));
+        assert!(form.error(&denied, false).is_some());
+        assert!(form.request(&denied, false).is_none());
+
+        let mut bad_kind = valid_form();
+        bad_kind.kind = "bogus".to_owned();
+        assert!(bad_kind.error(&found, false).is_some());
+
+        let offboarding = offboarding_form();
+        assert!(offboarding.error(&found, true).is_some());
+        assert!(offboarding.ok(&found, false));
+        let out_req = offboarding.request(&found, false).expect("offboarding request");
+        assert_eq!(out_req.position_id, None);
+        assert_eq!(out_req.last_working_date.as_deref(), Some("2026-12-31"));
+
+        let mut outgoing_pay = offboarding.clone();
+        outgoing_pay.accept_recommended_pay = true;
+        assert!(outgoing_pay.error(&found, false).is_some());
+
+        let mut retirement_transfer = valid_form();
+        retirement_transfer.kind = "transfer".to_owned();
+        retirement_transfer.departure_reason = "retirement".to_owned();
+        assert!(retirement_transfer.error(&found, false).is_some());
+
+        let mut retirement = offboarding.clone();
+        retirement.departure_reason = "retirement".to_owned();
+        retirement.clearance_equipment = "owner-1".to_owned();
+        assert!(retirement.ok(&found, false));
+        let mut unknown_owner = retirement.clone();
+        unknown_owner.clearance_payroll = "owner-9".to_owned();
+        assert!(unknown_owner.error(&found, false).is_some());
+
+        let mut inactive = valid_form();
+        inactive.position_id = "pos-old".to_owned();
+        assert!(inactive.error(&found, true).is_some());
+
+        let mut unknown_manager = valid_form();
+        unknown_manager.manager_person_id = "person-9".to_owned();
+        assert!(unknown_manager.error(&found, false).is_some());
+
+        let mut no_engagement = valid_form();
+        no_engagement.person_id = "person-3".to_owned();
+        assert!(no_engagement.error(&found, false).is_some());
+
+        let mut bad_timezone = valid_form();
+        bad_timezone.timezone = "Bad Zone".to_owned();
+        assert!(bad_timezone.error(&found, false).is_some());
+
+        let mut short_reason = valid_form();
+        short_reason.reason = "No".to_owned();
+        assert!(short_reason.error(&found, false).is_some());
+
+        let mut bad_last = offboarding.clone();
+        bad_last.last_working_date = "2026-02-30".to_owned();
+        assert!(bad_last.error(&found, false).is_some());
+
+        let mut defaulted = valid_form();
+        defaulted.timezone = String::new();
+        defaulted.departure_reason = String::new();
+        let defaulted_req = defaulted.request(&found, false).expect("defaults");
+        assert_eq!(defaulted_req.timezone, "Asia/Bangkok");
+        assert_eq!(defaulted_req.departure_reason, "other");
+    }
+
+    #[test]
+    fn lifecycle_plans_validate_and_reuse_keys() {
+        let found = data(true);
+        let form = valid_form();
+        let preview_draft =
+            plan_lifecycle_preview(&None, &found, &form, false).expect("preview plan");
+        assert!(key_ok(&preview_draft.key));
+        let reused =
+            plan_lifecycle_preview(&Some(preview_draft.clone()), &found, &form, false)
+                .expect("reused preview plan");
+        assert_eq!(reused.key, preview_draft.key);
+        let mut changed = form.clone();
+        changed.reason = "A different reason".to_owned();
+        let changed_draft =
+            plan_lifecycle_preview(&Some(preview_draft.clone()), &found, &changed, false)
+                .expect("changed preview plan");
+        assert_ne!(changed_draft.key, preview_draft.key);
+
+        assert!(plan_lifecycle_draft(&None, &found, &form, true).is_some());
+        let mut offboarding = offboarding_form();
+        offboarding.last_working_date = String::new();
+        assert!(plan_lifecycle_draft(&None, &found, &offboarding, false).is_none());
+        offboarding.last_working_date = "2026-12-31".to_owned();
+        assert!(plan_lifecycle_draft(&None, &found, &offboarding, false).is_some());
+
+        let placement_draft =
+            plan_lifecycle_preview(&None, &found, &form, true).expect("placement preview");
+        let legacy = crate::port::LifecycleLegacyCase {
+            id: "case-old".to_owned(),
+            version: 2,
+            status: "draft".to_owned(),
+            kind: "onboarding".to_owned(),
+            effective_at: 1_800_000_000_000,
+        };
+        let ready = preview(true, Some(legacy.clone()));
+        let submit = plan_lifecycle_submit(&None, &placement_draft, &ready).expect("submit");
+        assert_eq!(submit.token.chars().count(), 64);
+        assert_eq!(
+            submit.supersede,
+            Some(BatchSupersede {
+                id: "case-old".to_owned(),
+                expected_version: 2,
+            })
+        );
+        let reused_submit =
+            plan_lifecycle_submit(&Some(submit.clone()), &placement_draft, &ready)
+                .expect("reused submit");
+        assert_eq!(reused_submit.key, submit.key);
+
+        let blocked = preview(false, Some(legacy.clone()));
+        assert!(plan_lifecycle_submit(&None, &placement_draft, &blocked).is_none());
+        let case_submit =
+            plan_lifecycle_submit(&None, &preview_draft, &blocked).expect("case submit");
+        assert_eq!(case_submit.supersede, None);
+        assert!(!case_submit.placement_only);
+
+        let mut short_token = preview(true, None);
+        short_token.token = "short".to_owned();
+        assert!(plan_lifecycle_submit(&None, &preview_draft, &short_token).is_none());
+
+        let mut open_offboarding = offboarding_form();
+        open_offboarding.last_working_date = String::new();
+        let off_preview =
+            plan_lifecycle_preview(&None, &found, &open_offboarding, false).expect("preview");
+        assert!(
+            plan_lifecycle_submit(&None, &off_preview, &preview(true, None)).is_none()
+        );
+    }
+
+    #[test]
+    fn lifecycle_edit_form_uses_case_version_and_editable_gate() {
+        let found = data(true);
+        let mut form = valid_form();
+        form.case_id = "case-draft".to_owned();
+        let req = form.request(&found, false).expect("edit request");
+        assert_eq!(req.id.as_deref(), Some("case-draft"));
+        assert_eq!(req.expected_version, 3);
+
+        let preview_draft =
+            plan_lifecycle_preview(&None, &found, &form, true).expect("edit preview");
+        let self_legacy = crate::port::LifecycleLegacyCase {
+            id: "case-draft".to_owned(),
+            version: 3,
+            status: "draft".to_owned(),
+            kind: "onboarding".to_owned(),
+            effective_at: 1_893_456_000_000,
+        };
+        assert!(
+            plan_lifecycle_submit(&None, &preview_draft, &preview(true, Some(self_legacy)))
+                .is_none()
+        );
+
+        let mut finished = valid_form();
+        finished.case_id = "case-done".to_owned();
+        assert!(finished.error(&found, false).is_some());
+        assert!(finished.request(&found, false).is_none());
+
+        let mut wrong_person = valid_form();
+        wrong_person.case_id = "case-draft".to_owned();
+        wrong_person.person_id = "person-2".to_owned();
+        assert!(wrong_person.error(&found, false).is_some());
+
+        let mut missing = valid_form();
+        missing.case_id = "case-missing".to_owned();
+        assert!(missing.error(&found, false).is_some());
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_writes_tests {
+    use super::*;
+
+    fn case(status: &str, version: i64, cutoff: bool) -> crate::port::LifecycleCase {
+        crate::port::LifecycleCase {
+            id: "case-1".to_owned(),
+            kind: "onboarding".to_owned(),
+            status: status.to_owned(),
+            version,
+            person_id: "person-1".to_owned(),
+            engagement_id: "eng-1".to_owned(),
+            effective_at: 1_893_456_000_000,
+            departure_reason: None,
+            cutoff_effective: cutoff,
+        }
+    }
+
+    fn roster(status: &str) -> crate::port::LifecycleRoster {
+        crate::port::LifecycleRoster {
+            person_id: "person-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            engagement_id: Some("eng-1".to_owned()),
+            position_id: None,
+            manager_person_id: None,
+            status: status.to_owned(),
+        }
+    }
+
+    fn write_data(can_manage: bool) -> LifecycleData {
+        LifecycleData {
+            cases: vec![
+                case("draft", 2, false),
+                case("completed", 2, false),
+                case("scheduled", 2, true),
+            ],
+            tasks: Vec::new(),
+            positions: vec![crate::port::LifecyclePosition {
+                id: "pos-1".to_owned(),
+                title: "Engineer".to_owned(),
+                version: 1,
+                package_id: None,
+                branch_id: None,
+                department_id: None,
+                level_id: Some("lvl-1".to_owned()),
+                active: true,
+            }],
+            nodes: Vec::new(),
+            roster: vec![roster("ended"), roster("active")],
+            clearance_owners: vec![crate::port::LifecycleOwner {
+                id: "owner-1".to_owned(),
+                name: "Pat".to_owned(),
+                payroll: true,
+                finance: false,
+                equipment: false,
+            }],
+            can_prepare: false,
+            can_manage,
+            can_review: false,
+            settings: crate::port::LifecycleSettings {
+                version: 4,
+                it_assignee_id: Some("owner-1".to_owned()),
+                onboarding_tasks: vec!["Prepare laptop".to_owned()],
+                offboarding_tasks: vec!["Return equipment".to_owned()],
+            },
+            purchase: None,
+        }
+    }
+
+    fn purchase(new_work: bool, settle_existing: bool) -> crate::port::LifecyclePurchase {
+        crate::port::LifecyclePurchase {
+            new_work,
+            settle_existing,
+            history: true,
+            revision: "rev-1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn lifecycle_cancel_gate_matches_server_status_and_purchase() {
+        let found = write_data(true);
+        assert!(can_cancel_lifecycle_case(&found, &found.cases[0]));
+        assert!(!can_cancel_lifecycle_case(&found, &found.cases[1]));
+        assert!(!can_cancel_lifecycle_case(&found, &found.cases[2]));
+        assert_eq!(cancellable_lifecycle_cases(&found).len(), 1);
+        let denied = write_data(false);
+        assert!(!can_cancel_lifecycle_case(&denied, &denied.cases[0]));
+        let mut no_settle = write_data(true);
+        no_settle.purchase = Some(purchase(true, false));
+        assert!(!can_cancel_lifecycle_case(&no_settle, &no_settle.cases[0]));
+        assert!(lifecycle_purchase_note(&no_settle).is_none());
+        no_settle.purchase = Some(purchase(false, false));
+        assert!(lifecycle_purchase_note(&no_settle).is_some());
+        let mut stale = write_data(true);
+        stale.cases[0].version = 0;
+        assert!(!can_cancel_lifecycle_case(&stale, &stale.cases[0]));
+    }
+
+    #[test]
+    fn lifecycle_cancel_plan_reuses_key_until_case_changes() {
+        let found = write_data(true);
+        let first =
+            plan_lifecycle_cancel(&None, &found, &found.cases[0]).expect("cancel plan");
+        assert_eq!(first.req.expected_version, 2);
+        assert!(key_ok(&first.key));
+        let again =
+            plan_lifecycle_cancel(&Some(first.clone()), &found, &found.cases[0]).expect("again");
+        assert_eq!(again.key, first.key);
+        let mut changed = found.clone();
+        changed.cases[0].version = 3;
+        let reminted =
+            plan_lifecycle_cancel(&Some(first.clone()), &changed, &changed.cases[0])
+                .expect("reminted");
+        assert_eq!(reminted.req.expected_version, 3);
+        assert!(plan_lifecycle_cancel(&None, &found, &found.cases[1]).is_none());
+    }
+
+    #[test]
+    fn lifecycle_rehire_gate_and_form_match_server() {
+        let found = write_data(true);
+        assert!(can_rehire_lifecycle_person(&found, &found.roster[0]));
+        assert!(!can_rehire_lifecycle_person(&found, &found.roster[1]));
+        let denied = write_data(false);
+        assert!(!can_rehire_lifecycle_person(&denied, &denied.roster[0]));
+        let mut no_new = write_data(true);
+        no_new.purchase = Some(purchase(false, true));
+        assert!(!can_rehire_lifecycle_person(&no_new, &no_new.roster[0]));
+
+        let form = LifecycleRehireForm {
+            engagement_id: "eng-1".to_owned(),
+            position_id: "pos-1".to_owned(),
+            start_date: "2026-03-02".to_owned(),
+            reason: "Returning engineer".to_owned(),
+        };
+        assert!(form.error(&found).is_none());
+        let req = form.request(&found).expect("rehire request");
+        assert_eq!(req.person_id, "person-1");
+        assert_eq!(req.engagement_id, "eng-1");
+        assert_eq!(req.position_id, "pos-1");
+
+        let mut inactive = form.clone();
+        inactive.position_id = "pos-old".to_owned();
+        assert!(inactive.error(&found).is_some());
+        assert!(inactive.request(&found).is_none());
+
+        let mut bad_date = form.clone();
+        bad_date.start_date = "2023-02-29".to_owned();
+        assert!(bad_date.error(&found).is_some());
+
+        let mut short_reason = form.clone();
+        short_reason.reason = "No".to_owned();
+        assert!(short_reason.error(&found).is_some());
+    }
+
+    #[test]
+    fn lifecycle_rehire_plan_reuses_key_until_input_changes() {
+        let found = write_data(true);
+        let form = LifecycleRehireForm {
+            engagement_id: "eng-1".to_owned(),
+            position_id: "pos-1".to_owned(),
+            start_date: "2026-03-02".to_owned(),
+            reason: "Returning engineer".to_owned(),
+        };
+        let first = plan_lifecycle_rehire(&None, &found, &form).expect("rehire plan");
+        assert!(key_ok(&first.key));
+        let again = plan_lifecycle_rehire(&Some(first.clone()), &found, &form).expect("again");
+        assert_eq!(again.key, first.key);
+        let mut changed = form.clone();
+        changed.reason = "Returning after a break".to_owned();
+        let reminted =
+            plan_lifecycle_rehire(&Some(first.clone()), &found, &changed).expect("reminted");
+        assert_ne!(reminted.key, first.key);
+    }
+
+    #[test]
+    fn lifecycle_settings_gate_requires_topic_and_manage() {
+        let found = write_data(true);
+        let topics = vec!["lifecycle".to_owned()];
+        assert!(can_save_lifecycle_settings(&found, &topics));
+        assert!(!can_save_lifecycle_settings(&found, &[]));
+        assert!(!can_save_lifecycle_settings(&found, &["leave".to_owned()]));
+        let denied = write_data(false);
+        assert!(!can_save_lifecycle_settings(&denied, &topics));
+        let mut no_new = write_data(true);
+        no_new.purchase = Some(purchase(false, true));
+        assert!(!can_save_lifecycle_settings(&no_new, &topics));
+        assert_eq!(lifecycle_settings_owner_label(&found), "Pat");
+    }
+
+    #[test]
+    fn lifecycle_settings_form_lines_request_and_key_replay() {
+        let found = write_data(true);
+        let topics = vec!["lifecycle".to_owned()];
+        assert_eq!(
+            lifecycle_settings_lines("  Prepare laptop \n\nReturn badge\n"),
+            vec!["Prepare laptop".to_owned(), "Return badge".to_owned()]
+        );
+        let form = LifecycleSettingsForm {
+            it_assignee_id: String::new(),
+            onboarding_text: "Prepare laptop\n  Set up accounts  \n".to_owned(),
+            offboarding_text: "Return equipment".to_owned(),
+        };
+        assert!(form.error(&found, &topics).is_none());
+        let req = form.request(&found, &topics).expect("settings request");
+        assert_eq!(req.expected_version, 4);
+        assert_eq!(req.it_assignee_id, None);
+        assert_eq!(
+            req.onboarding_tasks,
+            vec!["Prepare laptop".to_owned(), "Set up accounts".to_owned()]
+        );
+
+        let first =
+            plan_lifecycle_settings_save(&None, &found, &topics, &form).expect("settings plan");
+        assert!(key_ok(&first.key));
+        let again = plan_lifecycle_settings_save(&Some(first.clone()), &found, &topics, &form)
+            .expect("again");
+        assert_eq!(again.key, first.key);
+
+        let mut unknown_owner = form.clone();
+        unknown_owner.it_assignee_id = "owner-9".to_owned();
+        assert!(unknown_owner.error(&found, &topics).is_some());
+        assert!(unknown_owner.request(&found, &topics).is_none());
+
+        let mut short_task = form.clone();
+        short_task.onboarding_text = "a".to_owned();
+        assert!(short_task.error(&found, &topics).is_some());
+
+        let mut changed = form.clone();
+        changed.offboarding_text = "Return equipment and badge".to_owned();
+        let reminted = plan_lifecycle_settings_save(&Some(first.clone()), &found, &topics, &changed)
+            .expect("reminted");
+        assert_ne!(reminted.key, first.key);
+    }
+}
+
+#[cfg(test)]
+mod holding_template_tests {
+    use super::*;
+
+    fn field() -> crate::port::HoldingTemplateField {
+        crate::port::HoldingTemplateField {
+            key: "work_email".to_owned(),
+            label: "Work email".to_owned(),
+            help: String::new(),
+            target: "person".to_owned(),
+            field_type: "text".to_owned(),
+            required: false,
+            options: Vec::new(),
+            archived: false,
+            owner_role: None,
+            read_roles: None,
+            write_roles: None,
+            branch_override: None,
+        }
+    }
+
+    fn template(with_field: bool) -> HoldingTemplate {
+        HoldingTemplate {
+            id: "tpl-1".to_owned(),
+            name: "Standard HR".to_owned(),
+            version: 2,
+            definition: HoldingTemplateDefinition {
+                onboarding_tasks: vec!["Welcome aboard".to_owned()],
+                offboarding_tasks: vec!["Return badge".to_owned()],
+                attributes: if with_field { vec![field()] } else { Vec::new() },
+            },
+            adopted_version: Some(1),
+        }
+    }
+
+    fn data(can_publish: bool, can_adopt: bool, with_field: bool) -> HoldingTemplatesData {
+        HoldingTemplatesData {
+            templates: vec![template(with_field)],
+            can_publish,
+            can_adopt,
+        }
+    }
+
+    fn previewed(token: &str) -> HoldingTemplateAdopted {
+        HoldingTemplateAdopted {
+            preview_token: token.to_owned(),
+            onboarding_tasks: vec!["Welcome aboard".to_owned()],
+            offboarding_tasks: Vec::new(),
+            attributes: vec!["Work email".to_owned()],
+            message: "Existing values are retained.".to_owned(),
+        }
+    }
+
+    #[test]
+    fn holding_template_gates_match_server_roles() {
+        let plain = template(false);
+        let shared = template(true);
+        assert!(can_publish_holding_template(&data(true, false, false)));
+        assert!(!can_publish_holding_template(&data(false, true, false)));
+        assert!(!can_preview_holding_template(&data(true, false, false), &plain));
+        assert!(can_preview_holding_template(&data(false, true, false), &plain));
+        assert!(!can_preview_holding_template(&data(false, true, true), &shared));
+        assert!(can_preview_holding_template(&data(true, true, true), &shared));
+        let token = "a".repeat(64);
+        assert!(can_adopt_holding_template(
+            &data(false, true, false),
+            &plain,
+            &previewed(&token)
+        ));
+        assert!(!can_adopt_holding_template(
+            &data(false, true, false),
+            &plain,
+            &previewed("short-token")
+        ));
+        assert!(!can_adopt_holding_template(
+            &data(false, true, true),
+            &shared,
+            &previewed(&token)
+        ));
+    }
+
+    #[test]
+    fn holding_template_form_new_and_edit_requests() {
+        let form = HoldingTemplateForm {
+            name: " Standard HR ".to_owned(),
+            onboarding_text: " Welcome aboard \n\nSet up accounts\n".to_owned(),
+            offboarding_text: String::new(),
+            reason: "Seed the template".to_owned(),
+        };
+        assert!(form.error().is_none());
+        let req = form.request(None).expect("new request");
+        assert_eq!(req.id, None);
+        assert_eq!(req.expected_version, 0);
+        assert_eq!(req.name, "Standard HR");
+        assert_eq!(
+            req.definition.onboarding_tasks,
+            vec!["Welcome aboard".to_owned(), "Set up accounts".to_owned()]
+        );
+        assert!(req.definition.attributes.is_empty());
+
+        let existing = template(true);
+        let edit_form = HoldingTemplateForm::from_template(&existing);
+        assert_eq!(edit_form.name, "Standard HR");
+        assert_eq!(edit_form.onboarding_text, "Welcome aboard");
+        let mut edit_form = edit_form;
+        edit_form.reason = "Publish the next revision".to_owned();
+        let req = edit_form.request(Some(&existing)).expect("edit request");
+        assert_eq!(req.id.as_deref(), Some("tpl-1"));
+        assert_eq!(req.expected_version, 2);
+        assert_eq!(req.definition.attributes.len(), 1);
+        assert_eq!(req.definition.attributes[0].key, "work_email");
+        assert_eq!(
+            req.definition.offboarding_tasks,
+            vec!["Return badge".to_owned()]
+        );
+    }
+
+    #[test]
+    fn holding_template_form_rejects_bounds() {
+        let base = HoldingTemplateForm {
+            name: "Standard HR".to_owned(),
+            onboarding_text: "Welcome aboard".to_owned(),
+            offboarding_text: String::new(),
+            reason: "Seed the template".to_owned(),
+        };
+        let mut short_name = base.clone();
+        short_name.name = "x".to_owned();
+        assert!(short_name.error().is_some());
+        assert!(short_name.request(None).is_none());
+        let mut short_reason = base.clone();
+        short_reason.reason = "no".to_owned();
+        assert!(short_reason.error().is_some());
+        let mut short_task = base.clone();
+        short_task.onboarding_text = "x".to_owned();
+        assert!(short_task.error().is_some());
+        let mut many_tasks = base;
+        many_tasks.onboarding_text = "Task one two\n".repeat(51);
+        assert!(many_tasks.error().is_some());
+    }
+
+    #[test]
+    fn holding_template_publish_plan_replay_and_remint() {
+        let form = HoldingTemplateForm {
+            name: "Standard HR".to_owned(),
+            onboarding_text: "Welcome aboard".to_owned(),
+            offboarding_text: String::new(),
+            reason: "Seed the template".to_owned(),
+        };
+        let first = plan_holding_template_publish(&None, None, &form).expect("publish plan");
+        assert!(key_ok(&first.key));
+        let again = plan_holding_template_publish(&Some(first.clone()), None, &form)
+            .expect("publish replay");
+        assert_eq!(again.key, first.key);
+        let mut changed = form.clone();
+        changed.name = "Standard People".to_owned();
+        let reminted = plan_holding_template_publish(&Some(first.clone()), None, &changed)
+            .expect("publish reminted");
+        assert_ne!(reminted.key, first.key);
+        let mut invalid = form;
+        invalid.name = "x".to_owned();
+        assert!(plan_holding_template_publish(&None, None, &invalid).is_none());
+    }
+
+    #[test]
+    fn holding_template_preview_and_adopt_plans() {
+        let existing = template(true);
+        let preview_form = HoldingTemplatePreviewForm {
+            reason: "Review Holding template adoption".to_owned(),
+        };
+        let preview_req = preview_form.request(&existing).expect("preview request");
+        assert_eq!(preview_req.template_id, "tpl-1");
+        assert_eq!(preview_req.revision, 2);
+        let draft = plan_holding_template_preview(&None, &existing, &preview_form)
+            .expect("preview plan");
+        assert!(key_ok(&draft.key));
+        let again = plan_holding_template_preview(&Some(draft.clone()), &existing, &preview_form)
+            .expect("preview replay");
+        assert_eq!(again.key, draft.key);
+        let mut changed_reason = preview_form.clone();
+        changed_reason.reason = "Review the newer adoption".to_owned();
+        let reminted = plan_holding_template_preview(&Some(draft.clone()), &existing, &changed_reason)
+            .expect("preview reminted");
+        assert_ne!(reminted.key, draft.key);
+        assert!(plan_holding_template_preview(
+            &None,
+            &existing,
+            &HoldingTemplatePreviewForm {
+                reason: "no".to_owned()
+            }
+        )
+        .is_none());
+
+        let token = "a".repeat(64);
+        let adopt_form = HoldingTemplateAdoptForm {
+            reason: "Adopt reviewed Holding template".to_owned(),
+        };
+        let adopt = plan_holding_template_adopt(&None, &draft, &previewed(&token), &adopt_form)
+            .expect("adopt plan");
+        assert!(key_ok(&adopt.key));
+        assert_eq!(adopt.req.template_id, "tpl-1");
+        assert_eq!(adopt.req.revision, 2);
+        assert_eq!(adopt.req.preview_token, token);
+        let replay = plan_holding_template_adopt(
+            &Some(adopt.clone()),
+            &draft,
+            &previewed(&token),
+            &adopt_form,
+        )
+        .expect("adopt replay");
+        assert_eq!(replay.key, adopt.key);
+        let mut changed_adopt = adopt_form.clone();
+        changed_adopt.reason = "Adopt after the second review".to_owned();
+        let reminted = plan_holding_template_adopt(
+            &Some(adopt.clone()),
+            &draft,
+            &previewed(&token),
+            &changed_adopt,
+        )
+        .expect("adopt reminted");
+        assert_ne!(reminted.key, adopt.key);
+        assert!(plan_holding_template_adopt(
+            &None,
+            &draft,
+            &previewed("short-token"),
+            &adopt_form
+        )
+        .is_none());
+        assert!(plan_holding_template_adopt(
+            &None,
+            &draft,
+            &previewed(&token),
+            &HoldingTemplateAdoptForm {
+                reason: "no".to_owned()
+            }
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn holding_template_rows_and_selection() {
+        let found = data(true, true, true);
+        let rows = holding_template_rows(&found);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "tpl-1");
+        assert_eq!(rows[0].title, "Standard HR · v2");
+        assert_eq!(rows[0].sub, "Company uses v1 · 1 shared fields");
+        assert_eq!(rows[0].amount, "record v2");
+        assert_eq!(
+            selected_holding_template(&found, "tpl-1").map(|item| item.id.as_str()),
+            Some("tpl-1")
+        );
+        assert!(selected_holding_template(&found, "tpl-9").is_none());
+        let not_adopted = HoldingTemplatesData {
+            templates: vec![HoldingTemplate {
+                adopted_version: None,
+                ..template(false)
+            }],
+            can_publish: false,
+            can_adopt: false,
+        };
+        assert_eq!(
+            holding_template_rows(&not_adopted)[0].sub,
+            "Not adopted · 0 shared fields"
+        );
     }
 }
