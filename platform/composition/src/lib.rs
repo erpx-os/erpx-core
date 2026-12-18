@@ -193,6 +193,8 @@ pub mod finance_owner_write;
 pub mod financial_asset_ports;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_payments_list;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod finance_supplier_batch_read;
 #[cfg(feature = "existing-business")]
 pub mod commerce;
 #[cfg(feature = "existing-business")]

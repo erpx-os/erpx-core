@@ -15889,6 +15889,48 @@ finance_payment_export_stub_targets.push(
             )
             .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,
         );
+        {
+            let mut supplier_batch_read_targets = Vec::new();
+            for (i, holding) in config.holdings.iter().enumerate() {
+                let authorizer = Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pools[i + 1].clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.policy).clone(),
+                        clock.clone(),
+                        config.holdings_registry.clone(),
+                    )
+                    .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,
+                );
+                supplier_batch_read_targets.push(
+                    erpx_procurement_server::public::supplier_payment_read::SupplierPaymentHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            erpx_procurement_server::public::supplier_payment_read::PgSupplierPaymentHttpBackend::new(
+                                PgUnitOfWork::new(pools[i + 1].clone()),
+                                Arc::new(crate::finance_supplier_batch_read::FinanceSupplierBatchReadActorPort::new(
+                                    config.policy.clone(),
+                                    Arc::new(FinanceJournalReadScopeHeaders),
+                                    authorizer,
+                                    holding.registration.holding_id.clone(),
+                                )),
+                            ),
+                        ),
+                    },
+                );
+            }
+            if !supplier_batch_read_targets.is_empty() {
+                router = router.merge(
+                    erpx_procurement_server::public::supplier_payment_read::supplier_payment_http_router(
+                        supplier_batch_read_targets,
+                    )
+                    .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,
+                );
+            }
+        }
         if !revenue_targets.is_empty() {
             router = router.merge(
                 erpx_finance_server::public::revenue_recognition::revenue_recognition_router(
