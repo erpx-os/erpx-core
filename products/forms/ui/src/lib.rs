@@ -3,10 +3,11 @@ pub mod screens;
 
 pub use port::{
     Config, Field, FormError, FormPort, HttpFormPort, Media, Presentation, Receipt, Submission,
-    usable_campaign, usable_source, valid_id, valid_slug,
+    tracking_from_query, usable_campaign, usable_source, valid_id, valid_slug,
 };
 pub use screens::{
     Attempt, AttemptPlan, EntryView, FormsEntry, Invalid, PublicForm, PublicFormRoute, View,
-    attempt_plan, entry_text, entry_view, intro_text, invalid_fields, media_url, mint_key,
-    route_config, show_approved, view_for,
+    attempt_plan, entry_text, entry_view, guard_install_script, guard_remove_script, guard_script,
+    intro_text, invalid_fields, leave_guard, media_url, mint_key, route_config,
+    route_config_from_query, show_approved, view_for,
 };

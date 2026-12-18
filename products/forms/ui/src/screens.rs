@@ -6,7 +6,7 @@ use erpx_client::wire::{escape, valid_command_key};
 
 use crate::port::{
     Config, Field, FormError, FormPort, HttpFormPort, Presentation, Receipt, Submission,
-    usable_campaign, usable_source, valid_id, valid_slug,
+    tracking_from_query, usable_campaign, usable_source, valid_id, valid_slug,
 };
 
 const CSS: &str = ".frm-root{font-family:var(--ui-font-sans,system-ui,sans-serif);color:var(--ui-ink-strong,#17202b);background:var(--ui-card,#fff)}\
@@ -173,6 +173,26 @@ pub fn route_config(
     Some(config)
 }
 
+pub fn route_config_from_query(
+    base_url: &str,
+    host_key: Option<&str>,
+    holding_slug: &str,
+    form_id: &str,
+    origin: Option<&str>,
+    query: Option<&str>,
+) -> Option<Config> {
+    let (source, campaign) = query.map(tracking_from_query).unwrap_or_default();
+    route_config(
+        base_url,
+        host_key,
+        holding_slug,
+        form_id,
+        origin,
+        source.as_deref(),
+        campaign.as_deref(),
+    )
+}
+
 fn not_found_element() -> Element {
     rsx! {
         div { class: "frm-root",
@@ -210,6 +230,38 @@ pub fn mint_key() -> Option<String> {
     valid_command_key(&key).then_some(key)
 }
 
+pub fn leave_guard(edits: u64, view: &View) -> bool {
+    match view {
+        View::Recorded(_, true) => false,
+        View::Uncertain(_) | View::Sending => true,
+        _ => edits > 0,
+    }
+}
+
+pub fn guard_install_script() -> &'static str {
+    "if(!window.__erpxFormsLeaveGuard){window.__erpxFormsDirty=false;window.__erpxFormsLeaveGuard=function(e){if(window.__erpxFormsDirty){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',window.__erpxFormsLeaveGuard);}"
+}
+
+pub fn guard_script(active: bool) -> &'static str {
+    if active {
+        "window.__erpxFormsDirty=true;"
+    } else {
+        "window.__erpxFormsDirty=false;"
+    }
+}
+
+pub fn guard_remove_script() -> &'static str {
+    "if(window.__erpxFormsLeaveGuard){window.removeEventListener('beforeunload',window.__erpxFormsLeaveGuard);delete window.__erpxFormsLeaveGuard;delete window.__erpxFormsDirty;}"
+}
+
+#[cfg(target_arch = "wasm32")]
+fn guard_js(script: &str) {
+    document::eval(script);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn guard_js(_script: &str) {}
+
 #[allow(non_snake_case)]
 pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     let mut live_config = use_signal(|| config.clone());
@@ -229,6 +281,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     let mut consent = use_signal(|| false);
     let mut edits = use_signal(|| 0u64);
     let mut pending = use_signal(|| false);
+    let mut guard_sent = use_signal(|| None::<bool>);
     let submit_port = port.clone();
     let submit = use_resource(move || {
         let p = submit_port.clone();
@@ -247,6 +300,24 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             pending.set(false);
         }
     });
+    use_effect(move || {
+        let active = leave_guard(
+            *edits.read(),
+            &view_for(
+                attempt.read().as_ref(),
+                (*submit.read()).as_ref(),
+                *edits.read(),
+            ),
+        );
+        if *guard_sent.read() != Some(active) {
+            if guard_sent.read().is_none() {
+                guard_js(guard_install_script());
+            }
+            guard_js(guard_script(active));
+            guard_sent.set(Some(active));
+        }
+    });
+    use_drop(|| guard_js(guard_remove_script()));
     let config_changed = *live_config.read() != config;
     if config_changed {
         live_config.set(config.clone());
@@ -485,7 +556,7 @@ fn form_element(
     mut brief_sig: Signal<String>,
     mut consent_sig: Signal<bool>,
     mut edits_sig: Signal<u64>,
-    mut local_sig: Signal<Option<(Option<Field>, FormError)>>,
+    local_sig: Signal<Option<(Option<Field>, FormError)>>,
 ) -> Element {
     if let View::Recorded(receipt, true) = view {
         return rsx! {
@@ -667,5 +738,77 @@ fn form_element(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        View, guard_install_script, guard_remove_script, guard_script, leave_guard,
+        route_config_from_query,
+    };
+    use crate::port::{Config, FormError, Receipt};
+
+    fn receipt() -> Receipt {
+        Receipt {
+            id: "lead-1".into(),
+            status: "pending".into(),
+        }
+    }
+
+    #[test]
+    fn leave_guard_tracks_unsent_and_uncertain_work() {
+        assert!(!leave_guard(0, &View::Ready));
+        assert!(leave_guard(1, &View::Ready));
+        assert!(!leave_guard(0, &View::Recorded(receipt(), true)));
+        assert!(!leave_guard(3, &View::Recorded(receipt(), true)));
+        assert!(leave_guard(4, &View::Recorded(receipt(), false)));
+        assert!(leave_guard(0, &View::Sending));
+        assert!(leave_guard(0, &View::Uncertain(FormError::Unavailable("Down.".into()))));
+        assert!(leave_guard(2, &View::Failed(FormError::Denied("No.".into()))));
+        assert!(!leave_guard(0, &View::Failed(FormError::Denied("No.".into()))));
+    }
+
+    #[test]
+    fn leave_guard_scripts_install_toggle_and_remove() {
+        let install = guard_install_script();
+        assert!(install.contains("beforeunload"));
+        assert!(install.contains("__erpxFormsLeaveGuard"));
+        assert!(install.contains("__erpxFormsDirty=false"));
+        assert_eq!(guard_script(true), "window.__erpxFormsDirty=true;");
+        assert_eq!(guard_script(false), "window.__erpxFormsDirty=false;");
+        let remove = guard_remove_script();
+        assert!(remove.contains("removeEventListener('beforeunload'"));
+        assert!(remove.contains("delete window.__erpxFormsLeaveGuard"));
+    }
+
+    #[test]
+    fn route_from_query_carries_legacy_campaign_tracking() {
+        let config = route_config_from_query(
+            "https://acme.example.test",
+            Some("forms"),
+            "acme",
+            "form-1",
+            Some("https://acme.example.test"),
+            Some("utm_source=spring+sale&campaignId=camp-1"),
+        )
+        .unwrap();
+        assert_eq!(
+            config,
+            Config::new("https://acme.example.test", "acme", "form-1")
+                .with_origin("https://acme.example.test")
+                .with_tracking(Some("spring sale"), Some("camp-1"))
+        );
+        let bare = route_config_from_query("", Some("forms"), "acme", "form-1", None, None).unwrap();
+        assert_eq!(bare.source, None);
+        assert_eq!(bare.campaign_id, None);
+        assert_eq!(
+            route_config_from_query("", Some("portal"), "acme", "form-1", None, Some("campaignId=c1")),
+            None
+        );
+        assert_eq!(
+            route_config_from_query("", Some("forms"), "Acme", "form-1", None, Some("campaignId=c1")),
+            None
+        );
     }
 }

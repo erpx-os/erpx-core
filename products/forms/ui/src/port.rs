@@ -197,6 +197,61 @@ pub fn usable_campaign(value: &str) -> Option<String> {
         .then(|| value.to_owned())
 }
 
+fn decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let hex = |byte: u8| -> Option<u8> {
+                    match byte {
+                        b'0'..=b'9' => Some(byte - b'0'),
+                        b'a'..=b'f' => Some(byte - b'a' + 10),
+                        b'A'..=b'F' => Some(byte - b'A' + 10),
+                        _ => None,
+                    }
+                };
+                match (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                    (Some(high), Some(low)) => {
+                        out.push((high << 4) | low);
+                        index += 3;
+                    }
+                    _ => {
+                        out.push(b'%');
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn tracking_from_query(query: &str) -> (Option<String>, Option<String>) {
+    let query = query.trim_start_matches('?');
+    let query = query.split('#').next().unwrap_or_default();
+    let value_of = |name: &str| -> Option<String> {
+        query.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key == name).then(|| decode(value))
+        })
+    };
+    let source = value_of("utm_source").and_then(|value| usable_source(&value));
+    let campaign = value_of("campaignId")
+        .and_then(|value| usable_campaign(&value))
+        .or_else(|| value_of("campaign_id").and_then(|value| usable_campaign(&value)));
+    (source, campaign)
+}
+
 fn bounded_text(value: &str, min: usize, max: usize) -> Option<String> {
     let trimmed = value.trim();
     if !(min..=max).contains(&scalars(trimmed)) || trimmed.chars().any(char::is_control) {
@@ -559,5 +614,54 @@ impl<T: Transport + Send + Sync> FormPort for HttpFormPort<T> {
             return Err(map_status(reply.status, &reply.body));
         }
         parse_receipt(&reply.body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tracking_from_query;
+
+    #[test]
+    fn tracking_reads_the_legacy_campaign_link() {
+        let (source, campaign) = tracking_from_query("utm_source=spring&campaignId=camp-1");
+        assert_eq!(source.as_deref(), Some("spring"));
+        assert_eq!(campaign.as_deref(), Some("camp-1"));
+        let (source, campaign) = tracking_from_query("?utm_source=spring&campaignId=camp-1#top");
+        assert_eq!(source.as_deref(), Some("spring"));
+        assert_eq!(campaign.as_deref(), Some("camp-1"));
+    }
+
+    #[test]
+    fn tracking_prefers_camel_campaign_over_snake() {
+        let (_, campaign) = tracking_from_query("campaign_id=snake&campaignId=camel");
+        assert_eq!(campaign.as_deref(), Some("camel"));
+        let (_, campaign) = tracking_from_query("campaign_id=snake");
+        assert_eq!(campaign.as_deref(), Some("snake"));
+        let (_, campaign) = tracking_from_query("campaignId=&campaign_id=snake");
+        assert_eq!(campaign.as_deref(), Some("snake"));
+    }
+
+    #[test]
+    fn tracking_decodes_query_escapes() {
+        let (source, _) = tracking_from_query("utm_source=spring+sale%20events");
+        assert_eq!(source.as_deref(), Some("spring sale events"));
+        let (source, _) = tracking_from_query("utm_source=caf%C3%A9");
+        assert_eq!(source.as_deref(), Some("café"));
+        let (source, _) = tracking_from_query("utm_source=100%zz");
+        assert_eq!(source.as_deref(), Some("100%zz"));
+        let (source, _) = tracking_from_query("utm_source=tail%2");
+        assert_eq!(source.as_deref(), Some("tail%2"));
+    }
+
+    #[test]
+    fn tracking_drops_empty_control_and_unbounded_values() {
+        assert_eq!(tracking_from_query("utm_source=&campaignId="), (None, None));
+        assert_eq!(tracking_from_query("utm_source=a%00b"), (None, None));
+        assert_eq!(tracking_from_query(""), (None, None));
+        let wide = "x".repeat(201);
+        let (_, campaign) = tracking_from_query(&format!("campaignId={wide}"));
+        assert_eq!(campaign, None);
+        let (source, _) = tracking_from_query(&format!("utm_source={}", "é".repeat(121)));
+        assert_eq!(source.unwrap().chars().count(), 120);
     }
 }
