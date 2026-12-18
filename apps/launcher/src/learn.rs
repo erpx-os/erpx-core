@@ -75,6 +75,97 @@ fn lookup_ready(value: &str) -> bool {
         && !trimmed.chars().any(char::is_control)
 }
 
+fn clean_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()
+        && text.chars().count() <= 200
+        && !text
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '/' || ch == '?' || ch == '#'))
+    .then(|| text.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Course(String),
+    Assignment(String),
+    Learner(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/learn/") {
+        return Entry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "learn" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "learn" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || clean_id(id).is_none() {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "course" => Entry::Link(Link::Course(id.to_owned())),
+        "assignment" => Entry::Link(Link::Assignment(id.to_owned())),
+        "learner" => Entry::Link(Link::Learner(id.to_owned())),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        let raw = format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        );
+        Some(raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_LEARN_ROUTE") {
+            return Some(route);
+        }
+        synthesized_route(slug)
+    }
+}
+
+fn synthesized_route(slug: &str) -> Option<String> {
+    if slug.is_empty() {
+        return None;
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_LEARN_COURSE_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/learn/{slug}/course/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_LEARN_ASSIGNMENT_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/learn/{slug}/assignment/{id}"));
+    }
+    crate::select::setting("ERPX_LEARN_LEARNER_ID")
+        .and_then(|value| clean_id(&value))
+        .map(|id| format!("/learn/{slug}/learner/{id}"))
+}
+
 #[component]
 fn HomeView(port: Port, slug: String) -> Element {
     LearnHome(port.0, slug)
@@ -128,14 +219,33 @@ pub fn LearnStandalone() -> Element {
         http = http.with_context(context);
     }
     let port: Arc<dyn LearnPort> = Arc::new(http);
+    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let mut screen = use_signal(|| Screen::Home);
-    let mut course_text = use_signal(String::new);
-    let mut course_id = use_signal(|| None::<String>);
-    let mut assignment_text = use_signal(String::new);
-    let mut assignment_id = use_signal(|| None::<String>);
-    let mut learner_text = use_signal(String::new);
-    let mut learner_id = use_signal(|| None::<String>);
+    let linked_screen = match &entry {
+        Entry::Link(Link::Course(_)) => Screen::Course,
+        Entry::Link(Link::Assignment(_)) => Screen::Assignment,
+        Entry::Link(Link::Learner(_)) => Screen::Learner,
+        Entry::Nav | Entry::Unavailable => Screen::Home,
+    };
+    let linked_course = match &entry {
+        Entry::Link(Link::Course(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_assignment = match &entry {
+        Entry::Link(Link::Assignment(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_learner = match &entry {
+        Entry::Link(Link::Learner(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let mut screen = use_signal(|| linked_screen);
+    let mut course_text = use_signal(|| linked_course.clone().unwrap_or_default());
+    let mut course_id = use_signal(|| linked_course.clone());
+    let mut assignment_text = use_signal(|| linked_assignment.clone().unwrap_or_default());
+    let mut assignment_id = use_signal(|| linked_assignment.clone());
+    let mut learner_text = use_signal(|| linked_learner.clone().unwrap_or_default());
+    let mut learner_id = use_signal(|| linked_learner.clone());
     let active = *screen.read();
     let course_value = course_text.read().clone();
     let open_course = course_id.read().clone();
@@ -144,6 +254,16 @@ pub fn LearnStandalone() -> Element {
     let learner_value = learner_text.read().clone();
     let open_learner = learner_id.read().clone();
     let view = Port(port.clone());
+    if entry == Entry::Unavailable {
+        return rsx! {
+            div { class: "lrn-root",
+                section { class: "lrn-card", aria_label: "Learn record link unavailable",
+                    h2 { class: "lrn-h2", "Record link unavailable" }
+                    p { class: "lrn-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                }
+            }
+        };
+    }
     let body = match active {
         Screen::Home => rsx! {
             div { key: "{Screen::Home.key()}",
@@ -316,7 +436,7 @@ pub fn LearnStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Screen, lookup_ready};
+    use super::{Entry, Link, Screen, clean_id, entry_for, lookup_ready};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -339,5 +459,75 @@ mod tests {
         assert!(!lookup_ready("a\n1"));
         assert!(!lookup_ready(&"x".repeat(201)));
         assert!(lookup_ready(&"x".repeat(200)));
+        assert_eq!(clean_id("  c1  ").as_deref(), Some("c1"));
+        assert_eq!(clean_id(""), None);
+        assert_eq!(clean_id("   "), None);
+        assert_eq!(clean_id("a 1"), None);
+        assert_eq!(clean_id("a\n1"), None);
+        assert_eq!(clean_id("a/1"), None);
+        assert_eq!(clean_id(&"x".repeat(201)), None);
+        assert_eq!(clean_id(&"x".repeat(200)).is_some(), true);
+    }
+
+    #[test]
+    fn entry_links_open_typed_records_in_the_matching_workspace() {
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course/c1".to_owned())),
+            Entry::Link(Link::Course("c1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/assignment/a1".to_owned())),
+            Entry::Link(Link::Assignment("a1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/learner/p1".to_owned())),
+            Entry::Link(Link::Learner("p1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course/c1?tab=pay".to_owned())),
+            Entry::Link(Link::Course("c1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(entry_for("acme", Some("/nowhere".to_owned())), Entry::Nav);
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
+        assert_eq!(
+            entry_for("acme", Some("/learn/other/course/c1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/bogus/c1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn//acme/course/c1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/learn/acme/assignment/{}", "x".repeat(201)))
+            ),
+            Entry::Unavailable
+        );
     }
 }
