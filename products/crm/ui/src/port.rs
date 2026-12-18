@@ -267,6 +267,26 @@ pub struct ActivityChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivityReassignContext {
+    pub activity_id: String,
+    pub version: Option<i64>,
+    pub status: String,
+    pub can_manage: Option<bool>,
+    pub owner_id: Option<String>,
+    pub due_date: Option<String>,
+    pub recipients: Vec<ActivityRecipient>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivityReassign {
+    pub expected_version: i64,
+    pub owner_id: String,
+    pub due_date: String,
+    pub reason: String,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdentityAccount {
     pub id: String,
     pub kind: String,
@@ -627,6 +647,113 @@ pub struct MarketingReportView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseControls {
+    pub new_work: bool,
+    pub settle_existing: bool,
+    pub history: bool,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReferencePurchases {
+    pub marketing: PurchaseControls,
+    pub hotel: PurchaseControls,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PurchaseContext {
+    pub controls: Option<PurchaseControls>,
+    pub references: Option<ReferencePurchases>,
+}
+
+impl PurchaseContext {
+    pub fn new_work_allowed(&self) -> bool {
+        self.controls
+            .as_ref()
+            .map(|controls| controls.new_work)
+            .unwrap_or(true)
+    }
+
+    pub fn settle_allowed(&self) -> bool {
+        self.controls
+            .as_ref()
+            .map(|controls| controls.settle_existing)
+            .unwrap_or(true)
+    }
+
+    pub fn marketing_new_work_allowed(&self) -> bool {
+        self.references
+            .as_ref()
+            .map(|references| references.marketing.new_work)
+            .unwrap_or(true)
+    }
+
+    pub fn marketing_settle_allowed(&self) -> bool {
+        self.references
+            .as_ref()
+            .map(|references| references.marketing.settle_existing)
+            .unwrap_or(true)
+    }
+
+    pub fn hotel_new_work_allowed(&self) -> bool {
+        self.references
+            .as_ref()
+            .map(|references| references.hotel.new_work)
+            .unwrap_or(true)
+    }
+
+    pub fn hotel_settle_allowed(&self) -> bool {
+        self.references
+            .as_ref()
+            .map(|references| references.hotel.settle_existing)
+            .unwrap_or(true)
+    }
+}
+
+fn purchase_controls_of(row: &Value) -> Option<PurchaseControls> {
+    if !exact_keys(row, &["newWork", "settleExisting", "history", "revision"]) {
+        return None;
+    }
+    Some(PurchaseControls {
+        new_work: row.get("newWork")?.as_bool()?,
+        settle_existing: row.get("settleExisting")?.as_bool()?,
+        history: row.get("history")?.as_bool()?,
+        revision: report_text(row, "revision", 512, true)?,
+    })
+}
+
+pub fn purchase_context_of(data: &Value) -> Result<PurchaseContext, CrmError> {
+    let controls = match data.get("purchase") {
+        None | Some(Value::Null) => None,
+        Some(row) => Some(purchase_controls_of(row).ok_or_else(|| {
+            CrmError::Unavailable("malformed purchase controls in CRM response".into())
+        })?),
+    };
+    let references = match data.get("referencePurchases") {
+        None | Some(Value::Null) => None,
+        Some(row) => {
+            let marketing = row
+                .get("marketing")
+                .and_then(purchase_controls_of)
+                .ok_or_else(|| {
+                    CrmError::Unavailable("malformed purchase controls in CRM response".into())
+                })?;
+            let hotel = row
+                .get("hotel")
+                .and_then(purchase_controls_of)
+                .ok_or_else(|| {
+                    CrmError::Unavailable("malformed purchase controls in CRM response".into())
+                })?;
+            Some(ReferencePurchases { marketing, hotel })
+        }
+    };
+    Ok(PurchaseContext {
+        controls,
+        references,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CrmError {
     Unauthorized,
     NotFound,
@@ -781,6 +908,27 @@ pub trait CrmPort: Send + Sync {
             ))
         })
     }
+    fn get_activity_reassign_context<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Fut<'a, Option<ActivityReassignContext>> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Activity reassignment is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn reassign_activity<'a>(
+        &'a self,
+        _activity_id: &'a str,
+        _reassign: &'a ActivityReassign,
+    ) -> Fut<'a, ActivityReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Activity reassignment is unavailable in this port".into(),
+            ))
+        })
+    }
     fn get_identities<'a>(&'a self) -> Fut<'a, Identities> {
         Box::pin(async move {
             Err(CrmError::Unavailable(
@@ -872,6 +1020,30 @@ pub trait CrmPort: Send + Sync {
             ))
         })
     }
+    fn get_capture_purchase<'a>(&'a self) -> Fut<'a, Option<PurchaseContext>> {
+        Box::pin(async move { Ok(None) })
+    }
+    fn get_opportunity_purchase<'a>(
+        &'a self,
+        _lead_id: &'a str,
+    ) -> Fut<'a, Option<PurchaseContext>> {
+        Box::pin(async move { Ok(None) })
+    }
+    fn get_activity_purchase<'a>(
+        &'a self,
+        _lead_id: &'a str,
+    ) -> Fut<'a, Option<PurchaseContext>> {
+        Box::pin(async move { Ok(None) })
+    }
+    fn get_activity_change_purchase<'a>(
+        &'a self,
+        _activity_id: &'a str,
+    ) -> Fut<'a, Option<PurchaseContext>> {
+        Box::pin(async move { Ok(None) })
+    }
+    fn get_identities_purchase<'a>(&'a self) -> Fut<'a, Option<PurchaseContext>> {
+        Box::pin(async move { Ok(None) })
+    }
     fn list_case_events<'a>(&'a self, _lead_id: &'a str) -> Fut<'a, Vec<CaseEvent>> {
         Box::pin(async move {
             Err(CrmError::Unavailable(
@@ -943,6 +1115,15 @@ pub trait CrmPort: Send + Sync {
             ))
         })
     }
+    fn company_id(&self) -> Option<String> {
+        None
+    }
+    fn user_id(&self) -> Option<String> {
+        None
+    }
+    fn scope_ids(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -959,6 +1140,8 @@ pub struct HttpCrmPort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: Option<Context>,
+    user: Option<String>,
+    scopes: Vec<String>,
     transport: T,
 }
 
@@ -974,12 +1157,30 @@ impl<T: Transport> HttpCrmPort<T> {
             slug: holding_slug.into(),
             headers,
             context: None,
+            user: None,
+            scopes: Vec::new(),
             transport,
         }
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_user_scope(mut self, user_id: &str, scope_ids: &[String]) -> Self {
+        let user_id = user_id.trim();
+        if valid_case_event_id(user_id) {
+            self.user = Some(user_id.to_owned());
+        }
+        let mut scopes = Vec::new();
+        for scope in scope_ids {
+            let scope = scope.trim();
+            if valid_case_event_id(scope) {
+                scopes.push(scope.to_owned());
+            }
+        }
+        self.scopes = scopes;
         self
     }
 
@@ -1145,6 +1346,15 @@ impl<T: Transport> HttpCrmPort<T> {
             }) if not_found_codes.contains(&code.as_str()) => Ok(None),
             Err(error) => Err(error.into_error()),
         }
+    }
+
+    fn activity_purchase(&self, lead_id: &str) -> Result<Option<PurchaseContext>, CrmError> {
+        let suffix = format!("/activities?leadId={}", escape(lead_id));
+        let Some(reply) = self.get_opt(&suffix, &["CRM_LEAD_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        Ok(Some(purchase_context_of(&data)?))
     }
 
     fn collaboration_lead(&self, id: &str) -> Result<Option<String>, CrmError> {
@@ -2824,6 +3034,64 @@ pub fn activity_change_key(activity_id: &str, change: &ActivityChange) -> String
     )
 }
 
+fn validate_activity_reassign(reassign: &ActivityReassign) -> Result<(), CrmError> {
+    if !(8..=64).contains(&reassign.intent.len())
+        || !reassign
+            .intent
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+    {
+        return Err(CrmError::Invalid(
+            "Use a valid activity reassign intent.".into(),
+        ));
+    }
+    if reassign.expected_version < 1 {
+        return Err(CrmError::Invalid("Use a positive expected version.".into()));
+    }
+    if !valid_case_event_id(reassign.owner_id.trim()) {
+        return Err(CrmError::Invalid(
+            "Choose an eligible salesperson for this activity.".into(),
+        ));
+    }
+    if !valid_activity_date(reassign.due_date.trim()) {
+        return Err(CrmError::Invalid(
+            "Choose a valid due date for this activity.".into(),
+        ));
+    }
+    let reason_len = reassign.reason.trim().chars().count();
+    if !(3..=2_000).contains(&reason_len) {
+        return Err(CrmError::Invalid(
+            "Use a reason of 3 to 2,000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn activity_reassign_key(activity_id: &str, reassign: &ActivityReassign) -> String {
+    let expected = reassign.expected_version.to_string();
+    shared_command_key(
+        "crm-activity-reassign",
+        &[
+            activity_id,
+            &expected,
+            reassign.owner_id.trim(),
+            reassign.due_date.trim(),
+            reassign.reason.trim(),
+            &reassign.intent,
+        ],
+    )
+}
+
+pub(crate) fn activity_reassign_receipt_matches(
+    receipt: &ActivityReceipt,
+    activity_id: &str,
+    reassign: &ActivityReassign,
+) -> bool {
+    receipt.id == activity_id
+        && receipt.status == "open"
+        && reassign.expected_version.checked_add(1) == Some(receipt.version)
+}
+
 const MAX_SAFE_VERSION: i64 = 9_007_199_254_740_991;
 
 fn valid_identity_intent(intent: &str) -> bool {
@@ -3042,6 +3310,22 @@ fn activity_change_context_of(row: &Value) -> Option<ActivityChangeContext> {
         can_complete: row.get("canComplete").and_then(Value::as_bool),
         can_change: row.get("canChange").and_then(Value::as_bool),
         can_manage: row.get("canManage").and_then(Value::as_bool),
+    })
+}
+
+fn activity_reassign_context_of(
+    row: &Value,
+    recipients: Vec<ActivityRecipient>,
+) -> Option<ActivityReassignContext> {
+    let id = row.get("id")?.as_str()?.to_owned();
+    Some(ActivityReassignContext {
+        activity_id: id,
+        version: int_of(row, &["version"]),
+        status: text_of(row, &["status", "state"]),
+        can_manage: row.get("canManage").and_then(Value::as_bool),
+        owner_id: opt_text(row, &["owner_id", "ownerId"]),
+        due_date: opt_text(row, &["due_date", "dueDate"]),
+        recipients,
     })
 }
 
@@ -4593,6 +4877,81 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
         })
     }
 
+    fn get_activity_reassign_context<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<ActivityReassignContext>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(CrmError::Invalid("activity id is required".into()));
+            }
+            let Some(lead_id) = self.collaboration_lead(id)? else {
+                return Ok(None);
+            };
+            let suffix = format!("/activities?leadId={}", escape(&lead_id));
+            let Some(reply) = self.get_opt(&suffix, &["CRM_LEAD_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let mut matching = items_of(&data)?
+                .iter()
+                .filter(|row| row.get("id").and_then(Value::as_str) == Some(id));
+            let Some(row) = matching.next() else {
+                return Err(CrmError::Unavailable(
+                    "missing activity in CRM activity response".into(),
+                ));
+            };
+            if matching.next().is_some() {
+                return Err(CrmError::Unavailable(
+                    "duplicate activity in CRM activity response".into(),
+                ));
+            }
+            match activity_reassign_context_of(row, recipients_of(&data)) {
+                Some(context) if context.activity_id == id => Ok(Some(context)),
+                _ => Err(CrmError::Unavailable(
+                    "missing activity in CRM activity response".into(),
+                )),
+            }
+        })
+    }
+
+    fn reassign_activity<'a>(
+        &'a self,
+        activity_id: &'a str,
+        reassign: &'a ActivityReassign,
+    ) -> Fut<'a, ActivityReceipt> {
+        Box::pin(async move {
+            if activity_id.is_empty() {
+                return Err(CrmError::Invalid("activity id is required".into()));
+            }
+            validate_activity_reassign(reassign)?;
+            let body = serde_json::json!({
+                "action": "reassign",
+                "expectedVersion": reassign.expected_version,
+                "ownerId": reassign.owner_id.trim(),
+                "dueDate": reassign.due_date.trim(),
+                "reason": reassign.reason.trim(),
+            })
+            .to_string();
+            let key = activity_reassign_key(activity_id, reassign);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let suffix = format!("/activities/{}/changes", escape(activity_id));
+            let reply = self.post(&suffix, &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            let receipt = activity_receipt_of(&root)?;
+            if !activity_reassign_receipt_matches(&receipt, activity_id, reassign) {
+                return Err(CrmError::Unavailable(
+                    "mismatched activity reassign receipt in CRM response".into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
     fn get_activity<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Activity>> {
         Box::pin(async move {
             if id.is_empty() {
@@ -4862,6 +5221,78 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
         })
     }
 
+    fn get_capture_purchase<'a>(&'a self) -> Fut<'a, Option<PurchaseContext>> {
+        Box::pin(async move {
+            let reply = self.get("/workspace")?;
+            let data = data_of(&reply.body)?;
+            Ok(Some(purchase_context_of(&data)?))
+        })
+    }
+
+    fn get_opportunity_purchase<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<PurchaseContext>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(CrmError::Invalid("lead id is required".into()));
+            }
+            let Some(data) = self.workspace_data(id)? else {
+                return Ok(None);
+            };
+            Ok(Some(purchase_context_of(&data)?))
+        })
+    }
+
+    fn get_activity_purchase<'a>(
+        &'a self,
+        lead_id: &'a str,
+    ) -> Fut<'a, Option<PurchaseContext>> {
+        Box::pin(async move {
+            if lead_id.is_empty() {
+                return Err(CrmError::Invalid("lead id is required".into()));
+            }
+            self.activity_purchase(lead_id)
+        })
+    }
+
+    fn get_activity_change_purchase<'a>(
+        &'a self,
+        activity_id: &'a str,
+    ) -> Fut<'a, Option<PurchaseContext>> {
+        Box::pin(async move {
+            if activity_id.is_empty() {
+                return Err(CrmError::Invalid("activity id is required".into()));
+            }
+            let Some(lead_id) = self.collaboration_lead(activity_id)? else {
+                return Ok(None);
+            };
+            self.activity_purchase(&lead_id)
+        })
+    }
+
+    fn get_identities_purchase<'a>(&'a self) -> Fut<'a, Option<PurchaseContext>> {
+        Box::pin(async move {
+            let reply = self.get("/identities")?;
+            let data = data_of(&reply.body)?;
+            Ok(Some(purchase_context_of(&data)?))
+        })
+    }
+
+    fn company_id(&self) -> Option<String> {
+        self.context
+            .as_ref()
+            .map(|context| context.company().to_owned())
+    }
+
+    fn user_id(&self) -> Option<String> {
+        self.user.clone()
+    }
+
+    fn scope_ids(&self) -> Vec<String> {
+        self.scopes.clone()
+    }
+
     fn list_case_events<'a>(&'a self, lead_id: &'a str) -> Fut<'a, Vec<CaseEvent>> {
         Box::pin(async move {
             if !valid_case_event_id(lead_id) {
@@ -4957,11 +5388,11 @@ mod tests {
     use std::future::Future;
     use std::sync::{Arc, Mutex};
 
-    use erpx_client::{Transport, TransportResponse};
+    use erpx_client::{Context, Transport, TransportResponse};
     use serde_json::Value;
 
     use super::{
-        ActivityChange, ActivityCreate, ActivityReceipt, AttachmentAccountPolicy,
+        ActivityChange, ActivityCreate, ActivityReassign, ActivityReceipt, AttachmentAccountPolicy,
         AttachmentAccountQuery, AttachmentOpportunityPolicy, AttachmentOpportunityQuery,
         CalendarLeadFactsQuery, CrmError, attachment_account_of, attachment_account_suffix,
         attachment_opportunity_of, attachment_opportunity_suffix,
@@ -4973,6 +5404,7 @@ mod tests {
         OpportunityChange, OpportunityCountsQuery, OpportunityReceipt, open_opportunities_suffix,
         opportunity_counts_suffix,
         activity_change_context_of, activity_change_key, activity_change_receipt_matches,
+        activity_reassign_key, activity_reassign_receipt_matches, validate_activity_reassign,
         activity_create_receipt_matches, activity_key, command_key, guest_sharing_key,
         guest_sharing_receipt_matches, identity_account_key, identity_account_receipt_matches,
         identity_contact_key, identity_contact_receipt_matches, identity_link_finance_key,
@@ -4988,6 +5420,7 @@ mod tests {
         validate_identity_account,
         validate_identity_contact, validate_identity_link_finance, validate_identity_link_guest,
         validate_lead_create, validate_lead_list, validate_qualify, validate_reassign,
+        PurchaseControls, purchase_context_of,
         valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
     };
 
@@ -5149,6 +5582,16 @@ mod tests {
         }
     }
 
+    fn acr(intent: &str) -> ActivityReassign {
+        ActivityReassign {
+            expected_version: 1,
+            owner_id: "owner-2".to_owned(),
+            due_date: "2027-02-01".to_owned(),
+            reason: "reason".to_owned(),
+            intent: intent.to_owned(),
+        }
+    }
+
     #[test]
     fn acg_key_stable_per_intent_and_distinct_for_new_intent() {
         let first = acg("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
@@ -5190,6 +5633,54 @@ mod tests {
             "0123456789abcdef0123456789abcdef"
         ))
         .is_ok());
+    }
+
+    #[test]
+    fn acr_validate_requires_eligible_owner_and_due_date() {
+        assert!(validate_activity_reassign(&acr("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).is_ok());
+        let mut blank = acr("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        blank.owner_id = "  ".to_owned();
+        assert!(validate_activity_reassign(&blank).is_err());
+        let mut bad_date = acr("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        bad_date.due_date = "2027-02-30".to_owned();
+        assert!(validate_activity_reassign(&bad_date).is_err());
+        let mut missing_date = acr("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        missing_date.due_date = String::new();
+        assert!(validate_activity_reassign(&missing_date).is_err());
+    }
+
+    #[test]
+    fn acr_key_stable_and_distinct_per_owner() {
+        let first = acr("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let replay = first.clone();
+        let mut other_owner = acr("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        other_owner.owner_id = "owner-3".to_owned();
+        assert_eq!(
+            activity_reassign_key("act-1", &first),
+            activity_reassign_key("act-1", &replay)
+        );
+        assert_ne!(
+            activity_reassign_key("act-1", &first),
+            activity_reassign_key("act-1", &other_owner)
+        );
+        assert!(valid_command_key(&activity_reassign_key("act-1", &first)));
+    }
+
+    #[test]
+    fn acr_receipt_matches_open_at_next_version_only() {
+        let change = acr("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let receipt = ActivityReceipt {
+            id: "act-1".to_owned(),
+            version: 2,
+            status: "open".to_owned(),
+        };
+        assert!(activity_reassign_receipt_matches(&receipt, "act-1", &change));
+        let mut closed = receipt.clone();
+        closed.status = "completed".to_owned();
+        assert!(!activity_reassign_receipt_matches(&closed, "act-1", &change));
+        let mut stale = receipt.clone();
+        stale.version = 1;
+        assert!(!activity_reassign_receipt_matches(&stale, "act-1", &change));
     }
 
     #[test]
@@ -7646,5 +8137,108 @@ mod tests {
             run(BarePort.get_lead_guest_context("lead-1")),
             Err(CrmError::Unavailable(_))
         ));
+    }
+
+    #[test]
+    fn purchase_context_absent_allows_every_purpose() {
+        let absent = purchase_context_of(&serde_json::json!({})).expect("absent purchase");
+        assert!(absent.controls.is_none());
+        assert!(absent.references.is_none());
+        assert!(absent.new_work_allowed());
+        assert!(absent.settle_allowed());
+        assert!(absent.marketing_new_work_allowed());
+        assert!(absent.hotel_settle_allowed());
+        let nulls = purchase_context_of(&serde_json::json!({"purchase": null}))
+            .expect("null purchase");
+        assert!(nulls.controls.is_none());
+    }
+
+    #[test]
+    fn purchase_context_parses_controls_and_references() {
+        let data = serde_json::json!({
+            "purchase": {"newWork": false, "settleExisting": true, "history": true, "revision": "rev-1"},
+            "referencePurchases": {
+                "marketing": {"newWork": true, "settleExisting": false, "history": true, "revision": "rev-m"},
+                "hotel": {"newWork": false, "settleExisting": false, "history": false, "revision": "rev-h"}
+            }
+        });
+        let found = purchase_context_of(&data).expect("purchase context");
+        assert_eq!(
+            found.controls,
+            Some(PurchaseControls {
+                new_work: false,
+                settle_existing: true,
+                history: true,
+                revision: "rev-1".to_owned(),
+            })
+        );
+        assert!(!found.new_work_allowed());
+        assert!(found.settle_allowed());
+        assert!(found.marketing_new_work_allowed());
+        assert!(!found.marketing_settle_allowed());
+        assert!(!found.hotel_new_work_allowed());
+        assert!(!found.hotel_settle_allowed());
+        let hotel = found.references.expect("references").hotel;
+        assert_eq!(hotel.revision, "rev-h");
+        assert!(!hotel.history);
+    }
+
+    #[test]
+    fn purchase_context_malformed_fails_closed() {
+        for bad in [
+            serde_json::json!({"purchase": {"newWork": "yes", "settleExisting": true, "history": true, "revision": "r"}}),
+            serde_json::json!({"purchase": {"newWork": true, "settleExisting": true, "history": true}}),
+            serde_json::json!({"purchase": {"newWork": true, "settleExisting": true, "history": true, "revision": "r", "extra": 1}}),
+            serde_json::json!({"referencePurchases": {"marketing": {"newWork": true, "settleExisting": true, "history": true, "revision": "r"}}}),
+        ] {
+            assert!(
+                matches!(purchase_context_of(&bad), Err(CrmError::Unavailable(_))),
+                "malformed purchase must fail closed: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_port_purchase_fetches_are_none() {
+        assert_eq!(run(BarePort.get_capture_purchase()), Ok(None));
+        assert_eq!(run(BarePort.get_opportunity_purchase("lead-1")), Ok(None));
+        assert_eq!(run(BarePort.get_activity_purchase("lead-1")), Ok(None));
+        assert_eq!(
+            run(BarePort.get_activity_change_purchase("act-1")),
+            Ok(None)
+        );
+        assert_eq!(run(BarePort.get_identities_purchase()), Ok(None));
+    }
+
+    #[test]
+    fn company_id_defaults_to_none_and_http_reads_context() {
+        assert_eq!(BarePort.company_id(), None);
+        let (plain, _) = hist_http(Ok((200, "{}".to_owned())));
+        assert_eq!(plain.company_id(), None);
+        let scoped = hist_http(Ok((200, "{}".to_owned())))
+            .0
+            .with_context(
+                Context::new("company-1", "assignment-1", 7, 3, None, None).expect("context"),
+            );
+        assert_eq!(scoped.company_id(), Some("company-1".to_owned()));
+    }
+
+    #[test]
+    fn user_scope_defaults_to_none_and_http_builder_fails_closed() {
+        assert_eq!(BarePort.user_id(), None);
+        assert!(BarePort.scope_ids().is_empty());
+        let (plain, _) = hist_http(Ok((200, "{}".to_owned())));
+        assert_eq!(plain.user_id(), None);
+        assert!(plain.scope_ids().is_empty());
+        let scoped = plain.with_user_scope(
+            " user-1 ",
+            &[" company-1 ".to_owned(), "x\u{1}".to_owned()],
+        );
+        assert_eq!(scoped.user_id(), Some("user-1".to_owned()));
+        assert_eq!(scoped.scope_ids(), vec!["company-1".to_owned()]);
+        let (plain, _) = hist_http(Ok((200, "{}".to_owned())));
+        let denied = plain.with_user_scope(" ", &[" ".to_owned()]);
+        assert_eq!(denied.user_id(), None);
+        assert!(denied.scope_ids().is_empty());
     }
 }

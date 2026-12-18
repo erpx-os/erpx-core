@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityCreate,
+    ActivityReassign, ActivityReassignContext,
     ActivityPage, ActivityRecipient, AttachmentAccountPolicy, AttachmentAccountQuery,
     AttachmentOpportunityPolicy, AttachmentOpportunityQuery, CalendarLeadFact,
     CalendarLeadFactsQuery, CaptureCampaign,
@@ -15,9 +16,10 @@ use crate::port::{
     LeadQualify, LeadReassign, LeadStateChange,
     LinkedSales, MarketingReportView, MarketingTouch,
     OpenOpportunitiesQuery, OpenOpportunity, OpportunityCount, OpportunityCountsQuery,
-    Opportunity, OpportunityChange, QualifyCustomer, ReportAccess, ReportBreak, ReportFilters,
+    Opportunity, OpportunityChange, PurchaseContext, PurchaseControls, QualifyCustomer,
+    ReferencePurchases, ReportAccess, ReportBreak, ReportFilters,
     ReportMetric, ReportOutcome, ReportValue, ReportView, WorkEntry,
-    activity_change_receipt_matches,
+    activity_change_receipt_matches, activity_reassign_receipt_matches,
     activity_create_receipt_matches, command_key, identity_account_key, identity_contact_key,
     identity_link_guest_receipt_matches,
     lead_create_key, lead_create_receipt_matches, lead_state_key, qualify_key, reassign_key,
@@ -61,10 +63,25 @@ pub fn lead_record_ready(value: Option<&Result<Option<Lead>, CrmError>>) -> bool
 
 pub fn build_home_tab(value: &str) -> Result<String, String> {
     let value = value.trim();
-    if matches!(value, "overview" | "leads" | "work" | "activity-work") {
+    if matches!(
+        value,
+        "overview"
+            | "leads"
+            | "work"
+            | "activity-work"
+            | "identities"
+            | "reports"
+            | "marketing"
+            | "projection"
+            | "calendar"
+            | "attachments"
+    ) {
         Ok(value.to_owned())
     } else {
-        Err("Choose Overview, Leads, Work or Activity work for CRM home.".to_owned())
+        Err(
+            "Choose Overview, Leads, Work, Activity work, Identities, Reports, Marketing, Projection, Calendar or File access for CRM home."
+                .to_owned(),
+        )
     }
 }
 
@@ -74,6 +91,12 @@ pub fn home_tab_label(tab: &str) -> String {
         "leads" => "Leads".to_owned(),
         "work" => "Work".to_owned(),
         "activity-work" => "Activity work".to_owned(),
+        "identities" => "Identities".to_owned(),
+        "reports" => "Reports".to_owned(),
+        "marketing" => "Marketing".to_owned(),
+        "projection" => "Projection".to_owned(),
+        "calendar" => "Calendar".to_owned(),
+        "attachments" => "File access".to_owned(),
         other => other.to_owned(),
     }
 }
@@ -137,6 +160,256 @@ pub fn intent_bound(stored_for: Option<&str>, target: &str) -> bool {
 
 pub fn held_locked(submitting: bool, error: Option<&CrmError>) -> bool {
     submitting || matches!(error, Some(CrmError::Unavailable(_)))
+}
+
+pub const PURCHASE_BLOCKED_TEXT: &str =
+    "This action is unavailable under current access. Your draft is retained.";
+pub const SOURCE_CHANGED_TEXT: &str = "The source revision changed. Keep this draft for reference and reopen with the current record before submitting.";
+
+pub fn draft_stale(captured: Option<&str>, current: &str) -> bool {
+    captured.is_some_and(|held| held != current)
+}
+
+pub fn draft_block(stale: bool, allowed: bool) -> Option<String> {
+    if stale {
+        Some(SOURCE_CHANGED_TEXT.to_owned())
+    } else if !allowed {
+        Some(PURCHASE_BLOCKED_TEXT.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn source_fingerprint(parts: &[String]) -> String {
+    parts.join("\u{1f}")
+}
+
+pub fn draft_dirty(current: &str, saved: &str) -> bool {
+    current != saved
+}
+
+fn purchase_note(denied: bool) -> Option<String> {
+    if denied {
+        Some(PURCHASE_BLOCKED_TEXT.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn capture_purchase_block(
+    ctx: Option<&PurchaseContext>,
+    has_campaign: bool,
+) -> Option<String> {
+    let denied = ctx.is_some_and(|purchase| {
+        !purchase.new_work_allowed()
+            || (has_campaign && !purchase.marketing_new_work_allowed())
+    });
+    purchase_note(denied)
+}
+
+pub fn lead_purchase_block(ctx: Option<&PurchaseContext>, action: &str) -> Option<String> {
+    let denied = match action {
+        "qualify" | "reopen" => ctx.is_some_and(|purchase| !purchase.new_work_allowed()),
+        "disqualify" | "reassign" => ctx.is_some_and(|purchase| !purchase.settle_allowed()),
+        _ => return Some(PURCHASE_BLOCKED_TEXT.to_owned()),
+    };
+    purchase_note(denied)
+}
+
+pub fn opportunity_purchase_block(
+    ctx: Option<&PurchaseContext>,
+    action: &str,
+) -> Option<String> {
+    let denied = match action {
+        "link-quote" | "negotiate" | "win" | "lose" => {
+            ctx.is_some_and(|purchase| !purchase.settle_allowed())
+        }
+        "win-pms" => ctx.is_some_and(|purchase| {
+            !purchase.settle_allowed() || !purchase.hotel_settle_allowed()
+        }),
+        "reopen" => ctx.is_some_and(|purchase| !purchase.new_work_allowed()),
+        _ => return Some(PURCHASE_BLOCKED_TEXT.to_owned()),
+    };
+    purchase_note(denied)
+}
+
+pub fn activity_purchase_block(ctx: Option<&PurchaseContext>, action: &str) -> Option<String> {
+    let denied = match action {
+        "create" => ctx.is_some_and(|purchase| !purchase.new_work_allowed()),
+        "complete" | "cancel" | "reassign" => {
+            ctx.is_some_and(|purchase| !purchase.settle_allowed())
+        }
+        _ => return Some(PURCHASE_BLOCKED_TEXT.to_owned()),
+    };
+    purchase_note(denied)
+}
+
+pub fn identity_purchase_block(ctx: Option<&PurchaseContext>, action: &str) -> Option<String> {
+    let denied = match action {
+        "create-account" | "create-contact" => {
+            ctx.is_some_and(|purchase| !purchase.new_work_allowed())
+        }
+        "link-finance" => ctx.is_some_and(|purchase| !purchase.settle_allowed()),
+        "link-guest" => ctx.is_some_and(|purchase| {
+            !purchase.new_work_allowed() || !purchase.hotel_new_work_allowed()
+        }),
+        _ => return Some(PURCHASE_BLOCKED_TEXT.to_owned()),
+    };
+    purchase_note(denied)
+}
+
+pub fn guest_sharing_purchase_block(ctx: Option<&PurchaseContext>, granted: bool) -> Option<String> {
+    let denied = if granted {
+        ctx.is_some_and(|purchase| {
+            !purchase.new_work_allowed() || !purchase.hotel_new_work_allowed()
+        })
+    } else {
+        ctx.is_some_and(|purchase| {
+            !purchase.settle_allowed() || !purchase.hotel_settle_allowed()
+        })
+    };
+    purchase_note(denied)
+}
+
+pub fn denied_purchase_context() -> PurchaseContext {
+    let denied = || PurchaseControls {
+        new_work: false,
+        settle_existing: false,
+        history: false,
+        revision: String::new(),
+    };
+    PurchaseContext {
+        controls: Some(denied()),
+        references: Some(ReferencePurchases {
+            marketing: denied(),
+            hotel: denied(),
+        }),
+    }
+}
+
+pub fn guest_link_purchase_block(ctx: Option<&PurchaseContext>) -> Option<String> {
+    let denied = ctx.is_some_and(|purchase| {
+        !purchase.new_work_allowed() || !purchase.hotel_new_work_allowed()
+    });
+    purchase_note(denied)
+}
+
+pub fn opportunity_source(opp: &Opportunity) -> String {
+    source_fingerprint(&[
+        opp.lead_id.clone(),
+        opp.status.clone(),
+        opp.stage.clone(),
+        opp.lead_version.map(|value| value.to_string()).unwrap_or_default(),
+        opp.opportunity_version
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        opp.quote_id.clone().unwrap_or_default(),
+        opp.quote_version
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        opp.sales_id.clone().unwrap_or_default(),
+        opp.sales_version
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        opp.reservation_id.clone().unwrap_or_default(),
+        opp.property_id.clone().unwrap_or_default(),
+        opp.account_customer_id.clone().unwrap_or_default(),
+    ])
+}
+
+pub fn capture_source(ctx: &CaptureContext) -> String {
+    let mut parts = vec![ctx.can_create.map(|value| value.to_string()).unwrap_or_default()];
+    parts.extend(ctx.branches.iter().map(|item| item.id.clone()));
+    parts.extend(ctx.campaigns.iter().map(|item| item.id.clone()));
+    source_fingerprint(&parts)
+}
+
+pub fn activity_source(ctx: &ActivityContext) -> String {
+    let mut parts = vec![
+        ctx.lead_id.clone(),
+        ctx.lead_version.map(|value| value.to_string()).unwrap_or_default(),
+        ctx.status.clone(),
+        ctx.stage.clone(),
+        ctx.can_create.to_string(),
+    ];
+    parts.extend(ctx.recipients.iter().map(|item| item.id.clone()));
+    source_fingerprint(&parts)
+}
+
+pub fn activity_change_source(ctx: &ActivityChangeContext) -> String {
+    source_fingerprint(&[
+        ctx.activity_id.clone(),
+        ctx.version.map(|value| value.to_string()).unwrap_or_default(),
+        ctx.status.clone(),
+    ])
+}
+
+pub fn activity_reassign_source(ctx: &ActivityReassignContext) -> String {
+    let mut parts = vec![
+        ctx.activity_id.clone(),
+        ctx.version.map(|value| value.to_string()).unwrap_or_default(),
+        ctx.status.clone(),
+        ctx.owner_id.clone().unwrap_or_default(),
+        ctx.due_date.clone().unwrap_or_default(),
+    ];
+    parts.extend(ctx.recipients.iter().map(|item| item.id.clone()));
+    source_fingerprint(&parts)
+}
+
+pub fn identities_source(ids: &Identities) -> String {
+    let mut parts: Vec<String> = ids
+        .accounts
+        .iter()
+        .map(|item| {
+            format!(
+                "{}:{}",
+                item.id,
+                item.version.map(|value| value.to_string()).unwrap_or_default()
+            )
+        })
+        .collect();
+    parts.extend(ids.contacts.iter().map(|item| {
+        format!(
+            "{}:{}",
+            item.id,
+            item.version.map(|value| value.to_string()).unwrap_or_default()
+        )
+    }));
+    parts.push(
+        ids.can_create
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+    );
+    parts.push(
+        ids.can_review
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+    );
+    parts.push(
+        ids.can_guest_review
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+    );
+    source_fingerprint(&parts)
+}
+
+pub fn lead_guest_source(ctx: &LeadGuestContext) -> String {
+    let mut parts = vec![
+        ctx.lead_id.clone(),
+        ctx.contact_id.clone().unwrap_or_default(),
+        ctx.can_manage
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+    ];
+    parts.extend(ctx.candidates.iter().map(|item| item.id.clone()));
+    source_fingerprint(&parts)
+}
+
+pub fn capture_link_source(ctx: &CaptureContext, ids: Option<&Identities>) -> String {
+    match ids {
+        Some(found) => source_fingerprint(&[capture_source(ctx), identities_source(found)]),
+        None => capture_source(ctx),
+    }
 }
 
 pub fn opp_matches_held(built: &OpportunityChange, prev: &OpportunityChange) -> bool {
@@ -403,6 +676,32 @@ fn calendar_optional_id(value: &str) -> Result<Option<String>, String> {
         return Err("One of the calendar filters is not valid.".to_owned());
     }
     Ok(Some(value.to_owned()))
+}
+
+pub fn calendar_home_block(
+    company_id: &str,
+    user_id: &str,
+    scope_ids: &[String],
+) -> Option<String> {
+    if !valid_case_event_id(company_id.trim()) {
+        return Some(
+            "Your company scope is not known yet — reload the workspace before viewing the calendar."
+                .to_owned(),
+        );
+    }
+    if !valid_case_event_id(user_id.trim()) {
+        return Some(
+            "Your user is not known yet — sign in again before viewing the calendar.".to_owned(),
+        );
+    }
+    if scope_ids.is_empty()
+        || !scope_ids
+            .iter()
+            .all(|scope| valid_case_event_id(scope.trim()))
+    {
+        return Some("No calendar scope is available for your role.".to_owned());
+    }
+    None
 }
 
 pub fn build_calendar_query(
@@ -1383,6 +1682,19 @@ fn bounded_text(value: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&value.trim().encode_utf16().count())
 }
 
+pub fn capture_accounts(ids: &Identities) -> Vec<IdentityAccount> {
+    ids.accounts.clone()
+}
+
+pub fn capture_contacts(ids: &Identities, account_id: &str) -> Vec<IdentityContact> {
+    let account = account_id.trim();
+    ids.contacts
+        .iter()
+        .filter(|contact| contact.account_id == account)
+        .cloned()
+        .collect()
+}
+
 pub fn build_lead_create(
     ctx: &CaptureContext,
     branch_id: &str,
@@ -1392,6 +1704,38 @@ pub fn build_lead_create(
     source: &str,
     source_evidence: &str,
     campaign_id: &str,
+    brief: &str,
+    due_date: &str,
+) -> Result<LeadCreate, String> {
+    build_lead_create_linked(
+        ctx,
+        None,
+        branch_id,
+        title,
+        contact_name,
+        contact_detail,
+        source,
+        source_evidence,
+        campaign_id,
+        "",
+        "",
+        brief,
+        due_date,
+    )
+}
+
+pub fn build_lead_create_linked(
+    ctx: &CaptureContext,
+    ids: Option<&Identities>,
+    branch_id: &str,
+    title: &str,
+    contact_name: &str,
+    contact_detail: &str,
+    source: &str,
+    source_evidence: &str,
+    campaign_id: &str,
+    account_id: &str,
+    contact_id: &str,
     brief: &str,
     due_date: &str,
 ) -> Result<LeadCreate, String> {
@@ -1430,6 +1774,33 @@ pub fn build_lead_create(
     } else {
         return Err("Choose a campaign from the list, or no campaign.".to_owned());
     };
+    let account = account_id.trim();
+    let contact = contact_id.trim();
+    if !contact.is_empty() && account.is_empty() {
+        return Err("Select the account for this contact.".to_owned());
+    }
+    if !account.is_empty() {
+        let Some(found) = ids else {
+            return Err(
+                "Existing accounts are unavailable — reload the leads before linking this account."
+                    .to_owned(),
+            );
+        };
+        if !found.accounts.iter().any(|item| item.id == account) {
+            return Err("Choose an existing account from the list, or no account.".to_owned());
+        }
+        if !contact.is_empty()
+            && !found
+                .contacts
+                .iter()
+                .any(|item| item.id == contact && item.account_id == account)
+        {
+            return Err(
+                "Choose a contact in this account, or create a contact in this account."
+                    .to_owned(),
+            );
+        }
+    }
     if !bounded_text(brief, 3, 2_000) {
         return Err("Use a brief of 3 to 2,000 characters.".to_owned());
     }
@@ -1446,8 +1817,16 @@ pub fn build_lead_create(
         source: source.trim().to_owned(),
         source_evidence: evidence,
         campaign_id: campaign,
-        account_id: None,
-        contact_id: None,
+        account_id: if account.is_empty() {
+            None
+        } else {
+            Some(account.to_owned())
+        },
+        contact_id: if contact.is_empty() {
+            None
+        } else {
+            Some(contact.to_owned())
+        },
         brief: brief.trim().to_owned(),
         due_date: due.to_owned(),
         intent,
@@ -1536,6 +1915,10 @@ const ACTIVITY_ACCESS_UNKNOWN: &str =
 const COMPLETE_BLOCKED: &str = "Only the assigned salesperson can complete this activity.";
 const CANCEL_BLOCKED: &str =
     "Only the activity owner or a sales manager can cancel this activity.";
+const REASSIGN_BLOCKED: &str =
+    "Only a sales manager can reassign this activity to another salesperson.";
+const REASSIGN_NO_RECIPIENT: &str =
+    "No other eligible salesperson is available for this lead right now.";
 
 pub fn activity_change_actions(ctx: &ActivityChangeContext) -> Vec<StageAction> {
     if ctx.status != "open" {
@@ -1585,6 +1968,38 @@ pub fn activity_change_actions(ctx: &ActivityChangeContext) -> Vec<StageAction> 
     ]
 }
 
+pub fn activity_reassign_action(ctx: &ActivityReassignContext) -> StageAction {
+    if ctx.status != "open" {
+        return StageAction {
+            action: "reassign".to_owned(),
+            label: "Reassign activity".to_owned(),
+            target: "open".to_owned(),
+            ready: false,
+            blocked: "This activity can no longer be changed.".to_owned(),
+        };
+    }
+    let version_ok = ctx.version.is_some_and(|version| version >= 1);
+    let ready = ctx.can_manage == Some(true) && version_ok && !ctx.recipients.is_empty();
+    let blocked = if ready {
+        String::new()
+    } else if ctx.can_manage == Some(false) {
+        REASSIGN_BLOCKED.to_owned()
+    } else if ctx.can_manage.is_none() {
+        ACTIVITY_ACCESS_UNKNOWN.to_owned()
+    } else if !version_ok {
+        ACTIVITY_VERSIONS_BLOCKED.to_owned()
+    } else {
+        REASSIGN_NO_RECIPIENT.to_owned()
+    };
+    StageAction {
+        action: "reassign".to_owned(),
+        label: "Reassign activity".to_owned(),
+        target: "open".to_owned(),
+        ready,
+        blocked,
+    }
+}
+
 pub fn build_activity_change(
     ctx: &ActivityChangeContext,
     action: &str,
@@ -1605,6 +2020,38 @@ pub fn build_activity_change(
     Ok(ActivityChange {
         action: action.to_owned(),
         expected_version: ctx.version.unwrap_or_default(),
+        reason: reason.trim().to_owned(),
+        intent,
+    })
+}
+
+pub fn build_activity_reassign(
+    ctx: &ActivityReassignContext,
+    owner_id: &str,
+    due_date: &str,
+    reason: &str,
+) -> Result<ActivityReassign, String> {
+    let found = activity_reassign_action(ctx);
+    if !found.ready {
+        return Err(found.blocked);
+    }
+    let owner = owner_id.trim();
+    if owner.is_empty() || !ctx.recipients.iter().any(|row| row.id == owner) {
+        return Err("Choose an eligible salesperson for this activity.".to_owned());
+    }
+    let due = due_date.trim();
+    if !valid_activity_date(due) {
+        return Err("Choose a valid due date for this activity.".to_owned());
+    }
+    let reason_len = reason.trim().chars().count();
+    if !(3..=2_000).contains(&reason_len) {
+        return Err("Use a reason of 3 to 2,000 characters.".to_owned());
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_ACTIVITY_CHANGE.to_owned())?;
+    Ok(ActivityReassign {
+        expected_version: ctx.version.unwrap_or_default(),
+        owner_id: owner.to_owned(),
+        due_date: due.to_owned(),
         reason: reason.trim().to_owned(),
         intent,
     })
@@ -2039,6 +2486,16 @@ fn attachment_optional_id(value: &str) -> Result<Option<String>, String> {
     Ok(Some(value.to_owned()))
 }
 
+pub fn attachment_home_block(company_id: &str, user_id: &str) -> Option<String> {
+    if !valid_case_event_id(company_id.trim()) {
+        return Some(ATTACHMENT_COMPANY_BLOCKED.to_owned());
+    }
+    if !valid_case_event_id(user_id.trim()) {
+        return Some(ATTACHMENT_USER_BLOCKED.to_owned());
+    }
+    None
+}
+
 fn attachment_company(company_id: &str) -> Result<String, String> {
     let company_id = company_id.trim();
     if !valid_case_event_id(company_id) {
@@ -2177,13 +2634,34 @@ pub fn report_value_text(metric: &ReportMetric) -> String {
     }
 }
 
+pub const REPORT_DRILLDOWN_LIMIT: usize = 100;
+
+pub fn report_drilldown_ids(metric: &ReportMetric) -> Vec<String> {
+    metric
+        .drilldown
+        .iter()
+        .take(REPORT_DRILLDOWN_LIMIT)
+        .cloned()
+        .collect()
+}
+
+pub fn break_drilldown_ids(item: &ReportBreak) -> Vec<String> {
+    item.lead_ids
+        .iter()
+        .take(REPORT_DRILLDOWN_LIMIT)
+        .cloned()
+        .collect()
+}
+
 pub fn report_row(metric: &ReportMetric) -> Row {
+    let ids = report_drilldown_ids(metric).join(" · ");
     Row {
         id: metric.id.clone(),
         title: metric.label.clone(),
         sub: join_bits(&[
             &metric.formula,
             &format!("{} records", metric.drilldown.len()),
+            &ids,
         ]),
         amount: report_value_text(metric),
     }
@@ -2198,10 +2676,11 @@ pub fn marketing_report_rows(view: &MarketingReportView) -> Vec<Row> {
 }
 
 pub fn report_break_row(item: &ReportBreak) -> Row {
+    let ids = break_drilldown_ids(item).join(" · ");
     Row {
         id: item.name.clone(),
         title: item.name.clone(),
-        sub: format!("{} leads", item.lead_ids.len()),
+        sub: join_bits(&[&format!("{} leads", item.lead_ids.len()), &ids]),
         amount: report_count_text(item.count),
     }
 }
@@ -2262,6 +2741,49 @@ pub fn marketing_unattributed_text(view: &MarketingReportView) -> String {
         Some(count) => format!("{count} unattributed leads"),
         None => "Unattributed leads unavailable".to_owned(),
     }
+}
+
+pub fn marketing_touch_lead_ids(touch: &MarketingTouch) -> Vec<String> {
+    touch
+        .lead_ids
+        .iter()
+        .take(REPORT_DRILLDOWN_LIMIT)
+        .cloned()
+        .collect()
+}
+
+pub fn marketing_touch_candidate_ids(touch: &MarketingTouch) -> Vec<String> {
+    touch
+        .candidate_ids
+        .iter()
+        .take(REPORT_DRILLDOWN_LIMIT)
+        .cloned()
+        .collect()
+}
+
+pub fn marketing_unattributed_ids(view: &MarketingReportView) -> Vec<String> {
+    view.unattributed_candidate_ids
+        .iter()
+        .take(REPORT_DRILLDOWN_LIMIT)
+        .cloned()
+        .collect()
+}
+
+fn path_segment_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+pub fn marketing_candidate_href(candidate_id: &str) -> String {
+    format!("/marketing/{}", path_segment_encode(candidate_id))
 }
 
 pub fn report_access_text(access: &ReportAccess) -> String {
@@ -2350,6 +2872,104 @@ pub fn build_report_filters(
 
 pub fn activities_lead(picked: &Option<String>) -> Option<String> {
     picked.clone()
+}
+
+pub const CRM_PIPELINE_VIEW: &str = "pipeline";
+pub const CRM_REPORTS_VIEW: &str = "reports";
+
+pub fn crm_redirect_view(from: &str, to: &str) -> &'static str {
+    if !from.trim().is_empty() || !to.trim().is_empty() {
+        CRM_REPORTS_VIEW
+    } else {
+        CRM_PIPELINE_VIEW
+    }
+}
+
+pub fn crm_redirect_label(view: &str) -> String {
+    match view {
+        CRM_REPORTS_VIEW => "Reports".to_owned(),
+        _ => "Pipeline".to_owned(),
+    }
+}
+
+fn query_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
+                out.push(byte as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+pub fn crm_redirect_href(base: &str, query: &[(String, String)]) -> String {
+    let from = query
+        .iter()
+        .find(|(key, _)| key == "from")
+        .map(|(_, value)| value.as_str())
+        .unwrap_or("");
+    let to = query
+        .iter()
+        .find(|(key, _)| key == "to")
+        .map(|(_, value)| value.as_str())
+        .unwrap_or("");
+    let view = crm_redirect_view(from, to);
+    let root = base.trim_end_matches('/');
+    let mut params: Vec<(String, String)> = Vec::new();
+    let mut view_seen = false;
+    for (key, value) in query {
+        if key == "view" {
+            if !view_seen {
+                params.push((key.clone(), view.to_owned()));
+                view_seen = true;
+            }
+        } else {
+            params.push((key.clone(), value.clone()));
+        }
+    }
+    if !view_seen {
+        params.push(("view".to_owned(), view.to_owned()));
+    }
+    let joined = params
+        .iter()
+        .map(|(key, value)| format!("{}={}", query_encode(key), query_encode(value)))
+        .collect::<Vec<String>>()
+        .join("&");
+    format!("{root}/sales?{joined}")
+}
+
+#[allow(non_snake_case)]
+pub fn CrmRedirect(holding_slug: String, base: String, query: Vec<(String, String)>) -> Element {
+    let from = query
+        .iter()
+        .find(|(key, _)| key == "from")
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default();
+    let to = query
+        .iter()
+        .find(|(key, _)| key == "to")
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default();
+    let view = crm_redirect_view(&from, &to);
+    let label = crm_redirect_label(view);
+    let href = crm_redirect_href(&base, &query);
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("CRM", &holding_slug)}
+            section { class: "crm-card", aria_label: "CRM sales redirect",
+                h2 { class: "crm-h2", "CRM" }
+                p { class: "crm-muted", "Customer sales now opens in {label}." }
+                div { class: "crm-actions",
+                    a { class: "crm-btn", href: "{href}", "Continue to {label}" }
+                }
+            }
+        }
+    }
 }
 
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
@@ -2585,6 +3205,14 @@ pub fn OpportunityPanel(
             }
         }
     });
+    let mut source_at = use_signal(|| None::<String>);
+    let purchase_first = port.clone();
+    let purchase_lead = lead_id.clone();
+    let purchase_res = use_resource(move || {
+        let p = purchase_first.clone();
+        let purchase_lead = purchase_lead.clone();
+        async move { p.get_opportunity_purchase(&purchase_lead).await }
+    });
     let got_opp = opp_res.read();
     let opp_waiting = (*got_opp).is_none();
     let (opportunity, opp_error, opp_missing) = match (*got_opp).as_ref() {
@@ -2593,6 +3221,51 @@ pub fn OpportunityPanel(
         Some(Ok(None)) => (None, None, true),
         Some(Err(error)) => (None, Some(error.clone()), false),
     };
+    let got_purchase = purchase_res.read();
+    let purchase_ctx: Option<PurchaseContext> = match (*got_purchase).as_ref() {
+        Some(Ok(Some(found))) => Some(found.clone()),
+        Some(Ok(None)) => None,
+        Some(Err(_)) => Some(denied_purchase_context()),
+        None => None,
+    };
+    let captured_source = source_at.read().clone();
+    let stale = opportunity
+        .as_ref()
+        .is_some_and(|opp| draft_stale(captured_source.as_deref(), &opportunity_source(opp)));
+    use_effect(move || {
+        let got = opp_res.read();
+        if let Some(Ok(Some(found))) = (*got).as_ref() {
+            let fingerprint = opportunity_source(found);
+            let mut held = source_at;
+            if held.read().is_none() {
+                held.set(Some(fingerprint));
+            }
+        }
+    });
+    let q_purchase_note = lead_purchase_block(purchase_ctx.as_ref(), "qualify");
+    let dq_purchase_note = lead_purchase_block(purchase_ctx.as_ref(), "disqualify");
+    let ra_purchase_note = lead_purchase_block(purchase_ctx.as_ref(), "reassign");
+    let ro_purchase_note = lead_purchase_block(purchase_ctx.as_ref(), "reopen");
+    let q_allowed = q_purchase_note.is_none();
+    let dq_allowed = dq_purchase_note.is_none();
+    let ra_allowed = ra_purchase_note.is_none();
+    let ro_allowed = ro_purchase_note.is_none();
+    let stage_settle_denied = purchase_ctx
+        .as_ref()
+        .is_some_and(|purchase| !purchase.settle_allowed());
+    let stage_new_denied = purchase_ctx
+        .as_ref()
+        .is_some_and(|purchase| !purchase.new_work_allowed());
+    let stage_hotel_denied = purchase_ctx
+        .as_ref()
+        .is_some_and(|purchase| !purchase.hotel_settle_allowed());
+    let reload_opp = Callback::new(move |_: ()| {
+        source_at.set(None);
+        let mut o = opp_res;
+        o.restart();
+        let mut p = purchase_res;
+        p.restart();
+    });
     let got_submit = submit.read();
     let opp_id_now = opportunity
         .as_ref()
@@ -2619,7 +3292,7 @@ pub fn OpportunityPanel(
     };
     let submitting = held_bound && (*got_submit).is_none();
     let held_uncertain = matches!(&submit_error, Some(CrmError::Unavailable(_)));
-    let opp_locked = held_locked(submitting, submit_error.as_ref());
+    let opp_locked = held_locked(submitting, submit_error.as_ref()) || stale;
     let got_qualify = qualify_submit.read();
     let q_held_change = q_intent.read().clone();
     let q_held_for = q_intent_for.read().clone();
@@ -2642,7 +3315,8 @@ pub fn OpportunityPanel(
         };
     let qualify_submitting = q_held_bound && (*got_qualify).is_none();
     let qualify_held = matches!(&qualify_error, Some(CrmError::Unavailable(_)));
-    let qualify_locked = held_locked(qualify_submitting, qualify_error.as_ref());
+    let qualify_locked =
+        held_locked(qualify_submitting, qualify_error.as_ref()) || stale || q_purchase_note.is_some();
     let got_ra = ra_submit.read();
     let ra_held_change = ra_intent.read().clone();
     let ra_held_for = ra_intent_for.read().clone();
@@ -2664,7 +3338,8 @@ pub fn OpportunityPanel(
     };
     let ra_submitting = ra_held_bound && (*got_ra).is_none();
     let ra_held = matches!(&ra_error, Some(CrmError::Unavailable(_)));
-    let ra_locked = held_locked(ra_submitting, ra_error.as_ref());
+    let ra_locked =
+        held_locked(ra_submitting, ra_error.as_ref()) || stale || ra_purchase_note.is_some();
     let got_ls = ls_submit.read();
     let (ls_receipt, ls_error) = match ((*got_ls).as_ref(), ls_intent.read().clone()) {
         (Some(Ok(Some(done))), Some(_)) if done.id == lead_id => (Some(done.clone()), None),
@@ -2680,7 +3355,7 @@ pub fn OpportunityPanel(
     };
     let ls_submitting = ls_intent.read().is_some() && (*got_ls).is_none();
     let ls_held = matches!(&ls_error, Some(CrmError::Unavailable(_)));
-    let ls_locked = ls_submitting || ls_held;
+    let ls_locked = ls_submitting || ls_held || stale;
     let ls_action_now = ls_intent.read().clone().map(|change| change.action);
     let dq_done = ls_receipt.is_some() && ls_action_now.as_deref() == Some("disqualify");
     let ro_done = ls_receipt.is_some() && ls_action_now.as_deref() == Some("reopen");
@@ -2789,6 +3464,7 @@ pub fn OpportunityPanel(
         o.restart();
     });
     let opp_for_submit = opportunity.clone();
+    let opp_purchase_ctx = purchase_ctx.clone();
     let opp_lead_scope = lead_id.clone();
     let q_lead_scope = lead_id.clone();
     let ra_lead_scope = lead_id.clone();
@@ -2859,6 +3535,17 @@ pub fn OpportunityPanel(
                 }
                 if let Some(opp) = &opportunity {
                     {opp_steps(opp)}
+                    if stale {
+                        p { class: "crm-error", role: "alert", "{SOURCE_CHANGED_TEXT}" }
+                        div { class: "crm-actions",
+                            button {
+                                class: "crm-btn crm-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload_opp.call(()),
+                                "Reload record"
+                            }
+                        }
+                    }
                     dl { class: "crm-fields",
                         div { class: "crm-field", dt { "Stage" } dd { "{stage_label(&opp.stage)}" } }
                         div { class: "crm-field", dt { "Lead status" } dd { "{opp.status}" } }
@@ -2958,6 +3645,9 @@ pub fn OpportunityPanel(
                                     oninput: move |event| q_reason.set(event.value()),
                                 }
                             }
+                            if let Some(note) = &q_purchase_note {
+                                p { class: "crm-muted", role: "status", "{note}" }
+                            }
                             if let Some(message) = &q_validation_now {
                                 p { class: "crm-error", role: "alert", "{message}" }
                             }
@@ -2972,6 +3662,10 @@ pub fn OpportunityPanel(
                                     let Some(found) = opp_for_qualify.clone() else {
                                         return;
                                     };
+                                    if let Some(message) = draft_block(stale, q_allowed) {
+                                        q_validation.set(Some(message));
+                                        return;
+                                    }
                                     if let Some(stale) = q_intent_for.read().clone() {
                                         if !intent_bound(Some(&stale), &q_lead_scope) {
                                             q_validation.set(Some(
@@ -3081,7 +3775,7 @@ pub fn OpportunityPanel(
                                     } else {
                                         "false"
                                     },
-                                    disabled: !act.ready || opp_locked,
+                                    disabled: !act.ready || opp_locked || if act.action == "reopen" { stage_new_denied } else if act.action == "win-pms" { stage_settle_denied || stage_hotel_denied } else { stage_settle_denied },
                                     onclick: move |_| {
                                         picked.set(Some(act.action.clone()));
                                         validation.set(None);
@@ -3239,6 +3933,11 @@ pub fn OpportunityPanel(
                                 oninput: move |event| reason.set(event.value()),
                             }
                         }
+                        if let Some(action) = &picked_now {
+                            if let Some(note) = opportunity_purchase_block(purchase_ctx.as_ref(), action) {
+                                p { class: "crm-muted", role: "status", "{note}" }
+                            }
+                        }
                         if let Some(message) = &validation_now {
                             p { class: "crm-error", role: "alert", "{message}" }
                         }
@@ -3299,6 +3998,17 @@ pub fn OpportunityPanel(
                                         ));
                                         return;
                                     };
+                                    if let Some(message) = draft_block(
+                                        stale,
+                                        opportunity_purchase_block(
+                                            opp_purchase_ctx.as_ref(),
+                                            &action,
+                                        )
+                                        .is_none(),
+                                    ) {
+                                        validation.set(Some(message));
+                                        return;
+                                    }
                                     let built = if action == "win-pms" {
                                         build_pms_win_change(
                                             &opp,
@@ -3459,6 +4169,9 @@ pub fn OpportunityPanel(
                                 oninput: move |event| ra_reason.set(event.value()),
                             }
                         }
+                        if let Some(note) = &ra_purchase_note {
+                            p { class: "crm-muted", role: "status", "{note}" }
+                        }
                         if let Some(message) = &ra_validation_now {
                             p { class: "crm-error", role: "alert", "{message}" }
                         }
@@ -3473,6 +4186,10 @@ pub fn OpportunityPanel(
                                 let Some(found) = opp_for_ra.clone() else {
                                     return;
                                 };
+                                if let Some(message) = draft_block(stale, ra_allowed) {
+                                    ra_validation.set(Some(message));
+                                    return;
+                                }
                                 if let Some(stale) = ra_intent_for.read().clone() {
                                     if !intent_bound(Some(&stale), &ra_lead_scope) {
                                         ra_validation.set(Some(
@@ -3575,6 +4292,9 @@ pub fn OpportunityPanel(
                                 }
                             }
                         } else {
+                            if let Some(note) = &dq_purchase_note {
+                                p { class: "crm-muted", role: "status", "{note}" }
+                            }
                             label { class: "crm-form-label", r#for: "crm-disqualify-reason",
                                 "Reason"
                                 input {
@@ -3601,6 +4321,10 @@ pub fn OpportunityPanel(
                                     let Some(found) = opp_for_dq.clone() else {
                                         return;
                                     };
+                                    if let Some(message) = draft_block(stale, dq_allowed) {
+                                        ls_validation.set(Some(message));
+                                        return;
+                                    }
                                     if ls_held {
                                         let Some(prev) = ls_intent.read().clone() else {
                                             return;
@@ -3685,6 +4409,9 @@ pub fn OpportunityPanel(
                                 }
                             }
                         } else {
+                            if let Some(note) = &ro_purchase_note {
+                                p { class: "crm-muted", role: "status", "{note}" }
+                            }
                             label { class: "crm-form-label", r#for: "crm-reopen-reason",
                                 "Reason"
                                 input {
@@ -3711,6 +4438,10 @@ pub fn OpportunityPanel(
                                     let Some(found) = opp_for_ro.clone() else {
                                         return;
                                     };
+                                    if let Some(message) = draft_block(stale, ro_allowed) {
+                                        ls_validation.set(Some(message));
+                                        return;
+                                    }
                                     if ls_held {
                                         let Some(prev) = ls_intent.read().clone() else {
                                             return;
@@ -3824,10 +4555,21 @@ pub fn ActivityChangePanel(
         let want_id = want_id.clone();
         async move { p.get_activity_change_context(&want_id).await }
     });
+    let ra_first = port.clone();
+    let ra_want_id = activity_id.clone();
+    let ra_ctx_res = use_resource(move || {
+        let p = ra_first.clone();
+        let want_id = ra_want_id.clone();
+        async move { p.get_activity_reassign_context(&want_id).await }
+    });
     let mut picked = use_signal(|| None::<String>);
     let mut reason = use_signal(String::new);
+    let mut owner_pick = use_signal(String::new);
+    let mut due_pick = use_signal(String::new);
     let mut intent = use_signal(|| None::<ActivityChange>);
     let mut intent_for = use_signal(|| None::<String>);
+    let mut held_ra = use_signal(|| None::<ActivityReassign>);
+    let mut held_ra_for = use_signal(|| None::<String>);
     let mut validation = use_signal(|| None::<String>);
     let second = port.clone();
     let submit_id = activity_id.clone();
@@ -3835,16 +4577,79 @@ pub fn ActivityChangePanel(
         let p = second.clone();
         let submit_id = submit_id.clone();
         async move {
+            if let Some(reassign) = held_ra.read().clone() {
+                return p.reassign_activity(&submit_id, &reassign).await.map(Some);
+            }
             match intent.read().clone() {
                 Some(change) => p.change_activity(&submit_id, &change).await.map(Some),
                 None => Ok(None),
             }
         }
     });
+    let mut source_at = use_signal(|| None::<String>);
+    let mut ra_source_at = use_signal(|| None::<String>);
+    let purchase_first = port.clone();
+    let purchase_act = activity_id.clone();
+    let purchase_res = use_resource(move || {
+        let p = purchase_first.clone();
+        let purchase_act = purchase_act.clone();
+        async move { p.get_activity_change_purchase(&purchase_act).await }
+    });
     let got_ctx = ctx_res.read();
     let ctx_waiting = (*got_ctx).is_none();
     let (context, ctx_error, ctx_missing) =
         change_context_state((*got_ctx).as_ref(), &activity_id);
+    let got_ra_ctx = ra_ctx_res.read();
+    let ra_context = match (*got_ra_ctx).as_ref() {
+        Some(Ok(Some(found))) if found.activity_id == activity_id => Some(found.clone()),
+        _ => None,
+    };
+    let got_purchase = purchase_res.read();
+    let purchase_ctx: Option<PurchaseContext> = match (*got_purchase).as_ref() {
+        Some(Ok(Some(found))) => Some(found.clone()),
+        Some(Ok(None)) => None,
+        Some(Err(_)) => Some(denied_purchase_context()),
+        None => None,
+    };
+    let captured_source = source_at.read().clone();
+    let stale_change = context
+        .as_ref()
+        .is_some_and(|found| draft_stale(captured_source.as_deref(), &activity_change_source(found)));
+    let captured_ra = ra_source_at.read().clone();
+    let stale_ra = ra_context
+        .as_ref()
+        .is_some_and(|found| draft_stale(captured_ra.as_deref(), &activity_reassign_source(found)));
+    use_effect(move || {
+        let got = ctx_res.read();
+        if let Some(Ok(Some(found))) = (*got).as_ref() {
+            let fingerprint = activity_change_source(found);
+            let mut held = source_at;
+            if held.read().is_none() {
+                held.set(Some(fingerprint));
+            }
+        }
+    });
+    use_effect(move || {
+        let got = ra_ctx_res.read();
+        if let Some(Ok(Some(found))) = (*got).as_ref() {
+            let fingerprint = activity_reassign_source(found);
+            let mut held = ra_source_at;
+            if held.read().is_none() {
+                held.set(Some(fingerprint));
+            }
+        }
+    });
+    let reload_activity = Callback::new(move |_: ()| {
+        source_at.set(None);
+        ra_source_at.set(None);
+        let mut c = ctx_res;
+        c.restart();
+        let mut ra = ra_ctx_res;
+        ra.restart();
+        let mut p = purchase_res;
+        p.restart();
+    });
+    let act_purchase_ctx = purchase_ctx.clone();
     let got_submit = submit.read();
     let held_change = intent.read().clone();
     let held_for = intent_for.read().clone();
@@ -3865,15 +4670,61 @@ pub fn ActivityChangePanel(
         (Some(Err(error)), Some(_)) if held_bound => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = held_bound && (*got_submit).is_none();
+    let held_reassign = held_ra.read().clone();
+    let held_ra_for_now = held_ra_for.read().clone();
+    let ra_bound =
+        held_reassign.is_some() && held_ra_for_now.as_deref() == Some(activity_id.as_str());
+    let (ra_receipt, ra_submit_error) = match ((*got_submit).as_ref(), &held_reassign) {
+        (Some(Ok(Some(done))), Some(reassign))
+            if ra_bound && activity_reassign_receipt_matches(done, &activity_id, reassign) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_)) if ra_bound => (
+            None,
+            Some(CrmError::Unavailable(
+                "The recorded response did not match this change. Retry this change or reload the activity."
+                    .to_owned(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) if ra_bound => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let (receipt, submit_error) = if ra_bound {
+        (ra_receipt, ra_submit_error)
+    } else {
+        (receipt, submit_error)
+    };
+    let submitting = (held_bound || ra_bound) && (*got_submit).is_none();
     let held_uncertain = matches!(&submit_error, Some(CrmError::Unavailable(_)));
-    let locked = submitting || held_uncertain;
-    let actions = context
+    let locked = submitting || held_uncertain || stale_change || stale_ra;
+    let mut actions = context
         .as_ref()
         .map(activity_change_actions)
         .unwrap_or_default();
+    if let Some(ra_found) = &ra_context {
+        actions.push(activity_reassign_action(ra_found));
+    }
     let picked_now = picked.read().clone();
     let reason_now = reason.read().clone();
+    let owner_now = owner_pick.read().clone();
+    let due_now = due_pick.read().clone();
+    let reassign_owner = if !owner_now.is_empty() {
+        owner_now.clone()
+    } else {
+        ra_context
+            .as_ref()
+            .and_then(|found| found.owner_id.clone())
+            .unwrap_or_default()
+    };
+    let reassign_due = if !due_now.is_empty() {
+        due_now.clone()
+    } else {
+        ra_context
+            .as_ref()
+            .and_then(|found| found.due_date.clone())
+            .unwrap_or_default()
+    };
     let validation_now = validation.read().clone();
     let retry_ctx = Callback::new(move |_: ()| {
         let mut r = ctx_res;
@@ -3886,15 +4737,20 @@ pub fn ActivityChangePanel(
         if change_definitive {
             intent.set(None);
             intent_for.set(None);
+            held_ra.set(None);
+            held_ra_for.set(None);
         }
         let mut r = submit;
         r.restart();
         if change_conflict {
             let mut c = ctx_res;
             c.restart();
+            let mut ra = ra_ctx_res;
+            ra.restart();
         }
     });
     let ctx_for_submit = context.clone();
+    let ra_ctx_for_submit = ra_context.clone();
     let activity_for_submit = activity_id.clone();
     let uncertain_for_submit = held_uncertain;
     let change_restore = restore_intent(submit_error.as_ref());
@@ -3927,17 +4783,34 @@ pub fn ActivityChangePanel(
                             onclick: move |_| {
                                 intent.set(None);
                                 intent_for.set(None);
+                                held_ra.set(None);
+                                held_ra_for.set(None);
                                 picked.set(None);
                                 reason.set(String::new());
+                                owner_pick.set(String::new());
+                                due_pick.set(String::new());
                                 let mut s = submit;
                                 s.restart();
                                 let mut c = ctx_res;
                                 c.restart();
+                                let mut ra = ra_ctx_res;
+                                ra.restart();
                             },
                             "Reload activity"
                         }
                     }
                 } else {
+                    if stale_change || stale_ra {
+                        p { class: "crm-error", role: "alert", "{SOURCE_CHANGED_TEXT}" }
+                        div { class: "crm-actions",
+                            button {
+                                class: "crm-btn crm-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload_activity.call(()),
+                                "Reload activity"
+                            }
+                        }
+                    }
                     div { class: "crm-actions", role: "group", aria_label: "Activity actions",
                         for act in actions.clone() {
                             button {
@@ -3978,6 +4851,40 @@ pub fn ActivityChangePanel(
                             oninput: move |event| reason.set(event.value()),
                         }
                     }
+                    if picked_now.as_deref() == Some("reassign") {
+                        label { class: "crm-form-label", r#for: "crm-act-reassign-owner",
+                            "Responsible salesperson"
+                            select {
+                                id: "crm-act-reassign-owner",
+                                class: "crm-input",
+                                value: "{reassign_owner}",
+                                disabled: locked,
+                                onchange: move |event| owner_pick.set(event.value()),
+                                option { value: "", "Choose salesperson" }
+                                for person in ra_context.as_ref().map(|found| found.recipients.clone()).unwrap_or_default() {
+                                    option { key: "{person.id}", value: "{person.id}",
+                                        if person.name.is_empty() { "{person.id}" } else { "{person.name}" }
+                                    }
+                                }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-act-reassign-due",
+                            "Due date"
+                            input {
+                                id: "crm-act-reassign-due",
+                                class: "crm-input",
+                                r#type: "date",
+                                value: "{reassign_due}",
+                                disabled: locked,
+                                oninput: move |event| due_pick.set(event.value()),
+                            }
+                        }
+                    }
+                    if let Some(action) = &picked_now {
+                        if let Some(note) = activity_purchase_block(purchase_ctx.as_ref(), action) {
+                            p { class: "crm-muted", role: "status", "{note}" }
+                        }
+                    }
                     if let Some(message) = &validation_now {
                         p { class: "crm-error", role: "alert", "{message}" }
                     }
@@ -4001,19 +4908,73 @@ pub fn ActivityChangePanel(
                                     return;
                                 }
                             }
-                            if uncertain_for_submit {
-                                let Some(prev) = intent.read().clone() else {
+                            if let Some(stale) = held_ra_for.read().clone() {
+                                if stale != activity_for_submit {
+                                    validation.set(Some(
+                                        "Reload the activity before recording a change."
+                                            .to_owned(),
+                                    ));
                                     return;
-                                };
+                                }
+                            }
+                            if let Some(action) = picked.read().clone() {
+                                if let Some(message) = draft_block(
+                                    stale_change || stale_ra,
+                                    activity_purchase_block(act_purchase_ctx.as_ref(), &action)
+                                        .is_none(),
+                                ) {
+                                    validation.set(Some(message));
+                                    return;
+                                }
+                            }
+                            let owner_value = {
+                                let now = owner_pick.read().clone();
+                                if !now.is_empty() {
+                                    now
+                                } else {
+                                    ra_ctx_for_submit
+                                        .as_ref()
+                                        .and_then(|ra| ra.owner_id.clone())
+                                        .unwrap_or_default()
+                                }
+                            };
+                            let due_value = {
+                                let now = due_pick.read().clone();
+                                if !now.is_empty() {
+                                    now
+                                } else {
+                                    ra_ctx_for_submit
+                                        .as_ref()
+                                        .and_then(|ra| ra.due_date.clone())
+                                        .unwrap_or_default()
+                                }
+                            };
+                            if uncertain_for_submit {
                                 let Some(action) = picked.read().clone() else {
                                     validation.set(Some(
                                         "Choose an action first.".to_owned(),
                                     ));
                                     return;
                                 };
-                                if action == prev.action
-                                    && reason.read().trim() == prev.reason.as_str()
-                                {
+                                let same = if action == "reassign" {
+                                    match held_ra.read().clone() {
+                                        Some(prev) => {
+                                            owner_value.trim() == prev.owner_id.as_str()
+                                                && due_value.trim() == prev.due_date.as_str()
+                                                && reason.read().trim() == prev.reason.as_str()
+                                        }
+                                        None => false,
+                                    }
+                                } else {
+                                    match intent.read().clone() {
+                                        Some(prev) => {
+                                            action == prev.action
+                                                && reason.read().trim() == prev.reason.as_str()
+                                        }
+                                        None => false,
+                                    }
+                                };
+                                if same {
                                     validation.set(None);
                                     let mut s = submit;
                                     s.restart();
@@ -4031,6 +4992,38 @@ pub fn ActivityChangePanel(
                                 ));
                                 return;
                             };
+                            if action == "reassign" {
+                                let Some(ra_found) = ra_ctx_for_submit.clone() else {
+                                    validation.set(Some(
+                                        "Reload the activity before recording a change."
+                                            .to_owned(),
+                                    ));
+                                    return;
+                                };
+                                match build_activity_reassign(
+                                    &ra_found,
+                                    &owner_value,
+                                    &due_value,
+                                    &reason.read(),
+                                ) {
+                                    Ok(mut change) => {
+                                        validation.set(None);
+                                        if let Some(prev) = held_ra.read().clone() {
+                                            let mut held = change.clone();
+                                            held.intent = prev.intent.clone();
+                                            if held == prev && change_restore {
+                                                change.intent = prev.intent;
+                                            }
+                                        }
+                                        held_ra_for.set(Some(activity_for_submit.clone()));
+                                        held_ra.set(Some(change));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => validation.set(Some(message)),
+                                }
+                                return;
+                            }
                             match build_activity_change(&found, &action, &reason.read()) {
                                 Ok(mut change) => {
                                     validation.set(None);
@@ -4096,6 +5089,14 @@ pub fn LeadGuestLinkPanel(
             }
         }
     });
+    let mut source_at = use_signal(|| None::<String>);
+    let purchase_first = port.clone();
+    let purchase_lead = lead_id.clone();
+    let purchase_res = use_resource(move || {
+        let p = purchase_first.clone();
+        let purchase_lead = purchase_lead.clone();
+        async move { p.get_opportunity_purchase(&purchase_lead).await }
+    });
     let got_ctx = ctx_res.read();
     let ctx_waiting = (*got_ctx).is_none();
     let (context, ctx_error, ctx_missing) = match (*got_ctx).as_ref() {
@@ -4133,9 +5134,39 @@ pub fn LeadGuestLinkPanel(
         (Some(Err(error)), Some(_)) if held_bound => (None, Some(error.clone())),
         _ => (None, None),
     };
+    let got_purchase = purchase_res.read();
+    let purchase_ctx: Option<PurchaseContext> = match (*got_purchase).as_ref() {
+        Some(Ok(Some(found))) => Some(found.clone()),
+        Some(Ok(None)) => None,
+        Some(Err(_)) => Some(denied_purchase_context()),
+        None => None,
+    };
+    let purchase_note = guest_link_purchase_block(purchase_ctx.as_ref());
+    let guest_allowed = purchase_note.is_none();
+    let captured_source = source_at.read().clone();
+    let stale = context
+        .as_ref()
+        .is_some_and(|found| draft_stale(captured_source.as_deref(), &lead_guest_source(found)));
+    use_effect(move || {
+        let got = ctx_res.read();
+        if let Some(Ok(Some(found))) = (*got).as_ref() {
+            let fingerprint = lead_guest_source(found);
+            let mut held = source_at;
+            if held.read().is_none() {
+                held.set(Some(fingerprint));
+            }
+        }
+    });
+    let reload_lead = Callback::new(move |_: ()| {
+        source_at.set(None);
+        let mut c = ctx_res;
+        c.restart();
+        let mut p = purchase_res;
+        p.restart();
+    });
     let submitting = held_bound && (*got_submit).is_none();
     let held_uncertain = matches!(&submit_error, Some(CrmError::Unavailable(_)));
-    let locked = submitting || held_uncertain;
+    let locked = submitting || held_uncertain || stale || purchase_note.is_some();
     let block_note = context.as_ref().and_then(lead_guest_link_block);
     let candidates_now: Vec<LeadGuestCandidate> = context
         .as_ref()
@@ -4208,6 +5239,20 @@ pub fn LeadGuestLinkPanel(
                         }
                     }
                 } else {
+                    if stale {
+                        p { class: "crm-error", role: "alert", "{SOURCE_CHANGED_TEXT}" }
+                        div { class: "crm-actions",
+                            button {
+                                class: "crm-btn crm-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload_lead.call(()),
+                                "Reload lead"
+                            }
+                        }
+                    }
+                    if let Some(note) = &purchase_note {
+                        p { class: "crm-muted", role: "status", "{note}" }
+                    }
                     label { class: "crm-form-label", r#for: "crm-lead-guest",
                         "PMS guest"
                         select {
@@ -4263,6 +5308,10 @@ pub fn LeadGuestLinkPanel(
                             let Some(found) = ctx_for_submit.clone() else {
                                 return;
                             };
+                            if let Some(message) = draft_block(stale, guest_allowed) {
+                                validation.set(Some(message));
+                                return;
+                            }
                             if let Some(stale) = intent_for.read().clone() {
                                 if stale != lead_for_submit {
                                     validation.set(Some(
@@ -4426,12 +5475,54 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
             }
         }
     });
+    let mut source_at = use_signal(|| None::<String>);
+    let purchase_first = port.clone();
+    let purchase_res = use_resource(move || {
+        let p = purchase_first.clone();
+        async move { p.get_identities_purchase().await }
+    });
     let got_ids = ids_res.read();
     let (identities, ids_error) = match (*got_ids).as_ref() {
         None => (None, None),
         Some(Ok(found)) => (Some(found.clone()), None),
         Some(Err(error)) => (None, Some(error.clone())),
     };
+    let got_purchase = purchase_res.read();
+    let purchase_ctx: Option<PurchaseContext> = match (*got_purchase).as_ref() {
+        Some(Ok(Some(found))) => Some(found.clone()),
+        Some(Ok(None)) => None,
+        Some(Err(_)) => Some(denied_purchase_context()),
+        None => None,
+    };
+    let captured_source = source_at.read().clone();
+    let stale = identities
+        .as_ref()
+        .is_some_and(|found| draft_stale(captured_source.as_deref(), &identities_source(found)));
+    use_effect(move || {
+        let got = ids_res.read();
+        if let Some(Ok(found)) = (*got).as_ref() {
+            let fingerprint = identities_source(found);
+            let mut held = source_at;
+            if held.read().is_none() {
+                held.set(Some(fingerprint));
+            }
+        }
+    });
+    let reload_ids = Callback::new(move |_: ()| {
+        source_at.set(None);
+        let mut r = ids_res;
+        r.restart();
+        let mut p = purchase_res;
+        p.restart();
+    });
+    let acc_purchase_note = identity_purchase_block(purchase_ctx.as_ref(), "create-account");
+    let con_purchase_note = identity_purchase_block(purchase_ctx.as_ref(), "create-contact");
+    let fin_purchase_note = identity_purchase_block(purchase_ctx.as_ref(), "link-finance");
+    let gst_purchase_note = identity_purchase_block(purchase_ctx.as_ref(), "link-guest");
+    let acc_allowed = acc_purchase_note.is_none();
+    let con_allowed = con_purchase_note.is_none();
+    let fin_allowed = fin_purchase_note.is_none();
+    let gst_allowed = gst_purchase_note.is_none();
     let ids_waiting = (*got_ids).is_none();
     let acc_intent_now = acc_intent.read().clone();
     let acc_want = acc_intent_now
@@ -4549,7 +5640,6 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
         None => (None, None),
     };
     let hist_loading = hist_for_now.is_some() && (*hist_got).is_none();
-    let any_locked = acc_locked || con_locked || fin_locked || gst_locked || shr_locked;
     let create_note = identities.as_ref().and_then(identity_create_block);
     let review_note = identities.as_ref().and_then(identity_review_block);
     let guest_note = identities.as_ref().and_then(identity_guest_block);
@@ -4599,6 +5689,18 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
     let shr_state_now = shr_state.read().clone();
     let shr_evidence_now = shr_evidence.read().clone();
     let shr_validation_now = shr_validation.read().clone();
+    let shr_purchase_note = match shr_state_now.trim() {
+        "granted" => guest_sharing_purchase_block(purchase_ctx.as_ref(), true),
+        "revoked" => guest_sharing_purchase_block(purchase_ctx.as_ref(), false),
+        _ => Some(PURCHASE_BLOCKED_TEXT.to_owned()),
+    };
+    let shr_allowed = shr_purchase_note.is_none();
+    let acc_locked = acc_locked || stale || acc_purchase_note.is_some();
+    let con_locked = con_locked || stale || con_purchase_note.is_some();
+    let fin_locked = fin_locked || stale || fin_purchase_note.is_some();
+    let gst_locked = gst_locked || stale || gst_purchase_note.is_some();
+    let shr_locked = shr_locked || stale || shr_purchase_note.is_some();
+    let any_locked = acc_locked || con_locked || fin_locked || gst_locked || shr_locked;
     let retry_ids = Callback::new(move |_: ()| {
         let mut r = ids_res;
         r.restart();
@@ -4664,6 +5766,17 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                 {fail_block(error, retry_ids)}
             }
             if let Some(found) = &identities {
+                if stale {
+                    p { class: "crm-error", role: "alert", "{SOURCE_CHANGED_TEXT}" }
+                    div { class: "crm-actions",
+                        button {
+                            class: "crm-btn crm-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload_ids.call(()),
+                            "Reload identities"
+                        }
+                    }
+                }
                 section { class: "crm-card", "aria-label": "Prospect accounts",
                     h2 { class: "crm-h2", "Prospects" }
                     if accounts_now.is_empty() {
@@ -4719,6 +5832,9 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                 oninput: move |event| acc_name.set(event.value()),
                             }
                         }
+                        if let Some(note) = &acc_purchase_note {
+                            p { class: "crm-muted", role: "status", "{note}" }
+                        }
                         if let Some(message) = &acc_validation_now {
                             p { class: "crm-error", role: "alert", "{message}" }
                         }
@@ -4736,6 +5852,10 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                 let Some(found) = ids_for_acc.clone() else {
                                     return;
                                 };
+                                if let Some(message) = draft_block(stale, acc_allowed) {
+                                    acc_validation.set(Some(message));
+                                    return;
+                                }
                                 if acc_held {
                                     let Some(prev) = acc_intent.read().clone() else {
                                         return;
@@ -4818,6 +5938,9 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                 oninput: move |event| con_detail.set(event.value()),
                             }
                         }
+                        if let Some(note) = &con_purchase_note {
+                            p { class: "crm-muted", role: "status", "{note}" }
+                        }
                         if let Some(message) = &con_validation_now {
                             p { class: "crm-error", role: "alert", "{message}" }
                         }
@@ -4835,6 +5958,10 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                 let Some(found) = ids_for_con.clone() else {
                                     return;
                                 };
+                                if let Some(message) = draft_block(stale, con_allowed) {
+                                    con_validation.set(Some(message));
+                                    return;
+                                }
                                 if con_held {
                                     let Some(prev) = con_intent.read().clone() else {
                                         return;
@@ -4923,6 +6050,9 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                 oninput: move |event| fin_evidence.set(event.value()),
                             }
                         }
+                        if let Some(note) = &fin_purchase_note {
+                            p { class: "crm-muted", role: "status", "{note}" }
+                        }
                         if let Some(message) = &fin_validation_now {
                             p { class: "crm-error", role: "alert", "{message}" }
                         }
@@ -4940,6 +6070,10 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                 let Some(found) = ids_for_fin.clone() else {
                                     return;
                                 };
+                                if let Some(message) = draft_block(stale, fin_allowed) {
+                                    fin_validation.set(Some(message));
+                                    return;
+                                }
                                 if fin_held {
                                     let Some(prev) = fin_intent.read().clone() else {
                                         return;
@@ -5113,6 +6247,9 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                 oninput: move |event| gst_sharing.set(event.value()),
                             }
                         }
+                        if let Some(note) = &gst_purchase_note {
+                            p { class: "crm-muted", role: "status", "{note}" }
+                        }
                         if let Some(message) = &gst_validation_now {
                             p { class: "crm-error", role: "alert", "{message}" }
                         }
@@ -5130,6 +6267,10 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                 let Some(found) = ids_for_gst.clone() else {
                                     return;
                                 };
+                                if let Some(message) = draft_block(stale, gst_allowed) {
+                                    gst_validation.set(Some(message));
+                                    return;
+                                }
                                 if gst_held {
                                     let Some(prev) = gst_intent.read().clone() else {
                                         return;
@@ -5221,6 +6362,9 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                 oninput: move |event| shr_evidence.set(event.value()),
                             }
                         }
+                        if let Some(note) = &shr_purchase_note {
+                            p { class: "crm-muted", role: "status", "{note}" }
+                        }
                         if let Some(message) = &shr_validation_now {
                             p { class: "crm-error", role: "alert", "{message}" }
                         }
@@ -5238,6 +6382,10 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                 let Some(found) = ids_for_shr.clone() else {
                                     return;
                                 };
+                                if let Some(message) = draft_block(stale, shr_allowed) {
+                                    shr_validation.set(Some(message));
+                                    return;
+                                }
                                 if shr_held {
                                     let Some(prev) = shr_intent.read().clone() else {
                                         return;
@@ -5305,6 +6453,7 @@ pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
         let filters = applied.read().clone();
         async move { p.get_report(&filters).await }
     });
+    let mut picked_lead = use_signal(|| None::<String>);
     let retry_report = Callback::new(move |_: ()| {
         let mut r = report;
         r.restart();
@@ -5323,6 +6472,8 @@ pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                 a.set(filters);
                 let mut f = filter_failed;
                 f.set(None);
+                let mut picked = picked_lead;
+                picked.set(None);
             }
             Err(message) => {
                 let mut f = filter_failed;
@@ -5365,6 +6516,7 @@ pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
         .map(|held| held.access.marketing)
         .unwrap_or(true);
     let blocked = ready_view.as_ref().and_then(report_block);
+    let picked_lead_now = picked_lead.read().clone();
     let from_text = f_from.read().clone();
     let to_text = f_to.read().clone();
     let branch_text = f_branch.read().clone();
@@ -5508,15 +6660,27 @@ pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                             }
                         }
                         div { class: "crm-rows",
-                            for row in report_rows(held).iter() {
+                            for metric in held.metrics.iter() {
                                 div {
-                                    key: "{row.id}",
+                                    key: "{metric.id}",
                                     class: "crm-row",
                                     span {
-                                        span { class: "crm-row-title", "{row.title}" }
-                                        span { class: "crm-row-sub", "{row.sub}" }
+                                        span { class: "crm-row-title", "{report_row(metric).title}" }
+                                        span { class: "crm-row-sub", "{report_row(metric).sub}" }
                                     }
-                                    span { class: "crm-row-amount", "{row.amount}" }
+                                    span { class: "crm-row-amount", "{report_row(metric).amount}" }
+                                    for lead_id in report_drilldown_ids(metric) {
+                                        button {
+                                            key: "drill-{metric.id}-{lead_id}",
+                                            class: "crm-btn crm-btn-ghost",
+                                            r#type: "button",
+                                            aria_label: "Open lead {lead_id}",
+                                            onclick: move |_| {
+                                                picked_lead.set(Some(lead_id.clone()));
+                                            },
+                                            "Open lead"
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -5529,9 +6693,21 @@ pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                                         class: "crm-row",
                                         span {
                                             span { class: "crm-row-title", "{item.name}" }
-                                            span { class: "crm-row-sub", "{item.lead_ids.len()} leads" }
+                                            span { class: "crm-row-sub", "{report_break_row(item).sub}" }
                                         }
                                         span { class: "crm-row-amount", "{report_count_text(item.count)}" }
+                                        for lead_id in break_drilldown_ids(item) {
+                                            button {
+                                                key: "drill-transition-{item.name}-{lead_id}",
+                                                class: "crm-btn crm-btn-ghost",
+                                                r#type: "button",
+                                                aria_label: "Open lead {lead_id}",
+                                                onclick: move |_| {
+                                                    picked_lead.set(Some(lead_id.clone()));
+                                                },
+                                                "Open lead"
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -5545,9 +6721,21 @@ pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                                         class: "crm-row",
                                         span {
                                             span { class: "crm-row-title", "{item.name}" }
-                                            span { class: "crm-row-sub", "{item.lead_ids.len()} leads" }
+                                            span { class: "crm-row-sub", "{report_break_row(item).sub}" }
                                         }
                                         span { class: "crm-row-amount", "{report_count_text(item.count)}" }
+                                        for lead_id in break_drilldown_ids(item) {
+                                            button {
+                                                key: "drill-loss-{item.name}-{lead_id}",
+                                                class: "crm-btn crm-btn-ghost",
+                                                r#type: "button",
+                                                aria_label: "Open lead {lead_id}",
+                                                onclick: move |_| {
+                                                    picked_lead.set(Some(lead_id.clone()));
+                                                },
+                                                "Open lead"
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -5555,15 +6743,24 @@ pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                         if !held.outcomes.is_empty() {
                             h2 { class: "crm-h2", "Outcomes" }
                             div { class: "crm-rows",
-                                for outcome in held.outcomes.iter() {
+                                for outcome in held.outcomes.clone() {
                                     div {
                                         key: "outcome-{outcome.lead_id}",
                                         class: "crm-row",
                                         span {
                                             span { class: "crm-row-title", "{outcome.lead_id}" }
-                                            span { class: "crm-row-sub", "{report_outcome_row(outcome).sub}" }
+                                            span { class: "crm-row-sub", "{report_outcome_row(&outcome).sub}" }
                                         }
-                                        span { class: "crm-row-amount", "{report_outcome_row(outcome).amount}" }
+                                        span { class: "crm-row-amount", "{report_outcome_row(&outcome).amount}" }
+                                        button {
+                                            class: "crm-btn crm-btn-ghost",
+                                            r#type: "button",
+                                            aria_label: "Open lead {outcome.lead_id}",
+                                            onclick: move |_| {
+                                                picked_lead.set(Some(outcome.lead_id.clone()));
+                                            },
+                                            "Open lead"
+                                        }
                                     }
                                 }
                             }
@@ -5586,8 +6783,29 @@ pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                     }
                 }
             }
+            if let Some(lead_id) = picked_lead_now.clone() {
+                button {
+                    class: "crm-btn crm-btn-ghost",
+                    r#type: "button",
+                    onclick: move |_| {
+                        picked_lead.set(None);
+                    },
+                    "Close lead"
+                }
+                ReportLeadRecord {
+                    key: "report-lead-{lead_id}",
+                    port: ActPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    id: lead_id.clone(),
+                }
+            }
         }
     }
+}
+
+#[component]
+fn ReportLeadRecord(port: ActPort, holding_slug: String, id: String) -> Element {
+    LeadRecord(port.0, holding_slug, id)
 }
 
 #[allow(non_snake_case)]
@@ -5600,6 +6818,7 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
     let f_owner = use_signal(String::new);
     let applied = use_signal(ReportFilters::default);
     let filter_failed = use_signal(|| None::<String>);
+    let mut picked_lead = use_signal(|| None::<String>);
     let first = port.clone();
     let report = use_resource(move || {
         let p = first.clone();
@@ -5624,6 +6843,8 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
                 a.set(filters);
                 let mut f = filter_failed;
                 f.set(None);
+                let mut picked = picked_lead;
+                picked.set(None);
             }
             Err(message) => {
                 let mut f = filter_failed;
@@ -5648,6 +6869,7 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
     let campaign_text = f_campaign.read().clone();
     let owner_text = f_owner.read().clone();
     let filter_error = filter_failed.read().clone();
+    let picked_lead_now = picked_lead.read().clone();
     rsx! {
         div { class: "crm-root",
             style { "{CSS}" }
@@ -5756,15 +6978,32 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
                         }
                     }
                     div { class: "crm-rows",
-                        for row in marketing_report_rows(held).iter() {
+                        for metric in held.metrics.iter() {
                             div {
-                                key: "metric-{row.id}",
+                                key: "metric-{metric.id}",
                                 class: "crm-row",
                                 span {
-                                    span { class: "crm-row-title", "{row.title}" }
-                                    span { class: "crm-row-sub", "{row.sub}" }
+                                    span { class: "crm-row-title", "{report_row(metric).title}" }
+                                    span { class: "crm-row-sub", "{report_row(metric).sub}" }
                                 }
-                                span { class: "crm-row-amount", "{row.amount}" }
+                                span { class: "crm-row-amount", "{report_row(metric).amount}" }
+                                if !metric.drilldown.is_empty() {
+                                    details {
+                                        summary { class: "crm-row-sub",
+                                            "Source records ({metric.drilldown.len()})"
+                                        }
+                                        for candidate_id in report_drilldown_ids(metric) {
+                                            div {
+                                                key: "metric-cand-{metric.id}-{candidate_id}",
+                                                a {
+                                                    class: "crm-row-sub",
+                                                    href: "{marketing_candidate_href(&candidate_id)}",
+                                                    "{candidate_id}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -5773,15 +7012,44 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
                         p { class: "crm-muted", "No first-touch attribution for these filters." }
                     }
                     div { class: "crm-rows",
-                        for row in marketing_touch_rows(&held.first_touch).iter() {
+                        for touch in held.first_touch.iter() {
                             div {
-                                key: "first-{row.id}-{row.title}",
+                                key: "first-{marketing_touch_row(touch).id}-{marketing_touch_row(touch).title}",
                                 class: "crm-row",
                                 span {
-                                    span { class: "crm-row-title", "{row.title}" }
-                                    span { class: "crm-row-sub", "{row.sub}" }
+                                    span { class: "crm-row-title", "{marketing_touch_row(touch).title}" }
+                                    span { class: "crm-row-sub", "{marketing_touch_row(touch).sub}" }
                                 }
-                                span { class: "crm-row-amount", "{row.amount}" }
+                                span { class: "crm-row-amount", "{marketing_touch_row(touch).amount}" }
+                                if !touch.candidate_ids.is_empty() {
+                                    details {
+                                        summary { class: "crm-row-sub",
+                                            "Source records ({touch.candidate_ids.len()})"
+                                        }
+                                        for candidate_id in marketing_touch_candidate_ids(touch) {
+                                            div {
+                                                key: "first-cand-{candidate_id}",
+                                                a {
+                                                    class: "crm-row-sub",
+                                                    href: "{marketing_candidate_href(&candidate_id)}",
+                                                    "{candidate_id}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                for lead_id in marketing_touch_lead_ids(touch) {
+                                    button {
+                                        key: "first-drill-{lead_id}",
+                                        class: "crm-btn crm-btn-ghost",
+                                        r#type: "button",
+                                        aria_label: "Open lead {lead_id}",
+                                        onclick: move |_| {
+                                            picked_lead.set(Some(lead_id.clone()));
+                                        },
+                                        "Open lead"
+                                    }
+                                }
                             }
                         }
                     }
@@ -5790,21 +7058,65 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
                         p { class: "crm-muted", "No last-touch attribution for these filters." }
                     }
                     div { class: "crm-rows",
-                        for row in marketing_touch_rows(&held.last_touch).iter() {
+                        for touch in held.last_touch.iter() {
                             div {
-                                key: "last-{row.id}-{row.title}",
+                                key: "last-{marketing_touch_row(touch).id}-{marketing_touch_row(touch).title}",
                                 class: "crm-row",
                                 span {
-                                    span { class: "crm-row-title", "{row.title}" }
-                                    span { class: "crm-row-sub", "{row.sub}" }
+                                    span { class: "crm-row-title", "{marketing_touch_row(touch).title}" }
+                                    span { class: "crm-row-sub", "{marketing_touch_row(touch).sub}" }
                                 }
-                                span { class: "crm-row-amount", "{row.amount}" }
+                                span { class: "crm-row-amount", "{marketing_touch_row(touch).amount}" }
+                                if !touch.candidate_ids.is_empty() {
+                                    details {
+                                        summary { class: "crm-row-sub",
+                                            "Source records ({touch.candidate_ids.len()})"
+                                        }
+                                        for candidate_id in marketing_touch_candidate_ids(touch) {
+                                            div {
+                                                key: "last-cand-{candidate_id}",
+                                                a {
+                                                    class: "crm-row-sub",
+                                                    href: "{marketing_candidate_href(&candidate_id)}",
+                                                    "{candidate_id}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                for lead_id in marketing_touch_lead_ids(touch) {
+                                    button {
+                                        key: "last-drill-{lead_id}",
+                                        class: "crm-btn crm-btn-ghost",
+                                        r#type: "button",
+                                        aria_label: "Open lead {lead_id}",
+                                        onclick: move |_| {
+                                            picked_lead.set(Some(lead_id.clone()));
+                                        },
+                                        "Open lead"
+                                    }
+                                }
                             }
                         }
                     }
                     p { class: "crm-muted", "{marketing_unattributed_text(held)}" }
                     if !held.unattributed_candidate_ids.is_empty() {
                         p { class: "crm-muted", "{held.unattributed_candidate_ids.len()} unattributed candidates" }
+                        details {
+                            summary { class: "crm-row-sub",
+                                "Source records ({held.unattributed_candidate_ids.len()})"
+                            }
+                            for candidate_id in marketing_unattributed_ids(held) {
+                                div {
+                                    key: "unattributed-cand-{candidate_id}",
+                                    a {
+                                        class: "crm-row-sub",
+                                        href: "{marketing_candidate_href(&candidate_id)}",
+                                        "{candidate_id}"
+                                    }
+                                }
+                            }
+                        }
                     }
                     if !held.definitions.is_empty() {
                         h2 { class: "crm-h2", "Definitions" }
@@ -5821,6 +7133,24 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
                             }
                         }
                     }
+                }
+            }
+            if picked_lead_now.is_some() {
+                button {
+                    class: "crm-btn crm-btn-ghost",
+                    r#type: "button",
+                    onclick: move |_| {
+                        picked_lead.set(None);
+                    },
+                    "Close lead"
+                }
+            }
+            if let Some(lead_id) = picked_lead_now.clone() {
+                ReportLeadRecord {
+                    key: "marketing-lead-{lead_id}",
+                    port: ActPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    id: lead_id.clone(),
                 }
             }
         }
@@ -5850,6 +7180,12 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let leads_label = home_tab_label("leads");
     let work_label = home_tab_label("work");
     let activity_work_label = home_tab_label("activity-work");
+    let identities_label = home_tab_label("identities");
+    let reports_label = home_tab_label("reports");
+    let marketing_label = home_tab_label("marketing");
+    let projection_label = home_tab_label("projection");
+    let calendar_label = home_tab_label("calendar");
+    let attachments_label = home_tab_label("attachments");
     rsx! {
         div { class: "crm-root",
             style { "{CSS}" }
@@ -5903,6 +7239,78 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                     },
                     "{activity_work_label}"
                 }
+                button {
+                    class: if tab_now == "identities" { "crm-btn" } else { "crm-btn crm-btn-ghost" },
+                    r#type: "button",
+                    aria_pressed: if tab_now == "identities" { "true" } else { "false" },
+                    aria_label: "Open prospects and identities",
+                    onclick: move |_| {
+                        if let Ok(found) = build_home_tab("identities") {
+                            tab.set(found);
+                        }
+                    },
+                    "{identities_label}"
+                }
+                button {
+                    class: if tab_now == "reports" { "crm-btn" } else { "crm-btn crm-btn-ghost" },
+                    r#type: "button",
+                    aria_pressed: if tab_now == "reports" { "true" } else { "false" },
+                    aria_label: "Open CRM reports",
+                    onclick: move |_| {
+                        if let Ok(found) = build_home_tab("reports") {
+                            tab.set(found);
+                        }
+                    },
+                    "{reports_label}"
+                }
+                button {
+                    class: if tab_now == "marketing" { "crm-btn" } else { "crm-btn crm-btn-ghost" },
+                    r#type: "button",
+                    aria_pressed: if tab_now == "marketing" { "true" } else { "false" },
+                    aria_label: "Open marketing reports",
+                    onclick: move |_| {
+                        if let Ok(found) = build_home_tab("marketing") {
+                            tab.set(found);
+                        }
+                    },
+                    "{marketing_label}"
+                }
+                button {
+                    class: if tab_now == "projection" { "crm-btn" } else { "crm-btn crm-btn-ghost" },
+                    r#type: "button",
+                    aria_pressed: if tab_now == "projection" { "true" } else { "false" },
+                    aria_label: "Open open opportunities projection",
+                    onclick: move |_| {
+                        if let Ok(found) = build_home_tab("projection") {
+                            tab.set(found);
+                        }
+                    },
+                    "{projection_label}"
+                }
+                button {
+                    class: if tab_now == "calendar" { "crm-btn" } else { "crm-btn crm-btn-ghost" },
+                    r#type: "button",
+                    aria_pressed: if tab_now == "calendar" { "true" } else { "false" },
+                    aria_label: "Open CRM calendar leads",
+                    onclick: move |_| {
+                        if let Ok(found) = build_home_tab("calendar") {
+                            tab.set(found);
+                        }
+                    },
+                    "{calendar_label}"
+                }
+                button {
+                    class: if tab_now == "attachments" { "crm-btn" } else { "crm-btn crm-btn-ghost" },
+                    r#type: "button",
+                    aria_pressed: if tab_now == "attachments" { "true" } else { "false" },
+                    aria_label: "Open CRM file access",
+                    onclick: move |_| {
+                        if let Ok(found) = build_home_tab("attachments") {
+                            tab.set(found);
+                        }
+                    },
+                    "{attachments_label}"
+                }
             }
             if tab_now == "leads" {
                 HomeLeads {
@@ -5921,6 +7329,48 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
             if tab_now == "activity-work" {
                 HomeActivityWork {
                     key: "home-activity-work-{holding_slug}",
+                    port: HomePort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                }
+            }
+            if tab_now == "identities" {
+                HomeIdentities {
+                    key: "home-identities-{holding_slug}",
+                    port: HomePort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                }
+            }
+            if tab_now == "reports" {
+                HomeReports {
+                    key: "home-reports-{holding_slug}",
+                    port: HomePort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                }
+            }
+            if tab_now == "marketing" {
+                HomeMarketing {
+                    key: "home-marketing-{holding_slug}",
+                    port: HomePort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                }
+            }
+            if tab_now == "projection" {
+                HomeProjection {
+                    key: "home-projection-{holding_slug}",
+                    port: HomePort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                }
+            }
+            if tab_now == "calendar" {
+                HomeCalendar {
+                    key: "home-calendar-{holding_slug}",
+                    port: HomePort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                }
+            }
+            if tab_now == "attachments" {
+                HomeAttachments {
+                    key: "home-attachments-{holding_slug}",
                     port: HomePort(port.clone()),
                     holding_slug: holding_slug.clone(),
                 }
@@ -5972,6 +7422,79 @@ fn HomeWork(port: HomePort, holding_slug: String) -> Element {
 #[component]
 fn HomeActivityWork(port: HomePort, holding_slug: String) -> Element {
     ActivityWorkPanel(port.0, holding_slug)
+}
+
+#[component]
+fn HomeIdentities(port: HomePort, holding_slug: String) -> Element {
+    IdentitiesPanel(port.0, holding_slug)
+}
+
+#[component]
+fn HomeReports(port: HomePort, holding_slug: String) -> Element {
+    ReportsPanel(port.0, holding_slug)
+}
+
+#[component]
+fn HomeMarketing(port: HomePort, holding_slug: String) -> Element {
+    MarketingReportsPanel(port.0, holding_slug)
+}
+
+#[component]
+fn HomeProjection(port: HomePort, holding_slug: String) -> Element {
+    match port.0.company_id() {
+        Some(company) if !company.trim().is_empty() => {
+            SalesProjectionPanel(port.0, holding_slug, company)
+        }
+        _ => rsx! {
+            div { class: "crm-root",
+                style { "{CSS}" }
+                {head("Open opportunities", &holding_slug)}
+                section { class: "crm-card", aria_label: "Customer open opportunities",
+                    h2 { class: "crm-h2", "Open opportunities" }
+                    p { class: "crm-error", role: "alert", "{PROJECTION_COMPANY_BLOCKED}" }
+                }
+            }
+        },
+    }
+}
+
+#[component]
+fn HomeCalendar(port: HomePort, holding_slug: String) -> Element {
+    let company = port.0.company_id().unwrap_or_default();
+    let user = port.0.user_id().unwrap_or_default();
+    let scopes = port.0.scope_ids();
+    match calendar_home_block(&company, &user, &scopes) {
+        None => CalendarPanel(port.0, holding_slug, company, user, scopes),
+        Some(blocked) => rsx! {
+            div { class: "crm-root",
+                style { "{CSS}" }
+                {head("CRM calendar", &holding_slug)}
+                section { class: "crm-card", aria_label: "CRM calendar leads",
+                    h2 { class: "crm-h2", "CRM calendar" }
+                    p { class: "crm-error", role: "alert", "{blocked}" }
+                }
+            }
+        },
+    }
+}
+
+#[component]
+fn HomeAttachments(port: HomePort, holding_slug: String) -> Element {
+    let company = port.0.company_id().unwrap_or_default();
+    let user = port.0.user_id().unwrap_or_default();
+    match attachment_home_block(&company, &user) {
+        None => AttachmentPolicyPanel(port.0, holding_slug, company, user),
+        Some(blocked) => rsx! {
+            div { class: "crm-root",
+                style { "{CSS}" }
+                {head("File access", &holding_slug)}
+                section { class: "crm-card", aria_label: "CRM file access",
+                    h2 { class: "crm-h2", "File access" }
+                    p { class: "crm-error", role: "alert", "{blocked}" }
+                }
+            }
+        },
+    }
 }
 
 #[derive(Clone)]
@@ -6026,8 +7549,21 @@ pub fn LeadCapture(
     let mut campaign = use_signal(String::new);
     let mut brief = use_signal(String::new);
     let mut due = use_signal(String::new);
+    let mut account = use_signal(String::new);
+    let mut contact = use_signal(String::new);
     let mut pending = use_signal(|| None::<LeadCreate>);
     let mut validation = use_signal(|| None::<String>);
+    let mut source_at = use_signal(|| None::<String>);
+    let purchase_first = port.clone();
+    let purchase_res = use_resource(move || {
+        let p = purchase_first.clone();
+        async move { p.get_capture_purchase().await }
+    });
+    let identities_first = port.clone();
+    let identities_res = use_resource(move || {
+        let p = identities_first.clone();
+        async move { p.get_identities().await }
+    });
     let second = port.clone();
     let submit = use_resource(move || {
         let p = second.clone();
@@ -6074,9 +7610,68 @@ pub fn LeadCapture(
     let brief_now = brief.read().clone();
     let due_now = due.read().clone();
     let validation_now = validation.read().clone();
+    let got_purchase = purchase_res.read();
+    let (purchase_ctx, purchase_failed) = match (*got_purchase).as_ref() {
+        Some(Ok(Some(found))) => (Some(found.clone()), false),
+        Some(Ok(None)) => (None, false),
+        Some(Err(_)) => (None, true),
+        None => (None, false),
+    };
+    let purchase_note_now = capture_purchase_block(
+        purchase_ctx.as_ref(),
+        !campaign_now.trim().is_empty(),
+    );
+    let capture_allowed = purchase_note_now.is_none() && !purchase_failed;
+    let got_identities = identities_res.read();
+    let (ids, ids_failed) = match (*got_identities).as_ref() {
+        Some(Ok(found)) => (Some(found.clone()), false),
+        Some(Err(_)) => (None, true),
+        None => (None, false),
+    };
+    let account_now = account.read().clone();
+    let existing_now = contact.read().clone();
+    let captured_source = source_at.read().clone();
+    let stale = ctx.as_ref().is_some_and(|found| {
+        draft_stale(
+            captured_source.as_deref(),
+            &capture_link_source(found, ids.as_ref()),
+        )
+    });
+    let locked = locked || stale || purchase_failed || purchase_note_now.is_some();
+    use_effect(move || {
+        let got = context.read();
+        let got_ids = identities_res.read();
+        if let Some(Ok(found)) = (*got).as_ref() {
+            let linked = match (*got_ids).as_ref() {
+                Some(Ok(ids)) => Some(ids),
+                _ => None,
+            };
+            let fingerprint = capture_link_source(found, linked);
+            let plain = capture_source(found);
+            let mut held = source_at;
+            let current = held.read().clone();
+            if current.is_none() || current.as_deref() == Some(plain.as_str()) {
+                held.set(Some(fingerprint));
+            }
+        }
+    });
+    let reload_capture = Callback::new(move |_: ()| {
+        source_at.set(None);
+        let mut c = context;
+        c.restart();
+        let mut p = purchase_res;
+        p.restart();
+        let mut i = identities_res;
+        i.restart();
+    });
     let retry_context = Callback::new(move |_: ()| {
+        source_at.set(None);
         let mut r = context;
         r.restart();
+        let mut p = purchase_res;
+        p.restart();
+        let mut i = identities_res;
+        i.restart();
     });
     let capture_definitive = definitive_error(submit_error.as_ref());
     let retry_submit = Callback::new(move |_: ()| {
@@ -6087,11 +7682,17 @@ pub fn LeadCapture(
         }
         let mut s = submit;
         s.restart();
+        source_at.set(None);
         let mut c = context;
         c.restart();
+        let mut p = purchase_res;
+        p.restart();
+        let mut i = identities_res;
+        i.restart();
     });
     let capture_restore = restore_intent(submit_error.as_ref());
     let ctx_for_submit = ctx.clone();
+    let ids_for_submit = ids.clone();
     rsx! {
         div { class: "crm-root",
             style { "{CSS}" }
@@ -6129,6 +7730,20 @@ pub fn LeadCapture(
                             }
                         }
                     } else {
+                        if stale {
+                            p { class: "crm-error", role: "alert", "{SOURCE_CHANGED_TEXT}" }
+                            div { class: "crm-actions",
+                                button {
+                                    class: "crm-btn crm-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| reload_capture.call(()),
+                                    "Reload leads"
+                                }
+                            }
+                        }
+                        if let Some(note) = &purchase_note_now {
+                            p { class: "crm-muted", role: "status", "{note}" }
+                        }
                         label { class: "crm-form-label", r#for: "crm-lead-branch",
                             "Branch"
                             select {
@@ -6143,6 +7758,48 @@ pub fn LeadCapture(
                                         if item.name.is_empty() { "{item.id}" } else { "{item.name}" }
                                     }
                                 }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-lead-account",
+                            "Existing account (optional)"
+                            select {
+                                id: "crm-lead-account",
+                                class: "crm-input",
+                                value: "{account_now}",
+                                disabled: locked,
+                                onchange: move |event| {
+                                    account.set(event.value());
+                                    contact.set(String::new());
+                                },
+                                option { value: "", "New individual prospect" }
+                                if let Some(found_ids) = &ids {
+                                    for item in capture_accounts(found_ids) {
+                                        option { key: "{item.id}", value: "{item.id}", "{item.name}" }
+                                    }
+                                }
+                            }
+                        }
+                        if !account_now.trim().is_empty() {
+                            label { class: "crm-form-label", r#for: "crm-lead-existing-contact",
+                                "Existing contact (optional)"
+                                select {
+                                    id: "crm-lead-existing-contact",
+                                    class: "crm-input",
+                                    value: "{existing_now}",
+                                    disabled: locked,
+                                    onchange: move |event| contact.set(event.value()),
+                                    option { value: "", "Create contact in this account" }
+                                    if let Some(found_ids) = &ids {
+                                        for item in capture_contacts(found_ids, &account_now) {
+                                            option { key: "{item.id}", value: "{item.id}", "{item.name}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if ids_failed {
+                            p { class: "crm-muted", role: "status",
+                                "Existing accounts are unavailable right now. You can still capture a new individual prospect."
                             }
                         }
                         label { class: "crm-form-label", r#for: "crm-lead-title",
@@ -6244,6 +7901,10 @@ pub fn LeadCapture(
                                 let Some(found) = ctx_for_submit.clone() else {
                                     return;
                                 };
+                                if let Some(message) = draft_block(stale, capture_allowed) {
+                                    validation.set(Some(message));
+                                    return;
+                                }
                                 if held_uncertain {
                                     let Some(prev) = pending.read().clone() else {
                                         return;
@@ -6257,6 +7918,10 @@ pub fn LeadCapture(
                                             == prev.source_evidence.as_deref().unwrap_or("")
                                         && campaign.read().trim()
                                             == prev.campaign_id.as_deref().unwrap_or("")
+                                        && account.read().trim()
+                                            == prev.account_id.as_deref().unwrap_or("")
+                                        && contact.read().trim()
+                                            == prev.contact_id.as_deref().unwrap_or("")
                                         && brief.read().trim() == prev.brief.as_str()
                                         && due.read().trim() == prev.due_date.as_str();
                                     if same {
@@ -6271,8 +7936,9 @@ pub fn LeadCapture(
                                     }
                                     return;
                                 }
-                                match build_lead_create(
+                                match build_lead_create_linked(
                                     &found,
+                                    ids_for_submit.as_ref(),
                                     &branch.read(),
                                     &title.read(),
                                     &contact_name.read(),
@@ -6280,6 +7946,8 @@ pub fn LeadCapture(
                                     &source.read(),
                                     &evidence.read(),
                                     &campaign.read(),
+                                    &account.read(),
+                                    &contact.read(),
                                     &brief.read(),
                                     &due.read(),
                                 ) {
@@ -7854,6 +9522,14 @@ pub fn ActivityList(
             }
         }
     });
+    let mut source_at = use_signal(|| None::<String>);
+    let purchase_first = port.clone();
+    let purchase_lead = lead_id.clone();
+    let purchase_res = use_resource(move || {
+        let p = purchase_first.clone();
+        let purchase_lead = purchase_lead.clone();
+        async move { p.get_activity_purchase(&purchase_lead).await }
+    });
     let got = list.read();
     let (rows, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => (activity_rows(page), None),
@@ -7887,9 +9563,39 @@ pub fn ActivityList(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
+    let got_purchase = purchase_res.read();
+    let purchase_ctx: Option<PurchaseContext> = match (*got_purchase).as_ref() {
+        Some(Ok(Some(found))) => Some(found.clone()),
+        Some(Ok(None)) => None,
+        Some(Err(_)) => Some(denied_purchase_context()),
+        None => None,
+    };
+    let purchase_note = activity_purchase_block(purchase_ctx.as_ref(), "create");
+    let act_allowed = purchase_note.is_none();
+    let captured_source = source_at.read().clone();
+    let stale = act_context
+        .as_ref()
+        .is_some_and(|found| draft_stale(captured_source.as_deref(), &activity_source(found)));
+    use_effect(move || {
+        let got = context.read();
+        if let Some(Ok(Some(found))) = (*got).as_ref() {
+            let fingerprint = activity_source(found);
+            let mut held = source_at;
+            if held.read().is_none() {
+                held.set(Some(fingerprint));
+            }
+        }
+    });
+    let reload_activities = Callback::new(move |_: ()| {
+        source_at.set(None);
+        let mut c = context;
+        c.restart();
+        let mut p = purchase_res;
+        p.restart();
+    });
     let act_submitting = act_intent.read().is_some() && (*got_submit).is_none();
     let act_held_uncertain = matches!(&act_submit_error, Some(CrmError::Unavailable(_)));
-    let act_locked = act_submitting || act_held_uncertain;
+    let act_locked = act_submitting || act_held_uncertain || stale || purchase_note.is_some();
     let act_type_now = act_type.read().clone();
     let act_subject_now = act_subject.read().clone();
     let act_details_now = act_details.read().clone();
@@ -8003,6 +9709,20 @@ pub fn ActivityList(
                             }
                         }
                     } else {
+                        if stale {
+                            p { class: "crm-error", role: "alert", "{SOURCE_CHANGED_TEXT}" }
+                            div { class: "crm-actions",
+                                button {
+                                    class: "crm-btn crm-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| reload_activities.call(()),
+                                    "Reload activities"
+                                }
+                            }
+                        }
+                        if let Some(note) = &purchase_note {
+                            p { class: "crm-muted", role: "status", "{note}" }
+                        }
                         label { class: "crm-form-label", r#for: "crm-act-type",
                             "Activity type"
                             select {
@@ -8077,6 +9797,10 @@ pub fn ActivityList(
                                 let Some(found) = act_context_for_submit.clone() else {
                                     return;
                                 };
+                                if let Some(message) = draft_block(stale, act_allowed) {
+                                    act_validation.set(Some(message));
+                                    return;
+                                }
                                 if act_held_uncertain {
                                     let Some(prev) = act_intent.read().clone() else {
                                         return;
@@ -8212,6 +9936,8 @@ mod tests {
         LEAD_GUEST_CANDIDATES_BLOCKED, LEAD_GUEST_CONTACT_BLOCKED, LEAD_GUEST_MANAGER_BLOCKED,
         LEAD_GUEST_UNKNOWN_BLOCKED, build_lead_guest_link, guest_candidate_label,
         lead_guest_link_block,
+        REASSIGN_BLOCKED, REASSIGN_NO_RECIPIENT, activity_reassign_action,
+        build_activity_reassign,
         STAGE_FILTERS, activity_change_actions, append_leads, build_close_change,
         build_disqualify, build_identity_account, build_identity_contact, build_identity_guest_link,
         guest_history_block, guest_history_state, guest_stay_rows, stay_row,
@@ -8223,7 +9949,8 @@ mod tests {
         case_event_date, case_event_label, case_event_row, case_event_rows, report_outcome_row,
         work_kind_label, work_queue_label, work_row, work_rows, activity_work_counts,
         build_work_queue_filter, work_can_review, work_entries_for_queue, work_review_block,
-        build_calendar_query,
+        build_calendar_query, build_lead_create_linked, capture_accounts, capture_contacts,
+        capture_link_source,
         calendar_mode_label, calendar_row, calendar_rows, CALENDAR_LIMIT,
         attachment_account_block, attachment_account_row, attachment_opportunity_block,
         attachment_opportunity_row, build_attachment_account_query,
@@ -8231,14 +9958,26 @@ mod tests {
         build_opportunity_counts_query, open_opportunity_row,
         open_opportunity_rows, opportunity_count_row, opportunity_count_rows,
         report_rows, marketing_report_rows, marketing_touch_row, marketing_touch_rows,
-        marketing_touch_title, marketing_unattributed_text, MarketingReportView, MarketingTouch,
+        marketing_candidate_href, marketing_touch_candidate_ids, marketing_touch_lead_ids,
+        marketing_touch_title, marketing_unattributed_ids, marketing_unattributed_text,
+        MarketingReportView, MarketingTouch,
         reviewed_customers, stage_actions, stage_filter_label, unlinked_accounts,
-        build_home_tab, definitive_error, forget_intent, held_locked, home_tab_label,
+        attachment_home_block, build_home_tab, calendar_home_block, definitive_error,
+        forget_intent, held_locked, home_tab_label,
         intent_bound, lead_record_ready,
+        capture_purchase_block, lead_purchase_block, opportunity_purchase_block,
+        activity_purchase_block, identity_purchase_block, guest_sharing_purchase_block,
+        guest_link_purchase_block, PURCHASE_BLOCKED_TEXT, SOURCE_CHANGED_TEXT,
+        draft_block, draft_dirty, draft_stale, source_fingerprint,
+        crm_redirect_view, crm_redirect_href, crm_redirect_label, CRM_PIPELINE_VIEW,
+        CRM_REPORTS_VIEW, REPORT_DRILLDOWN_LIMIT, report_drilldown_ids, break_drilldown_ids,
+        report_row,
         opp_matches_held, remember_intent, restore_intent, stored_intent,
     };
     use crate::port::{
-        ActivityChangeContext, ActivityRecipient, CalendarLeadFact, CaseEvent, CrmError,
+        ActivityChangeContext, ActivityReassignContext, ActivityRecipient, CalendarLeadFact,
+        CaptureBranch, CaptureCampaign, CaptureContext,
+        CaseEvent, CrmError,
         GuestHistory, GuestStay,
         Identities,
         IdentityAccount,
@@ -8249,6 +9988,7 @@ mod tests {
         AttachmentAccountPolicy, AttachmentAccountQuery, AttachmentOpportunityPolicy,
         AttachmentOpportunityQuery, OpenOpportunity, OpportunityCount, ReportValue,
         ReportView, WorkEntry, LEAD_SEARCH_LIMIT,
+        PurchaseContext, PurchaseControls, ReferencePurchases,
         valid_lead_stage_filter,
     };
 
@@ -8295,12 +10035,19 @@ mod tests {
         assert_eq!(build_home_tab(" leads ").unwrap(), "leads");
         assert_eq!(build_home_tab("work").unwrap(), "work");
         assert_eq!(build_home_tab("activity-work").unwrap(), "activity-work");
+        assert_eq!(build_home_tab(" identities ").unwrap(), "identities");
+        assert_eq!(build_home_tab("reports").unwrap(), "reports");
+        assert_eq!(build_home_tab("marketing").unwrap(), "marketing");
+        assert_eq!(build_home_tab("projection").unwrap(), "projection");
+        assert_eq!(build_home_tab(" calendar ").unwrap(), "calendar");
+        assert_eq!(build_home_tab("attachments").unwrap(), "attachments");
         assert!(build_home_tab("").is_err());
         assert!(build_home_tab("inbox").is_err());
         assert!(build_home_tab("WORK").is_err());
         assert!(build_home_tab("LEADS").is_err());
         assert!(build_home_tab("lead").is_err());
         assert!(build_home_tab("activity_work").is_err());
+        assert!(build_home_tab("attachment").is_err());
     }
 
     #[test]
@@ -8309,7 +10056,30 @@ mod tests {
         assert_eq!(home_tab_label("leads"), "Leads");
         assert_eq!(home_tab_label("work"), "Work");
         assert_eq!(home_tab_label("activity-work"), "Activity work");
+        assert_eq!(home_tab_label("identities"), "Identities");
+        assert_eq!(home_tab_label("reports"), "Reports");
+        assert_eq!(home_tab_label("marketing"), "Marketing");
+        assert_eq!(home_tab_label("projection"), "Projection");
+        assert_eq!(home_tab_label("calendar"), "Calendar");
+        assert_eq!(home_tab_label("attachments"), "File access");
         assert_eq!(home_tab_label("other"), "other");
+    }
+
+    #[test]
+    fn calendar_home_block_denies_missing_company_user_and_scopes() {
+        let scopes = vec!["company-1".to_owned()];
+        assert_eq!(calendar_home_block("company-1", "user-1", &scopes), None);
+        assert!(calendar_home_block(" ", "user-1", &scopes).is_some());
+        assert!(calendar_home_block("company-1", " ", &scopes).is_some());
+        assert!(calendar_home_block("company-1", "user-1", &[]).is_some());
+        assert!(calendar_home_block("company-1", "user-1", &["x\u{1}".to_owned()]).is_some());
+    }
+
+    #[test]
+    fn attachment_home_block_denies_missing_company_and_user() {
+        assert_eq!(attachment_home_block("company-1", "user-1"), None);
+        assert!(attachment_home_block(" ", "user-1").is_some());
+        assert!(attachment_home_block("company-1", " ").is_some());
     }
 
     #[test]
@@ -8343,6 +10113,66 @@ mod tests {
         assert!(!find(&actions, "cancel").ready);
         assert!(!find(&actions, "complete").ready);
         assert!(!find(&actions, "cancel").blocked.is_empty());
+    }
+
+    fn rctx(can_manage: Option<bool>) -> ActivityReassignContext {
+        ActivityReassignContext {
+            activity_id: "act-1".to_owned(),
+            version: Some(2),
+            status: "open".to_owned(),
+            can_manage,
+            owner_id: Some("owner-1".to_owned()),
+            due_date: Some("2027-01-15".to_owned()),
+            recipients: vec![
+                ActivityRecipient {
+                    id: "owner-1".to_owned(),
+                    name: "Owner One".to_owned(),
+                },
+                ActivityRecipient {
+                    id: "owner-2".to_owned(),
+                    name: "Owner Two".to_owned(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn manager_can_reassign_activity() {
+        let reassign = activity_reassign_action(&rctx(Some(true)));
+        assert!(reassign.ready);
+        assert!(reassign.blocked.is_empty());
+    }
+
+    #[test]
+    fn reassign_denied_without_manager_rights() {
+        let denied = activity_reassign_action(&rctx(Some(false)));
+        assert!(!denied.ready);
+        assert_eq!(denied.blocked, REASSIGN_BLOCKED);
+        assert!(!activity_reassign_action(&rctx(None)).ready);
+    }
+
+    #[test]
+    fn reassign_blocked_without_eligible_recipients() {
+        let mut bare = rctx(Some(true));
+        bare.recipients.clear();
+        let reassign = activity_reassign_action(&bare);
+        assert!(!reassign.ready);
+        assert_eq!(reassign.blocked, REASSIGN_NO_RECIPIENT);
+    }
+
+    #[test]
+    fn build_activity_reassign_validates_recipient_date_and_reason() {
+        let found = rctx(Some(true));
+        let built = build_activity_reassign(&found, " owner-2 ", "2027-02-01", "Reassign for coverage")
+            .unwrap();
+        assert_eq!(built.owner_id, "owner-2");
+        assert_eq!(built.due_date, "2027-02-01");
+        assert_eq!(built.expected_version, 2);
+        assert!(build_activity_reassign(&found, "owner-9", "2027-02-01", "Reassign for coverage").is_err());
+        assert!(build_activity_reassign(&found, "", "2027-02-01", "Reassign for coverage").is_err());
+        assert!(build_activity_reassign(&found, "owner-2", "2027-13-01", "Reassign for coverage").is_err());
+        assert!(build_activity_reassign(&found, "owner-2", "2027-02-01", "no").is_err());
+        assert!(build_activity_reassign(&rctx(Some(false)), "owner-2", "2027-02-01", "Reassign for coverage").is_err());
     }
 
     #[test]
@@ -8820,6 +10650,68 @@ mod tests {
         }
     }
 
+    fn capture_ctx() -> CaptureContext {
+        CaptureContext {
+            can_create: Some(true),
+            branches: vec![CaptureBranch {
+                id: "branch-1".to_owned(),
+                name: "Head Office".to_owned(),
+            }],
+            campaigns: vec![CaptureCampaign {
+                id: "camp-1".to_owned(),
+                code: "SPR26".to_owned(),
+                name: "Spring".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn linked_capture_binds_existing_account_and_contact_only() {
+        let ctx = capture_ctx();
+        let ids = identities(Some(true));
+        let built = |ids: Option<&Identities>, account: &str, contact: &str| {
+            build_lead_create_linked(
+                &ctx,
+                ids,
+                "branch-1",
+                "Acme expansion",
+                "Niran",
+                "Call Niran about expansion",
+                "Referral from partner",
+                "",
+                "",
+                account,
+                contact,
+                "Needs more stock",
+                "2026-12-20",
+            )
+        };
+        let fresh = built(Some(&ids), "", "").expect("new individual capture");
+        assert_eq!(fresh.account_id, None);
+        assert_eq!(fresh.contact_id, None);
+        let linked = built(Some(&ids), " account-1 ", "").expect("existing account capture");
+        assert_eq!(linked.account_id.as_deref(), Some("account-1"));
+        assert_eq!(linked.contact_id, None);
+        let contacted = built(Some(&ids), "account-1", "contact-1").expect("existing contact");
+        assert_eq!(contacted.account_id.as_deref(), Some("account-1"));
+        assert_eq!(contacted.contact_id.as_deref(), Some("contact-1"));
+        assert!(built(Some(&ids), "", "contact-1").is_err());
+        assert!(built(Some(&ids), "account-9", "").is_err());
+        assert!(built(Some(&ids), "account-2", "contact-1").is_err());
+        assert!(built(None, "account-1", "").is_err());
+        assert_eq!(capture_accounts(&ids).len(), 2);
+        assert_eq!(capture_contacts(&ids, "account-1").len(), 1);
+        assert!(capture_contacts(&ids, "account-2").is_empty());
+        assert_ne!(
+            capture_link_source(&ctx, Some(&ids)),
+            capture_link_source(&ctx, None)
+        );
+        assert_eq!(
+            capture_link_source(&ctx, Some(&ids)),
+            capture_link_source(&ctx, Some(&ids))
+        );
+    }
+
     #[test]
     fn identity_blocks_fail_closed_for_unknown_and_denied_roles() {
         let denied = identities(Some(false));
@@ -9037,7 +10929,7 @@ mod tests {
         let break_row = report_break_row(&view.transitions[0]);
         assert_eq!(break_row.title, "qualify");
         assert_eq!(break_row.amount, "2");
-        assert_eq!(break_row.sub, "2 leads");
+        assert_eq!(break_row.sub, "2 leads · l1 · l2");
         let outcome_row = report_outcome_row(&view.outcomes[0]);
         assert_eq!(outcome_row.title, "l1");
         assert_eq!(outcome_row.amount, "Available");
@@ -9886,6 +11778,51 @@ mod tests {
         assert_eq!(marketing_touch_rows(&view.first_touch).len(), 1);
     }
 
+    #[test]
+    fn marketing_touch_drilldown_caps_leads_and_candidates_at_first_hundred() {
+        let touch = marketing_touch();
+        assert_eq!(
+            marketing_touch_lead_ids(&touch),
+            vec!["lead-1".to_owned(), "lead-2".to_owned()]
+        );
+        assert_eq!(
+            marketing_touch_candidate_ids(&touch),
+            vec!["cand-1".to_owned(), "cand-2".to_owned()]
+        );
+        let mut many = marketing_touch();
+        many.lead_ids = (0..101).map(|index| format!("lead-{index}")).collect();
+        many.candidate_ids = (0..101).map(|index| format!("cand-{index}")).collect();
+        let leads = marketing_touch_lead_ids(&many);
+        assert_eq!(leads.len(), REPORT_DRILLDOWN_LIMIT);
+        assert_eq!(leads[0], "lead-0");
+        assert_eq!(leads[99], "lead-99");
+        let candidates = marketing_touch_candidate_ids(&many);
+        assert_eq!(candidates.len(), REPORT_DRILLDOWN_LIMIT);
+        assert_eq!(candidates[99], "cand-99");
+    }
+
+    #[test]
+    fn marketing_unattributed_ids_cap_at_first_hundred() {
+        let mut view = marketing_view(Some(101));
+        view.unattributed_candidate_ids = (0..101)
+            .map(|index| format!("cand-{index}"))
+            .collect();
+        let ids = marketing_unattributed_ids(&view);
+        assert_eq!(ids.len(), REPORT_DRILLDOWN_LIMIT);
+        assert_eq!(ids[99], "cand-99");
+        assert!(marketing_unattributed_ids(&marketing_view(Some(0))).is_empty());
+    }
+
+    #[test]
+    fn marketing_candidate_href_is_canonical_and_encodes_the_segment() {
+        assert_eq!(marketing_candidate_href("cand-1"), "/marketing/cand-1");
+        assert_eq!(
+            marketing_candidate_href("cand 1/x?y"),
+            "/marketing/cand%201%2Fx%3Fy"
+        );
+        assert_eq!(marketing_candidate_href("café"), "/marketing/caf%C3%A9");
+    }
+
     fn attachment_account_policy() -> AttachmentAccountPolicy {
         AttachmentAccountPolicy {
             company_id: "company-1".to_owned(),
@@ -10119,5 +12056,201 @@ mod tests {
             property_name: String::new(),
         };
         assert_eq!(guest_candidate_label(&unnamed), "guest-2");
+    }
+
+    #[test]
+    fn crm_redirect_routes_to_pipeline_without_dates() {
+        assert_eq!(crm_redirect_view("", ""), CRM_PIPELINE_VIEW);
+        assert_eq!(crm_redirect_view("  ", ""), CRM_PIPELINE_VIEW);
+        assert_eq!(crm_redirect_label(CRM_PIPELINE_VIEW), "Pipeline");
+        assert_eq!(
+            crm_redirect_href("/holdings/acme", &[]),
+            "/holdings/acme/sales?view=pipeline"
+        );
+        assert_eq!(
+            crm_redirect_href("/holdings/acme/", &[("q".to_owned(), "som chai".to_owned())]),
+            "/holdings/acme/sales?q=som+chai&view=pipeline"
+        );
+    }
+
+    #[test]
+    fn crm_redirect_routes_to_reports_with_dates_and_preserves_query() {
+        assert_eq!(crm_redirect_view("2026-01-01", ""), CRM_REPORTS_VIEW);
+        assert_eq!(crm_redirect_view("", "2026-01-31"), CRM_REPORTS_VIEW);
+        assert_eq!(crm_redirect_label(CRM_REPORTS_VIEW), "Reports");
+        assert_eq!(
+            crm_redirect_href(
+                "/holdings/acme",
+                &[
+                    ("from".to_owned(), "2026-01-01".to_owned()),
+                    ("to".to_owned(), "2026-01-31".to_owned()),
+                ],
+            ),
+            "/holdings/acme/sales?from=2026-01-01&to=2026-01-31&view=reports"
+        );
+        assert_eq!(
+            crm_redirect_href(
+                "/holdings/acme",
+                &[("view".to_owned(), "today".to_owned()), ("stage".to_owned(), "a&b".to_owned())],
+            ),
+            "/holdings/acme/sales?view=pipeline&stage=a%26b"
+        );
+    }
+
+    #[test]
+    fn report_drilldown_caps_at_first_hundred_ids() {
+        let mut metric = ReportMetric {
+            id: "leads".to_owned(),
+            label: "Leads received".to_owned(),
+            value: ReportValue::Int(150),
+            unit: "count".to_owned(),
+            formula: "count leads".to_owned(),
+            source: "crm".to_owned(),
+            drilldown: Vec::new(),
+        };
+        metric.drilldown = (0..150).map(|index| format!("lead-{index}")).collect();
+        let ids = report_drilldown_ids(&metric);
+        assert_eq!(ids.len(), 100);
+        assert_eq!(ids[0], "lead-0");
+        assert_eq!(ids[99], "lead-99");
+        let row = report_row(&metric);
+        assert!(row.sub.contains("150 records"), "row sub: {}", row.sub);
+        assert!(row.sub.contains("lead-99"), "row sub: {}", row.sub);
+        assert!(!row.sub.contains("lead-100"), "row sub: {}", row.sub);
+        let mut item = ReportBreak {
+            name: "qualify".to_owned(),
+            count: 3,
+            lead_ids: vec!["lead-1".to_owned()],
+        };
+        assert_eq!(break_drilldown_ids(&item), vec!["lead-1".to_owned()]);
+        item.lead_ids = (0..101).map(|index| format!("lead-{index}")).collect();
+        assert_eq!(break_drilldown_ids(&item).len(), 100);
+        assert!(report_break_row(&item).sub.contains("101 leads"));
+    }
+
+    #[test]
+    fn purchase_helpers_mirror_legacy_purpose_table() {
+        let open = PurchaseContext::default();
+        assert_eq!(capture_purchase_block(None, true), None);
+        assert_eq!(capture_purchase_block(Some(&open), true), None);
+        assert_eq!(lead_purchase_block(Some(&open), "qualify"), None);
+        assert_eq!(lead_purchase_block(Some(&open), "disqualify"), None);
+        assert_eq!(opportunity_purchase_block(Some(&open), "win-pms"), None);
+        assert_eq!(identity_purchase_block(Some(&open), "link-guest"), None);
+        assert_eq!(guest_sharing_purchase_block(Some(&open), true), None);
+        assert_eq!(guest_link_purchase_block(Some(&open)), None);
+        let no_new = PurchaseContext {
+            controls: Some(PurchaseControls {
+                new_work: false,
+                settle_existing: true,
+                history: true,
+                revision: "r".to_owned(),
+            }),
+            references: None,
+        };
+        assert_eq!(
+            capture_purchase_block(Some(&no_new), false).as_deref(),
+            Some(PURCHASE_BLOCKED_TEXT)
+        );
+        assert_eq!(
+            lead_purchase_block(Some(&no_new), "qualify").as_deref(),
+            Some(PURCHASE_BLOCKED_TEXT)
+        );
+        assert_eq!(lead_purchase_block(Some(&no_new), "disqualify"), None);
+        assert_eq!(opportunity_purchase_block(Some(&no_new), "reopen"), Some(PURCHASE_BLOCKED_TEXT.to_owned()));
+        assert_eq!(opportunity_purchase_block(Some(&no_new), "win"), None);
+        assert_eq!(identity_purchase_block(Some(&no_new), "link-finance"), None);
+        assert_eq!(
+            identity_purchase_block(Some(&no_new), "create-account").as_deref(),
+            Some(PURCHASE_BLOCKED_TEXT)
+        );
+        let no_settle = PurchaseContext {
+            controls: Some(PurchaseControls {
+                new_work: true,
+                settle_existing: false,
+                history: true,
+                revision: "r".to_owned(),
+            }),
+            references: None,
+        };
+        assert_eq!(lead_purchase_block(Some(&no_settle), "qualify"), None);
+        assert!(lead_purchase_block(Some(&no_settle), "disqualify").is_some());
+        assert!(activity_purchase_block(Some(&no_settle), "complete").is_some());
+        assert_eq!(activity_purchase_block(Some(&no_settle), "create"), None);
+        assert!(opportunity_purchase_block(Some(&no_settle), "lose").is_some());
+        assert_eq!(opportunity_purchase_block(Some(&no_settle), "reopen"), None);
+    }
+
+    #[test]
+    fn purchase_helpers_check_hotel_and_marketing_references() {
+        let hotel_denied = PurchaseContext {
+            controls: Some(PurchaseControls {
+                new_work: true,
+                settle_existing: true,
+                history: true,
+                revision: "r".to_owned(),
+            }),
+            references: Some(ReferencePurchases {
+                marketing: PurchaseControls {
+                    new_work: true,
+                    settle_existing: true,
+                    history: true,
+                    revision: "m".to_owned(),
+                },
+                hotel: PurchaseControls {
+                    new_work: false,
+                    settle_existing: false,
+                    history: false,
+                    revision: "h".to_owned(),
+                },
+            }),
+        };
+        assert!(opportunity_purchase_block(Some(&hotel_denied), "win-pms").is_some());
+        assert_eq!(opportunity_purchase_block(Some(&hotel_denied), "win"), None);
+        assert!(identity_purchase_block(Some(&hotel_denied), "link-guest").is_some());
+        assert!(guest_link_purchase_block(Some(&hotel_denied)).is_some());
+        assert!(guest_sharing_purchase_block(Some(&hotel_denied), false).is_some());
+        assert_eq!(capture_purchase_block(Some(&hotel_denied), true), None);
+        let marketing_denied = PurchaseContext {
+            controls: None,
+            references: Some(ReferencePurchases {
+                marketing: PurchaseControls {
+                    new_work: false,
+                    settle_existing: true,
+                    history: true,
+                    revision: "m".to_owned(),
+                },
+                hotel: PurchaseControls {
+                    new_work: true,
+                    settle_existing: true,
+                    history: true,
+                    revision: "h".to_owned(),
+                },
+            }),
+        };
+        assert!(capture_purchase_block(Some(&marketing_denied), true).is_some());
+        assert_eq!(capture_purchase_block(Some(&marketing_denied), false), None);
+        assert!(lead_purchase_block(Some(&open_ctx()), "mystery").is_some());
+    }
+
+    fn open_ctx() -> PurchaseContext {
+        PurchaseContext::default()
+    }
+
+    #[test]
+    fn draft_helpers_cover_stale_allowed_and_dirty() {
+        assert!(!draft_stale(None, "v1"));
+        assert!(!draft_stale(Some("v1"), "v1"));
+        assert!(draft_stale(Some("v1"), "v2"));
+        assert_eq!(draft_block(true, true).as_deref(), Some(SOURCE_CHANGED_TEXT));
+        assert_eq!(draft_block(true, false).as_deref(), Some(SOURCE_CHANGED_TEXT));
+        assert_eq!(draft_block(false, false).as_deref(), Some(PURCHASE_BLOCKED_TEXT));
+        assert_eq!(draft_block(false, true), None);
+        assert!(draft_dirty("typed", "saved"));
+        assert!(!draft_dirty("saved", "saved"));
+        assert_eq!(
+            source_fingerprint(&["a".to_owned(), "b".to_owned()]),
+            "a\u{1f}b"
+        );
     }
 }
