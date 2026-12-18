@@ -175,7 +175,7 @@ pub async fn request_return(
         return Ok(prev);
     }
     let fulfillment = sqlx::query(
-        "SELECT f.id,f.order_id,f.invoice_id,f.kind,f.fulfillment_date,f.warehouse_id,f.branch_id, \
+        "SELECT f.id,f.order_id,f.invoice_id,o.kind,f.fulfillment_date,o.warehouse_id,o.branch_id, \
          f.version, i.status invoice_status, i.party_id \
          FROM commerce_fulfillments f \
          JOIN commerce_orders o ON o.id=f.order_id \
@@ -280,7 +280,7 @@ pub async fn request_return(
         }
         let (financial_subtotal, financial_tax) = if kind == "purchase" {
             match sqlx::query(
-                "SELECT subtotal_minor,tax_minor FROM procurement_bill_match_lines l \
+                "SELECT l.subtotal_minor,l.tax_minor FROM procurement_bill_match_lines l \
                  JOIN procurement_bill_matches m ON m.id=l.match_id \
                  WHERE m.invoice_id=$1 AND m.status='posted' AND l.fulfillment_line_id=$2",
             )

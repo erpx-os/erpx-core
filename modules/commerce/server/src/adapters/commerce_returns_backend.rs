@@ -288,7 +288,7 @@ async fn require_return_kind(
     fulfillment_id: &str,
 ) -> Result<(), PgTransactionError<BusinessError>> {
     let kind: Option<String> = sqlx::query_scalar(
-        "SELECT f.kind FROM commerce_fulfillments f \
+        "SELECT o.kind FROM commerce_fulfillments f \
          JOIN commerce_orders o ON o.id=f.order_id \
          WHERE f.id=$1 AND o.company_id=$2 AND ($3::text IS NULL OR o.branch_id=$3) \
            AND ($4::text IS NULL OR o.department_id=$4)",
@@ -1078,6 +1078,90 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(replayed_complete, completed);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn request_return_kind_guard_over_postgres() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        super::fixture::with_database(3, |pool| async move {
+            setup_returns(&pool).await;
+            sqlx::raw_sql(
+                "UPDATE finance_invoices SET status='posted' WHERE id='inv-1';\
+                 INSERT INTO finance_parties(id,company_id,kind,code,name,currency,payment_terms_days,credit_limit_minor,status,version,created_at,updated_at) VALUES\
+                 ('party-2','company','supplier','S1','Supplier','THB',30,0,'active',1,1,1);\
+                 INSERT INTO commerce_orders(id,company_id,branch_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,created_by,created_at,updated_at) VALUES\
+                 ('po-1','company','branch','purchase','PO-1','party-2','warehouse','THB','2026-11-01','2026-11-02',10000,0,'creator',0,0);\
+                 INSERT INTO commerce_order_lines(id,order_id,product_id,description,quantity_milli,price_minor,tax_bps,subtotal_minor,tax_minor,ordinal) VALUES\
+                 ('po-line-1','po-1','product','Line',10000,1000,0,10000,0,0);\
+                 INSERT INTO finance_invoices(id,company_id,party_id,kind,invoice_number,invoice_date,due_date,currency,subtotal_minor,tax_minor,total_minor,outstanding_minor,debit_account_id,credit_account_id,status,created_by,created_at,updated_at) VALUES\
+                 ('inv-po','company','party-2','payable','P-1','2026-11-01','2026-11-02','THB',10000,0,10000,10000,'debit','credit','posted','creator',0,0);\
+                 INSERT INTO commerce_fulfillments(id,order_id,number,fulfillment_date,created_by,created_at,version,invoice_id) VALUES\
+                 ('po-ful-1','po-1','PF-1','2026-11-01','creator',0,1,'inv-po');\
+                 INSERT INTO commerce_fulfillment_lines(id,fulfillment_id,order_line_id,quantity_milli,value_minor,subtotal_minor,tax_minor) VALUES\
+                 ('po-fline-1','po-ful-1','po-line-1',10000,10000,10000,0)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let tx = PgCommerceReturnsTx::new(
+                pool.clone(),
+                Arc::new(DenyCommerceReturnsJournals),
+                Arc::new(DenyCommerceReturnsInvoice),
+            );
+            let now = 1_700_000_000_000_i64;
+            let mut sales_only = pg_actor("sales-user");
+            sales_only.purchase = false;
+            let mut purchase_only = pg_actor("purchase-user");
+            purchase_only.sales = false;
+            let sales_body = serde_json::json!({
+                "expectedVersion":1,"date":"2026-11-02","reason":"Customer changed mind",
+                "lines":[{"lineId":"so-fline-1","quantity":"1","conditionNote":"Scratched corner","qualityDueDate":"2026-11-05"}]
+            });
+            let denied_purchase = tx
+                .request_return(&sales_only, "po-ful-1", &sales_body, "kind-deny-po-0001", now)
+                .await
+                .unwrap_err();
+            assert_eq!(denied_purchase.code, "PERMISSION_REQUIRED");
+            assert_eq!(denied_purchase.kind, FailureKind::Forbidden);
+            let denied_sales = tx
+                .request_return(&purchase_only, "so-ful-1", &sales_body, "kind-deny-so-0001", now)
+                .await
+                .unwrap_err();
+            assert_eq!(denied_sales.code, "PERMISSION_REQUIRED");
+            assert_eq!(denied_sales.kind, FailureKind::Forbidden);
+            let sales_result = tx
+                .request_return(&sales_only, "so-ful-1", &sales_body, "kind-sales-0001", now)
+                .await
+                .unwrap();
+            assert_eq!(sales_result["status"], "requested");
+            assert_eq!(sales_result["orderId"], "so-1");
+            let purchase_body = serde_json::json!({
+                "expectedVersion":1,"date":"2026-11-02","reason":"Supplier short delivery",
+                "lines":[{"lineId":"po-fline-1","quantity":"1"}]
+            });
+            let purchase_result = tx
+                .request_return(&purchase_only, "po-ful-1", &purchase_body, "kind-purchase-0001", now)
+                .await
+                .unwrap();
+            assert_eq!(purchase_result["status"], "requested");
+            assert_eq!(purchase_result["orderId"], "po-1");
+            let kinds: Vec<(String, Option<String>)> = sqlx::query_as(
+                "SELECT kind,branch_id FROM commerce_returns WHERE id IN ('return-kind-sales-0001','return-kind-purchase-0001') ORDER BY id",
+            )
+            .fetch_all(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                kinds,
+                vec![
+                    ("supplier_return".to_owned(), Some("branch".to_owned())),
+                    ("customer_return".to_owned(), Some("branch".to_owned())),
+                ]
+            );
         })
         .await;
     }
