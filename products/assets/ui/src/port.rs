@@ -77,6 +77,44 @@ pub struct AssetWorkspaceView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetEvent {
+    pub id: String,
+    pub asset_id: String,
+    pub version: i64,
+    pub action: String,
+    pub actor_id: String,
+    pub reason: String,
+    pub condition: String,
+    pub lifecycle_status: String,
+    pub placement: Option<String>,
+    pub custodian_id: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaintenanceReference {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub priority: String,
+    pub owner_id: String,
+    pub scheduled_at: Option<i64>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedFinance {
+    pub id: String,
+    pub asset_number: String,
+    pub name: Option<String>,
+    pub status: String,
+    pub currency: String,
+    pub cost_minor: i64,
+    pub accumulated_depreciation_minor: Option<i64>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetDetailView {
     pub asset: Asset,
     pub version: i64,
@@ -90,6 +128,9 @@ pub struct AssetDetailView {
     pub people: Vec<PersonOption>,
     pub actor_id: String,
     pub retire_requester: String,
+    pub history: Vec<AssetEvent>,
+    pub maintenance: Vec<MaintenanceReference>,
+    pub linked_finance: Option<LinkedFinance>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -353,6 +394,19 @@ pub struct Plan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanPage {
     pub items: Vec<Plan>,
+}
+
+pub const LIST_PAGE_SIZE: usize = 25;
+
+pub fn page_items<T: Clone>(items: &[T], offset: usize) -> Vec<T> {
+    if offset >= items.len() {
+        return Vec::new();
+    }
+    items[offset..]
+        .iter()
+        .take(LIST_PAGE_SIZE)
+        .cloned()
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -833,8 +887,27 @@ pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, AssetsError>> + Send
 
 pub trait AssetsPort: Send + Sync {
     fn list_assets<'a>(&'a self) -> Fut<'a, AssetPage>;
+
+    fn list_assets_page<'a>(&'a self, offset: usize) -> Fut<'a, AssetPage> {
+        Box::pin(async move {
+            let page = self.list_assets().await?;
+            Ok(AssetPage {
+                items: page_items(&page.items, offset),
+            })
+        })
+    }
+
     fn get_asset<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Asset>>;
     fn list_work<'a>(&'a self) -> Fut<'a, WorkPage>;
+
+    fn list_work_page<'a>(&'a self, offset: usize) -> Fut<'a, WorkPage> {
+        Box::pin(async move {
+            let page = self.list_work().await?;
+            Ok(WorkPage {
+                items: page_items(&page.items, offset),
+            })
+        })
+    }
     fn get_work<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Work>>;
 
     fn get_asset_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<AssetDetailView>> {
@@ -1040,6 +1113,15 @@ pub trait AssetsPort: Send + Sync {
             Err(AssetsError::Unavailable(
                 "Preventive plans are unavailable in this view.".to_owned(),
             ))
+        })
+    }
+
+    fn list_plans_page<'a>(&'a self, offset: usize) -> Fut<'a, PlanPage> {
+        Box::pin(async move {
+            let page = self.list_plans().await?;
+            Ok(PlanPage {
+                items: page_items(&page.items, offset),
+            })
         })
     }
 
@@ -2604,6 +2686,9 @@ impl<T: Transport> HttpAssetsPort<T> {
                 code: Some(code),
                 ..
             }) if not_found_codes.contains(&code.as_str()) => Ok(None),
+            Err(FetchError::Http {
+                status: 404, message, ..
+            }) => Err(AssetsError::Unavailable(message)),
             Err(error) => Err(error.into_error()),
         }
     }
@@ -2625,11 +2710,23 @@ impl FetchError {
             FetchError::Transport(message) => AssetsError::Unavailable(message),
             FetchError::Invalid(message) => AssetsError::Invalid(message),
             FetchError::Http {
-                status, message, ..
+                status, code, message,
             } => match status {
                 401 => AssetsError::Unauthorized,
                 403 => AssetsError::Forbidden,
-                404 => AssetsError::NotFound,
+                404
+                    if matches!(
+                        code.as_deref(),
+                        Some(
+                            "ASSET_NOT_FOUND"
+                                | "MAINTENANCE_WORK_NOT_FOUND"
+                                | "MAINTENANCE_PLAN_NOT_FOUND"
+                        )
+                    ) =>
+                {
+                    AssetsError::NotFound
+                }
+                404 => AssetsError::Unavailable(message),
                 400 | 422 => AssetsError::Invalid(message),
                 _ => AssetsError::Unavailable(message),
             },
@@ -2730,24 +2827,65 @@ fn finance_of(row: &Value) -> Result<FinanceOption, AssetsError> {
     })
 }
 
-fn retire_requester_of(data: &Value) -> Result<String, AssetsError> {
-    match data.get("history") {
-        None => Ok(String::new()),
-        Some(Value::Array(events)) => {
-            let mut requester = String::new();
-            for event in events {
-                if event.get("action").and_then(Value::as_str) == Some("retire-request") {
-                    requester = event
-                        .get("actor_id")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| malformed("asset"))?
-                        .to_owned();
-                }
-            }
-            Ok(requester)
-        }
-        Some(_) => Err(malformed("asset")),
+fn asset_event_of(row: &Value) -> Result<AssetEvent, AssetsError> {
+    let id = req_text(row, "id", "asset event")?;
+    let version = req_minor(row, "version", "asset event")?;
+    let created_at = req_minor(row, "created_at", "asset event")?;
+    if id.is_empty() || version < 1 || created_at < 0 {
+        return Err(malformed("asset event"));
     }
+    Ok(AssetEvent {
+        id,
+        asset_id: req_text(row, "asset_id", "asset event")?,
+        version,
+        action: req_text(row, "action", "asset event")?,
+        actor_id: req_text(row, "actor_id", "asset event")?,
+        reason: req_text(row, "reason", "asset event")?,
+        condition: req_text(row, "condition", "asset event")?,
+        lifecycle_status: req_text(row, "lifecycle_status", "asset event")?,
+        placement: opt_reason(row, "placement", "asset event")?,
+        custodian_id: opt_reason(row, "custodian_id", "asset event")?,
+        created_at,
+    })
+}
+
+fn maintenance_reference_of(row: &Value) -> Result<MaintenanceReference, AssetsError> {
+    let id = req_text(row, "id", "maintenance reference")?;
+    let version = req_minor(row, "version", "maintenance reference")?;
+    if id.is_empty() || version < 1 {
+        return Err(malformed("maintenance reference"));
+    }
+    Ok(MaintenanceReference {
+        id,
+        title: req_text(row, "title", "maintenance reference")?,
+        status: req_text(row, "status", "maintenance reference")?,
+        priority: req_text(row, "priority", "maintenance reference")?,
+        owner_id: req_text(row, "owner_id", "maintenance reference")?,
+        scheduled_at: opt_minor(row, "scheduled_at", "maintenance reference")?,
+        version,
+    })
+}
+
+fn linked_finance_of(row: &Value) -> Result<LinkedFinance, AssetsError> {
+    let id = req_text(row, "id", "finance asset")?;
+    let version = req_minor(row, "version", "finance asset")?;
+    if id.is_empty() || version < 1 {
+        return Err(malformed("finance asset"));
+    }
+    Ok(LinkedFinance {
+        id,
+        asset_number: req_text(row, "asset_number", "finance asset")?,
+        name: opt_reason(row, "name", "finance asset")?,
+        status: req_text(row, "status", "finance asset")?,
+        currency: req_text(row, "currency", "finance asset")?,
+        cost_minor: req_minor(row, "cost_minor", "finance asset")?,
+        accumulated_depreciation_minor: opt_minor(
+            row,
+            "accumulated_depreciation_minor",
+            "finance asset",
+        )?,
+        version,
+    })
 }
 
 fn quoted(value: &str) -> String {
@@ -3537,6 +3675,45 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 Some(Value::Null) | None => String::new(),
                 Some(_) => return Err(malformed("asset")),
             };
+            let history = data
+                .get("history")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing asset history list".into()))?
+                .iter()
+                .map(asset_event_of)
+                .collect::<Result<Vec<AssetEvent>, AssetsError>>()?;
+            if history.iter().any(|event| event.asset_id != id) {
+                return Err(AssetsError::Unavailable(
+                    "asset history asset mismatch".into(),
+                ));
+            }
+            let maintenance = data
+                .get("maintenance")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing maintenance list".into()))?
+                .iter()
+                .map(maintenance_reference_of)
+                .collect::<Result<Vec<MaintenanceReference>, AssetsError>>()?;
+            let linked_finance = match data.get("finance") {
+                Some(Value::Null) => None,
+                Some(row) => Some(linked_finance_of(row)?),
+                None => {
+                    return Err(AssetsError::Unavailable("missing finance asset".into()));
+                }
+            };
+            if let Some(finance) = &linked_finance {
+                if finance.id != finance_asset_id {
+                    return Err(AssetsError::Unavailable(
+                        "linked finance asset mismatch".into(),
+                    ));
+                }
+            }
+            let retire_requester = history
+                .iter()
+                .rev()
+                .find(|event| event.action == "retire-request")
+                .map(|event| event.actor_id.clone())
+                .unwrap_or_default();
             Ok(Some(AssetDetailView {
                 custodian_id: opt_text(asset_row, "custodian_id", "asset")?,
                 people,
@@ -3548,7 +3725,10 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 finance_options,
                 version,
                 actor_id,
-                retire_requester: retire_requester_of(&data)?,
+                retire_requester,
+                history,
+                maintenance,
+                linked_finance,
                 asset,
             }))
         })

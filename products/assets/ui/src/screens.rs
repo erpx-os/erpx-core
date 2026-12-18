@@ -15,11 +15,12 @@ use crate::port::{
     FinancialPeriodRequest, FinancialPrepareOutcome,
     FinancialPrerequisites, FinancialRateRequest,
     FinancialRecognizeOutcome, FinancialRecognizeRequest, IssuePartRequest, LinkFinanceRequest,
+    AssetEvent, MaintenanceReference,
     LotAllocation, NodeOption, PeriodOption, Plan, PlanChangeRequest, PlanDetailView, PlanPage,
     PlaceRequest, RateOption, RetireRequest, RevisePlanRequest, ScheduleRequest, SpareLotOption,
     SpareStockOption, Work, WorkAssetOption, WorkChangeRequest, WorkDetailView, WorkPage,
-    WorkWorkspaceView, decimal_cost_ok, decimal_minor_exact, valid_date, valid_money,
-    valid_rate_quote,
+    WorkWorkspaceView, LIST_PAGE_SIZE, decimal_cost_ok, decimal_minor_exact, valid_date,
+    valid_money, valid_rate_quote,
 };
 
 const CSS: &str = include_str!("assets.css");
@@ -125,6 +126,42 @@ pub fn asset_rows(page: &AssetPage) -> Vec<Row> {
 
 pub fn work_rows(page: &WorkPage) -> Vec<Row> {
     page.items.iter().map(work_row).collect()
+}
+
+pub fn shown_count(total: usize, shown: usize) -> usize {
+    let want = if shown == 0 { LIST_PAGE_SIZE } else { shown };
+    want.min(total)
+}
+
+pub fn has_next_page(total: usize, shown: usize) -> bool {
+    shown_count(total, shown) < total
+}
+
+pub fn next_shown(total: usize, shown: usize) -> usize {
+    shown_count(total, shown)
+        .saturating_add(LIST_PAGE_SIZE)
+        .min(total)
+}
+
+pub fn asset_page_rows(page: &AssetPage, filter: Custody, shown: usize) -> Vec<Row> {
+    let all: Vec<Row> = custody_assets(page, filter)
+        .iter()
+        .map(|asset| asset_row(*asset))
+        .collect();
+    let count = shown_count(all.len(), shown);
+    all.into_iter().take(count).collect()
+}
+
+pub fn work_page_rows(page: &WorkPage, shown: usize) -> Vec<Row> {
+    let all = work_rows(page);
+    let count = shown_count(all.len(), shown);
+    all.into_iter().take(count).collect()
+}
+
+pub fn plan_page_rows(page: &PlanPage, shown: usize) -> Vec<Row> {
+    let all = plan_rows(page);
+    let count = shown_count(all.len(), shown);
+    all.into_iter().take(count).collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1329,6 +1366,28 @@ pub fn custody_row(asset: &Asset) -> Row {
     }
 }
 
+pub fn asset_event_row(event: &AssetEvent) -> Row {
+    Row {
+        id: event.id.clone(),
+        title: format!("Version {} · {}", event.version, event.action),
+        sub: join_bits(&[&event.reason, &event.condition, &event.lifecycle_status]),
+        amount: String::new(),
+    }
+}
+
+pub fn maintenance_reference_row(reference: &MaintenanceReference) -> Row {
+    Row {
+        id: reference.id.clone(),
+        title: reference.title.clone(),
+        sub: join_bits(&[&reference.status, &reference.priority]),
+        amount: scheduled_text(reference.scheduled_at),
+    }
+}
+
+pub fn finance_card_visible(view: &AssetDetailView) -> bool {
+    view.linked_finance.is_some()
+}
+
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
@@ -1472,6 +1531,12 @@ fn custody_detail_view(view: &AssetDetailView) -> Element {
 
 fn asset_detail_view(view: &AssetDetailView) -> Element {
     let asset = &view.asset;
+    let maintenance_rows: Vec<Row> = view
+        .maintenance
+        .iter()
+        .map(maintenance_reference_row)
+        .collect();
+    let history_rows: Vec<Row> = view.history.iter().map(asset_event_row).collect();
     rsx! {
         div {
             dl { class: "ast-fields",
@@ -1482,6 +1547,48 @@ fn asset_detail_view(view: &AssetDetailView) -> Element {
                 div { class: "ast-field", dt { "Cost" } dd { "{money(asset.cost_minor, &asset.currency)}" } }
             }
             {custody_detail_view(view)}
+            if let Some(finance) = &view.linked_finance {
+                div { class: "ast-custody", aria_label: "Finance recognition",
+                    h3 { class: "ast-h3", "Finance recognition" }
+                    dl { class: "ast-fields",
+                        div { class: "ast-field", dt { "Asset number" } dd { "{finance.asset_number}" } }
+                        div { class: "ast-field", dt { "Status" } dd { "{finance.status}" } }
+                        div { class: "ast-field", dt { "Cost" } dd { "{money(finance.cost_minor, &finance.currency)}" } }
+                        div { class: "ast-field", dt { "Accumulated depreciation" } dd { "{finance.accumulated_depreciation_minor.map(|value| money(value, &finance.currency)).unwrap_or_else(|| \"Not recorded\".to_owned())}" } }
+                    }
+                    p { class: "ast-muted", "Acquisition cost and depreciation are recorded in the linked Finance asset." }
+                }
+            }
+            h3 { class: "ast-h3", "Maintenance history" }
+            if maintenance_rows.is_empty() {
+                p { class: "ast-muted", "No maintenance work." }
+            }
+            div { class: "ast-rows",
+                for row in maintenance_rows {
+                    div { key: "maintenance-{row.id}", class: "ast-row",
+                        span {
+                            span { class: "ast-row-title", "{row.title}" }
+                            span { class: "ast-row-sub", "{row.sub}" }
+                        }
+                        span { class: "ast-row-amount", "{row.amount}" }
+                    }
+                }
+            }
+            h3 { class: "ast-h3", "Immutable asset history" }
+            if history_rows.is_empty() {
+                p { class: "ast-muted", "No history yet." }
+            }
+            div { class: "ast-rows",
+                for row in history_rows {
+                    div { key: "asset-event-{row.id}", class: "ast-row",
+                        span {
+                            span { class: "ast-row-title", "{row.title}" }
+                            span { class: "ast-row-sub", "{row.sub}" }
+                        }
+                        span { class: "ast-row-amount", "{row.amount}" }
+                    }
+                }
+            }
         }
     }
 }
@@ -7364,6 +7471,7 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     });
     let mut picked = use_signal(|| None::<String>);
     let mut filter = use_signal(|| Custody::All);
+    let mut shown = use_signal(|| LIST_PAGE_SIZE);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -7383,18 +7491,18 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     });
     let got = list.read();
     let want_filter = *filter.read();
-    let (rows, list_error, counts) = match view((*got).as_ref()) {
+    let shown_now = *shown.read();
+    let (rows, filtered_total, list_error, counts) = match view((*got).as_ref()) {
         View::Ready(page) => (
-            custody_assets(page, want_filter)
-                .iter()
-                .map(|asset| asset_row(*asset))
-                .collect::<Vec<Row>>(),
+            asset_page_rows(page, want_filter, shown_now),
+            custody_assets(page, want_filter).len(),
             None,
             (page.items.len(), custody_counts(page)),
         ),
-        View::Fail(error) => (Vec::new(), Some(error.clone()), (0, (0, 0))),
-        View::Wait => (Vec::new(), None, (0, (0, 0))),
+        View::Fail(error) => (Vec::new(), 0, Some(error.clone()), (0, (0, 0))),
+        View::Wait => (Vec::new(), 0, None, (0, (0, 0))),
     };
+    let visible = shown_count(filtered_total, shown_now);
     let (total, (named_count, unnamed_count)) = counts;
     let waiting = (*got).is_none();
     let want = picked.read().clone();
@@ -7443,19 +7551,28 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                         button {
                             class: if want_filter == Custody::All { "ast-chip ast-chip-on" } else { "ast-chip" },
                             aria_pressed: if want_filter == Custody::All { "true" } else { "false" },
-                            onclick: move |_| filter.set(Custody::All),
+                            onclick: move |_| {
+                                filter.set(Custody::All);
+                                shown.set(LIST_PAGE_SIZE);
+                            },
                             "All · {total}"
                         }
                         button {
                             class: if want_filter == Custody::Named { "ast-chip ast-chip-on" } else { "ast-chip" },
                             aria_pressed: if want_filter == Custody::Named { "true" } else { "false" },
-                            onclick: move |_| filter.set(Custody::Named),
+                            onclick: move |_| {
+                                filter.set(Custody::Named);
+                                shown.set(LIST_PAGE_SIZE);
+                            },
                             "Custodian named · {named_count}"
                         }
                         button {
                             class: if want_filter == Custody::Unnamed { "ast-chip ast-chip-on" } else { "ast-chip" },
                             aria_pressed: if want_filter == Custody::Unnamed { "true" } else { "false" },
-                            onclick: move |_| filter.set(Custody::Unnamed),
+                            onclick: move |_| {
+                                filter.set(Custody::Unnamed);
+                                shown.set(LIST_PAGE_SIZE);
+                            },
                             "No custodian named · {unnamed_count}"
                         }
                     }
@@ -7466,7 +7583,7 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                         p { class: "ast-muted", "Registered assets will appear here as soon as they arrive." }
                     }
                 }
-                if !waiting && list_error.is_none() && total > 0 && rows.is_empty() {
+                if !waiting && list_error.is_none() && total > 0 && filtered_total == 0 {
                     div { class: "ast-empty",
                         p { class: "ast-empty-title", "No assets match this custody filter" }
                         p { class: "ast-muted", "Try another custody filter." }
@@ -7485,6 +7602,19 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                             }
                             span { class: "ast-row-amount", "{row.amount}" }
                         }
+                    }
+                }
+                if !waiting && list_error.is_none() && has_next_page(filtered_total, shown_now) {
+                    div { class: "ast-more",
+                        button {
+                            class: "ast-btn ast-btn-ghost",
+                            onclick: move |_| {
+                                let next = next_shown(filtered_total, *shown.read());
+                                shown.set(next);
+                            },
+                            "Load next page"
+                        }
+                        p { class: "ast-muted", "Showing {visible} of {filtered_total}" }
                     }
                 }
             }
@@ -7644,6 +7774,7 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         async move { p.list_work().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut shown = use_signal(|| LIST_PAGE_SIZE);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -7662,11 +7793,13 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         async move { p.get_work_workspace().await }
     });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (work_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let shown_now = *shown.read();
+    let (rows, total, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (work_page_rows(page, shown_now), page.items.len(), None),
+        View::Fail(error) => (Vec::new(), 0, Some(error.clone())),
+        View::Wait => (Vec::new(), 0, None),
     };
+    let visible = shown_count(total, shown_now);
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
@@ -7709,7 +7842,7 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && list_error.is_none() && total == 0 {
                     div { class: "ast-empty",
                         p { class: "ast-empty-title", "No work yet" }
                         p { class: "ast-muted", "Opened work orders will appear here as soon as they arrive." }
@@ -7728,6 +7861,19 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                             }
                             span { class: "ast-row-amount", "{row.amount}" }
                         }
+                    }
+                }
+                if !waiting && list_error.is_none() && has_next_page(total, shown_now) {
+                    div { class: "ast-more",
+                        button {
+                            class: "ast-btn ast-btn-ghost",
+                            onclick: move |_| {
+                                let next = next_shown(total, *shown.read());
+                                shown.set(next);
+                            },
+                            "Load next page"
+                        }
+                        p { class: "ast-muted", "Showing {visible} of {total}" }
                     }
                 }
             }
@@ -7823,6 +7969,7 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         async move { p.list_plans().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut shown = use_signal(|| LIST_PAGE_SIZE);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -7841,11 +7988,13 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         async move { p.get_work_workspace().await }
     });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (plan_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let shown_now = *shown.read();
+    let (rows, total, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (plan_page_rows(page, shown_now), page.items.len(), None),
+        View::Fail(error) => (Vec::new(), 0, Some(error.clone())),
+        View::Wait => (Vec::new(), 0, None),
     };
+    let visible = shown_count(total, shown_now);
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
@@ -7888,7 +8037,7 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && list_error.is_none() && total == 0 {
                     div { class: "ast-empty",
                         p { class: "ast-empty-title", "No preventive plans yet" }
                         p { class: "ast-muted", "Created plans will appear here as soon as they arrive." }
@@ -7907,6 +8056,19 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                             }
                             span { class: "ast-row-amount", "{row.amount}" }
                         }
+                    }
+                }
+                if !waiting && list_error.is_none() && has_next_page(total, shown_now) {
+                    div { class: "ast-more",
+                        button {
+                            class: "ast-btn ast-btn-ghost",
+                            onclick: move |_| {
+                                let next = next_shown(total, *shown.read());
+                                shown.set(next);
+                            },
+                            "Load next page"
+                        }
+                        p { class: "ast-muted", "Showing {visible} of {total}" }
                     }
                 }
             }

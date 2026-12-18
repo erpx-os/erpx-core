@@ -3,13 +3,14 @@ use std::sync::Arc;
 use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::*;
 use erpx_assets_product_ui::port::{
-    AccountOption, Asset, AssetDetailView, AssetWorkspaceView, AssetsError, AssetsPort,
-    ChartOption, Consumption, DimensionOption, DimensionValueOption, FinanceOption,
+    AccountOption, Asset, AssetDetailView, AssetEvent, AssetWorkspaceView, AssetsError,
+    AssetsPort, ChartOption, Consumption, DimensionOption, DimensionValueOption, FinanceOption,
     FinancialAsset, FinancialDepreciation, FinancialDetail, FinancialDetailView,
     FinancialDisposal, FinancialEvent, FinancialLink, FinancialPage, FinancialPrerequisites,
-    Fut, NodeOption, Occurrence, PeriodOption, PersonOption, Plan, PlanDetailView, PlanEvent,
-    PlanPage, RateOption, SpareLotOption, SpareStockOption, Work, WorkAssetOption, WorkDetail,
-    WorkDetailView, WorkEvent, WorkPage, WorkWorkspaceView,
+    Fut, LinkedFinance, MaintenanceReference, NodeOption, Occurrence, PeriodOption,
+    PersonOption, Plan, PlanDetailView, PlanEvent, PlanPage, RateOption, SpareLotOption,
+    SpareStockOption, Work, WorkAssetOption, WorkDetail, WorkDetailView, WorkEvent, WorkPage,
+    WorkWorkspaceView,
 };
 use erpx_assets_product_ui::screens::{
     AssetList, AssetRecord, AssetsHome, AssetsStandalone, FinancialList, FinancialRecord,
@@ -218,6 +219,38 @@ fn sample_asset_detail() -> AssetDetailView {
         people: sample_people(),
         actor_id: "u9".to_owned(),
         retire_requester: String::new(),
+        history: vec![AssetEvent {
+            id: "ev3".to_owned(),
+            asset_id: "ast1".to_owned(),
+            version: 3,
+            action: "retire-request".to_owned(),
+            actor_id: "u9".to_owned(),
+            reason: "End of life".to_owned(),
+            condition: "degraded".to_owned(),
+            lifecycle_status: "retirement_pending".to_owned(),
+            placement: Some("Bangkok bay 1".to_owned()),
+            custodian_id: Some("u1".to_owned()),
+            created_at: 1_735_689_600_000,
+        }],
+        maintenance: vec![MaintenanceReference {
+            id: "w1".to_owned(),
+            title: "Fix pump".to_owned(),
+            status: "completed".to_owned(),
+            priority: "high".to_owned(),
+            owner_id: "u2".to_owned(),
+            scheduled_at: Some(1_735_689_600_000),
+            version: 2,
+        }],
+        linked_finance: Some(LinkedFinance {
+            id: "fin1".to_owned(),
+            asset_number: "FA-1".to_owned(),
+            name: Some("Pump FA".to_owned()),
+            status: "in_service".to_owned(),
+            currency: "THB".to_owned(),
+            cost_minor: 186_400,
+            accumulated_depreciation_minor: Some(93_100),
+            version: 2,
+        }),
     }
 }
 
@@ -835,6 +868,16 @@ fn asset_record_renders_detail_and_custody() {
     assert_has(&rendered, "Nok");
     assert_has(&rendered, "Bangkok bay 1");
     assert_has(&rendered, "fin1");
+    assert_has(&rendered, "Finance recognition");
+    assert_has(&rendered, "FA-1");
+    assert_has(&rendered, "931.00 THB");
+    assert_has(&rendered, "Maintenance history");
+    assert_has(&rendered, "completed");
+    assert_has(&rendered, "Immutable asset history");
+    assert_has(&rendered, "Version 3 · retire-request");
+    assert_has(&rendered, "End of life");
+    assert_lacks(&rendered, "No maintenance work.");
+    assert_lacks(&rendered, "No history yet.");
 }
 
 #[test]
@@ -1017,4 +1060,98 @@ fn assets_standalone_renders_main_sections() {
     assert_has(&rendered, "Fix pump");
     assert_has(&rendered, "AST-1 · Weekly inspection");
     assert_has(&rendered, "FA-901 · Pump financial");
+}
+
+#[test]
+fn asset_list_load_next_page_affordance() {
+    let mut fake = Fake::sample();
+    fake.assets = (0..26)
+        .map(|i| Asset {
+            id: format!("ast-{i}"),
+            code: format!("AST-{i}"),
+            name: format!("Asset {i}"),
+            category: "machinery".to_owned(),
+            cost_minor: 100,
+            currency: "THB".to_owned(),
+            condition: "good".to_owned(),
+            state: "in_service".to_owned(),
+            placement: String::new(),
+            custodian: String::new(),
+        })
+        .collect();
+    let rendered = render(asset_list_root, props(fake, ""));
+    assert_has(&rendered, "AST-0 · Asset 0");
+    assert_has(&rendered, "AST-24 · Asset 24");
+    assert_lacks(&rendered, "AST-25 · Asset 25");
+    assert_has(&rendered, "Load next page");
+    assert_has(&rendered, "Showing 25 of 26");
+    let rendered = render(work_list_root, props(Fake::sample(), ""));
+    assert_lacks(&rendered, "Load next page");
+}
+
+#[test]
+fn work_list_load_next_page_affordance() {
+    let mut fake = Fake::sample();
+    fake.work = (0..26)
+        .map(|i| Work {
+            id: format!("w-{i}"),
+            title: format!("Work {i}"),
+            asset_code: format!("AST-{i}"),
+            asset_name: format!("Asset {i}"),
+            priority: "normal".to_owned(),
+            state: "open".to_owned(),
+            owner: "Sam".to_owned(),
+            scheduled_at: None,
+        })
+        .collect();
+    let rendered = render(work_list_root, props(fake, ""));
+    assert_has(&rendered, "Work 0");
+    assert_has(&rendered, "Work 24");
+    assert_lacks(&rendered, "Work 25");
+    assert_has(&rendered, "Load next page");
+    assert_has(&rendered, "Showing 25 of 26");
+}
+
+#[test]
+fn plan_list_load_next_page_affordance() {
+    let mut fake = Fake::sample();
+    fake.plans = (0..26)
+        .map(|i| Plan {
+            id: format!("p-{i}"),
+            title: format!("Plan {i}"),
+            asset_id: format!("ast-{i}"),
+            asset_code: format!("AST-{i}"),
+            asset_name: format!("Asset {i}"),
+            priority: "normal".to_owned(),
+            owner: "Sam".to_owned(),
+            owner_id: "u2".to_owned(),
+            interval_days: 7,
+            time_zone: "Asia/Bangkok".to_owned(),
+            first_due_local: "2026-01-05T09:00".to_owned(),
+            next_due_local: "2026-01-05T09:00".to_owned(),
+            next_due_at: 1_767_229_200_000,
+            lead_days: 7,
+            state: "draft".to_owned(),
+            version: 1,
+            created_by: "u9".to_owned(),
+            edited_by: "u9".to_owned(),
+            owner_eligible: false,
+        })
+        .collect();
+    let rendered = render(plan_list_root, props(fake, ""));
+    assert_has(&rendered, "AST-0 · Plan 0");
+    assert_has(&rendered, "AST-24 · Plan 24");
+    assert_lacks(&rendered, "Plan 25");
+    assert_has(&rendered, "Load next page");
+    assert_has(&rendered, "Showing 25 of 26");
+}
+
+#[test]
+fn asset_list_denied_has_no_load_next_page() {
+    let rendered = render(
+        asset_list_root,
+        props(Fake::failing(AssetsError::Forbidden), ""),
+    );
+    assert_has(&rendered, "permission to view assets");
+    assert_lacks(&rendered, "Load next page");
 }

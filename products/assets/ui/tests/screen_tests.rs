@@ -4,23 +4,27 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_assets_product_ui::port::{
-    AccountOption, Asset, AssetDetailView, AssetPage, AssetWorkspaceView, AssetsError,
+    AccountOption, Asset, AssetDetailView, AssetEvent, AssetPage, AssetWorkspaceView, AssetsError,
     AssetsPort, ChartOption, CompleteRequest, ConditionRequest, Consumption, CreatePlanRequest,
     CreateRequest, CreateWorkRequest, DimensionOption, DimensionValueOption, FinanceOption,
+    LinkedFinance, MaintenanceReference,
     FinancialAccountRequest, FinancialAsset, FinancialChartRequest, FinancialCreateRequest,
     FinancialDecideRequest, FinancialDecisionRequest, FinancialDepreciation, FinancialDetail,
     FinancialDetailView, FinancialDisposal, FinancialDisposalRequest, FinancialEditRequest,
     FinancialEvent, FinancialLink, FinancialPage, FinancialPeriodRequest,
     FinancialPrerequisites, FinancialRateRequest, FinancialRecognizeRequest,
-    Fut, HttpAssetsPort, IssuePartRequest, LinkFinanceRequest, LotAllocation, NodeOption,
-    PeriodOption, PersonOption, PlaceRequest, Plan, PlanChangeRequest, PlanDetailView,
-    RateOption, RetireRequest, RevisePlanRequest, ScheduleRequest, SpareLotOption,
+    Fut, HttpAssetsPort, IssuePartRequest, LIST_PAGE_SIZE, LinkFinanceRequest, LotAllocation,
+    NodeOption, PeriodOption, PersonOption, PlaceRequest, Plan, PlanChangeRequest,
+    PlanDetailView, PlanPage, RateOption, RetireRequest, RevisePlanRequest, ScheduleRequest,
+    SpareLotOption, page_items,
     SpareStockOption, Work, WorkAssetOption, WorkChangeRequest, WorkDetail, WorkDetailView,
     WorkPage, WorkWorkspaceView,
 };
 use erpx_assets_product_ui::screens::{
     FinancialIntent, FinancialSetupIntent, PlanIntent, WorkIntent, account_row, approve_blocker,
-    asset_rows, chart_row,
+    asset_event_row, asset_page_rows, asset_rows, chart_row, finance_card_visible,
+    has_next_page, maintenance_reference_row, next_shown, plan_page_rows, shown_count,
+    work_page_rows,
     complete_input_error, condition_blocker, condition_input_error, condition_key,
     consumption_row, create_blocker, create_branches, create_departments, create_finance_options,
     create_input_error, create_key, create_plan_blocker, create_work_blocker,
@@ -131,6 +135,7 @@ impl Transport for Rec {
 struct Mock {
     assets: Vec<Asset>,
     work: Vec<Work>,
+    plans: Vec<Plan>,
     fail: Option<AssetsError>,
 }
 
@@ -173,6 +178,7 @@ impl Mock {
                 owner: "Sam".to_owned(),
                 scheduled_at: Some(1_735_689_600_000),
             }],
+            plans: Vec::new(),
             fail: None,
         }
     }
@@ -223,6 +229,19 @@ impl AssetsPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn list_plans<'a>(&'a self) -> Fut<'a, PlanPage> {
+        let page = PlanPage {
+            items: self.plans.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
             }
         })
     }
@@ -479,7 +498,7 @@ fn http_not_found_detail_is_none() {
         r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
     ));
     let err = run(port.list_work()).expect_err("list 404 must fail");
-    assert_eq!(err, AssetsError::NotFound);
+    assert_eq!(err, AssetsError::Unavailable("gone".to_owned()));
 }
 
 #[test]
@@ -532,7 +551,7 @@ fn http_generic_404_detail_is_error_not_none() {
     ));
     assert_eq!(
         run(port.get_asset("ast9")).expect_err("generic 404 must fail"),
-        AssetsError::NotFound
+        AssetsError::Unavailable("Not found.".to_owned())
     );
     let port = http(Rec::new(
         404,
@@ -540,13 +559,111 @@ fn http_generic_404_detail_is_error_not_none() {
     ));
     assert_eq!(
         run(port.get_work("w9")).expect_err("generic 404 must fail"),
-        AssetsError::NotFound
+        AssetsError::Unavailable("Not found.".to_owned())
     );
     let port = http(Rec::new(404, "{}"));
     assert_eq!(
         run(port.get_asset("ast9")).expect_err("codeless 404 must fail"),
-        AssetsError::NotFound
+        AssetsError::Unavailable("http 404".to_owned())
     );
+}
+
+#[test]
+fn http_record_missing_404_is_none_without_error_surface() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"ASSET_NOT_FOUND","message":"Asset not found in this scope."}}"#,
+    ));
+    assert_eq!(run(port.get_asset("ast9")).expect("asset read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"ASSET_NOT_FOUND","message":"Asset not found in this scope."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_asset_detail("ast9")).expect("asset detail read"),
+        None
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"MAINTENANCE_WORK_NOT_FOUND","message":"Maintenance work order not found in this scope."}}"#,
+    ));
+    assert_eq!(run(port.get_work("w9")).expect("work read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"MAINTENANCE_WORK_NOT_FOUND","message":"Maintenance work order not found in this scope."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_work_detail("w9")).expect("work detail read"),
+        None
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"MAINTENANCE_PLAN_NOT_FOUND","message":"Preventive plan not found in this scope."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_plan_detail("plan9")).expect("plan detail read"),
+        None
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"ASSET_NOT_FOUND","message":"Asset not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_financial_detail("fa9")).expect("financial read"),
+        None
+    );
+}
+
+#[test]
+fn http_route_down_404_is_visible_error_never_empty_list() {
+    let generic = |code: &str, message: &str| {
+        http(Rec::new(
+            404,
+            &format!(r#"{{"error":{{"code":"{code}","message":"{message}"}}}}"#),
+        ))
+    };
+    let err = run(generic("NOT_FOUND", "Not found.").list_assets())
+        .expect_err("asset list route-down 404 must fail");
+    assert_eq!(err, AssetsError::Unavailable("Not found.".to_owned()));
+    assert_eq!(error_line(&err), "Not found.");
+    assert!(retryable(&err));
+    let err = run(generic("NOT_FOUND", "Not found.").list_work())
+        .expect_err("work list route-down 404 must fail");
+    assert_eq!(err, AssetsError::Unavailable("Not found.".to_owned()));
+    let err = run(generic("NOT_FOUND", "Not found.").list_plans())
+        .expect_err("plan list route-down 404 must fail");
+    assert_eq!(err, AssetsError::Unavailable("Not found.".to_owned()));
+    let err = run(generic("NOT_FOUND", "Not found.").get_workspace())
+        .expect_err("asset workspace route-down 404 must fail");
+    assert_eq!(err, AssetsError::Unavailable("Not found.".to_owned()));
+    let err = run(generic("NOT_FOUND", "Not found.").get_work_workspace())
+        .expect_err("work workspace route-down 404 must fail");
+    assert_eq!(err, AssetsError::Unavailable("Not found.".to_owned()));
+    let err = run(generic("NOT_FOUND", "Not found.").list_financial())
+        .expect_err("financial list route-down 404 must fail");
+    assert_eq!(err, AssetsError::Unavailable("Not found.".to_owned()));
+    let port = http(Rec::new(404, "<html>not found</html>"));
+    let err = run(port.list_assets()).expect_err("codeless route-down 404 must fail");
+    assert_eq!(err, AssetsError::Unavailable("http 404".to_owned()));
+    assert!(retryable(&err));
+    let err = run(generic("NOT_FOUND", "Not found.").get_work_detail("w9"))
+        .expect_err("generic 404 work detail must fail");
+    assert_eq!(err, AssetsError::Unavailable("Not found.".to_owned()));
+    let err = run(generic(
+        "MAINTENANCE_PLAN_NOT_FOUND",
+        "Preventive plan not found in this scope.",
+    )
+    .get_asset("ast9"))
+    .expect_err("cross-code 404 asset read must fail");
+    assert_eq!(
+        err,
+        AssetsError::Unavailable("Preventive plan not found in this scope.".to_owned())
+    );
+    let err = run(generic("ASSET_NOT_FOUND", "Asset not found in this scope.").list_assets())
+        .expect_err("record-coded list 404 must fail distinctly");
+    assert_eq!(err, AssetsError::NotFound);
+    assert_eq!(error_line(&err), "That record was not found.");
+    assert!(!retryable(&err));
 }
 
 #[test]
@@ -684,7 +801,7 @@ fn http_null_optional_names_are_empty_not_identifier_fallbacks() {
 }
 
 fn detail_body() -> &'static str {
-    r#"{"data":{"asset":{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":"Bangkok bay 1","custodian_id":"u1","custodian_name":"Nok","version":3,"can_review":true,"finance_asset_id":null,"finance_asset_version":null},"canCreate":true,"canLinkFinance":true,"people":[{"id":"u1","name":"Nok"}],"financeAssets":[{"id":"fin1","asset_number":"FA-1","name":"Pump FA","currency":"THB","cost_minor":186400,"version":2,"status":"in_service"}],"actorId":"u9","history":[{"action":"retire-request","actor_id":"u9"}]},"context":{}}"#
+    r#"{"data":{"asset":{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":"Bangkok bay 1","custodian_id":"u1","custodian_name":"Nok","version":3,"can_review":true,"finance_asset_id":null,"finance_asset_version":null},"canCreate":true,"canLinkFinance":true,"people":[{"id":"u1","name":"Nok"}],"financeAssets":[{"id":"fin1","asset_number":"FA-1","name":"Pump FA","currency":"THB","cost_minor":186400,"version":2,"status":"in_service"}],"actorId":"u9","history":[{"id":"ev3","asset_id":"ast1","version":3,"action":"retire-request","actor_id":"u9","reason":"End of life","condition":"degraded","lifecycle_status":"retirement_pending","placement":"Bangkok bay 1","custodian_id":"u1","created_at":1735689600000}],"maintenance":[],"finance":null},"context":{}}"#
 }
 
 #[test]
@@ -740,12 +857,12 @@ fn http_get_asset_detail_semantics() {
     ));
     assert_eq!(
         run(port.get_asset_detail("ast9")).expect_err("generic 404 must fail"),
-        AssetsError::NotFound
+        AssetsError::Unavailable("Not found.".to_owned())
     );
     let port = http(Rec::new(404, "{}"));
     assert_eq!(
         run(port.get_asset_detail("ast9")).expect_err("codeless 404 must fail"),
-        AssetsError::NotFound
+        AssetsError::Unavailable("http 404".to_owned())
     );
     let port = http(Rec::new(
         403,
@@ -817,6 +934,225 @@ fn http_get_asset_detail_malformed_is_unavailable_not_none() {
         run(port.get_asset_detail("ast9")).expect_err("detail id mismatch must fail"),
         AssetsError::Unavailable("asset id mismatch".to_owned())
     );
+}
+
+fn sections_body(history: &str, maintenance: &str, finance: &str) -> String {
+    let template = r#"{"data":{"asset":{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":"Bangkok bay 1","custodian_id":"u1","custodian_name":"Nok","version":3,"can_review":true,"finance_asset_id":"fin1","finance_asset_version":2},"canCreate":true,"canLinkFinance":true,"people":[{"id":"u1","name":"Nok"}],"financeAssets":[],"actorId":"u9","history":__HISTORY__,"maintenance":__MAINTENANCE__,"finance":__FINANCE__},"context":{}}"#;
+    template
+        .replace("__HISTORY__", history)
+        .replace("__MAINTENANCE__", maintenance)
+        .replace("__FINANCE__", finance)
+}
+
+fn populated_history() -> &'static str {
+    r#"[{"id":"ev1","asset_id":"ast1","version":1,"action":"create","actor_id":"u9","reason":"Registered purchase","condition":"good","lifecycle_status":"registered","placement":null,"custodian_id":null,"created_at":1735680000000},{"id":"ev3","asset_id":"ast1","version":3,"action":"retire-request","actor_id":"u9","reason":"End of life","condition":"degraded","lifecycle_status":"retirement_pending","placement":"Bangkok bay 1","custodian_id":"u1","created_at":1735689600000}]"#
+}
+
+fn populated_maintenance() -> &'static str {
+    r#"[{"id":"w1","title":"Fix pump seal","status":"completed","priority":"high","owner_id":"u2","scheduled_at":1735689600000,"version":4}]"#
+}
+
+fn populated_finance() -> &'static str {
+    r#"{"id":"fin1","asset_number":"FA-1","name":"Pump FA","status":"in_service","currency":"THB","cost_minor":186400,"accumulated_depreciation_minor":93100,"version":2}"#
+}
+
+#[test]
+fn http_get_asset_detail_sections_parse_populated() {
+    let body = sections_body(populated_history(), populated_maintenance(), populated_finance());
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let view = run(port.get_asset_detail("ast1"))
+        .expect("populated detail")
+        .expect("some detail");
+    assert_eq!(view.history.len(), 2);
+    assert_eq!(view.history[0].id, "ev1");
+    assert_eq!(view.history[0].action, "create");
+    assert_eq!(view.history[0].placement, None);
+    assert_eq!(view.history[1].version, 3);
+    assert_eq!(view.history[1].action, "retire-request");
+    assert_eq!(view.history[1].reason, "End of life");
+    assert_eq!(view.history[1].lifecycle_status, "retirement_pending");
+    assert_eq!(view.retire_requester, "u9");
+    assert_eq!(view.maintenance.len(), 1);
+    assert_eq!(view.maintenance[0].id, "w1");
+    assert_eq!(view.maintenance[0].title, "Fix pump seal");
+    assert_eq!(view.maintenance[0].status, "completed");
+    assert_eq!(view.maintenance[0].scheduled_at, Some(1_735_689_600_000));
+    assert_eq!(view.maintenance[0].version, 4);
+    let finance = view.linked_finance.as_ref().expect("linked finance");
+    assert_eq!(finance.id, "fin1");
+    assert_eq!(finance.asset_number, "FA-1");
+    assert_eq!(finance.name.as_deref(), Some("Pump FA"));
+    assert_eq!(finance.status, "in_service");
+    assert_eq!(finance.cost_minor, 186_400);
+    assert_eq!(finance.accumulated_depreciation_minor, Some(93_100));
+    assert_eq!(finance.version, 2);
+    assert!(finance_card_visible(&view));
+    let history_row = asset_event_row(&view.history[1]);
+    assert_eq!(history_row.id, "ev3");
+    assert_eq!(history_row.title, "Version 3 · retire-request");
+    assert!(history_row.sub.contains("End of life"));
+    assert!(history_row.sub.contains("degraded"));
+    let maintenance_row = maintenance_reference_row(&view.maintenance[0]);
+    assert_eq!(maintenance_row.id, "w1");
+    assert_eq!(maintenance_row.title, "Fix pump seal");
+    assert!(maintenance_row.sub.contains("completed"));
+    assert!(maintenance_row.sub.contains("high"));
+    assert!(!maintenance_row.amount.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+}
+
+#[test]
+fn http_get_asset_detail_sections_malformed_fail_closed() {
+    let good_history = populated_history();
+    let good_maintenance = populated_maintenance();
+    let good_finance = populated_finance();
+    let cases: Vec<(String, &str)> = vec![
+        (
+            sections_body("null", good_maintenance, good_finance),
+            "missing asset history list",
+        ),
+        (
+            sections_body(
+                r#"[{"id":"ev1","asset_id":"ast1","version":0,"action":"create","actor_id":"u9","reason":"Registered purchase","condition":"good","lifecycle_status":"registered","placement":null,"custodian_id":null,"created_at":1735680000000}]"#,
+                good_maintenance,
+                good_finance,
+            ),
+            "malformed asset event row",
+        ),
+        (
+            sections_body(
+                r#"[{"id":"ev1","asset_id":"ast1","version":1,"action":"create","actor_id":"u9","condition":"good","lifecycle_status":"registered","placement":null,"custodian_id":null,"created_at":1735680000000}]"#,
+                good_maintenance,
+                good_finance,
+            ),
+            "malformed asset event row",
+        ),
+        (
+            sections_body(
+                r#"[{"id":"ev1","asset_id":"ast2","version":1,"action":"create","actor_id":"u9","reason":"Registered purchase","condition":"good","lifecycle_status":"registered","placement":null,"custodian_id":null,"created_at":1735680000000}]"#,
+                good_maintenance,
+                good_finance,
+            ),
+            "asset history asset mismatch",
+        ),
+        (
+            sections_body(good_history, "null", good_finance),
+            "missing maintenance list",
+        ),
+        (
+            sections_body(
+                good_history,
+                r#"[{"id":"w1","title":"Fix pump seal","status":"completed","priority":"high","owner_id":"u2","scheduled_at":null,"version":0}]"#,
+                good_finance,
+            ),
+            "malformed maintenance reference row",
+        ),
+        (
+            sections_body(
+                good_history,
+                good_maintenance,
+                r#"{"id":"fin2","asset_number":"FA-2","name":null,"status":"in_service","currency":"THB","cost_minor":186400,"accumulated_depreciation_minor":null,"version":2}"#,
+            ),
+            "linked finance asset mismatch",
+        ),
+        (
+            sections_body(
+                good_history,
+                good_maintenance,
+                r#"{"id":"fin1","asset_number":"FA-1","name":null,"status":"in_service","currency":"THB","accumulated_depreciation_minor":null,"version":2}"#,
+            ),
+            "malformed finance asset row",
+        ),
+        (
+            sections_body(good_history, good_maintenance, "\"fin1\""),
+            "malformed finance asset row",
+        ),
+    ];
+    for (body, message) in cases {
+        let port = http(Rec::new(200, &body));
+        assert_eq!(
+            run(port.get_asset_detail("ast1"))
+                .expect_err("malformed sections must fail closed"),
+            AssetsError::Unavailable(message.to_owned())
+        );
+    }
+    let missing_finance =
+        sections_body(good_history, good_maintenance, good_finance).replace("\"finance\":{", "\"financeX\":{");
+    let port = http(Rec::new(200, &missing_finance));
+    assert_eq!(
+        run(port.get_asset_detail("ast1")).expect_err("missing finance must fail"),
+        AssetsError::Unavailable("missing finance asset".to_owned())
+    );
+}
+
+#[test]
+fn http_get_asset_detail_sections_forbidden_and_replay() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_asset_detail("ast1")).expect_err("denied sections must fail"),
+        AssetsError::Forbidden
+    );
+    let body = sections_body(populated_history(), populated_maintenance(), populated_finance());
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let first = run(port.get_asset_detail("ast1")).expect("first read");
+    let second = run(port.get_asset_detail("ast1")).expect("replayed read");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.0 == "GET"));
+    assert_eq!(calls[0].1, calls[1].1);
+}
+
+#[test]
+fn asset_detail_section_rows_and_finance_gate() {
+    let mut view = sample_detail();
+    assert!(view.history.is_empty());
+    assert!(view.maintenance.is_empty());
+    assert!(!finance_card_visible(&view));
+    view.history.push(AssetEvent {
+        id: "ev9".to_owned(),
+        asset_id: "ast1".to_owned(),
+        version: 2,
+        action: "place".to_owned(),
+        actor_id: "u9".to_owned(),
+        reason: "Installed in bay".to_owned(),
+        condition: "good".to_owned(),
+        lifecycle_status: "in_service".to_owned(),
+        placement: Some("Bangkok bay 1".to_owned()),
+        custodian_id: Some("u1".to_owned()),
+        created_at: 1_735_689_600_000,
+    });
+    view.maintenance.push(MaintenanceReference {
+        id: "w9".to_owned(),
+        title: "Inspect pump".to_owned(),
+        status: "open".to_owned(),
+        priority: "normal".to_owned(),
+        owner_id: "u2".to_owned(),
+        scheduled_at: None,
+        version: 1,
+    });
+    assert_eq!(asset_event_row(&view.history[0]).title, "Version 2 · place");
+    let row = maintenance_reference_row(&view.maintenance[0]);
+    assert_eq!(row.title, "Inspect pump");
+    assert_eq!(row.amount, "Not scheduled");
+    view.linked_finance = Some(LinkedFinance {
+        id: "fin1".to_owned(),
+        asset_number: "FA-1".to_owned(),
+        name: None,
+        status: "in_service".to_owned(),
+        currency: "THB".to_owned(),
+        cost_minor: 186_400,
+        accumulated_depreciation_minor: None,
+        version: 2,
+    });
+    assert!(finance_card_visible(&view));
 }
 
 #[test]
@@ -1335,6 +1671,9 @@ fn sample_detail() -> AssetDetailView {
         }],
         actor_id: "u9".to_owned(),
         retire_requester: String::new(),
+        history: Vec::new(),
+        maintenance: Vec::new(),
+        linked_finance: None,
     }
 }
 
@@ -2639,7 +2978,7 @@ fn http_plan_detail_not_found_none_generic_and_denied_are_errors() {
     ));
     assert_eq!(
         run(port.get_plan_detail("plan9")).expect_err("generic 404 must fail"),
-        AssetsError::NotFound
+        AssetsError::Unavailable("Not found.".to_owned())
     );
     let port = http(Rec::new(
         403,
@@ -3722,7 +4061,7 @@ fn http_financial_errors_map_deterministically() {
     ));
     assert_eq!(
         run(port.get_financial_detail("fa1")).expect_err("workspace 404 must fail"),
-        AssetsError::NotFound
+        AssetsError::Unavailable("Workspace not found.".to_owned())
     );
     let rec = Rec::new(200, FIN_DETAIL);
     let port = http(rec.clone());
@@ -7048,4 +7387,194 @@ fn work_is_owner_requires_matching_actor() {
     assert!(!work_is_owner(&work_view("open", "u9", true, false, true)));
     assert!(!work_is_owner(&work_view("open", "", true, false, true)));
     assert!(!work_is_owner(&work_view("open", " ", true, false, true)));
+}
+
+fn many_assets(count: usize) -> Vec<Asset> {
+    (0..count)
+        .map(|i| Asset {
+            id: format!("ast-{i}"),
+            code: format!("AST-{i}"),
+            name: format!("Asset {i}"),
+            category: "machinery".to_owned(),
+            cost_minor: 100,
+            currency: "THB".to_owned(),
+            condition: "good".to_owned(),
+            state: "in_service".to_owned(),
+            placement: String::new(),
+            custodian: if i % 2 == 0 {
+                "Nok".to_owned()
+            } else {
+                String::new()
+            },
+        })
+        .collect()
+}
+
+fn many_work(count: usize) -> Vec<Work> {
+    (0..count)
+        .map(|i| Work {
+            id: format!("w-{i}"),
+            title: format!("Work {i}"),
+            asset_code: format!("AST-{i}"),
+            asset_name: format!("Asset {i}"),
+            priority: "normal".to_owned(),
+            state: "open".to_owned(),
+            owner: "Sam".to_owned(),
+            scheduled_at: None,
+        })
+        .collect()
+}
+
+fn many_plans(count: usize) -> Vec<Plan> {
+    (0..count)
+        .map(|i| Plan {
+            id: format!("p-{i}"),
+            title: format!("Plan {i}"),
+            asset_id: format!("ast-{i}"),
+            asset_code: format!("AST-{i}"),
+            asset_name: format!("Asset {i}"),
+            priority: "normal".to_owned(),
+            owner: "Sam".to_owned(),
+            owner_id: "u2".to_owned(),
+            interval_days: 7,
+            time_zone: "Asia/Bangkok".to_owned(),
+            first_due_local: "2026-01-05T09:00".to_owned(),
+            next_due_local: "2026-01-05T09:00".to_owned(),
+            next_due_at: 1_767_229_200_000,
+            lead_days: 7,
+            state: "draft".to_owned(),
+            version: 1,
+            created_by: "u9".to_owned(),
+            edited_by: "u9".to_owned(),
+            owner_eligible: false,
+        })
+        .collect()
+}
+
+fn paged_mock() -> Mock {
+    let mut mock = Mock::sample();
+    mock.assets = many_assets(30);
+    mock.work = many_work(30);
+    mock.plans = many_plans(30);
+    mock
+}
+
+#[test]
+fn asset_second_page_loads_populated_slice() {
+    let mock = paged_mock();
+    let first = run(mock.list_assets_page(0)).expect("first asset page");
+    assert_eq!(first.items.len(), LIST_PAGE_SIZE);
+    assert_eq!(first.items[0].id, "ast-0");
+    assert_eq!(first.items[LIST_PAGE_SIZE - 1].id, "ast-24");
+    let second = run(mock.list_assets_page(LIST_PAGE_SIZE)).expect("second asset page");
+    assert_eq!(second.items.len(), 5);
+    assert_eq!(second.items[0].id, "ast-25");
+    assert_eq!(second.items[4].id, "ast-29");
+    let page = AssetPage {
+        items: many_assets(30),
+    };
+    let rows = asset_page_rows(&page, Custody::All, LIST_PAGE_SIZE);
+    assert_eq!(rows.len(), LIST_PAGE_SIZE);
+    assert_eq!(rows[LIST_PAGE_SIZE - 1].id, "ast-24");
+    assert!(has_next_page(30, LIST_PAGE_SIZE));
+    let shown = next_shown(30, LIST_PAGE_SIZE);
+    assert_eq!(shown, 30);
+    let rows = asset_page_rows(&page, Custody::All, shown);
+    assert_eq!(rows.len(), 30);
+    assert_eq!(rows[29].id, "ast-29");
+    assert_eq!(rows[29].title, "AST-29 · Asset 29");
+    assert!(!has_next_page(30, shown));
+    let named_rows = asset_page_rows(&page, Custody::Named, LIST_PAGE_SIZE);
+    assert_eq!(named_rows.len(), 15);
+}
+
+#[test]
+fn work_and_plan_second_pages_load_populated_slices() {
+    let mock = paged_mock();
+    let second_work = run(mock.list_work_page(LIST_PAGE_SIZE)).expect("second work page");
+    assert_eq!(second_work.items.len(), 5);
+    assert_eq!(second_work.items[0].id, "w-25");
+    assert_eq!(second_work.items[4].id, "w-29");
+    let second_plan = run(mock.list_plans_page(LIST_PAGE_SIZE)).expect("second plan page");
+    assert_eq!(second_plan.items.len(), 5);
+    assert_eq!(second_plan.items[0].id, "p-25");
+    assert_eq!(second_plan.items[4].id, "p-29");
+    let work_page = WorkPage {
+        items: many_work(30),
+    };
+    let work_rows = work_page_rows(&work_page, LIST_PAGE_SIZE);
+    assert_eq!(work_rows.len(), LIST_PAGE_SIZE);
+    assert_eq!(work_rows[LIST_PAGE_SIZE - 1].id, "w-24");
+    let work_rows = work_page_rows(&work_page, next_shown(30, LIST_PAGE_SIZE));
+    assert_eq!(work_rows.len(), 30);
+    assert_eq!(work_rows[29].title, "Work 29");
+    let plan_page = PlanPage {
+        items: many_plans(30),
+    };
+    let plan_rows = plan_page_rows(&plan_page, LIST_PAGE_SIZE);
+    assert_eq!(plan_rows.len(), LIST_PAGE_SIZE);
+    assert_eq!(plan_rows[LIST_PAGE_SIZE - 1].id, "p-24");
+    let plan_rows = plan_page_rows(&plan_page, next_shown(30, LIST_PAGE_SIZE));
+    assert_eq!(plan_rows.len(), 30);
+    assert_eq!(plan_rows[29].title, "AST-29 · Plan 29");
+}
+
+#[test]
+fn second_page_past_end_is_empty_and_stops() {
+    let mock = paged_mock();
+    assert_eq!(page_items(&many_assets(30), 25).len(), 5);
+    assert!(page_items(&many_assets(30), 30).is_empty());
+    assert!(page_items(&many_assets(30), 999).is_empty());
+    assert!(run(mock.list_assets_page(30))
+        .expect("asset end page")
+        .items
+        .is_empty());
+    assert!(run(mock.list_work_page(30))
+        .expect("work end page")
+        .items
+        .is_empty());
+    assert!(run(mock.list_plans_page(31))
+        .expect("plan end page")
+        .items
+        .is_empty());
+    assert!(!has_next_page(30, 30));
+    assert!(!has_next_page(0, LIST_PAGE_SIZE));
+    assert_eq!(next_shown(30, 30), 30);
+    assert_eq!(next_shown(0, LIST_PAGE_SIZE), 0);
+    assert_eq!(shown_count(10, 999), 10);
+    assert_eq!(shown_count(30, 0), LIST_PAGE_SIZE);
+    assert_eq!(shown_count(0, LIST_PAGE_SIZE), 0);
+    let empty = AssetPage { items: Vec::new() };
+    assert!(asset_page_rows(&empty, Custody::All, LIST_PAGE_SIZE).is_empty());
+}
+
+#[test]
+fn second_page_denied_surfaces_forbidden() {
+    let mut mock = paged_mock();
+    mock.fail = Some(AssetsError::Forbidden);
+    assert_eq!(
+        run(mock.list_assets_page(LIST_PAGE_SIZE)).expect_err("asset page denied"),
+        AssetsError::Forbidden
+    );
+    assert_eq!(
+        run(mock.list_work_page(LIST_PAGE_SIZE)).expect_err("work page denied"),
+        AssetsError::Forbidden
+    );
+    assert_eq!(
+        run(mock.list_plans_page(LIST_PAGE_SIZE)).expect_err("plan page denied"),
+        AssetsError::Forbidden
+    );
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.list_assets_page(LIST_PAGE_SIZE)).expect_err("http asset page denied"),
+        AssetsError::Forbidden
+    );
+    let calls = rec.calls();
+    assert!(calls[0].1.ends_with("/assets"));
+    assert!(!calls[0].1.contains("page"));
+    assert!(!calls[0].1.contains("offset"));
 }
