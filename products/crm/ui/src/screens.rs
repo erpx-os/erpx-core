@@ -55,6 +55,10 @@ pub fn view<'a, T>(value: Option<&'a Result<T, CrmError>>) -> View<'a, T> {
     }
 }
 
+pub fn lead_record_ready(value: Option<&Result<Option<Lead>, CrmError>>) -> bool {
+    matches!(value, Some(Ok(Some(_))))
+}
+
 pub fn money(minor: i64, currency: &str) -> String {
     let sign = if minor < 0 { "-" } else { "" };
     let abs = minor.unsigned_abs();
@@ -7620,7 +7624,7 @@ pub fn LeadRecord(
         async move { p.get_lead(&want).await }
     });
     let got = record.read();
-    let lead_shown = matches!((*got).as_ref(), Some(Ok(Some(_))));
+    let lead_shown = lead_record_ready((*got).as_ref());
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -7656,6 +7660,14 @@ pub fn LeadRecord(
             if lead_shown {
                 LeadCaseHistory {
                     port: HistPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    lead_id: id.clone(),
+                }
+            }
+            if lead_shown {
+                LeadActivities {
+                    key: "lead-activities-{id}",
+                    port: ActivitiesPort(port.clone()),
                     holding_slug: holding_slug.clone(),
                     lead_id: id.clone(),
                 }
@@ -8092,8 +8104,8 @@ mod tests {
         report_rows, marketing_report_rows, marketing_touch_row, marketing_touch_rows,
         marketing_touch_title, marketing_unattributed_text, MarketingReportView, MarketingTouch,
         reviewed_customers, stage_actions, stage_filter_label, unlinked_accounts,
-        definitive_error, forget_intent, held_locked, intent_bound, opp_matches_held,
-        remember_intent, restore_intent, stored_intent,
+        definitive_error, forget_intent, held_locked, intent_bound, lead_record_ready,
+        opp_matches_held, remember_intent, restore_intent, stored_intent,
     };
     use crate::port::{
         ActivityChangeContext, ActivityRecipient, CalendarLeadFact, CaseEvent, CrmError,
@@ -8130,6 +8142,21 @@ mod tests {
             .iter()
             .find(|item| item.action == action)
             .expect("action")
+    }
+
+    #[test]
+    fn lead_record_ready_only_for_a_loaded_lead() {
+        assert!(!lead_record_ready(None));
+        assert!(!lead_record_ready(
+            Some(Err(CrmError::Denied("no".to_owned()))).as_ref()
+        ));
+        assert!(!lead_record_ready(
+            Some(Err(CrmError::Unauthorized)).as_ref()
+        ));
+        assert!(!lead_record_ready(Some(Ok(None)).as_ref()));
+        assert!(lead_record_ready(
+            Some(Ok(Some(sample_lead("lead-1")))).as_ref()
+        ));
     }
 
     #[test]
