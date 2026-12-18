@@ -32341,6 +32341,7 @@ mod pair_transport_configuration_tests {
 #[cfg(all(test, feature = "existing-business"))]
 mod assets_read_execute_mount_tests {
     use crate::assets_read::assets_read_execute_all_composed_router;
+    use erpx_assets_server::public::native_read::{LK_ASSIGNMENT, plan as registry_plan};
     use erpx_platform_runtime_server::public::http_support::{
         Body, Request, StatusCode, body::to_bytes,
     };
@@ -32368,8 +32369,8 @@ mod assets_read_execute_mount_tests {
         )
     }
 
-    #[test]
-    fn execute_mount_rejects_empty_and_duplicate_targets() {
+    #[tokio::test]
+    async fn execute_mount_rejects_empty_and_duplicate_targets() {
         assert_eq!(
             assets_read_execute_all_composed_router(vec![])
                 .unwrap_err()
@@ -32394,6 +32395,10 @@ mod assets_read_execute_mount_tests {
             .header("host", "acme.example.test")
             .header("origin", origin)
             .header("content-type", "application/json")
+            .header("x-erpx-context-company", "company-1")
+            .header("x-erpx-context-user", "user-1")
+            .header("x-erpx-context-assignment", "assignment-1")
+            .header("x-erpx-context-role", "owner")
             .body(Body::from(body.to_owned()))
             .unwrap();
         let response = router.oneshot(request).await.unwrap();
@@ -32407,7 +32412,7 @@ mod assets_read_execute_mount_tests {
 
     #[tokio::test]
     async fn execute_mount_preserves_not_found_origin_and_lock_plan_semantics() {
-        let lock_body = r#"{"kind":"asset-lock-assignment","scope":{"assignmentId":"assignment-1","companyId":"company-1"}}"#;
+        let lock_body = r#"{"kind":"asset-lock-assignment","scope":{}}"#;
         let (status, payload) = post(
             "/api/v1/holdings/unknown/assets/lock-plan",
             "https://acme.example.test",
@@ -32431,9 +32436,11 @@ mod assets_read_execute_mount_tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+        assert_eq!(payload["data"]["kind"], LK_ASSIGNMENT);
+        assert!(payload["data"].get("statement").is_none());
         assert_eq!(
-            payload["data"]["statement"]["values"],
-            serde_json::json!(["assignment-1", "company-1"])
+            payload["data"]["caller"],
+            registry_plan(LK_ASSIGNMENT).unwrap().caller
         );
         let (status, payload) = post(
             "/api/v1/holdings/acme/assets/read-plan",

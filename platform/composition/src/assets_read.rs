@@ -2,11 +2,12 @@ use erpx_assets_server::public::native_read::{
     BindField, invalid, is_owner_read, plan as registry_plan,
 };
 use erpx_assets_server::public::native_read_http::{
-    NativeReadPlanBackend, NativeReadPlanFuture, NativeReadPlanRequest, NativeReadPlanScope,
-    NativeReadPlanTarget, ValidatedActor, native_assets_read_router, plan,
+    NativeReadActorFuture, NativeReadActorPort, NativeReadPlanBackend, NativeReadPlanFuture,
+    NativeReadPlanRequest, NativeReadPlanScope, NativeReadPlanTarget, ValidatedActor,
+    native_assets_read_router, plan,
 };
 use erpx_assets_server::public::{ReadScope, bind};
-use erpx_platform_runtime_server::public::http_support::Router;
+use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -33,6 +34,147 @@ pub struct AssetsReadExecuteBackend {
 impl AssetsReadExecuteBackend {
     pub fn new(pool: DatabasePool) -> Self {
         Self { pool }
+    }
+}
+
+pub struct HeaderAssetsReadActor;
+
+const BRANCH_HEADERS: &[&'static str] = &[
+    "x-erpx-workspace-branch",
+    "x-erpx-context-branch",
+    "x-erpx-context-branch-id",
+];
+const DEPARTMENT_HEADERS: &[&'static str] = &[
+    "x-erpx-workspace-department",
+    "x-erpx-context-department",
+    "x-erpx-context-department-id",
+];
+
+fn unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "UNAUTHENTICATED",
+        "Sign in to continue.",
+    )
+}
+
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<String>, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(unauthenticated());
+    }
+    match first {
+        None => Ok(None),
+        Some(value) => value
+            .to_str()
+            .map(str::to_owned)
+            .map(Some)
+            .map_err(|_| unauthenticated()),
+    }
+}
+
+fn valid_value(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && !value.bytes().any(|b| b <= b' ' || b == 0x7f)
+}
+
+fn required_header(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
+    unique_header(headers, name)?
+        .filter(|value| valid_value(value))
+        .ok_or_else(unauthenticated)
+}
+
+fn optional_header(
+    headers: &HeaderMap,
+    name: HeaderName,
+) -> Result<Option<String>, BusinessError> {
+    match unique_header(headers, name)? {
+        None => Ok(None),
+        Some(value) if valid_value(&value) => Ok(Some(value)),
+        Some(_) => Err(unauthenticated()),
+    }
+}
+
+fn optional_node(
+    headers: &HeaderMap,
+    names: &[&'static str],
+) -> Result<Option<String>, BusinessError> {
+    let mut found: Option<String> = None;
+    for &name in names {
+        if let Some(value) = optional_header(headers, HeaderName::from_static(name))? {
+            match &found {
+                None => found = Some(value),
+                Some(existing) if *existing == value => {}
+                Some(_) => return Err(unauthenticated()),
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn optional_number(headers: &HeaderMap, name: HeaderName) -> Result<Option<i64>, BusinessError> {
+    match unique_header(headers, name)? {
+        None => Ok(None),
+        Some(value) => value
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|_| unauthenticated()),
+    }
+}
+
+impl NativeReadActorPort for HeaderAssetsReadActor {
+    fn actor<'a>(
+        &'a self,
+        _host: &'a str,
+        _holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> NativeReadActorFuture<'a> {
+        Box::pin(async move {
+            let company_id = required_header(
+                headers,
+                HeaderName::from_static("x-erpx-context-company"),
+            )?;
+            let user_id = optional_header(headers, HeaderName::from_static("x-erpx-context-user"))?;
+            let assignment_id = optional_header(
+                headers,
+                HeaderName::from_static("x-erpx-context-assignment"),
+            )?;
+            let role = optional_header(headers, HeaderName::from_static("x-erpx-context-role"))?;
+            let trio = [
+                user_id.is_some(),
+                assignment_id.is_some(),
+                role.is_some(),
+            ];
+            if trio.iter().any(|present| *present) && !trio.iter().all(|present| *present) {
+                return Err(unauthenticated());
+            }
+            Ok(ValidatedActor {
+                company_id,
+                assignment_id,
+                user_id,
+                role,
+                branch_id: optional_node(headers, BRANCH_HEADERS)?,
+                department_id: optional_node(headers, DEPARTMENT_HEADERS)?,
+                assignment_version: optional_number(
+                    headers,
+                    HeaderName::from_static("x-erpx-context-assignment-version"),
+                )?,
+                role_revision: None,
+                session_id: optional_header(
+                    headers,
+                    HeaderName::from_static("x-erpx-context-session"),
+                )?,
+                identity_version: None,
+                emergency_until: None,
+                revision: optional_number(
+                    headers,
+                    HeaderName::from_static("x-erpx-context-revision"),
+                )?,
+                hr_appointment_version: None,
+            })
+        })
     }
 }
 
@@ -270,7 +412,7 @@ pub fn assets_read_composed_router(
         holding_slug: holding_slug.into(),
         origin: origin.into(),
         backend: Arc::new(AssetsReadPlanBackend),
-        actor: None,
+        actor: Some(Arc::new(HeaderAssetsReadActor)),
     }])
 }
 
@@ -285,7 +427,7 @@ pub fn assets_read_all_composed_router(
                 holding_slug,
                 origin,
                 backend: Arc::new(AssetsReadPlanBackend),
-                actor: None,
+                actor: Some(Arc::new(HeaderAssetsReadActor)),
             })
             .collect(),
     )
@@ -302,7 +444,7 @@ pub fn assets_read_execute_composed_router(
         holding_slug: holding_slug.into(),
         origin: origin.into(),
         backend: Arc::new(AssetsReadExecuteBackend::new(pool)),
-        actor: None,
+        actor: Some(Arc::new(HeaderAssetsReadActor)),
     }])
 }
 
@@ -317,7 +459,7 @@ pub fn assets_read_execute_all_composed_router(
                 holding_slug,
                 origin,
                 backend: Arc::new(AssetsReadExecuteBackend::new(pool)),
-                actor: None,
+                actor: Some(Arc::new(HeaderAssetsReadActor)),
             })
             .collect(),
     )
@@ -444,13 +586,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(read["kind"], RD_ATTACHMENT_DESCRIPTOR);
+        assert!(read.get("statement").is_none());
         assert_eq!(
-            read["statement"]["sql"],
-            registry_plan(RD_ATTACHMENT_DESCRIPTOR).unwrap().sql
+            read["caller"],
+            registry_plan(RD_ATTACHMENT_DESCRIPTOR).unwrap().caller
         );
         assert_eq!(
-            read["statement"]["values"],
-            serde_json::json!(["target-1", "company-1"])
+            bind(RD_ATTACHMENT_DESCRIPTOR, &scope_of(&scope, &actor))
+                .unwrap()
+                .binds,
+            vec![Some("target-1".to_owned()), Some("company-1".to_owned())]
         );
         let lock = backend
             .plan(NativeReadPlanRequest {
@@ -463,9 +608,11 @@ mod tests {
             })
             .await
             .unwrap();
+        assert!(lock.get("statement").is_none());
+        assert_eq!(lock["caller"], registry_plan(LK_ASSIGNMENT).unwrap().caller);
         assert_eq!(
-            lock["statement"]["values"],
-            serde_json::json!(["assignment-1", "company-1"])
+            bind(LK_ASSIGNMENT, &scope_of(&scope, &actor)).unwrap().binds,
+            vec![Some("assignment-1".to_owned()), Some("company-1".to_owned())]
         );
         let error = backend
             .plan(NativeReadPlanRequest {
@@ -514,6 +661,10 @@ mod tests {
             .header("host", "acme.example.test")
             .header("origin", origin)
             .header("content-type", "application/json")
+            .header("x-erpx-context-company", "company-1")
+            .header("x-erpx-context-user", "user-1")
+            .header("x-erpx-context-assignment", "assignment-1")
+            .header("x-erpx-context-role", "owner")
             .body(Body::from(body.to_owned()))
             .unwrap();
         let response = router.oneshot(request).await.unwrap();
@@ -527,7 +678,7 @@ mod tests {
 
     #[tokio::test]
     async fn route_preserves_not_found_and_origin_semantics() {
-        let body = r#"{"kind":"asset-attachment-descriptor","scope":{"targetId":"target-1","companyId":"company-1"}}"#;
+        let body = r#"{"kind":"asset-attachment-descriptor","scope":{"targetId":"target-1"}}"#;
         let (status, payload) = post(
             "/api/v1/holdings/unknown/assets/read-plan",
             "https://acme.example.test",
@@ -560,9 +711,16 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(payload["data"]["kind"], RD_ATTACHMENT_DESCRIPTOR);
+        assert!(payload["data"].get("statement").is_none());
         assert_eq!(
-            payload["data"]["statement"]["values"],
-            serde_json::json!(["target-1", "company-1"])
+            payload["data"]["caller"],
+            registry_plan(RD_ATTACHMENT_DESCRIPTOR).unwrap().caller
+        );
+        assert_eq!(
+            bind(RD_ATTACHMENT_DESCRIPTOR, &scope_of(&scope(), &actor()))
+                .unwrap()
+                .binds,
+            vec![Some("target-1".to_owned()), Some("company-1".to_owned())]
         );
     }
 }

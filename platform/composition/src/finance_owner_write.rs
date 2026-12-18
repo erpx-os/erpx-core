@@ -228,6 +228,8 @@ impl FinanceOwnerWriteBackend for FinanceOwnerWriteBackendImpl {
     fn execute<'a>(&'a self, request: FinanceOwnerWriteRequest<'a>) -> FinanceOwnerWriteFuture<'a> {
         Box::pin(async move {
             let company = request.actor.company_id.clone();
+            let actor_user = request.actor.user_id.clone();
+            let actor_assignment = request.actor.assignment_id.clone();
             let kind = request.command.kind.clone();
             let values = request.command.values.clone();
             let now = request.command.now;
@@ -242,8 +244,13 @@ impl FinanceOwnerWriteBackend for FinanceOwnerWriteBackendImpl {
                     let key = key.clone();
                     let envelope = envelope.clone();
                     let company = company.clone();
+                    let actor_user = actor_user.clone();
+                    let actor_assignment = actor_assignment.clone();
                     Box::pin(async move {
                         let mut repository = PgFinanceOwnerWriteRepository::new(connection, company);
+                        repository
+                            .set_actor(&actor_user, &actor_assignment)
+                            .map_err(PgTransactionError::Business)?;
                         {
                             // Composition only transports the caller's bounded
                             // receipt facts into the owner unit; the owner crate

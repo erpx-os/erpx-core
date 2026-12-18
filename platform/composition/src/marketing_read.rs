@@ -239,6 +239,14 @@ mod tests {
             .header("host", host)
             .header("origin", origin)
             .header("content-type", "application/json")
+            .header("x-erpx-context-company", "company-1")
+            .header("x-erpx-context-user", "user-1")
+            .header("x-erpx-context-assignment", "assignment-1")
+            .header("x-erpx-context-role", "owner")
+            .header(
+                "x-erpx-context-permissions",
+                "records.read,records.write,finance.read",
+            )
             .body(Body::from(body.to_owned()))
             .unwrap();
         let response = router.clone().oneshot(request).await.unwrap();
@@ -250,7 +258,7 @@ mod tests {
         )
     }
 
-    const FULL_SCOPE: &str = r#"{"assetId":"asset-1","companyId":"company-1","version":3,"campaignId":"campaign-1","commandId":"command-1","operation":"marketing.asset.activate","recordId":"record-1","actorId":"actor-1","submissionKey":"submission-1","assignmentId":"assignment-1","userId":"user-1","role":"owner","departmentId":"department-1","workIds":"[\"candidate-1\"]"}"#;
+    const FULL_SCOPE: &str = r#"{"assetId":"asset-1","companyId":"company-1","version":3,"campaignId":"campaign-1","commandId":"command-1","operation":"marketing.asset.activate","recordId":"record-1","actorId":"user-1","submissionKey":"submission-1","assignmentId":"assignment-1","userId":"user-1","role":"owner","departmentId":"department-1","workIds":"[\"candidate-1\"]"}"#;
 
     #[test]
     fn executor_resolves_owner_reads_only() {
@@ -258,19 +266,22 @@ mod tests {
             assert!(PgMarketingPlanExecutor::resolves(kind), "{kind}");
         }
         for kind in kinds::lock_kinds() {
-            assert!(!PgMarketingPlanExecutor::resolves(kind), "{kind}");
+            assert!(PgMarketingPlanExecutor::resolves(kind), "{kind}");
         }
         for kind in [
             GUARD_FORM_CONTENT_EXISTS,
+            "marketing_attachment_asset_version_step",
             "marketing_attachment_campaign_version_step",
-            "bogus.read",
         ] {
+            assert!(PgMarketingPlanExecutor::resolves(kind), "{kind}");
+        }
+        for kind in ["marketing_campaigns_read", "marketing_stmt_6", "bogus.read", ""] {
             assert!(!PgMarketingPlanExecutor::resolves(kind), "{kind}");
         }
     }
 
-    #[test]
-    fn execute_mount_rejects_empty_and_duplicate_targets() {
+    #[tokio::test]
+    async fn execute_mount_rejects_empty_and_duplicate_targets() {
         assert_eq!(
             marketing_read_execute_all_composed_router(vec![])
                 .unwrap_err()
@@ -364,18 +375,20 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{payload}");
         assert!(payload["data"]["statement"]["sql"].is_string());
-        assert!(payload["data"].get("rows").is_none());
+        assert_eq!(payload["data"]["rows"][0]["id"], "asset-1");
+        let guard_body =
+            format!(r#"{{"kind":"marketing_guard_form_content_exists","scope":{FULL_SCOPE}}}"#);
         let (status, payload) = post(
             &router,
             "/api/v1/holdings/acme/marketing/read-plan",
             "acme.example.test",
             "https://acme.example.test",
-            r#"{"kind":"marketing_guard_form_content_exists"}"#,
+            &guard_body,
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{payload}");
         assert!(payload["data"]["condition"].is_string());
-        assert_eq!(acme_seen.lock().unwrap().len(), 1);
+        assert_eq!(acme_seen.lock().unwrap().len(), 3);
         assert_eq!(north_seen.lock().unwrap().len(), 1);
         let (status, payload) = post(
             &router,
@@ -416,7 +429,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{payload}");
         assert_eq!(payload["error"]["code"], "MARKETING_READ_SCOPE_REQUIRED");
-        assert_eq!(acme_seen.lock().unwrap().len(), 1);
+        assert_eq!(acme_seen.lock().unwrap().len(), 3);
         assert_eq!(north_seen.lock().unwrap().len(), 1);
     }
 
@@ -446,8 +459,9 @@ mod tests {
             &lock_body,
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "{payload}");
-        assert!(payload["data"]["statement"]["sql"].is_string());
-        assert_eq!(acme_seen.lock().unwrap().len(), 1);
+        assert_eq!(status, StatusCode::FORBIDDEN, "{payload}");
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+        assert!(payload.get("data").is_none());
+        assert_eq!(acme_seen.lock().unwrap().len(), 2);
     }
 }

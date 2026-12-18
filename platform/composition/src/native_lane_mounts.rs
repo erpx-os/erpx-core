@@ -4679,8 +4679,8 @@ mod tests {
         )
     }
 
-    #[test]
-    fn operations_read_exec_router_rejects_empty_and_duplicate_targets() {
+    #[tokio::test]
+    async fn operations_read_exec_router_rejects_empty_and_duplicate_targets() {
         assert_eq!(
             operations_read_exec_router(vec![]).map(|_| ()).unwrap_err(),
             "PRIVATE_API_OPERATIONS_READ_EXECUTE_INVALID"

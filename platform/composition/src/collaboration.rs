@@ -5880,7 +5880,16 @@ mod collaboration_plan_executor_tests {
 
     #[tokio::test]
     async fn system_execute_plan_fails_closed_without_database() {
-        let headers = HeaderMap::new();
+        use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-1"),
+        );
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-user"),
+            HeaderValue::from_static("user-1"),
+        );
         let backend = SystemNotificationBackend::new(dead_pool());
         let error = backend
             .execute_plan(request(&headers, input("company-1", None)))
