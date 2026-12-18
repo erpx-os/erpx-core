@@ -10,7 +10,7 @@
 //! implemented here; composition supplies it through the staging trait,
 //! and this repository lends its own connection to the staging hooks so
 //! they share this transaction (`staging_connection`).
-use crate::adapters::native_command_postgres::bind_batch;
+use crate::adapters::native_command_postgres::bind_batch_typed;
 use crate::adapters::native_command_sql::statement;
 use crate::adapters::native_r3_rfq_read::DETAIL_SQL;
 use crate::application::native_r3_rfq::{
@@ -61,7 +61,8 @@ impl<'c> PgRfqWrite<'c> {
     ) -> Result<u64, Error> {
         self.ready().await?;
         let stmt = statement(kind).expect("registered RFQ statement");
-        let query = bind_batch(sqlx::query(AssertSqlSafe(stmt.sql)), values);
+        let query =
+            bind_batch_typed(sqlx::query(AssertSqlSafe(stmt.sql)), values, stmt.int_nulls);
         let result = query
             .execute(&mut *self.connection)
             .await

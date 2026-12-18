@@ -23,7 +23,12 @@ impl<'a> PgNativeCommandRepository<'a> {
 type BoundQuery<'q> = Query<'q, sqlx::Postgres, PgArguments>;
 
 pub(crate) fn bind(query: BoundQuery<'_>, value: Value) -> BoundQuery<'_> {
+    bind_typed(query, value, false)
+}
+
+pub(crate) fn bind_typed(query: BoundQuery<'_>, value: Value, int_null: bool) -> BoundQuery<'_> {
     match value {
+        Value::Null if int_null => query.bind(Option::<i64>::None),
         Value::Null => query.bind(Option::<&str>::None),
         Value::Bool(flag) => query.bind(flag),
         Value::Number(number) => match number.as_i64() {
@@ -61,6 +66,17 @@ pub(crate) fn bind_batch(mut query: BoundQuery<'_>, values: Vec<Value>) -> Bound
     query
 }
 
+pub(crate) fn bind_batch_typed(
+    mut query: BoundQuery<'_>,
+    values: Vec<Value>,
+    int_nulls: &[usize],
+) -> BoundQuery<'_> {
+    for (index, value) in values.into_iter().enumerate() {
+        query = bind_typed(query, value, int_nulls.contains(&index));
+    }
+    query
+}
+
 impl NativeCommandRepository for PgNativeCommandRepository<'_> {
     fn connection(&mut self) -> Option<&mut PgConnection> {
         Some(&mut *self.connection)
@@ -76,7 +92,9 @@ impl NativeCommandRepository for PgNativeCommandRepository<'_> {
             if !self.connection.is_in_transaction() {
                 return Err(native_command::unavailable());
             }
-            let query = bind_batch(sqlx::query(AssertSqlSafe(sql)), values);
+            let int_nulls = crate::adapters::native_command_sql::statement_by_sql(sql)
+                .map_or(&[][..], |statement| statement.int_nulls);
+            let query = bind_batch_typed(sqlx::query(AssertSqlSafe(sql)), values, int_nulls);
             let result = query
                 .execute(&mut *self.connection)
                 .await
@@ -167,6 +185,23 @@ mod tests {
             query = bind(query, value);
         }
         let _ = query;
+    }
+
+    #[test]
+    fn typed_batch_binds_bigint_nulls_at_declared_positions() {
+        let mut query = sqlx::query(AssertSqlSafe("INSERT INTO t VALUES($1,$2,$3,$4,$5,$6)"));
+        query = bind_batch_typed(
+            query,
+            vec![json!("text"), json!(null), json!(3), json!(null), json!(null), json!(6)],
+            &[1, 3],
+        );
+        let _ = query;
+        let standalone = crate::adapters::native_command_sql::statement("procurement_stmt_13")
+            .expect("rfq insert");
+        assert_eq!(standalone.int_nulls, &[13, 14]);
+        let line = crate::adapters::native_command_sql::statement("procurement_stmt_14")
+            .expect("rfq line insert");
+        assert_eq!(line.int_nulls, &[7, 8, 10]);
     }
 
     #[test]
