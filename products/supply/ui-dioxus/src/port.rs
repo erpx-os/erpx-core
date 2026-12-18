@@ -1000,6 +1000,36 @@ pub struct ProductSaveReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warehouse {
+    pub id: String,
+    pub branch_id: String,
+    pub code: String,
+    pub name: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WarehousePage {
+    pub items: Vec<Warehouse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WarehouseSaveInput {
+    pub code: String,
+    pub name: String,
+    pub branch_id: String,
+    pub status: String,
+    pub expected_version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WarehouseSaveReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromiseReceipt {
     pub id: String,
     pub promise_id: String,
@@ -1681,6 +1711,25 @@ pub trait SupplyPort: Send + Sync {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
                 "saving products is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_warehouses<'a>(&'a self) -> Fut<'a, WarehousePage> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "warehouses are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn save_warehouse<'a>(
+        &'a self,
+        _id: Option<&'a str>,
+        _input: &'a WarehouseSaveInput,
+        _key: &'a str,
+    ) -> Fut<'a, WarehouseSaveReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "saving warehouses is not supported by this port".to_owned(),
             ))
         })
     }
@@ -5408,15 +5457,105 @@ fn supplier_save_receipt_of(
     })
 }
 
+fn warehouse_branch_ok(value: &str) -> bool {
+    !value.is_empty() && !value.chars().any(char::is_control)
+}
+
+fn warehouse_of(row: &Value) -> Option<Warehouse> {
+    let id = req_text(row, "id")?;
+    if !valid_stock_id(&id) {
+        return None;
+    }
+    let item = Warehouse {
+        id,
+        branch_id: req_text(row, "branch_id")?,
+        code: req_text(row, "code")?,
+        name: req_text(row, "name")?,
+        status: req_text(row, "status")?,
+        version: req_minor(row, "version")?,
+    };
+    if !warehouse_branch_ok(&item.branch_id)
+        || !product_text_ok(&item.code, 2, 40)
+        || !product_text_ok(&item.name, 2, 160)
+        || !matches!(item.status.as_str(), "active" | "archived")
+        || !(1..=MAX_SAFE).contains(&item.version)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn warehouse_save_body(input: &WarehouseSaveInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    let code = input.code.trim();
+    if !product_text_ok(code, 2, 40) {
+        return Err(invalid("Code needs between 2 and 40 characters."));
+    }
+    let name = input.name.trim();
+    if !product_text_ok(name, 2, 160) {
+        return Err(invalid("Name needs between 2 and 160 characters."));
+    }
+    if !warehouse_branch_ok(&input.branch_id) {
+        return Err(invalid("Choose a branch."));
+    }
+    if !matches!(input.status.as_str(), "active" | "archived") {
+        return Err(invalid("Choose a warehouse status."));
+    }
+    if let Some(expected) = input.expected_version {
+        if !(1..=MAX_SAFE).contains(&expected) {
+            return Err(invalid("Refresh the warehouse before saving."));
+        }
+    }
+    let mut body = serde_json::json!({
+        "code": code,
+        "name": name,
+        "branchId": input.branch_id,
+        "status": input.status,
+    });
+    if let Some(expected) = input.expected_version {
+        body["expectedVersion"] = serde_json::json!(expected);
+    }
+    Ok(body.to_string())
+}
+
+fn warehouse_save_receipt_of(
+    data: &Value,
+    want_id: &str,
+    want_version: i64,
+) -> Result<WarehouseSaveReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed warehouse receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    if rid != want_id
+        || !valid_stock_id(&rid)
+        || version != want_version
+        || !(1..=MAX_SAFE).contains(&version)
+    {
+        return Err(bad());
+    }
+    Ok(WarehouseSaveReceipt {
+        id: rid,
+        version,
+    })
+}
+
 fn commerce_overview(
     data: &Value,
-) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>, String), SupplyError> {
+) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>, String), SupplyError> {
     let bad = || SupplyError::Unavailable("malformed commerce overview".into());
     let currency = req_text(data, "currency").ok_or_else(bad)?;
     let orders = data.get("orders").and_then(Value::as_array).cloned().ok_or_else(bad)?;
     let parties = data.get("parties").and_then(Value::as_array).cloned().ok_or_else(bad)?;
     let products = data.get("products").and_then(Value::as_array).cloned().ok_or_else(bad)?;
-    Ok((orders, parties, products, currency))
+    let warehouses = data
+        .get("warehouses")
+        .and_then(Value::as_array)
+        .cloned()
+        .ok_or_else(bad)?;
+    Ok((orders, parties, products, warehouses, currency))
 }
 
 fn quality_decision_of(row: &Value) -> Option<QualityDecision> {
@@ -7101,7 +7240,7 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
         Box::pin(async move {
             let reply = self.get("/commerce")?;
             let data = data_of(&reply.body)?;
-            let (orders, _, _, currency) = commerce_overview(&data)?;
+            let (orders, _, _, _, currency) = commerce_overview(&data)?;
             let mut items = Vec::new();
             for row in &orders {
                 if let Some(item) = purchase_order_of(row) {
@@ -7156,7 +7295,7 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
         Box::pin(async move {
             let reply = self.get("/commerce")?;
             let data = data_of(&reply.body)?;
-            let (_, parties, _, _) = commerce_overview(&data)?;
+            let (_, parties, _, _, _) = commerce_overview(&data)?;
             let mut items = Vec::new();
             for row in &parties {
                 if let Some(item) = supplier_of(row) {
@@ -7214,7 +7353,7 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
         Box::pin(async move {
             let reply = self.get("/commerce")?;
             let data = data_of(&reply.body)?;
-            let (_, _, products, currency) = commerce_overview(&data)?;
+            let (_, _, products, _, currency) = commerce_overview(&data)?;
             let mut items = Vec::new();
             for row in &products {
                 if let Some(item) = product_of(row) {
@@ -7266,6 +7405,64 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let reply = self.post(&suffix, &body, &key)?;
             let data = data_of(&reply.body)?;
             product_save_receipt_of(&data, &want_id, want_version)
+        })
+    }
+    fn list_warehouses<'a>(&'a self) -> Fut<'a, WarehousePage> {
+        Box::pin(async move {
+            let reply = self.get("/commerce")?;
+            let data = data_of(&reply.body)?;
+            let (_, _, _, warehouses, _) = commerce_overview(&data)?;
+            let mut items = Vec::new();
+            for row in &warehouses {
+                if let Some(item) = warehouse_of(row) {
+                    if items.iter().any(|seen: &Warehouse| seen.id == item.id) {
+                        return Err(SupplyError::Unavailable("duplicate warehouse".into()));
+                    }
+                    items.push(item);
+                }
+            }
+            Ok(WarehousePage { items })
+        })
+    }
+    fn save_warehouse<'a>(
+        &'a self,
+        id: Option<&'a str>,
+        input: &'a WarehouseSaveInput,
+        key: &'a str,
+    ) -> Fut<'a, WarehouseSaveReceipt> {
+        let id = id.map(str::to_owned);
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if let Some(value) = &id {
+                if !valid_stock_id(value) || input.expected_version.is_none() {
+                    return Err(SupplyError::Invalid(
+                        "Refresh the warehouse before saving.".to_owned(),
+                    ));
+                }
+            } else if input.expected_version.is_some() {
+                return Err(SupplyError::Invalid(
+                    "Refresh the warehouse before saving.".to_owned(),
+                ));
+            }
+            let body = warehouse_save_body(&input, &key)?;
+            let want_version = match input.expected_version {
+                Some(version) => version.checked_add(1).ok_or_else(|| {
+                    SupplyError::Invalid("Refresh the warehouse before saving.".to_owned())
+                })?,
+                None => 1,
+            };
+            let want_id = match &id {
+                Some(value) => value.clone(),
+                None => format!("warehouses-{key}"),
+            };
+            let suffix = match &id {
+                Some(value) => format!("/commerce/warehouses/{}", escape(value)),
+                None => "/commerce/warehouses".to_owned(),
+            };
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            warehouse_save_receipt_of(&data, &want_id, want_version)
         })
     }
     fn get_quality_workspace<'a>(&'a self) -> Fut<'a, QualityWorkspace> {
@@ -8305,6 +8502,100 @@ mod tests {
         assert!(matches!(run(port.get_movement("movement-1")), Err(SupplyError::Unavailable(_))));
     }
 
+    fn warehouse_save_input() -> WarehouseSaveInput {
+        WarehouseSaveInput {
+            code: "WH1".to_owned(),
+            name: "Main warehouse".to_owned(),
+            branch_id: "branch-1".to_owned(),
+            status: "active".to_owned(),
+            expected_version: None,
+        }
+    }
+
+    #[test]
+    fn warehouse_of_parses_strict_rows_only() {
+        let good = serde_json::json!({
+            "id": "warehouse-1", "company_id": "co-1", "branch_id": "branch-1",
+            "code": "WH1", "name": "Main warehouse", "status": "active", "version": 2
+        });
+        let item = warehouse_of(&good).expect("good warehouse row");
+        assert_eq!(item.code, "WH1");
+        assert_eq!(item.branch_id, "branch-1");
+        assert_eq!(item.version, 2);
+        let archived = serde_json::json!({
+            "id": "warehouse-2", "branch_id": " b ", "code": "WH2",
+            "name": "Spare warehouse", "status": "archived", "version": 1
+        });
+        assert_eq!(warehouse_of(&archived).expect("archived row").branch_id, " b ");
+        let mut short_code = good.clone();
+        short_code["code"] = serde_json::json!("W");
+        assert!(warehouse_of(&short_code).is_none());
+        let mut short_name = good.clone();
+        short_name["name"] = serde_json::json!("M");
+        assert!(warehouse_of(&short_name).is_none());
+        let mut empty_branch = good.clone();
+        empty_branch["branch_id"] = serde_json::json!("");
+        assert!(warehouse_of(&empty_branch).is_none());
+        let mut control_branch = good.clone();
+        control_branch["branch_id"] = serde_json::json!("bra\nnch");
+        assert!(warehouse_of(&control_branch).is_none());
+        let mut blocked = good.clone();
+        blocked["status"] = serde_json::json!("blocked");
+        assert!(warehouse_of(&blocked).is_none());
+        let mut stale = good.clone();
+        stale["version"] = serde_json::json!(0);
+        assert!(warehouse_of(&stale).is_none());
+        let mut bad_id = good;
+        bad_id["id"] = serde_json::json!("bad id");
+        assert!(warehouse_of(&bad_id).is_none());
+    }
+
+    #[test]
+    fn warehouse_save_body_and_receipt_match() {
+        let key = "supply-warehouse-0123456789abcdef0123456789abcdef-1";
+        let input = warehouse_save_input();
+        let body = warehouse_save_body(&input, key).expect("create body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["code"], "WH1");
+        assert_eq!(value["name"], "Main warehouse");
+        assert_eq!(value["branchId"], "branch-1");
+        assert_eq!(value["status"], "active");
+        assert!(value.get("expectedVersion").is_none());
+        assert_eq!(value.as_object().map(|object| object.len()), Some(4));
+        let mut revise = input.clone();
+        revise.expected_version = Some(2);
+        revise.branch_id = " b ".to_owned();
+        let body = warehouse_save_body(&revise, key).expect("revise body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["expectedVersion"], 2);
+        assert_eq!(value["branchId"], " b ");
+        assert_eq!(value.as_object().map(|object| object.len()), Some(5));
+        let good = serde_json::json!({ "id": format!("warehouses-{key}"), "version": 1 });
+        let receipt =
+            warehouse_save_receipt_of(&good, &format!("warehouses-{key}"), 1).expect("receipt");
+        assert_eq!(receipt.version, 1);
+        let wrong_id = serde_json::json!({ "id": "warehouse-9", "version": 1 });
+        assert!(warehouse_save_receipt_of(&wrong_id, &format!("warehouses-{key}"), 1).is_err());
+        let wrong_version = serde_json::json!({ "id": "warehouse-1", "version": 2 });
+        assert!(warehouse_save_receipt_of(&wrong_version, "warehouse-1", 3).is_err());
+        let mut stale = revise.clone();
+        stale.expected_version = Some(0);
+        assert!(warehouse_save_body(&stale, key).is_err());
+        let mut short_code = input.clone();
+        short_code.code = "W".to_owned();
+        assert!(matches!(
+            warehouse_save_body(&short_code, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut empty_branch = input.clone();
+        empty_branch.branch_id = String::new();
+        assert!(warehouse_save_body(&empty_branch, key).is_err());
+        let mut bad_status = input.clone();
+        bad_status.status = "blocked".to_owned();
+        assert!(warehouse_save_body(&bad_status, key).is_err());
+        assert!(warehouse_save_body(&input, "x").is_err());
+    }
+
     #[test]
     fn http_detail_invalid_ids_stay_local_without_transport() {
         let rec = Rec::new(200, &availability_body());
@@ -8313,5 +8604,249 @@ mod tests {
         assert!(matches!(run(port.get_availability_detail("warehouse-1", "")), Err(SupplyError::Invalid(_))));
         assert!(matches!(run(port.get_movement("a/b")), Err(SupplyError::Invalid(_))));
         assert!(rec.calls().is_empty());
+    }
+
+    #[derive(Clone)]
+    struct PostRec {
+        log: std::sync::Arc<
+            std::sync::Mutex<Vec<(String, String, Vec<(String, String)>, String)>>,
+        >,
+        reply: std::sync::Arc<Result<(u16, String), String>>,
+    }
+
+    impl PostRec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                reply: std::sync::Arc::new(Ok((status, body.to_owned()))),
+            }
+        }
+
+        fn down(message: &str) -> Self {
+            Self {
+                log: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                reply: std::sync::Arc::new(Err(message.to_owned())),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+
+        fn reply(&self) -> Result<TransportResponse, String> {
+            match self.reply.as_ref() {
+                Ok((status, body)) => Ok(TransportResponse {
+                    status: *status,
+                    body: body.clone(),
+                }),
+                Err(message) => Err(message.clone()),
+            }
+        }
+    }
+
+    impl Transport for PostRec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            self.reply()
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            self.reply()
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unexpected patch".to_owned())
+        }
+    }
+
+    fn post_http(transport: PostRec) -> HttpSupplyPort<PostRec> {
+        HttpSupplyPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            transport,
+        )
+        .with_context(
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context"),
+        )
+    }
+
+    fn warehouses_overview_body() -> String {
+        "{\"data\":{\"orders\":[],\"parties\":[],\"products\":[],\"warehouses\":[{\"id\":\"warehouse-1\",\"company_id\":\"co1\",\"branch_id\":\"branch-1\",\"code\":\"WH1\",\"name\":\"Main warehouse\",\"status\":\"active\",\"version\":2},{\"id\":\"warehouse-2\",\"company_id\":\"co1\",\"branch_id\":\"branch-1\",\"code\":\"WH2\",\"name\":\"Spare warehouse\",\"status\":\"archived\",\"version\":1}],\"currency\":\"THB\"}}".to_owned()
+    }
+
+    #[test]
+    fn http_list_warehouses_parse_shape_and_errors() {
+        let rec = PostRec::new(200, &warehouses_overview_body());
+        let port = post_http(rec.clone());
+        let page = run(port.list_warehouses()).expect("warehouses");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].code, "WH1");
+        assert_eq!(page.items[0].branch_id, "branch-1");
+        assert_eq!(page.items[1].status, "archived");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with("/commerce"), "{}", calls[0].1);
+        let denied = PostRec::new(
+            403,
+            "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"Denied.\"}}",
+        );
+        assert_eq!(
+            run(post_http(denied).list_warehouses()),
+            Err(SupplyError::Forbidden)
+        );
+        let missing = PostRec::new(
+            200,
+            "{\"data\":{\"orders\":[],\"parties\":[],\"products\":[],\"currency\":\"THB\"}}",
+        );
+        assert!(matches!(
+            run(post_http(missing).list_warehouses()),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let duplicate = warehouses_overview_body().replace(
+            "\"id\":\"warehouse-2\"",
+            "\"id\":\"warehouse-1\"",
+        );
+        assert!(matches!(
+            run(post_http(PostRec::new(200, &duplicate)).list_warehouses()),
+            Err(SupplyError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn http_save_warehouse_create_and_revise_shape_and_receipt() {
+        let key = "supply-warehouse-0123456789abcdef0123456789abcdef-1";
+        let create_body = format!(
+            "{{\"data\":{{\"id\":\"warehouses-{key}\",\"version\":1}}}}"
+        );
+        let rec = PostRec::new(200, &create_body);
+        let port = post_http(rec.clone());
+        let receipt = run(port.save_warehouse(None, &warehouse_save_input(), key))
+            .expect("create warehouse");
+        assert_eq!(receipt.id, format!("warehouses-{key}"));
+        assert_eq!(receipt.version, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(
+            calls[0].1.ends_with("/commerce/warehouses"),
+            "{}",
+            calls[0].1
+        );
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == key));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["code"], "WH1");
+        assert_eq!(sent["branchId"], "branch-1");
+        assert_eq!(sent["status"], "active");
+        assert!(sent.get("expectedVersion").is_none());
+        let mut revise = warehouse_save_input();
+        revise.expected_version = Some(2);
+        revise.name = "Main warehouse west".to_owned();
+        let rec = PostRec::new(
+            200,
+            "{\"data\":{\"id\":\"warehouse-1\",\"version\":3}}",
+        );
+        let port = post_http(rec.clone());
+        let receipt = run(port.save_warehouse(Some("warehouse-1"), &revise, key))
+            .expect("revise warehouse");
+        assert_eq!(receipt.version, 3);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].1.ends_with("/commerce/warehouses/warehouse-1"),
+            "{}",
+            calls[0].1
+        );
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["expectedVersion"], 2);
+        assert_eq!(sent["name"], "Main warehouse west");
+    }
+
+    #[test]
+    fn http_save_warehouse_validation_forbidden_and_unknown_stay_distinct() {
+        let key = "supply-warehouse-0123456789abcdef0123456789abcdef-1";
+        let idle = PostRec::new(200, "{}");
+        let port = post_http(idle.clone());
+        let mut bad_code = warehouse_save_input();
+        bad_code.code = "W".to_owned();
+        assert!(matches!(
+            run(port.save_warehouse(None, &bad_code, key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut empty_branch = warehouse_save_input();
+        empty_branch.branch_id = String::new();
+        assert!(matches!(
+            run(port.save_warehouse(None, &empty_branch, key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut versioned_create = warehouse_save_input();
+        versioned_create.expected_version = Some(1);
+        assert!(matches!(
+            run(port.save_warehouse(None, &versioned_create, key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.save_warehouse(Some("warehouse-1"), &warehouse_save_input(), key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        assert!(idle.calls().is_empty());
+        let denied = PostRec::new(
+            403,
+            "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"Denied.\"}}",
+        );
+        assert_eq!(
+            run(post_http(denied).save_warehouse(None, &warehouse_save_input(), key)),
+            Err(SupplyError::Forbidden)
+        );
+        let conflict = PostRec::new(
+            409,
+            "{\"error\":{\"code\":\"WAREHOUSE_BRANCH_INVALID\",\"message\":\"Choose an active branch in this company.\"}}",
+        );
+        assert!(matches!(
+            run(post_http(conflict).save_warehouse(None, &warehouse_save_input(), key)),
+            Err(SupplyError::Conflict { code: Some(code), .. }) if code == "WAREHOUSE_BRANCH_INVALID"
+        ));
+        let down = PostRec::down("connection refused");
+        assert!(matches!(
+            run(post_http(down).save_warehouse(None, &warehouse_save_input(), key)),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let wrong_receipt = PostRec::new(
+            200,
+            "{\"data\":{\"id\":\"warehouse-9\",\"version\":1}}",
+        );
+        assert!(matches!(
+            run(post_http(wrong_receipt).save_warehouse(None, &warehouse_save_input(), key)),
+            Err(SupplyError::Unavailable(_))
+        ));
     }
 }

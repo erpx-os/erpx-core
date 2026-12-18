@@ -24,7 +24,7 @@ use crate::port::{
     TransitLossInput, TransitLot, TransitLotAllocationInput, TransitPage, TransitReceiveInput,
     TransitReceiveLineInput, Transfer, TransferLotOption, TransferOptions, TransferPage,
     TransferSaveAllocation, TransferSaveInput, TransferSaveLine, TransferStockOption,
-    TransferTransitionInput,
+    TransferTransitionInput, Warehouse, WarehousePage, WarehouseSaveInput,
 };
 
 const CSS: &str = include_str!("supply.css");
@@ -3274,6 +3274,110 @@ fn mint_product_key(attempt: u64) -> Option<String> {
     Some(format!("supply-product-{nonce}-{attempt}"))
 }
 
+pub fn warehouse_row(warehouse: &Warehouse) -> Row {
+    Row {
+        id: warehouse.id.clone(),
+        title: if warehouse.name.trim().is_empty() {
+            warehouse.id.clone()
+        } else {
+            warehouse.name.clone()
+        },
+        sub: join_bits(&[&warehouse.code, &warehouse.branch_id]),
+        tag: warehouse.status.clone(),
+    }
+}
+
+pub fn warehouse_rows(page: &WarehousePage) -> Vec<Row> {
+    page.items.iter().map(warehouse_row).collect()
+}
+
+pub fn filter_warehouses(items: &[Warehouse], query: &str) -> Vec<Warehouse> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return items.to_vec();
+    }
+    items
+        .iter()
+        .filter(|item| {
+            item.name.to_lowercase().contains(&needle)
+                || item.code.to_lowercase().contains(&needle)
+                || item.branch_id.to_lowercase().contains(&needle)
+                || item.status.to_lowercase().contains(&needle)
+                || item.id.to_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn warehouse_by_id<'a>(items: &'a [Warehouse], id: &str) -> Option<&'a Warehouse> {
+    items.iter().find(|item| item.id == id)
+}
+
+pub fn warehouse_save_ready(warehouse: &Warehouse) -> bool {
+    warehouse.version >= 1
+}
+
+pub fn warehouse_save_problems(
+    code: &str,
+    name: &str,
+    branch: &str,
+    status: &str,
+    expected: Option<i64>,
+    revising: bool,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let code_now = code.trim();
+    if !(2..=40).contains(&code_now.chars().count()) || code_now.chars().any(char::is_control) {
+        problems.push("Code needs between 2 and 40 characters.".to_owned());
+    }
+    let name_now = name.trim();
+    if !(2..=160).contains(&name_now.chars().count()) || name_now.chars().any(char::is_control) {
+        problems.push("Name needs between 2 and 160 characters.".to_owned());
+    }
+    if branch.is_empty() || branch.chars().any(char::is_control) {
+        problems.push("Choose a branch.".to_owned());
+    }
+    if !matches!(status.trim(), "active" | "archived") {
+        problems.push("Choose a warehouse status.".to_owned());
+    }
+    if revising && expected.is_none_or(|version| version < 1) {
+        problems.push("Refresh the warehouse before saving.".to_owned());
+    }
+    problems
+}
+
+pub fn warehouse_save_input(
+    code: &str,
+    name: &str,
+    branch: &str,
+    status: &str,
+    expected: Option<i64>,
+) -> WarehouseSaveInput {
+    WarehouseSaveInput {
+        code: code.trim().to_owned(),
+        name: name.trim().to_owned(),
+        branch_id: branch.to_owned(),
+        status: status.trim().to_owned(),
+        expected_version: expected,
+    }
+}
+
+pub fn warehouse_replay_held(
+    held_id: Option<&str>,
+    warehouse_id: &str,
+    error: Option<&SupplyError>,
+) -> bool {
+    held_id == Some(warehouse_id) && error.is_some_and(retryable)
+}
+
+fn mint_warehouse_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-warehouse-{nonce}-{attempt}"))
+}
+
 fn mint_landed_key(attempt: u64) -> Option<String> {
     let nonce = erpx_client::new_intent_nonce()?;
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -4150,6 +4254,7 @@ pub fn SupplyHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
             {PurchaseOrderListJourney(port.clone())}
             {SupplierJourney(port.clone())}
             {ProductJourney(port.clone())}
+            {WarehouseJourney(port.clone())}
             {QualityJourney(port.clone())}
             {LandedJourney(port.clone())}
             {ReorderJourney(port.clone())}
@@ -11279,6 +11384,562 @@ pub fn ProductRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String
 }
 
 #[allow(non_snake_case)]
+pub fn WarehouseSaveJourney(port: Arc<dyn SupplyPort>, on_saved: Callback<String>) -> Element {
+    let mut draft = use_signal(|| None::<(WarehouseSaveInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => p.save_warehouse(None, &input, &key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut code = use_signal(String::new);
+    let mut name = use_signal(String::new);
+    let mut branch = use_signal(String::new);
+    let mut status = use_signal(|| "active".to_owned());
+    let got_made = made.read();
+    let created = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if receipt.version == 1 => Some(receipt.clone()),
+        _ => None,
+    };
+    let create_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && created.is_none();
+    let replay_held = draft.read().is_some() && create_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_saved.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let input = warehouse_save_input(
+            &code.read().clone(),
+            &name.read().clone(),
+            &branch.read().clone(),
+            &status.read().clone(),
+            None,
+        );
+        let found = warehouse_save_problems(
+            &input.code,
+            &input.name,
+            &input.branch_id,
+            &input.status,
+            None,
+            false,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_input, _)) = &draft.read().clone() {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_warehouse_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| draft.set(None));
+    let code_now = code.read().clone();
+    let name_now = name.read().clone();
+    let branch_now = branch.read().clone();
+    let status_now = status.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        section { class: "sup-card", aria_label: "New warehouse",
+            h2 { class: "sup-h2", "New warehouse" }
+            p { class: "sup-muted", "Create a warehouse master for stock in a branch." }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-warehouse-code", "Code" }
+                input {
+                    id: "sup-warehouse-code",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{code_now}",
+                    disabled: saving,
+                    placeholder: "Code",
+                    oninput: move |evt| code.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-warehouse-name", "Name" }
+                input {
+                    id: "sup-warehouse-name",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{name_now}",
+                    disabled: saving,
+                    placeholder: "Warehouse name",
+                    oninput: move |evt| name.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-warehouse-branch", "Branch" }
+                input {
+                    id: "sup-warehouse-branch",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{branch_now}",
+                    disabled: saving,
+                    placeholder: "Branch reference",
+                    oninput: move |evt| branch.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-warehouse-status", "Status" }
+                select {
+                    id: "sup-warehouse-status",
+                    class: "sup-search-input",
+                    value: "{status_now}",
+                    disabled: saving,
+                    onchange: move |evt| status.set(evt.value()),
+                    option { value: "active", "Active" }
+                    option { value: "archived", "Archived" }
+                }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn",
+                    disabled: saving,
+                    onclick: move |_| submit.call(()),
+                    if saving { "Creating…" } else { "Create warehouse" }
+                }
+            }
+            if !problems_now.is_empty() {
+                div { class: "sup-problems", role: "alert",
+                    for problem in problems_now.clone() {
+                        p { class: "sup-error", "{problem}" }
+                    }
+                }
+            }
+            if saving {
+                p { class: "sup-muted", "Creating your warehouse…" }
+            }
+            if let Some(error) = &create_error {
+                {fail_block(error, retry_made)}
+            }
+            if let Some(receipt) = &created {
+                div { class: "sup-created", role: "status",
+                    p { "Warehouse created — {receipt.id} (version {receipt.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        onclick: move |_| dismiss.call(()),
+                        "Dismiss"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn warehouse_detail_view(warehouse: &Warehouse) -> Element {
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "Code" } dd { "{warehouse.code}" } }
+            div { class: "sup-field", dt { "Name" } dd { "{warehouse.name}" } }
+            div { class: "sup-field", dt { "Branch" } dd { "{warehouse.branch_id}" } }
+            div { class: "sup-field", dt { "Status" } dd { "{warehouse.status}" } }
+            div { class: "sup-field", dt { "Version" } dd { "{warehouse.version}" } }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn WarehouseReviseJourney(
+    port: Arc<dyn SupplyPort>,
+    warehouse: Warehouse,
+    on_saved: Callback<String>,
+) -> Element {
+    let ready_now = warehouse_save_ready(&warehouse);
+    let warehouse_id = warehouse.id.clone();
+    let warehouse_version = warehouse.version;
+    let mut draft = use_signal(|| None::<(WarehouseSaveInput, String)>);
+    let second = port.clone();
+    let held_id = warehouse_id.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        let want = held_id.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => {
+                    p.save_warehouse(Some(&want), &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut code = use_signal(|| warehouse.code.clone());
+    let mut name = use_signal(|| warehouse.name.clone());
+    let mut branch = use_signal(|| warehouse.branch_id.clone());
+    let mut status = use_signal(|| warehouse.status.clone());
+    let got_made = made.read();
+    let created = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if receipt.version == warehouse_version + 1 => {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    let create_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && created.is_none();
+    let held_now = if draft.read().is_some() {
+        Some(warehouse_id.clone())
+    } else {
+        None
+    };
+    let replay_held =
+        warehouse_replay_held(held_now.as_deref(), &warehouse_id, create_error.as_ref());
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_saved.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving || !ready_now {
+            return;
+        }
+        let input = warehouse_save_input(
+            &code.read().clone(),
+            &name.read().clone(),
+            &branch.read().clone(),
+            &status.read().clone(),
+            Some(warehouse_version),
+        );
+        let found = warehouse_save_problems(
+            &input.code,
+            &input.name,
+            &input.branch_id,
+            &input.status,
+            input.expected_version,
+            true,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_input, _)) = &draft.read().clone() {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_warehouse_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| draft.set(None));
+    let code_now = code.read().clone();
+    let name_now = name.read().clone();
+    let branch_now = branch.read().clone();
+    let status_now = status.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        section { class: "sup-card", aria_label: "Revise warehouse",
+            h2 { class: "sup-h2", "Revise warehouse" }
+            if !ready_now {
+                p { class: "sup-muted", "Refresh the warehouse before saving." }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-warehouse-revise-code", "Code" }
+                input {
+                    id: "sup-warehouse-revise-code",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{code_now}",
+                    disabled: saving || !ready_now,
+                    placeholder: "Code",
+                    oninput: move |evt| code.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-warehouse-revise-name", "Name" }
+                input {
+                    id: "sup-warehouse-revise-name",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{name_now}",
+                    disabled: saving || !ready_now,
+                    placeholder: "Warehouse name",
+                    oninput: move |evt| name.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-warehouse-revise-branch", "Branch" }
+                input {
+                    id: "sup-warehouse-revise-branch",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{branch_now}",
+                    disabled: saving || !ready_now,
+                    placeholder: "Branch reference",
+                    oninput: move |evt| branch.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-warehouse-revise-status", "Status" }
+                select {
+                    id: "sup-warehouse-revise-status",
+                    class: "sup-search-input",
+                    value: "{status_now}",
+                    disabled: saving || !ready_now,
+                    onchange: move |evt| status.set(evt.value()),
+                    option { value: "active", "Active" }
+                    option { value: "archived", "Archived" }
+                }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn",
+                    disabled: saving || !ready_now,
+                    onclick: move |_| submit.call(()),
+                    if saving { "Saving…" } else { "Save warehouse" }
+                }
+            }
+            if !problems_now.is_empty() {
+                div { class: "sup-problems", role: "alert",
+                    for problem in problems_now.clone() {
+                        p { class: "sup-error", "{problem}" }
+                    }
+                }
+            }
+            if saving {
+                p { class: "sup-muted", "Saving your warehouse…" }
+            }
+            if let Some(error) = &create_error {
+                {fail_block(error, retry_made)}
+            }
+            if let Some(receipt) = &created {
+                div { class: "sup-created", role: "status",
+                    p { "Warehouse saved — {receipt.id} (version {receipt.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        onclick: move |_| dismiss.call(()),
+                        "Dismiss"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn WarehouseJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_warehouses().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut query = use_signal(String::new);
+    let got = list.read();
+    let (items, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let search_text = query.read().clone();
+    let want = picked.read().clone();
+    let visible = filter_warehouses(&items, &search_text);
+    let rows = visible
+        .iter()
+        .map(warehouse_row)
+        .collect::<Vec<Row>>();
+    let record_warehouse = want
+        .as_ref()
+        .and_then(|id| warehouse_by_id(&items, id))
+        .cloned();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+    });
+    let on_created = Callback::new(move |id: String| {
+        picked.set(Some(id));
+        let mut l = list;
+        l.restart();
+    });
+    let on_saved = Callback::new(move |_: String| {
+        let mut l = list;
+        l.restart();
+    });
+    rsx! {
+        {WarehouseSaveJourney(port.clone(), on_created)}
+        section { class: "sup-card", aria_label: "Warehouses",
+            h2 { class: "sup-h2", "Warehouses" }
+            div { class: "sup-search",
+                label { class: "sup-search-label", "Search warehouses" }
+                input {
+                    id: "sup-warehouse-search",
+                    class: "sup-search-input",
+                    aria_label: "Search warehouses",
+                    r#type: "search",
+                    value: "{search_text}",
+                    placeholder: "Warehouse name, code or branch",
+                    oninput: move |evt| query.set(evt.value()),
+                }
+            }
+            if waiting {
+                p { class: "sup-muted", "Loading…" }
+            }
+            if let Some(error) = &list_error {
+                {fail_block(error, retry_list)}
+            }
+            if !waiting && list_error.is_none() && items.is_empty() {
+                div { class: "sup-empty",
+                    p { class: "sup-empty-title", "No warehouses yet" }
+                    p { class: "sup-muted", "Warehouses will appear here as soon as they are created." }
+                }
+            }
+            if !waiting && list_error.is_none() && !items.is_empty() && visible.is_empty() {
+                p { class: "sup-muted", "No warehouses match your search." }
+            }
+            div { class: "sup-rows",
+                for row in rows.clone() {
+                    button {
+                        key: "{row.id}",
+                        class: if want.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                        aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                        onclick: move |_| picked.set(Some(row.id.clone())),
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
+        if let Some(id) = &want {
+            section { class: "sup-card", aria_label: "Warehouse record",
+                h2 { class: "sup-h2", "Warehouse {id}" }
+                if let Some(warehouse) = &record_warehouse {
+                    {warehouse_detail_view(warehouse)}
+                    {WarehouseReviseJourney(port.clone(), warehouse.clone(), on_saved.clone())}
+                } else if !waiting && list_error.is_none() {
+                    {not_found("Warehouse not found")}
+                } else {
+                    p { class: "sup-muted", "Loading…" }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn WarehouseList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Warehouses", &holding_slug)}
+            {WarehouseJourney(port)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn WarehouseRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_warehouses().await }
+    });
+    let got = list.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+    });
+    let on_saved = Callback::new(move |_: String| {
+        let mut l = list;
+        l.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Warehouse", &holding_slug)}
+            section { class: "sup-card", aria_label: "Warehouse record",
+                h2 { class: "sup-h2", "Warehouse {id}" }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_list),
+                    View::Ready(page) => {
+                        match warehouse_by_id(&page.items, &want) {
+                            Some(warehouse) => rsx! {
+                                {warehouse_detail_view(warehouse)}
+                                {WarehouseReviseJourney(port.clone(), warehouse.clone(), on_saved)}
+                            },
+                            None => not_found("Warehouse not found"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn QualityHoldCreateJourney(
     port: Arc<dyn SupplyPort>,
     workspace: QualityWorkspace,
@@ -14534,5 +15195,113 @@ mod tests {
         assert_eq!(stock_refs("\u{1f}warehouse-1"), None);
         assert_eq!(stock_refs("product-1\u{1f}"), None);
         assert_eq!(stock_refs("product-1\u{1f}warehouse-1\u{1f}extra"), None);
+    }
+
+    fn warehouse_fixture() -> Warehouse {
+        Warehouse {
+            id: "warehouse-1".to_owned(),
+            branch_id: "branch-1".to_owned(),
+            code: "WH1".to_owned(),
+            name: "Main warehouse".to_owned(),
+            status: "active".to_owned(),
+            version: 2,
+        }
+    }
+
+    #[test]
+    fn warehouse_save_problems_mirror_server_rules() {
+        let ok = warehouse_save_problems(
+            "WH1", "Main warehouse", "branch-1", "active", None, false,
+        );
+        assert!(ok.is_empty(), "{ok:?}");
+        let defaulted = warehouse_save_problems(
+            " WH1 ", " Main warehouse ", " b ", " archived ", None, false,
+        );
+        assert!(defaulted.is_empty(), "{defaulted:?}");
+        assert!(!warehouse_save_problems(
+            "W", "Main warehouse", "branch-1", "active", None, false,
+        )
+        .is_empty());
+        assert!(!warehouse_save_problems(
+            "WH1", "M", "branch-1", "active", None, false,
+        )
+        .is_empty());
+        assert!(!warehouse_save_problems(
+            "WH1", "Main warehouse", "", "active", None, false,
+        )
+        .is_empty());
+        assert!(!warehouse_save_problems(
+            "WH1", "Main warehouse", "bra\nnch", "active", None, false,
+        )
+        .is_empty());
+        assert!(!warehouse_save_problems(
+            "WH1", "Main warehouse", "branch-1", "blocked", None, false,
+        )
+        .is_empty());
+        assert!(!warehouse_save_problems(
+            "WH1", "Main warehouse", "branch-1", "active", None, true,
+        )
+        .is_empty());
+        assert!(!warehouse_save_problems(
+            "WH1", "Main warehouse", "branch-1", "active", Some(0), true,
+        )
+        .is_empty());
+        assert!(warehouse_save_problems(
+            "WH1", "Main warehouse", "branch-1", "active", Some(2), true,
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn warehouse_input_filter_and_row_helpers() {
+        let input = warehouse_save_input(
+            " WH1 ",
+            " Main warehouse ",
+            " branch-1 ",
+            " active ",
+            Some(2),
+        );
+        assert_eq!(input.code, "WH1");
+        assert_eq!(input.name, "Main warehouse");
+        assert_eq!(input.branch_id, " branch-1 ");
+        assert_eq!(input.status, "active");
+        assert_eq!(input.expected_version, Some(2));
+        let warehouse = warehouse_fixture();
+        assert!(warehouse_save_ready(&warehouse));
+        let row = warehouse_row(&warehouse);
+        assert_eq!(row.title, "Main warehouse");
+        assert_eq!(row.tag, "active");
+        assert!(row.sub.contains("WH1"), "{}", row.sub);
+        assert!(row.sub.contains("branch-1"), "{}", row.sub);
+        let items = vec![warehouse.clone()];
+        assert!(warehouse_by_id(&items, "warehouse-1").is_some());
+        assert!(warehouse_by_id(&items, "warehouse-9").is_none());
+        assert_eq!(filter_warehouses(&items, "wh1").len(), 1);
+        assert_eq!(filter_warehouses(&items, "branch-1").len(), 1);
+        assert!(filter_warehouses(&items, "missing").is_empty());
+        let page = WarehousePage {
+            items: items.clone(),
+        };
+        assert_eq!(warehouse_rows(&page).len(), 1);
+        let down = SupplyError::Unavailable("down".to_owned());
+        assert!(warehouse_replay_held(
+            Some("warehouse-1"),
+            "warehouse-1",
+            Some(&down)
+        ));
+        assert!(!warehouse_replay_held(
+            Some("warehouse-1"),
+            "warehouse-1",
+            Some(&SupplyError::Conflict {
+                code: None,
+                message: "changed".to_owned(),
+            })
+        ));
+        assert!(!warehouse_replay_held(
+            Some("warehouse-2"),
+            "warehouse-1",
+            Some(&down)
+        ));
+        assert!(!warehouse_replay_held(None, "warehouse-1", Some(&down)));
     }
 }
