@@ -6,11 +6,11 @@ use crate::domain::menu_impact::{
 use crate::domain::quota::FundingSource;
 use crate::domain::schema_projection::{FieldAccess, ProjectedSchema, project_schema};
 use crate::domain::supplementary_menu::{
-    MenuDefinition, MenuDefinitionState, MenuSubmission, MenuSubmissionValue,
+    MenuDefinition, MenuDefinitionState, MenuFieldKind, MenuSubmission, MenuSubmissionValue,
     ValidatedMenuSubmission,
 };
 use crate::domain::synthetic_rows::{SyntheticRow, synthetic_rows};
-use crate::domain::transport::{AiEndpoint, AiGatewayScope, AiMessage};
+use crate::domain::transport::{AiEndpoint, AiGatewayScope, AiMessage, loopback_base_url};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
@@ -498,6 +498,21 @@ pub async fn generate_menu_draft<M: MenuGenerationPorts, S: SupplementaryMenuPor
         )
         .into());
     }
+    let endpoint_mismatch = match resolved.snapshot.funding {
+        MenuGenerationFunding::Local => loopback_base_url(&resolved.endpoint.base_url).is_err(),
+        MenuGenerationFunding::Byok | MenuGenerationFunding::Erpx => {
+            loopback_base_url(&resolved.endpoint.base_url).is_ok()
+        }
+        MenuGenerationFunding::Simulation => false,
+    };
+    if endpoint_mismatch {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "MENU_GENERATION_ENDPOINT_MISMATCH",
+            "The AI provider endpoint does not match the selected provider funding.",
+        )
+        .into());
+    }
     if !generation.snapshot_holds(&resolved.snapshot).await? {
         return Err(snapshot_changed().into());
     }
@@ -525,6 +540,23 @@ pub async fn generate_menu_draft<M: MenuGenerationPorts, S: SupplementaryMenuPor
             FailureKind::Conflict,
             "MENU_GENERATION_IDENTITY_MISMATCH",
             "The generated draft does not match the requested supplementary menu.",
+        )
+        .into());
+    }
+    let projected_fields: BTreeMap<String, MenuFieldKind> = projected
+        .fields
+        .iter()
+        .map(|field| (field.extension_field.clone(), field.kind))
+        .collect();
+    if draft
+        .fields
+        .iter()
+        .any(|field| projected_fields.get(&field.extension_field) != Some(&field.kind))
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "MENU_GENERATION_UNPROJECTED_FIELD",
+            "The generated draft references a field outside the permitted projected schema.",
         )
         .into());
     }
@@ -3051,6 +3083,25 @@ mod tests {
         }
     }
 
+    fn resolved_local() -> MenuResolvedEndpoint {
+        let mut endpoint = AiEndpoint::new("http://127.0.0.1:11434/v1", "local-model");
+        endpoint.protocol = AiProtocol::ChatCompletions;
+        MenuResolvedEndpoint {
+            snapshot: MenuProviderSnapshot {
+                snapshot_id: "conn:conn-local:r1:s1".to_owned(),
+                company_id: "company".to_owned(),
+                funding: MenuGenerationFunding::Local,
+                provider: "127.0.0.1".to_owned(),
+                model: "local-model".to_owned(),
+                connection_id: Some("conn-local".to_owned()),
+                revision: 1,
+                settings_version: 1,
+                deployment_digest: None,
+            },
+            endpoint,
+        }
+    }
+
     #[tokio::test]
     async fn generate_byok_saves_draft_and_reserves_once() {
         let mut generation =
@@ -3126,6 +3177,123 @@ mod tests {
         assert_eq!(scope.funding_source, FundingSource::Erpx);
         assert!(scope.connection_id.is_none());
         assert!(store.draft.is_some());
+    }
+
+    #[tokio::test]
+    async fn generate_local_saves_draft_and_reserves_once() {
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_local()), vec![true, true], provider_draft());
+        let mut store = store();
+        let record = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.funding, MenuGenerationFunding::Local);
+        assert_eq!(record.model, "local-model");
+        assert_eq!(record.provider, "127.0.0.1");
+        assert_eq!(record.draft.provenance.funding, MenuGenerationFunding::Local);
+        assert_eq!(
+            record.draft.provenance.snapshot_id,
+            "conn:conn-local:r1:s1"
+        );
+        assert_eq!(
+            record.draft.provenance.connection_id.as_deref(),
+            Some("conn-local")
+        );
+        assert_eq!(generation.transport.reserve_calls, 1);
+        assert_eq!(generation.transport.finish_calls, 1);
+        assert_eq!(
+            generation.transport.finish_outcome,
+            Some(QuotaOutcome::Succeeded)
+        );
+        assert_eq!(generation.transport.bodies.len(), 1);
+        let scope = &generation.transport.scopes[0];
+        assert_eq!(scope.funding_source, FundingSource::Local);
+        assert_eq!(scope.connection_id.as_deref(), Some("conn-local"));
+        assert_eq!(scope.feature, "menu-generation");
+        assert_eq!(generation.holds_calls, 2);
+        let saved = store
+            .load_draft("menu-shift-record", "company")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved, record.draft);
+        let published = reread_published(&mut store).await;
+        assert_eq!(published.version, 1);
+        assert_eq!(published.state, MenuDefinitionState::Published);
+        assert!(reread_pending(&mut store).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn generate_local_with_public_endpoint_denied_without_provider_call() {
+        let mut resolved = resolved_local();
+        resolved.endpoint.base_url = "https://api.example.com/v1".to_owned();
+        let mut generation =
+            FakeGeneration::new(Ok(resolved), vec![true, true], provider_draft());
+        let mut store = store();
+        let error = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(false),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_ENDPOINT_MISMATCH");
+        assert!(store.draft.is_none());
+        assert!(generation.transport.bodies.is_empty());
+        assert_eq!(generation.transport.reserve_calls, 0);
+        assert_eq!(generation.transport.finish_calls, 0);
+        assert_eq!(generation.holds_calls, 0);
+    }
+
+    #[tokio::test]
+    async fn generate_byok_with_loopback_endpoint_denied_without_provider_call() {
+        let mut resolved = resolved_byok();
+        resolved.endpoint.base_url = "http://127.0.0.1:11434/v1".to_owned();
+        let mut generation =
+            FakeGeneration::new(Ok(resolved), vec![true, true], provider_draft());
+        let mut store = store();
+        let error = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(false),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_ENDPOINT_MISMATCH");
+        assert!(store.draft.is_none());
+        assert!(generation.transport.bodies.is_empty());
+        assert_eq!(generation.transport.reserve_calls, 0);
+        assert_eq!(generation.transport.finish_calls, 0);
+        assert_eq!(generation.holds_calls, 0);
+    }
+
+    #[tokio::test]
+    async fn generate_unprojected_locked_field_rejected_and_not_saved() {
+        let mut unprojected = provider_draft();
+        unprojected["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name": "locked_note", "label": "Locked Secret Label", "kind": "text",
+                          "required": false, "extensionField": "shift.locked"}));
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], unprojected);
+        let mut store = store();
+        let error = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(false),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_UNPROJECTED_FIELD");
+        assert!(store.draft.is_none());
+        assert_eq!(generation.transport.finish_calls, 1);
+        let published = reread_published(&mut store).await;
+        assert_eq!(published.version, 1);
     }
 
     #[tokio::test]

@@ -253,6 +253,14 @@ pub async fn generate_http<M: MenuGenerationPorts, S: SupplementaryMenuPorts>(
     input: &MenuGenerationHttpInput,
 ) -> Result<MenuGenerationRecord, S::Error> {
     require_actor::<S>(context)?;
+    if !context.has_publish_permission {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "MENU_GENERATION_PUBLISH_PERMISSION_REQUIRED",
+            "Generating a supplementary menu draft requires menu publish permission.",
+        )
+        .into());
+    }
     let source = parse_menu_definition(&input.source, &context.approved_extension_fields)?;
     if source.company_id != context.company_id {
         return Err(company_mismatch().into());
@@ -769,9 +777,13 @@ mod tests {
         );
 
         ctx.lock().await.has_publish_permission = false;
-        let (status, _) = http(addr, post(path, "menu-gen-key-2", &body)).await;
-        assert_eq!(status, 200);
-        assert_eq!(calls(&generation).await, (2, 2));
+        let (status, response) = http(addr, post(path, "menu-gen-key-2", &body)).await;
+        assert_eq!(status, 403);
+        assert_eq!(
+            response["error"]["code"],
+            "MENU_GENERATION_PUBLISH_PERMISSION_REQUIRED"
+        );
+        assert_eq!(calls(&generation).await, (1, 1));
         ctx.lock().await.has_publish_permission = true;
 
         let mut other_company = source();
@@ -786,13 +798,13 @@ mod tests {
             response["error"]["code"],
             "MENU_GENERATION_REQUEST_COMPANY_MISMATCH"
         );
-        assert_eq!(calls(&generation).await, (2, 2));
+        assert_eq!(calls(&generation).await, (1, 1));
 
         ctx.lock().await.actor_id = None;
         let (status, response) = http(addr, post(path, "menu-gen-key-4", &body)).await;
         assert_eq!(status, 401);
         assert_eq!(response["error"]["code"], "MENU_GENERATION_UNAUTHENTICATED");
-        assert_eq!(calls(&generation).await, (2, 2));
+        assert_eq!(calls(&generation).await, (1, 1));
         ctx.lock().await.actor_id = Some("editor-1".to_owned());
 
         for field in ["actorId", "holdingId", "requestId", "companyId"] {
@@ -809,7 +821,7 @@ mod tests {
                 "{field}"
             );
         }
-        assert_eq!(calls(&generation).await, (2, 2));
+        assert_eq!(calls(&generation).await, (1, 1));
         assert!(reread_draft(&store).await.is_some());
 
         generation.lock().await.failure = Some(BusinessError::new(
@@ -820,7 +832,7 @@ mod tests {
         let (status, response) = http(addr, post(path, "menu-gen-key-5", &body)).await;
         assert_eq!(status, 503);
         assert_eq!(response["error"]["code"], "AI_PROVIDER_UNAVAILABLE");
-        assert_eq!(calls(&generation).await, (3, 3));
+        assert_eq!(calls(&generation).await, (2, 2));
 
         generation.lock().await.failure = Some(BusinessError::new(
             FailureKind::Unavailable,
@@ -911,9 +923,20 @@ mod tests {
         );
         assert_eq!(calls(&generation).await, (0, 0));
 
-        ctx.lock().await.actor_id = None;
+        ctx.lock().await.has_publish_permission = false;
         let (status, response) =
             http(addr, post(path, "menu-gen-key-2", &generate_body(source()))).await;
+        assert_eq!(status, 403);
+        assert_eq!(
+            response["error"]["code"],
+            "MENU_GENERATION_PUBLISH_PERMISSION_REQUIRED"
+        );
+        assert_eq!(calls(&generation).await, (0, 0));
+        ctx.lock().await.has_publish_permission = true;
+
+        ctx.lock().await.actor_id = None;
+        let (status, response) =
+            http(addr, post(path, "menu-gen-key-3", &generate_body(source()))).await;
         assert_eq!(status, 401);
         assert_eq!(response["error"]["code"], "MENU_GENERATION_UNAUTHENTICATED");
         assert_eq!(calls(&generation).await, (0, 0));

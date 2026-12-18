@@ -142,7 +142,11 @@ pub fn synthetic_rows(
     }
     let mut names: BTreeSet<&str> = BTreeSet::new();
     for field in fields {
-        if field.default.is_some() || !field.audience.is_empty() {
+        if field.default.is_some()
+            || !field.audience.is_empty()
+            || !field.read_audience.is_empty()
+            || !field.export_audience.is_empty()
+        {
             return Err(invalid(
                 "Provide schema-only fields without user data for synthetic rows.",
             ));
@@ -294,6 +298,15 @@ mod tests {
         let mut with_audience = fields();
         with_audience[0].audience = vec!["managers".to_owned()];
         assert!(synthetic_rows(&with_audience, 1).is_err());
+        let mut with_read_audience = fields();
+        with_read_audience[0].read_audience = vec!["managers".to_owned()];
+        assert_eq!(
+            synthetic_rows(&with_read_audience, 1).unwrap_err().code,
+            "MENU_SYNTHETIC_ROWS_INVALID"
+        );
+        let mut with_export_audience = fields();
+        with_export_audience[0].export_audience = vec!["managers".to_owned()];
+        assert!(synthetic_rows(&with_export_audience, 1).is_err());
     }
 
     #[test]
