@@ -4,18 +4,19 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Assignment, AssignmentAction, AssignmentChange, AssignmentDetail, AssignmentPage,
-    AssignmentRequest, BenefitConsumption, BenefitReceipt, CertificateRevocation, Course,
-    CourseAction, CourseChange, CoursePage, CourseRequest, DocumentLink, DocumentPage,
-    EligibilityCertificate,
+    AssignmentRequest, BenefitConsumption, BenefitReceipt, CAP_ASSIGNMENTS, CAP_CERTIFICATES,
+    CAP_COURSES, CAP_LEARNER_REF, CAP_RESULTS, CertificateRevocation, Course, CourseAction,
+    CourseChange, CoursePage, CourseRequest, DocumentLink, DocumentPage, EligibilityCertificate,
     EligibilityFacts, EligibilityQuery, ExecutiveMetricKind, ExecutiveMetricQuery, LearnError,
-    LearnPort, MetricBreakdown, MetricPage, Person, WorkerAccount, WorkerOutcome,
-    WorkerPersonOption, WorkerPlacementRequest, WorkerPrepare, WorkerPreview, WorkerProfile,
-    WorkerSelection, WorkerView, WorkspaceAccess,
+    LearnPort, MetricBreakdown, MetricPage, Person, PurchaseControls, PurchasePurpose,
+    WorkerAccount, WorkerOutcome, WorkerPersonOption, WorkerPlacementRequest, WorkerPrepare,
+    WorkerPreview, WorkerProfile, WorkerSelection, WorkerView, WorkspaceAccess, purchased,
 };
 
 const CSS: &str = include_str!("learn.css");
 const SIGN_IN_TEXT: &str =
     "Sign-in required — your session has expired. Sign in again, then try again.";
+const PACKAGE_TEXT: &str = "Your current Company package does not include this Learning command.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -65,6 +66,7 @@ pub fn score_text(score_bps: Option<i64>) -> String {
 pub fn error_line(error: &LearnError) -> String {
     match error {
         LearnError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        LearnError::PackageRequired => PACKAGE_TEXT.to_owned(),
         LearnError::NotFound => "That record was not found.".to_owned(),
         LearnError::Unavailable(message) => message.clone(),
         LearnError::Invalid(message) => message.clone(),
@@ -243,7 +245,31 @@ pub fn next_up(items: &[Assignment]) -> Vec<Assignment> {
     out
 }
 
+fn assign_settle(controls: Option<&PurchaseControls>) -> bool {
+    purchased(controls, CAP_ASSIGNMENTS, PurchasePurpose::SettleExisting)
+}
+
+fn result_settle(detail: &AssignmentDetail, controls: Option<&PurchaseControls>) -> bool {
+    assign_settle(controls)
+        && purchased(controls, CAP_RESULTS, PurchasePurpose::SettleExisting)
+        && (detail.required_for.trim().is_empty()
+            || purchased(controls, CAP_CERTIFICATES, PurchasePurpose::SettleExisting))
+}
+
+fn assign_new(controls: Option<&PurchaseControls>) -> bool {
+    purchased(controls, CAP_ASSIGNMENTS, PurchasePurpose::NewWork)
+        && purchased(controls, CAP_COURSES, PurchasePurpose::NewWork)
+        && purchased(controls, CAP_LEARNER_REF, PurchasePurpose::NewWork)
+}
+
 pub fn actions_for(detail: &AssignmentDetail) -> Vec<AssignmentAction> {
+    actions_for_purchased(detail, None)
+}
+
+pub fn actions_for_purchased(
+    detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
+) -> Vec<AssignmentAction> {
     if !detail.can_write || detail.version < 1 {
         return Vec::new();
     }
@@ -252,23 +278,34 @@ pub fn actions_for(detail: &AssignmentDetail) -> Vec<AssignmentAction> {
         && detail.learner_id == detail.actor_id
         && detail.learner_eligible;
     let mut out = Vec::new();
-    if own && AssignmentAction::Start.allows(state) {
+    if own && assign_settle(controls) && AssignmentAction::Start.allows(state) {
         out.push(AssignmentAction::Start);
     }
-    if own && AssignmentAction::Complete.allows(state) {
+    if own && result_settle(detail, controls) && AssignmentAction::Complete.allows(state) {
         out.push(AssignmentAction::Complete);
     }
-    if detail.can_review && AssignmentAction::Waive.allows(state) {
+    if detail.can_review
+        && result_settle(detail, controls)
+        && AssignmentAction::Waive.allows(state)
+    {
         out.push(AssignmentAction::Waive);
     }
-    if detail.can_review && AssignmentAction::Cancel.allows(state) {
+    if detail.can_review && assign_settle(controls) && AssignmentAction::Cancel.allows(state) {
         out.push(AssignmentAction::Cancel);
     }
     out
 }
 
 pub fn effective_pick(detail: &AssignmentDetail, pick: AssignmentAction) -> AssignmentAction {
-    let allowed = actions_for(detail);
+    effective_pick_purchased(detail, None, pick)
+}
+
+pub fn effective_pick_purchased(
+    detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
+    pick: AssignmentAction,
+) -> AssignmentAction {
+    let allowed = actions_for_purchased(detail, controls);
     if allowed.contains(&pick) {
         pick
     } else {
@@ -467,6 +504,37 @@ pub fn plan_draft(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn plan_draft_purchased(
+    current: &Option<ChangeDraft>,
+    detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
+    action: AssignmentAction,
+    attendance: &str,
+    score: &str,
+    evidence: &str,
+    reason: &str,
+    attachments: &str,
+    valid_from: &str,
+    expires_on: &str,
+) -> Option<ChangeDraft> {
+    if !actions_for_purchased(detail, controls).contains(&action) {
+        return None;
+    }
+    plan_draft(
+        current,
+        detail,
+        action,
+        attendance,
+        score,
+        evidence,
+        reason,
+        attachments,
+        valid_from,
+        expires_on,
+    )
+}
+
 pub fn can_revoke(detail: &AssignmentDetail) -> bool {
     if !detail.can_write || !detail.can_review || detail.version < 1 {
         return false;
@@ -480,6 +548,14 @@ pub fn can_revoke(detail: &AssignmentDetail) -> bool {
         }
         None => false,
     }
+}
+
+pub fn can_revoke_purchased(
+    detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    can_revoke(detail)
+        && purchased(controls, CAP_CERTIFICATES, PurchasePurpose::SettleExisting)
 }
 
 pub fn revoke_ok(reason: &str) -> bool {
@@ -496,6 +572,22 @@ pub fn can_read_certificate_documents(detail: &AssignmentDetail) -> bool {
         && (1..=9_007_199_254_740_991).contains(&detail.version)
         && !detail.actor_id.trim().is_empty()
         && detail.learner_id == detail.actor_id
+}
+
+pub fn can_read_course_documents_purchased(
+    course: &Course,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    can_read_course_documents(course)
+        && purchased(controls, CAP_COURSES, PurchasePurpose::History)
+}
+
+pub fn can_read_certificate_documents_purchased(
+    detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    can_read_certificate_documents(detail)
+        && purchased(controls, CAP_CERTIFICATES, PurchasePurpose::History)
 }
 
 pub fn size_text(bytes: Option<i64>) -> String {
@@ -566,6 +658,18 @@ pub fn plan_revoke(
     })
 }
 
+pub fn plan_revoke_purchased(
+    current: &Option<RevokeDraft>,
+    detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
+    reason: &str,
+) -> Option<RevokeDraft> {
+    if !can_revoke_purchased(detail, controls) {
+        return None;
+    }
+    plan_revoke(current, detail, reason)
+}
+
 pub fn benefit_code_of(detail: &AssignmentDetail) -> Option<String> {
     if let Some(code) = detail
         .benefit_code
@@ -597,6 +701,14 @@ pub fn can_check_eligibility(detail: &AssignmentDetail) -> bool {
         && benefit_code_of(detail).is_some()
 }
 
+pub fn can_check_eligibility_purchased(
+    detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    can_check_eligibility(detail)
+        && purchased(controls, CAP_CERTIFICATES, PurchasePurpose::History)
+}
+
 pub fn eligibility_ok(date: &str) -> bool {
     due_ok(date)
 }
@@ -620,6 +732,18 @@ pub fn plan_eligibility(
         }
     }
     Some(query)
+}
+
+pub fn plan_eligibility_purchased(
+    current: &Option<EligibilityQuery>,
+    detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
+    effective_date: &str,
+) -> Option<EligibilityQuery> {
+    if !can_check_eligibility_purchased(detail, controls) {
+        return None;
+    }
+    plan_eligibility(current, detail, effective_date)
 }
 
 pub fn election_ok(election_id: &str) -> bool {
@@ -651,6 +775,17 @@ pub fn can_consume(
         && facts.person_id == detail.learner_id.trim()
         && facts.effective_date == effective_date.trim()
         && benefit_code_of(detail).is_some_and(|code| code == facts.eligibility_code)
+}
+
+pub fn can_consume_purchased(
+    detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
+    facts: Option<&EligibilityFacts>,
+    effective_date: &str,
+    election_id: &str,
+) -> bool {
+    can_consume(detail, facts, effective_date, election_id)
+        && purchased(controls, CAP_CERTIFICATES, PurchasePurpose::SettleExisting)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -688,6 +823,20 @@ pub fn plan_consume(
         .unwrap_or(detail.version);
     let key = mint_nonce_key(&request.election_id, source_version, "benefit-consume")?;
     Some(ConsumeDraft { request, key })
+}
+
+pub fn plan_consume_purchased(
+    current: &Option<ConsumeDraft>,
+    detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
+    facts: Option<&EligibilityFacts>,
+    election_id: &str,
+    effective_date: &str,
+) -> Option<ConsumeDraft> {
+    if !can_consume_purchased(detail, controls, facts, effective_date, election_id) {
+        return None;
+    }
+    plan_consume(current, detail, facts, election_id, effective_date)
 }
 
 pub fn due_ok(text: &str) -> bool {
@@ -791,6 +940,43 @@ pub fn plan_metric(
     Some(query)
 }
 
+pub fn metric_allowed(kind: ExecutiveMetricKind, controls: Option<&PurchaseControls>) -> bool {
+    match kind {
+        ExecutiveMetricKind::Completions => {
+            purchased(controls, CAP_ASSIGNMENTS, PurchasePurpose::History)
+                && purchased(controls, CAP_RESULTS, PurchasePurpose::History)
+        }
+        ExecutiveMetricKind::OverdueRequired => {
+            purchased(controls, CAP_ASSIGNMENTS, PurchasePurpose::History)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn plan_metric_purchased(
+    current: &Option<ExecutiveMetricQuery>,
+    controls: Option<&PurchaseControls>,
+    kind: ExecutiveMetricKind,
+    breakdown: MetricBreakdown,
+    from_date: &str,
+    to_date: &str,
+) -> Option<ExecutiveMetricQuery> {
+    if !metric_allowed(kind, controls) {
+        return None;
+    }
+    plan_metric(current, kind, breakdown, from_date, to_date)
+}
+
+fn purchases_state(
+    got: &Option<Result<Option<PurchaseControls>, LearnError>>,
+) -> (Option<PurchaseControls>, bool) {
+    match view(got.as_ref()) {
+        View::Ready(Some(controls)) => (Some(controls.clone()), true),
+        View::Ready(None) => (None, true),
+        _ => (Some(PurchaseControls::new()), false),
+    }
+}
+
 pub fn metric_lines(page: &MetricPage) -> Vec<String> {
     page.rows
         .iter()
@@ -799,8 +985,17 @@ pub fn metric_lines(page: &MetricPage) -> Vec<String> {
 }
 
 pub fn can_enroll(course: &Course, access: &WorkspaceAccess) -> bool {
+    can_enroll_purchased(course, access, None)
+}
+
+pub fn can_enroll_purchased(
+    course: &Course,
+    access: &WorkspaceAccess,
+    controls: Option<&PurchaseControls>,
+) -> bool {
     access.can_write
         && access.can_review
+        && assign_new(controls)
         && !course.id.is_empty()
         && course.version >= 1
         && course.state == "published"
@@ -852,6 +1047,21 @@ pub fn plan_enroll(
     })
 }
 
+pub fn plan_enroll_purchased(
+    current: &Option<EnrollDraft>,
+    course: &Course,
+    access: &WorkspaceAccess,
+    controls: Option<&PurchaseControls>,
+    learner_id: &str,
+    due: &str,
+    reason: &str,
+) -> Option<EnrollDraft> {
+    if !can_enroll_purchased(course, access, controls) {
+        return None;
+    }
+    plan_enroll(current, course, access, learner_id, due, reason)
+}
+
 pub fn duration_of(text: &str) -> Option<i64> {
     let text = text.trim();
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -886,10 +1096,27 @@ pub fn course_create_ok(
 }
 
 pub fn can_create_course(access: &WorkspaceAccess) -> bool {
-    access.can_write && !access.actor_id.trim().is_empty()
+    can_create_course_purchased(access, None)
+}
+
+pub fn can_create_course_purchased(
+    access: &WorkspaceAccess,
+    controls: Option<&PurchaseControls>,
+) -> bool {
+    access.can_write
+        && !access.actor_id.trim().is_empty()
+        && purchased(controls, CAP_COURSES, PurchasePurpose::NewWork)
 }
 
 pub fn course_actions_for(course: &Course, access: &WorkspaceAccess) -> Vec<CourseAction> {
+    course_actions_for_purchased(course, access, None)
+}
+
+pub fn course_actions_for_purchased(
+    course: &Course,
+    access: &WorkspaceAccess,
+    controls: Option<&PurchaseControls>,
+) -> Vec<CourseAction> {
     if !access.can_write
         || !access.can_review
         || access.actor_id.trim().is_empty()
@@ -902,7 +1129,18 @@ pub fn course_actions_for(course: &Course, access: &WorkspaceAccess) -> Vec<Cour
     }
     [CourseAction::Publish, CourseAction::Reject, CourseAction::Retire]
         .into_iter()
-        .filter(|action| action.allows(&course.state))
+        .filter(|action| {
+            action.allows(&course.state)
+                && purchased(
+                    controls,
+                    CAP_COURSES,
+                    if *action == CourseAction::Publish {
+                        PurchasePurpose::NewWork
+                    } else {
+                        PurchasePurpose::SettleExisting
+                    },
+                )
+        })
         .collect()
 }
 
@@ -956,6 +1194,22 @@ pub fn plan_create_course(
     })
 }
 
+pub fn plan_create_course_purchased(
+    current: &Option<CourseCreateDraft>,
+    access: &WorkspaceAccess,
+    controls: Option<&PurchaseControls>,
+    title: &str,
+    description: &str,
+    provider: &str,
+    duration: &str,
+    required_for: &str,
+) -> Option<CourseCreateDraft> {
+    if !can_create_course_purchased(access, controls) {
+        return None;
+    }
+    plan_create_course(current, access, title, description, provider, duration, required_for)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CourseChangeDraft {
     pub course_id: String,
@@ -990,6 +1244,20 @@ pub fn plan_course_change(
         change,
         key,
     })
+}
+
+pub fn plan_course_change_purchased(
+    current: &Option<CourseChangeDraft>,
+    course: &Course,
+    access: &WorkspaceAccess,
+    controls: Option<&PurchaseControls>,
+    action: CourseAction,
+    reason: &str,
+) -> Option<CourseChangeDraft> {
+    if !course_actions_for_purchased(course, access, controls).contains(&action) {
+        return None;
+    }
+    plan_course_change(current, course, access, action, reason)
 }
 
 pub fn readiness_text(readiness: &str) -> String {
@@ -1693,10 +1961,18 @@ fn empty_text(detail: &AssignmentDetail) -> String {
     }
 }
 
+fn empty_text_for(detail: &AssignmentDetail, controls: Option<&PurchaseControls>) -> String {
+    if !actions_for(detail).is_empty() && actions_for_purchased(detail, controls).is_empty() {
+        return PACKAGE_TEXT.to_owned();
+    }
+    empty_text(detail)
+}
+
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn enrollment_actions(
     detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
     pick: AssignmentAction,
     attendance: &str,
     score: &str,
@@ -1711,7 +1987,8 @@ fn enrollment_actions(
     error: Option<&LearnError>,
     h: ActionHandlers,
 ) -> Element {
-    let actions = actions_for(detail);
+    let actions = actions_for_purchased(detail, controls);
+    let empty = empty_text_for(detail, controls);
     let ready_ok = change_ok(
         pick,
         attendance,
@@ -1737,7 +2014,7 @@ fn enrollment_actions(
             }
             if saved.is_none() {
                 if actions.is_empty() {
-                    p { class: "lrn-muted", "{empty_text(detail)}" }
+                    p { class: "lrn-muted", "{empty}" }
                 }
                 if !actions.is_empty() {
                     div { class: "lrn-controls", role: "group", aria_label: "Enrollment action",
@@ -1880,6 +2157,7 @@ pub struct RevokeHandlers {
 
 fn certificate_revoke_block(
     detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
     reason: &str,
     saving: bool,
     locked: bool,
@@ -1891,8 +2169,13 @@ fn certificate_revoke_block(
         Some(cert) => cert.revocation_id.is_empty() || saved.is_some(),
         None => false,
     };
-    let ready = revoke_ok(reason) && can_revoke(detail);
-    let revocable = can_revoke(detail);
+    let ready = revoke_ok(reason) && can_revoke_purchased(detail, controls);
+    let revocable = can_revoke_purchased(detail, controls);
+    let blocked_text = if can_revoke(detail) {
+        PACKAGE_TEXT
+    } else {
+        "Only a reviewer with write access can revoke this certificate."
+    };
     rsx! {
         if show {
             div { class: "lrn-actions-block",
@@ -1936,7 +2219,7 @@ fn certificate_revoke_block(
                         }
                     }
                     if !revocable {
-                        p { class: "lrn-muted", "Only a reviewer with write access can revoke this certificate." }
+                        p { class: "lrn-muted", "{blocked_text}" }
                     }
                 }
                 if let Some(error) = error {
@@ -1984,6 +2267,7 @@ fn eligibility_cert_row(cert: &EligibilityCertificate) -> Element {
 #[allow(clippy::too_many_arguments)]
 fn benefit_block(
     detail: &AssignmentDetail,
+    controls: Option<&PurchaseControls>,
     date: &str,
     election: &str,
     checking: bool,
@@ -1997,10 +2281,12 @@ fn benefit_block(
     h: BenefitHandlers,
 ) -> Element {
     let code = benefit_code_of(detail).unwrap_or_default();
-    let checkable = can_check_eligibility(detail);
+    let base_checkable = can_check_eligibility(detail);
+    let checkable = can_check_eligibility_purchased(detail, controls);
     let ready = checkable && eligibility_ok(date);
     let eligible = facts.is_some_and(|value| value.eligible);
-    let consumable = can_consume(detail, facts, date, election);
+    let consumable = can_consume_purchased(detail, controls, facts, date, election);
+    let settle = purchased(controls, CAP_CERTIFICATES, PurchasePurpose::SettleExisting);
     rsx! {
         div { class: "lrn-actions-block",
             h3 { class: "lrn-h3", "Benefits continuation" }
@@ -2016,10 +2302,13 @@ fn benefit_block(
             }
             if saved.is_none() {
                 if !checkable {
-                    if code.is_empty() {
+                    if base_checkable {
+                        p { class: "lrn-muted", "{PACKAGE_TEXT}" }
+                    }
+                    if !base_checkable && code.is_empty() {
                         p { class: "lrn-muted", "No benefit continuation code is available for this enrollment yet." }
                     }
-                    if !code.is_empty() {
+                    if !base_checkable && !code.is_empty() {
                         p { class: "lrn-muted", "Refresh this enrollment before checking eligibility." }
                     }
                 }
@@ -2074,7 +2363,7 @@ fn benefit_block(
                     }
                 }
                 if eligible {
-                    if detail.can_write {
+                    if detail.can_write && settle {
                         div { class: "lrn-form",
                             div { class: "lrn-filter",
                                 label { class: "lrn-label", r#for: "lrn-benefit-election", "Benefits election ID" }
@@ -2104,6 +2393,9 @@ fn benefit_block(
                     if !detail.can_write {
                         p { class: "lrn-muted", "Only a user with write access can record a benefit continuation." }
                     }
+                    if detail.can_write && !settle {
+                        p { class: "lrn-muted", "{PACKAGE_TEXT}" }
+                    }
                 }
                 if facts.is_some() && !eligible {
                     p { class: "lrn-muted", "Recording unlocks after a check shows this learner is eligible on the entered date." }
@@ -2129,6 +2421,7 @@ pub struct EnrollHandlers {
 fn enroll_block(
     course: &Course,
     access: Option<&WorkspaceAccess>,
+    controls: Option<&PurchaseControls>,
     learner: &str,
     due: &str,
     reason: &str,
@@ -2139,7 +2432,7 @@ fn enroll_block(
     h: EnrollHandlers,
 ) -> Element {
     let enrollable = match access {
-        Some(value) => can_enroll(course, value),
+        Some(value) => can_enroll_purchased(course, value, controls),
         None => false,
     };
     let ready = match access {
@@ -2152,6 +2445,8 @@ fn enroll_block(
     };
     let blocked_text = if course.state != "published" {
         "Enrollments open when this course is published."
+    } else if access.is_some_and(|value| can_enroll(course, value)) && !assign_new(controls) {
+        PACKAGE_TEXT
     } else {
         "Only a reviewer with write access can enroll learners."
     };
@@ -2255,6 +2550,7 @@ pub struct CourseCreateHandlers {
 
 fn course_create_block(
     access: Option<&WorkspaceAccess>,
+    controls: Option<&PurchaseControls>,
     title: &str,
     description: &str,
     provider: &str,
@@ -2267,8 +2563,12 @@ fn course_create_block(
     h: CourseCreateHandlers,
 ) -> Element {
     let createable = match access {
-        Some(value) => can_create_course(value),
+        Some(value) => can_create_course_purchased(value, controls),
         None => false,
+    };
+    let blocked_text = match access {
+        Some(value) if can_create_course(value) => PACKAGE_TEXT,
+        _ => "Only a user with write access can create courses.",
     };
     let ready = createable
         && course_create_ok(title, description, provider, duration, required_for);
@@ -2291,7 +2591,7 @@ fn course_create_block(
                 }
                 if let Some(value) = access {
                     if !createable {
-                        p { class: "lrn-muted", "Only a user with write access can create courses." }
+                        p { class: "lrn-muted", "{blocked_text}" }
                     }
                     if createable {
                         div { class: "lrn-form",
@@ -2392,6 +2692,7 @@ pub struct CourseReviewHandlers {
 fn course_review_block(
     course: &Course,
     access: Option<&WorkspaceAccess>,
+    controls: Option<&PurchaseControls>,
     pick: CourseAction,
     reason: &str,
     saving: bool,
@@ -2401,7 +2702,7 @@ fn course_review_block(
     h: CourseReviewHandlers,
 ) -> Element {
     let actions = match access {
-        Some(value) => course_actions_for(course, value),
+        Some(value) => course_actions_for_purchased(course, value, controls),
         None => Vec::new(),
     };
     let ready = actions.contains(&pick) && course_change_ok(reason);
@@ -2413,6 +2714,9 @@ fn course_review_block(
             if !course.created_by.trim().is_empty() && course.created_by == value.actor_id =>
         {
             "The course creator cannot review this course. Another reviewer must act.".to_owned()
+        }
+        Some(value) if !course_actions_for(course, value).is_empty() => {
+            PACKAGE_TEXT.to_owned()
         }
         _ => "This course can no longer be reviewed.".to_owned(),
     };
@@ -2489,10 +2793,11 @@ fn documents_block(
     title: &str,
     page: Option<&DocumentPage>,
     waiting: bool,
+    blocked: bool,
     error: Option<&LearnError>,
     retry: Callback<()>,
 ) -> Element {
-    if page.is_none() && !waiting && error.is_none() {
+    if page.is_none() && !waiting && !blocked && error.is_none() {
         return rsx! {};
     }
     let lines = page.map(document_lines);
@@ -2501,6 +2806,9 @@ fn documents_block(
             h3 { class: "lrn-h3", "{title}" }
             if waiting {
                 p { class: "lrn-muted", "Loading documents…" }
+            }
+            if blocked {
+                p { class: "lrn-muted", "{PACKAGE_TEXT}" }
             }
             if let Some(error) = error {
                 {fail_block(error, retry)}
@@ -2611,6 +2919,11 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let fifth = port.clone();
+    let purchases = use_resource(move || {
+        let p = fifth.clone();
+        async move { p.get_purchase_controls().await }
+    });
     let got_courses = courses.read();
     let (course_value, course_caption) = tile(view((*got_courses).as_ref()), |page: &CoursePage| {
         page.items.len()
@@ -2708,13 +3021,30 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         _ => None,
     };
     let overdue_loading = overdue_plan.read().is_some() && (*got_overdue).is_none();
+    let got_purchases = purchases.read();
+    let (shown_purchases, purchases_ready) = purchases_state((*got_purchases).as_ref());
+    let completions_allowed =
+        metric_allowed(ExecutiveMetricKind::Completions, shown_purchases.as_ref());
+    let overdue_allowed =
+        metric_allowed(ExecutiveMetricKind::OverdueRequired, shown_purchases.as_ref());
     let load_completions = {
         let from_now = metric_from_now.clone();
         let to_now = metric_to_now.clone();
+        let purchases_for_load = shown_purchases.clone();
+        let ready_for_load = purchases_ready;
         let mut plan_for_load = completions_plan;
         let mut hint_for_load = metric_hint;
         let read_for_load = completions_read;
         Callback::new(move |_: ()| {
+            if !ready_for_load
+                || !metric_allowed(
+                    ExecutiveMetricKind::Completions,
+                    purchases_for_load.as_ref(),
+                )
+            {
+                hint_for_load.set(Some(PACKAGE_TEXT.to_owned()));
+                return;
+            }
             let Some(planned) = plan_metric(
                 &plan_for_load.read().clone(),
                 ExecutiveMetricKind::Completions,
@@ -2734,9 +3064,19 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         })
     };
     let load_overdue = {
+        let purchases_for_load = shown_purchases.clone();
+        let ready_for_load = purchases_ready;
         let mut plan_for_load = overdue_plan;
         let read_for_load = overdue_read;
         Callback::new(move |_: ()| {
+            if !ready_for_load
+                || !metric_allowed(
+                    ExecutiveMetricKind::OverdueRequired,
+                    purchases_for_load.as_ref(),
+                )
+            {
+                return;
+            }
             let Some(planned) = plan_metric(
                 &plan_for_load.read().clone(),
                 ExecutiveMetricKind::OverdueRequired,
@@ -2875,10 +3215,13 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                 if let Some(hint) = &metric_hint_now {
                     p { class: "lrn-muted", role: "status", "{hint}" }
                 }
+                if purchases_ready && !completions_allowed {
+                    p { class: "lrn-muted", role: "status", "{PACKAGE_TEXT}" }
+                }
                 div { class: "lrn-actions",
                     button {
                         class: "lrn-btn",
-                        disabled: completions_loading,
+                        disabled: completions_loading || !purchases_ready || !completions_allowed,
                         onclick: move |_| load_completions.call(()),
                         if completions_loading { "Loading…" } else { "Load completions" }
                     }
@@ -2898,10 +3241,13 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                     }
                 }
                 h3 { class: "lrn-h3", "Overdue required learning" }
+                if purchases_ready && !overdue_allowed {
+                    p { class: "lrn-muted", role: "status", "{PACKAGE_TEXT}" }
+                }
                 div { class: "lrn-actions",
                     button {
                         class: "lrn-btn",
-                        disabled: overdue_loading,
+                        disabled: overdue_loading || !purchases_ready || !overdue_allowed,
                         onclick: move |_| load_overdue.call(()),
                         if overdue_loading { "Loading…" } else { "Load overdue" }
                     }
@@ -2966,6 +3312,11 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let access = use_resource(move || {
         let p = fourth.clone();
         async move { p.get_workspace_access().await }
+    });
+    let eighth = port.clone();
+    let purchases = use_resource(move || {
+        let p = eighth.clone();
+        async move { p.get_purchase_controls().await }
     });
     let fifth = port.clone();
     let enroll_write = use_resource(move || {
@@ -3037,6 +3388,8 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         View::Ready(value) => Some(value.clone()),
         _ => None,
     };
+    let got_purchases = purchases.read();
+    let (shown_purchases, _) = purchases_state((*got_purchases).as_ref());
     let shown_course = match view((*got_record).as_ref()) {
         View::Ready(Some(course)) => Some(course.clone()),
         _ => None,
@@ -3061,6 +3414,7 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         submit: {
             let course_for_submit = shown_course.clone();
             let access_for_submit = shown_access.clone();
+            let purchases_for_submit = shown_purchases.clone();
             let learner_for_submit = learner_now.clone();
             let due_for_submit = due_now.clone();
             let reason_for_submit = enroll_reason_now.clone();
@@ -3079,10 +3433,11 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                 let Some(value) = access_for_submit.clone() else {
                     return;
                 };
-                let Some(planned) = plan_enroll(
+                let Some(planned) = plan_enroll_purchased(
                     &draft_for_submit.read().clone(),
                     &course,
                     &value,
+                    purchases_for_submit.as_ref(),
                     &learner_for_submit,
                     &due_for_submit,
                     &reason_for_submit,
@@ -3141,7 +3496,9 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let review_saving = review_draft.read().is_some() && (*got_review_write).is_none();
     let review_reason_now = review_reason.read().clone();
     let review_actions_now = match (&shown_course, &shown_access) {
-        (Some(course), Some(value)) => course_actions_for(course, value),
+        (Some(course), Some(value)) => {
+            course_actions_for_purchased(course, value, shown_purchases.as_ref())
+        }
         _ => Vec::new(),
     };
     let review_pick_raw = review_pick.read().clone();
@@ -3159,6 +3516,7 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         submit: {
             let course_for_submit = shown_course.clone();
             let access_for_submit = shown_access.clone();
+            let purchases_for_submit = shown_purchases.clone();
             let pick_for_submit = review_pick_now;
             let reason_for_submit = review_reason_now.clone();
             let error_for_submit = review_fail.clone();
@@ -3176,10 +3534,11 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                 let Some(value) = access_for_submit.clone() else {
                     return;
                 };
-                let Some(planned) = plan_course_change(
+                let Some(planned) = plan_course_change_purchased(
                     &draft_for_submit.read().clone(),
                     &course,
                     &value,
+                    purchases_for_submit.as_ref(),
                     pick_for_submit,
                     &reason_for_submit,
                 ) else {
@@ -3240,6 +3599,7 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         required_for: Callback::new(move |value: String| create_required.set(value)),
         submit: {
             let access_for_submit = shown_access.clone();
+            let purchases_for_submit = shown_purchases.clone();
             let title_for_submit = create_title_now.clone();
             let description_for_submit = create_description_now.clone();
             let provider_for_submit = create_provider_now.clone();
@@ -3257,9 +3617,10 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                 let Some(value) = access_for_submit.clone() else {
                     return;
                 };
-                let Some(planned) = plan_create_course(
+                let Some(planned) = plan_create_course_purchased(
                     &draft_for_submit.read().clone(),
                     &value,
+                    purchases_for_submit.as_ref(),
                     &title_for_submit,
                     &description_for_submit,
                     &provider_for_submit,
@@ -3347,7 +3708,7 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
-                {course_create_block(shown_access.as_ref(), &create_title_now, &create_description_now, &create_provider_now, &create_duration_now, &create_required_now, create_saving, replay_held(&create_draft.read().clone(), create_fail.as_ref()), saved_course.as_ref(), create_fail.as_ref(), create_handlers)}
+                {course_create_block(shown_access.as_ref(), shown_purchases.as_ref(), &create_title_now, &create_description_now, &create_provider_now, &create_duration_now, &create_required_now, create_saving, replay_held(&create_draft.read().clone(), create_fail.as_ref()), saved_course.as_ref(), create_fail.as_ref(), create_handlers)}
             }
             if let Some(id) = &want {
                 section { class: "lrn-card", aria_label: "Course record",
@@ -3357,8 +3718,8 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(course)) => rsx! {
                             {course_detail(course)}
-                            {course_review_block(course, shown_access.as_ref(), review_pick_now, &review_reason_now, review_saving, replay_held(&review_draft.read().clone(), review_fail.as_ref()), saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
-                            {enroll_block(course, shown_access.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref()), saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
+                            {course_review_block(course, shown_access.as_ref(), shown_purchases.as_ref(), review_pick_now, &review_reason_now, review_saving, replay_held(&review_draft.read().clone(), review_fail.as_ref()), saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
+                            {enroll_block(course, shown_access.as_ref(), shown_purchases.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref()), saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
                         },
                         View::Ready(None) => not_found("Course not found"),
                     }
@@ -3403,6 +3764,11 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         let p = third.clone();
         async move { p.get_workspace_access().await }
     });
+    let seventh = port.clone();
+    let purchases = use_resource(move || {
+        let p = seventh.clone();
+        async move { p.get_purchase_controls().await }
+    });
     let fourth = port.clone();
     let enroll_write = use_resource(move || {
         let p = fourth.clone();
@@ -3443,8 +3809,12 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         }
     });
     use_effect(move || {
+        let got_purchases = purchases.read();
+        let (controls, ready) = purchases_state((*got_purchases).as_ref());
         let want = match &*record.read() {
-            Some(Ok(Some(course))) if can_read_course_documents(course) => {
+            Some(Ok(Some(course)))
+                if ready && can_read_course_documents_purchased(course, controls.as_ref()) =>
+            {
                 Some((course.id.clone(), course.version))
             }
             _ => None,
@@ -3476,6 +3846,8 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         View::Ready(value) => Some(value.clone()),
         _ => None,
     };
+    let got_purchases = purchases.read();
+    let (shown_purchases, purchases_ready) = purchases_state((*got_purchases).as_ref());
     let shown_course = match view((*got).as_ref()) {
         View::Ready(Some(course)) => Some(course.clone()),
         _ => None,
@@ -3489,7 +3861,13 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let docs_waiting = (*got_docs).is_none() && doc_target.read().is_some();
+    let docs_blocked = purchases_ready
+        && shown_course.as_ref().is_some_and(|course| {
+            can_read_course_documents(course)
+                && !can_read_course_documents_purchased(course, shown_purchases.as_ref())
+        });
+    let docs_waiting = ((*got_docs).is_none() && doc_target.read().is_some())
+        || (shown_course.as_ref().is_some_and(can_read_course_documents) && !purchases_ready);
     let retry_docs = Callback::new(move |_: ()| {
         let mut d = docs;
         d.restart();
@@ -3514,6 +3892,7 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         submit: {
             let course_for_submit = shown_course.clone();
             let access_for_submit = shown_access.clone();
+            let purchases_for_submit = shown_purchases.clone();
             let learner_for_submit = learner_now.clone();
             let due_for_submit = due_now.clone();
             let reason_for_submit = enroll_reason_now.clone();
@@ -3532,10 +3911,11 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                 let Some(value) = access_for_submit.clone() else {
                     return;
                 };
-                let Some(planned) = plan_enroll(
+                let Some(planned) = plan_enroll_purchased(
                     &draft_for_submit.read().clone(),
                     &course,
                     &value,
+                    purchases_for_submit.as_ref(),
                     &learner_for_submit,
                     &due_for_submit,
                     &reason_for_submit,
@@ -3594,7 +3974,9 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
     let review_saving = review_draft.read().is_some() && (*got_review_write).is_none();
     let review_reason_now = review_reason.read().clone();
     let review_actions_now = match (&shown_course, &shown_access) {
-        (Some(course), Some(value)) => course_actions_for(course, value),
+        (Some(course), Some(value)) => {
+            course_actions_for_purchased(course, value, shown_purchases.as_ref())
+        }
         _ => Vec::new(),
     };
     let review_pick_raw = review_pick.read().clone();
@@ -3612,6 +3994,7 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         submit: {
             let course_for_submit = shown_course.clone();
             let access_for_submit = shown_access.clone();
+            let purchases_for_submit = shown_purchases.clone();
             let pick_for_submit = review_pick_now;
             let reason_for_submit = review_reason_now.clone();
             let error_for_submit = review_fail.clone();
@@ -3629,10 +4012,11 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                 let Some(value) = access_for_submit.clone() else {
                     return;
                 };
-                let Some(planned) = plan_course_change(
+                let Some(planned) = plan_course_change_purchased(
                     &draft_for_submit.read().clone(),
                     &course,
                     &value,
+                    purchases_for_submit.as_ref(),
                     pick_for_submit,
                     &reason_for_submit,
                 ) else {
@@ -3680,9 +4064,9 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(course)) => rsx! {
                             {course_detail(course)}
-                            {documents_block("Course material", docs_page.as_ref(), docs_waiting, docs_error.as_ref(), retry_docs)}
-                            {course_review_block(course, shown_access.as_ref(), review_pick_now, &review_reason_now, review_saving, replay_held(&review_draft.read().clone(), review_fail.as_ref()), saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
-                            {enroll_block(course, shown_access.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref()), saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
+                            {documents_block("Course material", docs_page.as_ref(), docs_waiting, docs_blocked, docs_error.as_ref(), retry_docs)}
+                            {course_review_block(course, shown_access.as_ref(), shown_purchases.as_ref(), review_pick_now, &review_reason_now, review_saving, replay_held(&review_draft.read().clone(), review_fail.as_ref()), saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
+                            {enroll_block(course, shown_access.as_ref(), shown_purchases.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref()), saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
                         },
                     View::Ready(None) => not_found("Course not found"),
                 }
@@ -3790,6 +4174,11 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             }
         }
     });
+    let eighth = port.clone();
+    let purchases = use_resource(move || {
+        let p = eighth.clone();
+        async move { p.get_purchase_controls().await }
+    });
     let got = list.read();
     let (items, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => (page.items.clone(), None),
@@ -3830,8 +4219,10 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
     };
+    let got_purchases = purchases.read();
+    let (shown_purchases, _) = purchases_state((*got_purchases).as_ref());
     let act_now = match &shown_detail {
-        Some(detail) => effective_pick(detail, action_pick.read().clone()),
+        Some(detail) => effective_pick_purchased(detail, shown_purchases.as_ref(), action_pick.read().clone()),
         None => action_pick.read().clone(),
     };
     let attendance_now = attendance.read().clone();
@@ -3883,6 +4274,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         expires_on: Callback::new(move |value: String| cert_until_text.set(value)),
         submit: {
             let shown_for_submit = shown_detail.clone();
+            let purchases_for_submit = shown_purchases.clone();
             let att_for_submit = attendance_now.clone();
             let score_for_submit = score_now.clone();
             let evidence_for_submit = evidence_now.clone();
@@ -3902,9 +4294,10 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                 let Some(detail) = shown_for_submit.clone() else {
                     return;
                 };
-                let Some(planned) = plan_draft(
+                let Some(planned) = plan_draft_purchased(
                     &draft_for_submit.read().clone(),
                     &detail,
+                    purchases_for_submit.as_ref(),
                     act_now,
                     &att_for_submit,
                     &score_for_submit,
@@ -3963,6 +4356,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         reason: Callback::new(move |value: String| revoke_reason.set(value)),
         submit: {
             let shown_for_revoke = shown_detail.clone();
+            let purchases_for_revoke = shown_purchases.clone();
             let reason_for_revoke = revoke_reason_now.clone();
             let error_for_revoke = revoke_error.clone();
             let revoke_write_for_submit = revoke_write;
@@ -3976,9 +4370,10 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                 let Some(detail) = shown_for_revoke.clone() else {
                     return;
                 };
-                let Some(planned) = plan_revoke(
+                let Some(planned) = plan_revoke_purchased(
                     &revoke_draft_for_submit.read().clone(),
                     &detail,
+                    purchases_for_revoke.as_ref(),
                     &reason_for_revoke,
                 ) else {
                     return;
@@ -4035,6 +4430,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         election: Callback::new(move |value: String| benefit_election.set(value)),
         check: {
             let shown_for_check = shown_detail.clone();
+            let purchases_for_check = shown_purchases.clone();
             let date_for_check = benefit_date_now.clone();
             let read_for_check = eligibility_read;
             let mut draft_for_check = eligibility_draft;
@@ -4042,9 +4438,10 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                 let Some(detail) = shown_for_check.clone() else {
                     return;
                 };
-                let Some(planned) = plan_eligibility(
+                let Some(planned) = plan_eligibility_purchased(
                     &draft_for_check.read().clone(),
                     &detail,
+                    purchases_for_check.as_ref(),
                     &date_for_check,
                 ) else {
                     return;
@@ -4056,6 +4453,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         },
         consume: {
             let shown_for_consume = shown_detail.clone();
+            let purchases_for_consume = shown_purchases.clone();
             let facts_for_consume = shown_facts.clone();
             let election_for_consume = benefit_election_now.clone();
             let date_for_consume = benefit_date_now.clone();
@@ -4071,9 +4469,10 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                 let Some(detail) = shown_for_consume.clone() else {
                     return;
                 };
-                let Some(planned) = plan_consume(
+                let Some(planned) = plan_consume_purchased(
                     &draft_for_consume.read().clone(),
                     &detail,
+                    purchases_for_consume.as_ref(),
                     facts_for_consume.as_ref(),
                     &election_for_consume,
                     &date_for_consume,
@@ -4220,7 +4619,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
+                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
                         View::Ready(None) => not_found("Assignment not found"),
                     }
                 }
@@ -4312,6 +4711,11 @@ pub fn AssignmentRecord(
             }
         }
     });
+    let seventh = port.clone();
+    let purchases = use_resource(move || {
+        let p = seventh.clone();
+        async move { p.get_purchase_controls().await }
+    });
     let mut doc_target = use_signal(|| None::<(String, i64)>);
     let sixth = port.clone();
     let docs = use_resource(move || {
@@ -4328,8 +4732,13 @@ pub fn AssignmentRecord(
         }
     });
     use_effect(move || {
+        let got_purchases = purchases.read();
+        let (controls, ready) = purchases_state((*got_purchases).as_ref());
         let want = match &*record.read() {
-            Some(Ok(Some(detail))) if can_read_certificate_documents(detail) => {
+            Some(Ok(Some(detail)))
+                if ready
+                    && can_read_certificate_documents_purchased(detail, controls.as_ref()) =>
+            {
                 Some((detail.assignment.id.clone(), detail.version))
             }
             _ => None,
@@ -4366,8 +4775,10 @@ pub fn AssignmentRecord(
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
     };
+    let got_purchases = purchases.read();
+    let (shown_purchases, purchases_ready) = purchases_state((*got_purchases).as_ref());
     let act_now = match &shown_detail {
-        Some(detail) => effective_pick(detail, action_pick.read().clone()),
+        Some(detail) => effective_pick_purchased(detail, shown_purchases.as_ref(), action_pick.read().clone()),
         None => action_pick.read().clone(),
     };
     let attendance_now = attendance.read().clone();
@@ -4421,6 +4832,7 @@ pub fn AssignmentRecord(
         expires_on: Callback::new(move |value: String| cert_until_text.set(value)),
         submit: {
             let shown_for_submit = shown_detail.clone();
+            let purchases_for_submit = shown_purchases.clone();
             let att_for_submit = attendance_now.clone();
             let score_for_submit = score_now.clone();
             let evidence_for_submit = evidence_now.clone();
@@ -4440,9 +4852,10 @@ pub fn AssignmentRecord(
                 let Some(detail) = shown_for_submit.clone() else {
                     return;
                 };
-                let Some(planned) = plan_draft(
+                let Some(planned) = plan_draft_purchased(
                     &draft_for_submit.read().clone(),
                     &detail,
+                    purchases_for_submit.as_ref(),
                     act_now,
                     &att_for_submit,
                     &score_for_submit,
@@ -4499,6 +4912,7 @@ pub fn AssignmentRecord(
         reason: Callback::new(move |value: String| revoke_reason.set(value)),
         submit: {
             let shown_for_revoke = shown_detail.clone();
+            let purchases_for_revoke = shown_purchases.clone();
             let reason_for_revoke = revoke_reason_now.clone();
             let error_for_revoke = revoke_error.clone();
             let revoke_write_for_submit = revoke_write;
@@ -4512,9 +4926,10 @@ pub fn AssignmentRecord(
                 let Some(detail) = shown_for_revoke.clone() else {
                     return;
                 };
-                let Some(planned) = plan_revoke(
+                let Some(planned) = plan_revoke_purchased(
                     &revoke_draft_for_submit.read().clone(),
                     &detail,
+                    purchases_for_revoke.as_ref(),
                     &reason_for_revoke,
                 ) else {
                     return;
@@ -4571,6 +4986,7 @@ pub fn AssignmentRecord(
         election: Callback::new(move |value: String| benefit_election.set(value)),
         check: {
             let shown_for_check = shown_detail.clone();
+            let purchases_for_check = shown_purchases.clone();
             let date_for_check = benefit_date_now.clone();
             let read_for_check = eligibility_read;
             let mut draft_for_check = eligibility_draft;
@@ -4578,9 +4994,10 @@ pub fn AssignmentRecord(
                 let Some(detail) = shown_for_check.clone() else {
                     return;
                 };
-                let Some(planned) = plan_eligibility(
+                let Some(planned) = plan_eligibility_purchased(
                     &draft_for_check.read().clone(),
                     &detail,
+                    purchases_for_check.as_ref(),
                     &date_for_check,
                 ) else {
                     return;
@@ -4592,6 +5009,7 @@ pub fn AssignmentRecord(
         },
         consume: {
             let shown_for_consume = shown_detail.clone();
+            let purchases_for_consume = shown_purchases.clone();
             let facts_for_consume = shown_facts.clone();
             let election_for_consume = benefit_election_now.clone();
             let date_for_consume = benefit_date_now.clone();
@@ -4607,9 +5025,10 @@ pub fn AssignmentRecord(
                 let Some(detail) = shown_for_consume.clone() else {
                     return;
                 };
-                let Some(planned) = plan_consume(
+                let Some(planned) = plan_consume_purchased(
                     &draft_for_consume.read().clone(),
                     &detail,
+                    purchases_for_consume.as_ref(),
                     facts_for_consume.as_ref(),
                     &election_for_consume,
                     &date_for_consume,
@@ -4663,7 +5082,16 @@ pub fn AssignmentRecord(
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let docs_waiting = (*got_docs).is_none() && doc_target.read().is_some();
+    let docs_blocked = purchases_ready
+        && shown_detail.as_ref().is_some_and(|detail| {
+            can_read_certificate_documents(detail)
+                && !can_read_certificate_documents_purchased(detail, shown_purchases.as_ref())
+        });
+    let docs_waiting = ((*got_docs).is_none() && doc_target.read().is_some())
+        || (shown_detail
+            .as_ref()
+            .is_some_and(can_read_certificate_documents)
+            && !purchases_ready);
     let retry_docs = Callback::new(move |_: ()| {
         let mut d = docs;
         d.restart();
@@ -4676,7 +5104,7 @@ pub fn AssignmentRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {documents_block("Completion certificate", docs_page.as_ref(), docs_waiting, docs_error.as_ref(), retry_docs)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
+                    View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {documents_block("Completion certificate", docs_page.as_ref(), docs_waiting, docs_blocked, docs_error.as_ref(), retry_docs)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
                     View::Ready(None) => not_found("Assignment not found"),
                 }
             }
@@ -4727,6 +5155,11 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let fourth = port.clone();
+    let purchases = use_resource(move || {
+        let p = fourth.clone();
+        async move { p.get_purchase_controls().await }
+    });
     let got = list.read();
     let (items, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => (page.items.clone(), None),
@@ -4756,8 +5189,10 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
     };
+    let got_purchases = purchases.read();
+    let (shown_purchases, _) = purchases_state((*got_purchases).as_ref());
     let act_now = match &shown_detail {
-        Some(detail) => effective_pick(detail, action_pick.read().clone()),
+        Some(detail) => effective_pick_purchased(detail, shown_purchases.as_ref(), action_pick.read().clone()),
         None => action_pick.read().clone(),
     };
     let attendance_now = attendance.read().clone();
@@ -4778,6 +5213,7 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         expires_on: Callback::new(move |value: String| cert_until_text.set(value)),
         submit: {
             let shown_for_submit = shown_detail.clone();
+            let purchases_for_submit = shown_purchases.clone();
             let att_for_submit = attendance_now.clone();
             let score_for_submit = score_now.clone();
             let evidence_for_submit = evidence_now.clone();
@@ -4797,9 +5233,10 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                 let Some(detail) = shown_for_submit.clone() else {
                     return;
                 };
-                let Some(planned) = plan_draft(
+                let Some(planned) = plan_draft_purchased(
                     &draft_for_submit.read().clone(),
                     &detail,
+                    purchases_for_submit.as_ref(),
                     act_now,
                     &att_for_submit,
                     &score_for_submit,
@@ -4933,7 +5370,7 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} },
+                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} },
                         View::Ready(None) => not_found("Enrollment not found"),
                     }
                 }
@@ -6162,4 +6599,474 @@ pub fn LearnerRecord(
     person_id: String,
 ) -> Element {
     LearnerSettings(port, holding_slug, Some(person_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::port::{
+        CAP_ASSIGNMENTS, CAP_CERTIFICATES, CAP_COURSES, CAP_LEARNER_REF, CAP_RESULTS,
+        Certificate, PurchaseControl, PurchaseControls,
+    };
+
+    fn ctl(new_work: bool, settle_existing: bool) -> PurchaseControl {
+        PurchaseControl {
+            new_work,
+            settle_existing,
+            history: true,
+            revision: "rev-1".to_owned(),
+        }
+    }
+
+    fn granted() -> PurchaseControls {
+        [
+            (CAP_COURSES, ctl(true, true)),
+            (CAP_ASSIGNMENTS, ctl(true, true)),
+            (CAP_RESULTS, ctl(true, true)),
+            (CAP_CERTIFICATES, ctl(true, true)),
+            (CAP_LEARNER_REF, ctl(true, true)),
+        ]
+        .into_iter()
+        .map(|(cap, control)| (cap.to_owned(), control))
+        .collect()
+    }
+
+    fn with_cap(cap: &str, control: PurchaseControl) -> PurchaseControls {
+        let mut map = granted();
+        map.insert(cap.to_owned(), control);
+        map
+    }
+
+    fn without_cap(cap: &str) -> PurchaseControls {
+        let mut map = granted();
+        map.remove(cap);
+        map
+    }
+
+    fn detail(state: &str, required_for: &str, own: bool, review: bool) -> AssignmentDetail {
+        AssignmentDetail {
+            assignment: Assignment {
+                id: "a1".to_owned(),
+                course_id: "c1".to_owned(),
+                course_title: "Safety basics".to_owned(),
+                learner_name: "Niran".to_owned(),
+                due_date: "2026-01-15".to_owned(),
+                state: state.to_owned(),
+                score_bps: None,
+            },
+            attendance: String::new(),
+            result_evidence: String::new(),
+            completion_reason: String::new(),
+            required_for: required_for.to_owned(),
+            history: Vec::new(),
+            handoff: None,
+            certificate: None,
+            benefit_code: None,
+            version: 2,
+            learner_id: if own { "p1".to_owned() } else { "p2".to_owned() },
+            learner_eligible: true,
+            can_write: true,
+            can_review: review,
+            actor_id: "p1".to_owned(),
+        }
+    }
+
+    fn course(state: &str) -> Course {
+        Course {
+            id: "c1".to_owned(),
+            title: "Safety basics".to_owned(),
+            description: "Work safely".to_owned(),
+            provider: "Internal".to_owned(),
+            duration_min: 60,
+            required_for: String::new(),
+            state: state.to_owned(),
+            version: 2,
+            created_by: "u2".to_owned(),
+        }
+    }
+
+    fn access() -> WorkspaceAccess {
+        WorkspaceAccess {
+            can_write: true,
+            can_review: true,
+            actor_id: "u1".to_owned(),
+            people: vec![Person {
+                id: "p1".to_owned(),
+                name: "Niran".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn purchased_actions_follow_assignment_and_result_settle() {
+        let own = detail("assigned", "", true, false);
+        assert_eq!(actions_for_purchased(&own, None), actions_for(&own));
+        assert_eq!(
+            actions_for_purchased(&own, Some(&granted())),
+            vec![AssignmentAction::Start]
+        );
+        let denied = with_cap(CAP_ASSIGNMENTS, ctl(true, false));
+        assert!(actions_for_purchased(&own, Some(&denied)).is_empty());
+        let absent = without_cap(CAP_ASSIGNMENTS);
+        assert!(actions_for_purchased(&own, Some(&absent)).is_empty());
+    }
+
+    #[test]
+    fn purchased_complete_needs_results_and_certificates_when_required() {
+        let required = detail("in_progress", "CERT-1", true, false);
+        let no_results = with_cap(CAP_RESULTS, ctl(true, false));
+        assert!(actions_for_purchased(&required, Some(&no_results)).is_empty());
+        let no_certs = with_cap(CAP_CERTIFICATES, ctl(true, false));
+        assert!(actions_for_purchased(&required, Some(&no_certs)).is_empty());
+        assert_eq!(
+            actions_for_purchased(&required, Some(&granted())),
+            vec![AssignmentAction::Complete]
+        );
+        let optional = detail("in_progress", "", true, false);
+        assert_eq!(
+            actions_for_purchased(&optional, Some(&no_certs)),
+            vec![AssignmentAction::Complete]
+        );
+    }
+
+    #[test]
+    fn purchased_waive_needs_result_settle_cancel_needs_assignment_settle() {
+        let reviewer = detail("assigned", "", false, true);
+        let no_results = with_cap(CAP_RESULTS, ctl(true, false));
+        assert_eq!(
+            actions_for_purchased(&reviewer, Some(&no_results)),
+            vec![AssignmentAction::Cancel]
+        );
+        assert_eq!(
+            actions_for_purchased(&reviewer, Some(&granted())),
+            vec![AssignmentAction::Waive, AssignmentAction::Cancel]
+        );
+        let no_assignments = with_cap(CAP_ASSIGNMENTS, ctl(true, false));
+        assert!(actions_for_purchased(&reviewer, Some(&no_assignments)).is_empty());
+    }
+
+    #[test]
+    fn purchased_revoke_needs_certificate_settle() {
+        let mut done = detail("completed", "", true, true);
+        done.certificate = Some(Certificate {
+            id: "cert1".to_owned(),
+            completion_kind: "completion".to_owned(),
+            eligibility_code: "ELIG-1".to_owned(),
+            valid_from: "2026-01-10".to_owned(),
+            expires_on: "2027-01-10".to_owned(),
+            evidence_ref: "evidence-1".to_owned(),
+            source_assignment_version: 2,
+            revocation_id: String::new(),
+        });
+        assert!(can_revoke_purchased(&done, None));
+        assert!(can_revoke_purchased(&done, Some(&granted())));
+        let denied = with_cap(CAP_CERTIFICATES, ctl(true, false));
+        assert!(!can_revoke_purchased(&done, Some(&denied)));
+        assert!(plan_revoke_purchased(&None, &done, Some(&denied), "Certificate issued in error").is_none());
+        assert!(plan_revoke_purchased(&None, &done, Some(&granted()), "Certificate issued in error").is_some());
+    }
+
+    #[test]
+    fn purchased_benefit_needs_certificate_history_and_settle() {
+        let mut owned = detail("completed", "", true, false);
+        owned.benefit_code = Some("BC1".to_owned());
+        assert!(can_check_eligibility_purchased(&owned, None));
+        assert!(can_check_eligibility_purchased(&owned, Some(&granted())));
+        let no_history = hist(CAP_CERTIFICATES, false);
+        assert!(!can_check_eligibility_purchased(
+            &owned,
+            Some(&no_history)
+        ));
+        assert!(plan_eligibility_purchased(
+            &None,
+            &owned,
+            Some(&no_history),
+            "2026-02-01"
+        )
+        .is_none());
+        assert!(plan_eligibility_purchased(
+            &None,
+            &owned,
+            Some(&granted()),
+            "2026-02-01"
+        )
+        .is_some());
+        let facts = EligibilityFacts {
+            person_id: "p1".to_owned(),
+            eligibility_code: "BC1".to_owned(),
+            effective_date: "2026-02-01".to_owned(),
+            eligible: true,
+            certificates: Vec::new(),
+        };
+        assert!(can_consume_purchased(
+            &owned,
+            None,
+            Some(&facts),
+            "2026-02-01",
+            "e1"
+        ));
+        assert!(can_consume_purchased(
+            &owned,
+            Some(&granted()),
+            Some(&facts),
+            "2026-02-01",
+            "e1"
+        ));
+        let denied = with_cap(CAP_CERTIFICATES, ctl(true, false));
+        assert!(!can_consume_purchased(
+            &owned,
+            Some(&denied),
+            Some(&facts),
+            "2026-02-01",
+            "e1"
+        ));
+        assert!(plan_consume_purchased(
+            &None,
+            &owned,
+            Some(&denied),
+            Some(&facts),
+            "e1",
+            "2026-02-01"
+        )
+        .is_none());
+        assert!(plan_consume_purchased(
+            &None,
+            &owned,
+            Some(&granted()),
+            Some(&facts),
+            "e1",
+            "2026-02-01"
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn purchased_enroll_needs_all_three_new_work_flags() {
+        let published = course("published");
+        let access = access();
+        assert!(can_enroll_purchased(&published, &access, None));
+        assert!(can_enroll_purchased(&published, &access, Some(&granted())));
+        let no_assignments = with_cap(CAP_ASSIGNMENTS, ctl(false, true));
+        assert!(!can_enroll_purchased(&published, &access, Some(&no_assignments)));
+        let no_courses = with_cap(CAP_COURSES, ctl(false, true));
+        assert!(!can_enroll_purchased(&published, &access, Some(&no_courses)));
+        let no_ref = without_cap(CAP_LEARNER_REF);
+        assert!(!can_enroll_purchased(&published, &access, Some(&no_ref)));
+        assert!(plan_enroll_purchased(
+            &None,
+            &published,
+            &access,
+            Some(&no_ref),
+            "p1",
+            "2026-02-01",
+            "Required safety training"
+        )
+        .is_none());
+        assert!(plan_enroll_purchased(
+            &None,
+            &published,
+            &access,
+            Some(&granted()),
+            "p1",
+            "2026-02-01",
+            "Required safety training"
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn purchased_course_gates_split_publish_from_settle() {
+        let access = access();
+        assert!(can_create_course_purchased(&access, None));
+        let no_new = with_cap(CAP_COURSES, ctl(false, true));
+        assert!(!can_create_course_purchased(&access, Some(&no_new)));
+        assert!(plan_create_course_purchased(
+            &None,
+            &access,
+            Some(&no_new),
+            "New course",
+            "A new course description",
+            "Internal",
+            "60",
+            ""
+        )
+        .is_none());
+        let draft = course("draft");
+        assert_eq!(
+            course_actions_for_purchased(&draft, &access, Some(&no_new)),
+            vec![CourseAction::Reject]
+        );
+        assert_eq!(
+            course_actions_for_purchased(&draft, &access, Some(&granted())),
+            vec![CourseAction::Publish, CourseAction::Reject]
+        );
+        let published = course("published");
+        let no_settle = with_cap(CAP_COURSES, ctl(true, false));
+        assert!(course_actions_for_purchased(&published, &access, Some(&no_settle)).is_empty());
+        assert_eq!(
+            course_actions_for_purchased(&published, &access, Some(&granted())),
+            vec![CourseAction::Retire]
+        );
+        assert!(plan_course_change_purchased(
+            &None,
+            &published,
+            &access,
+            Some(&no_settle),
+            CourseAction::Retire,
+            "Course superseded by a newer version"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn purchased_plan_draft_rejects_package_denied_action() {
+        let own = detail("assigned", "", true, false);
+        let denied = with_cap(CAP_ASSIGNMENTS, ctl(true, false));
+        assert!(plan_draft_purchased(
+            &None,
+            &own,
+            Some(&denied),
+            AssignmentAction::Start,
+            "",
+            "",
+            "",
+            "Started the safety course",
+            "",
+            "",
+            ""
+        )
+        .is_none());
+        assert!(plan_draft_purchased(
+            &None,
+            &own,
+            Some(&granted()),
+            AssignmentAction::Start,
+            "",
+            "",
+            "",
+            "Started the safety course",
+            "",
+            "",
+            ""
+        )
+        .is_some());
+        assert_eq!(
+            effective_pick_purchased(&own, Some(&denied), AssignmentAction::Start),
+            AssignmentAction::Start
+        );
+    }
+
+    fn hist(cap: &str, history: bool) -> PurchaseControls {
+        let mut map = granted();
+        map.insert(
+            cap.to_owned(),
+            PurchaseControl {
+                new_work: true,
+                settle_existing: true,
+                history,
+                revision: "rev-1".to_owned(),
+            },
+        );
+        map
+    }
+
+    #[test]
+    fn purchased_metric_history_gates() {
+        let completions = ExecutiveMetricKind::Completions;
+        let overdue = ExecutiveMetricKind::OverdueRequired;
+        assert!(metric_allowed(completions, None));
+        assert!(metric_allowed(overdue, None));
+        assert!(metric_allowed(completions, Some(&granted())));
+        assert!(metric_allowed(overdue, Some(&granted())));
+        let no_assignments = hist(CAP_ASSIGNMENTS, false);
+        assert!(!metric_allowed(completions, Some(&no_assignments)));
+        assert!(!metric_allowed(overdue, Some(&no_assignments)));
+        let no_results = hist(CAP_RESULTS, false);
+        assert!(!metric_allowed(completions, Some(&no_results)));
+        assert!(metric_allowed(overdue, Some(&no_results)));
+        let absent = without_cap(CAP_RESULTS);
+        assert!(!metric_allowed(completions, Some(&absent)));
+        assert!(metric_allowed(overdue, Some(&absent)));
+        assert!(plan_metric_purchased(
+            &None,
+            Some(&no_results),
+            completions,
+            MetricBreakdown::Month,
+            "2026-01-01",
+            "2026-04-01"
+        )
+        .is_none());
+        assert!(plan_metric_purchased(
+            &None,
+            Some(&no_results),
+            overdue,
+            MetricBreakdown::Default,
+            "",
+            ""
+        )
+        .is_some());
+        assert!(plan_metric_purchased(
+            &None,
+            Some(&granted()),
+            completions,
+            MetricBreakdown::Month,
+            "2026-04-01",
+            "2026-01-01"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn purchased_document_history_gates() {
+        let course = course("published");
+        assert!(can_read_course_documents_purchased(&course, None));
+        assert!(can_read_course_documents_purchased(
+            &course,
+            Some(&granted())
+        ));
+        let no_courses = hist(CAP_COURSES, false);
+        assert!(!can_read_course_documents_purchased(
+            &course,
+            Some(&no_courses)
+        ));
+        let absent = without_cap(CAP_COURSES);
+        assert!(!can_read_course_documents_purchased(
+            &course,
+            Some(&absent)
+        ));
+        let done = detail("completed", "", true, false);
+        assert!(can_read_certificate_documents_purchased(&done, None));
+        assert!(can_read_certificate_documents_purchased(
+            &done,
+            Some(&granted())
+        ));
+        let no_certs = hist(CAP_CERTIFICATES, false);
+        assert!(!can_read_certificate_documents_purchased(
+            &done,
+            Some(&no_certs)
+        ));
+        let not_own = detail("completed", "", false, false);
+        assert!(!can_read_certificate_documents_purchased(
+            &not_own,
+            Some(&granted())
+        ));
+    }
+
+    #[test]
+    fn purchases_state_fails_closed_until_ready() {
+        let waiting: Option<Result<Option<PurchaseControls>, LearnError>> = None;
+        assert_eq!(
+            purchases_state(&waiting),
+            (Some(PurchaseControls::new()), false)
+        );
+        let failed = Some(Err(LearnError::Unauthorized));
+        assert_eq!(
+            purchases_state(&failed),
+            (Some(PurchaseControls::new()), false)
+        );
+        let absent = Some(Ok(None));
+        assert_eq!(purchases_state(&absent), (None, true));
+        let ready = Some(Ok(Some(granted())));
+        assert_eq!(purchases_state(&ready), (Some(granted()), true));
+    }
 }

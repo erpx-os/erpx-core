@@ -316,6 +316,15 @@ fn error_lines_and_retry_flags() {
     assert!(error_line(&LearnError::Unauthorized).contains("Sign-in required"));
     assert!(retryable(&LearnError::Unauthorized));
     assert_eq!(
+        error_line(&LearnError::PackageRequired),
+        "Your current Company package does not include this Learning command."
+    );
+    assert!(!retryable(&LearnError::PackageRequired));
+    assert!(!replay_held(
+        &Some("held".to_owned()),
+        Some(&LearnError::PackageRequired)
+    ));
+    assert_eq!(
         error_line(&LearnError::NotFound),
         "That record was not found."
     );
@@ -698,12 +707,24 @@ fn http_get_assignment_id_mismatch_is_unavailable() {
 }
 
 #[test]
-fn http_denied_list_is_unauthorized_not_empty() {
+fn http_denied_list_is_package_required_not_empty() {
     let port = http(Rec::new(
         403,
         r#"{"error":{"code":"PACKAGE_REQUIRED","message":"This Learning work requires its purchased capability or retained history."}}"#,
     ));
     let err = run(port.list_courses()).expect_err("denied list must fail");
+    assert_eq!(err, LearnError::PackageRequired);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"LEARNING_PURCHASE_REQUIRED","message":"Your current Company package does not include this Learning command."}}"#,
+    ));
+    let err = run(port.list_courses()).expect_err("purchase denied list must fail");
+    assert_eq!(err, LearnError::PackageRequired);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.list_courses()).expect_err("generic forbidden list must fail");
     assert_eq!(err, LearnError::Unauthorized);
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_assignment("a1")).expect_err("transport failure must fail");
@@ -879,6 +900,18 @@ fn http_get_course_transport_and_denied_are_errors_not_none() {
         r#"{"error":{"code":"PACKAGE_REQUIRED","message":"This Learning work requires its purchased capability or retained history."}}"#,
     ));
     let err = run(port.get_course("c1")).expect_err("denied course must fail");
+    assert_eq!(err, LearnError::PackageRequired);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"LEARNING_PURCHASE_REQUIRED","message":"Your current Company package does not include this Learning command."}}"#,
+    ));
+    let err = run(port.get_course("c1")).expect_err("purchase denied course must fail");
+    assert_eq!(err, LearnError::PackageRequired);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_course("c1")).expect_err("generic forbidden course must fail");
     assert_eq!(err, LearnError::Unauthorized);
 }
 

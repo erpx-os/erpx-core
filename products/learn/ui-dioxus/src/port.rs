@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -339,6 +340,52 @@ pub struct WorkspaceAccess {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseControl {
+    pub new_work: bool,
+    pub settle_existing: bool,
+    pub history: bool,
+    pub revision: String,
+}
+
+pub type PurchaseControls = BTreeMap<String, PurchaseControl>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PurchasePurpose {
+    NewWork,
+    SettleExisting,
+    History,
+}
+
+impl PurchasePurpose {
+    pub fn granted(self, control: &PurchaseControl) -> bool {
+        match self {
+            Self::NewWork => control.new_work,
+            Self::SettleExisting => control.settle_existing,
+            Self::History => control.history,
+        }
+    }
+}
+
+pub const CAP_COURSES: &str = "learn.courses";
+pub const CAP_ASSIGNMENTS: &str = "learn.assignments";
+pub const CAP_RESULTS: &str = "learn.results";
+pub const CAP_CERTIFICATES: &str = "learn.certificates";
+pub const CAP_LEARNER_REF: &str = "people.learner-reference";
+
+pub fn purchased(
+    controls: Option<&PurchaseControls>,
+    capability: &str,
+    purpose: PurchasePurpose,
+) -> bool {
+    match controls {
+        None => true,
+        Some(map) => map
+            .get(capability)
+            .is_some_and(|control| purpose.granted(control)),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkerAccount {
     pub id: String,
     pub name: String,
@@ -565,6 +612,7 @@ pub struct DocumentPage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LearnError {
     Unauthorized,
+    PackageRequired,
     NotFound,
     Unavailable(String),
     Invalid(String),
@@ -574,6 +622,7 @@ impl fmt::Display for LearnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LearnError::Unauthorized => write!(f, "unauthorized"),
+            LearnError::PackageRequired => write!(f, "package required"),
             LearnError::NotFound => write!(f, "not found"),
             LearnError::Unavailable(message) => write!(f, "unavailable: {message}"),
             LearnError::Invalid(message) => write!(f, "invalid request: {message}"),
@@ -742,6 +791,10 @@ pub trait LearnPort: Send + Sync {
                 "This workspace cannot read learning metrics.".into(),
             ))
         })
+    }
+
+    fn get_purchase_controls<'a>(&'a self) -> Fut<'a, Option<PurchaseControls>> {
+        Box::pin(async move { Ok(None) })
     }
 
     fn get_worker_startup<'a>(
@@ -1095,6 +1148,11 @@ impl FetchError {
         match self {
             FetchError::Transport(message) => LearnError::Unavailable(message),
             FetchError::Invalid(message) => LearnError::Invalid(message),
+            FetchError::Http {
+                code: Some(code), ..
+            } if code == "PACKAGE_REQUIRED" || code == "LEARNING_PURCHASE_REQUIRED" => {
+                LearnError::PackageRequired
+            }
             FetchError::Http {
                 status, message, ..
             } => match status {
@@ -2483,6 +2541,50 @@ fn data_of(body: &str) -> Result<Value, LearnError> {
         .ok_or_else(|| LearnError::Unavailable("missing data envelope".into()))
 }
 
+fn purchases_of(data: &Value) -> Result<Option<PurchaseControls>, LearnError> {
+    let Some(raw) = data.get("purchases") else {
+        return Ok(None);
+    };
+    let malformed =
+        || LearnError::Unavailable("malformed purchases in Learning workspace".into());
+    let Some(object) = raw.as_object() else {
+        return Err(malformed());
+    };
+    let mut out = PurchaseControls::new();
+    for (capability, control) in object {
+        let Some(fields) = control.as_object() else {
+            return Err(malformed());
+        };
+        let new_work = fields
+            .get("newWork")
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?;
+        let settle_existing = fields
+            .get("settleExisting")
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?;
+        let history = fields
+            .get("history")
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?;
+        let revision = fields
+            .get("revision")
+            .and_then(Value::as_str)
+            .ok_or_else(malformed)?
+            .to_owned();
+        out.insert(
+            capability.clone(),
+            PurchaseControl {
+                new_work,
+                settle_existing,
+                history,
+                revision,
+            },
+        );
+    }
+    Ok(Some(out))
+}
+
 fn course_rows(data: &Value) -> Result<Vec<Course>, LearnError> {
     let rows = data.get("courses").and_then(Value::as_array).ok_or_else(|| {
         LearnError::Unavailable("missing courses in Learning response".into())
@@ -3062,6 +3164,14 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
         })
     }
 
+    fn get_purchase_controls<'a>(&'a self) -> Fut<'a, Option<PurchaseControls>> {
+        Box::pin(async move {
+            let reply = self.get("/workspace")?;
+            let data = data_of(&reply.body)?;
+            purchases_of(&data)
+        })
+    }
+
     fn get_worker_startup<'a>(
         &'a self,
         selection: &'a WorkerSelection,
@@ -3331,5 +3441,80 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
             }
             Ok(WorkerOutcome { receipt, view })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn control(new_work: bool, settle_existing: bool, history: bool) -> PurchaseControl {
+        PurchaseControl {
+            new_work,
+            settle_existing,
+            history,
+            revision: "rev-1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn purchased_absent_map_passes_and_absent_capability_denies() {
+        assert!(purchased(None, CAP_COURSES, PurchasePurpose::NewWork));
+        assert!(purchased(None, CAP_ASSIGNMENTS, PurchasePurpose::History));
+        let empty = PurchaseControls::new();
+        assert!(!purchased(Some(&empty), CAP_COURSES, PurchasePurpose::NewWork));
+        let mut map = PurchaseControls::new();
+        map.insert(CAP_COURSES.to_owned(), control(true, false, true));
+        assert!(purchased(Some(&map), CAP_COURSES, PurchasePurpose::NewWork));
+        assert!(!purchased(
+            Some(&map),
+            CAP_COURSES,
+            PurchasePurpose::SettleExisting
+        ));
+        assert!(purchased(Some(&map), CAP_COURSES, PurchasePurpose::History));
+        assert!(!purchased(
+            Some(&map),
+            CAP_ASSIGNMENTS,
+            PurchasePurpose::NewWork
+        ));
+    }
+
+    #[test]
+    fn purchases_of_absent_empty_and_valid() {
+        assert_eq!(purchases_of(&serde_json::json!({})), Ok(None));
+        assert_eq!(
+            purchases_of(&serde_json::json!({"purchases": {}})),
+            Ok(Some(PurchaseControls::new()))
+        );
+        let parsed = purchases_of(&serde_json::json!({
+            "purchases": {
+                "learn.courses": {"newWork": true, "settleExisting": false, "history": true, "revision": "rev-9"}
+            }
+        }))
+        .expect("valid purchases");
+        let controls = parsed.expect("present map");
+        let course = controls.get(CAP_COURSES).expect("courses capability");
+        assert!(course.new_work);
+        assert!(!course.settle_existing);
+        assert!(course.history);
+        assert_eq!(course.revision, "rev-9");
+        assert_eq!(controls.len(), 1);
+    }
+
+    #[test]
+    fn purchases_of_malformed_is_unavailable() {
+        let cases = [
+            serde_json::json!({"purchases": []}),
+            serde_json::json!({"purchases": {"learn.courses": true}}),
+            serde_json::json!({"purchases": {"learn.courses": {"newWork": true, "settleExisting": true, "revision": "r"}}}),
+            serde_json::json!({"purchases": {"learn.courses": {"newWork": "yes", "settleExisting": true, "history": true, "revision": "r"}}}),
+            serde_json::json!({"purchases": {"learn.courses": {"newWork": true, "settleExisting": true, "history": true, "revision": 7}}}),
+        ];
+        for case in cases {
+            assert!(
+                matches!(purchases_of(&case), Err(LearnError::Unavailable(_))),
+                "{case}"
+            );
+        }
     }
 }
