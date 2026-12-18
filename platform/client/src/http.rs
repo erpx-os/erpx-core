@@ -184,10 +184,34 @@ struct Pending {
     stamp: Option<(String, String)>,
 }
 
+const REQUESTED_COMPANY_HEADER: &str = "x-erpx-requested-company";
+
+fn valid_company_selector(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && !value.starts_with(' ')
+        && !value.ends_with(' ')
+        && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+}
+
+fn with_requested_company(headers: &mut Vec<(String, String)>, selector: Option<String>) {
+    let Some(selector) = selector.filter(|value| valid_company_selector(value)) else {
+        return;
+    };
+    if headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case(REQUESTED_COMPANY_HEADER))
+    {
+        return;
+    }
+    headers.push((REQUESTED_COMPANY_HEADER.to_owned(), selector));
+}
+
 pub struct HttpInbox<T: Transport> {
     base: String,
     slug: String,
     headers: Vec<(String, String)>,
+    requested_company: Option<String>,
     context: Option<Context>,
     work_context: Option<WorkContext>,
     work_error: Option<String>,
@@ -217,6 +241,7 @@ impl<T: Transport> HttpInbox<T> {
             base: base_url.into().trim_end_matches('/').to_owned(),
             slug: holding_slug.into(),
             headers,
+            requested_company: None,
             context: None,
             work_context: None,
             work_error: None,
@@ -238,6 +263,11 @@ impl<T: Transport> HttpInbox<T> {
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_requested_company(mut self, selector: Option<String>) -> Self {
+        self.requested_company = selector.filter(|value| valid_company_selector(value));
         self
     }
 
@@ -741,9 +771,12 @@ impl<T: Transport> HttpInbox<T> {
             !HEADER_NAMES
                 .iter()
                 .any(|seen| seen.eq_ignore_ascii_case(name))
+                && !name.eq_ignore_ascii_case(REQUESTED_COMPANY_HEADER)
         });
         if let Some(context) = &self.context {
             headers.extend(context.headers());
+        } else {
+            with_requested_company(&mut headers, self.requested_company.clone());
         }
         headers.extend(extra.iter().cloned());
         headers
@@ -1639,8 +1672,8 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClientProbe, HttpError, HttpInbox, Transport, TransportResponse, WorkContext, ensure_ok,
-        evaluate_probe, parse_error, parse_work_context,
+        ClientProbe, Context, HttpError, HttpInbox, Transport, TransportResponse, WorkContext,
+        ensure_ok, evaluate_probe, parse_error, parse_work_context, with_requested_company,
     };
     use crate::InboxPort;
     use std::cell::RefCell;
@@ -2495,6 +2528,182 @@ mod tests {
         assert_eq!(
             calls.borrow()[2],
             "https://acme.example.test/api/v1/holdings/acme/inbox/notifications/n%2Fa%3Fb%25%2B/state"
+        );
+    }
+
+    struct Spy {
+        queue: RefCell<VecDeque<TransportResponse>>,
+        seen: Rc<RefCell<Vec<(String, Vec<(String, String)>)>>>,
+    }
+
+    impl Spy {
+        fn new(
+            bodies: Vec<TransportResponse>,
+        ) -> (Self, Rc<RefCell<Vec<(String, Vec<(String, String)>)>>>) {
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            (
+                Self {
+                    queue: RefCell::new(bodies.into()),
+                    seen: seen.clone(),
+                },
+                seen,
+            )
+        }
+
+        fn take(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.seen
+                .borrow_mut()
+                .push((url.to_owned(), headers.to_owned()));
+            Ok(self
+                .queue
+                .borrow_mut()
+                .pop_front()
+                .expect("scripted response"))
+        }
+    }
+
+    impl Transport for Spy {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.take(url, headers)
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.take(url, headers)
+        }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.take(url, headers)
+        }
+    }
+
+    fn header_values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+        headers
+            .iter()
+            .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn requested_company_helper_is_single_and_validated() {
+        let mut headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+        with_requested_company(&mut headers, Some("beacon-co".to_owned()));
+        assert_eq!(headers.len(), 2);
+        assert_eq!(
+            headers[1],
+            ("x-erpx-requested-company".to_owned(), "beacon-co".to_owned())
+        );
+        with_requested_company(&mut headers, Some("acme-co".to_owned()));
+        assert_eq!(headers.len(), 2);
+        with_requested_company(&mut headers, Some("bad\nco".to_owned()));
+        assert_eq!(headers.len(), 2);
+        let mut empty: Vec<(String, String)> = Vec::new();
+        with_requested_company(&mut empty, None);
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn selector_is_sent_on_context_fetch_before_context_is_held() {
+        let (spy, seen) = Spy::new(vec![ok(CTX_A)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_requested_company(Some("beacon-co".to_owned()));
+        inbox.fetch_work_context().unwrap();
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].0.ends_with("/field-service/work-roles/context"));
+        assert_eq!(
+            header_values(&seen[0].1, "x-erpx-requested-company"),
+            vec!["beacon-co"]
+        );
+        assert!(header_values(&seen[0].1, "x-erpx-context-company").is_empty());
+    }
+
+    #[test]
+    fn no_selector_means_no_requested_company_header() {
+        let (spy, seen) = Spy::new(vec![ok(CTX_A)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy);
+        inbox.fetch_work_context().unwrap();
+        let seen = seen.borrow();
+        assert_eq!(
+            header_values(&seen[0].1, "x-erpx-requested-company"),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn held_context_suppresses_stale_selector() {
+        let (spy, seen) = Spy::new(vec![ok(CTX_A)]);
+        let context = Context::new("co-a", "as-a", 7, 3, None, None).unwrap();
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_requested_company(Some("stale-co".to_owned()))
+            .with_context(context);
+        inbox.fetch_work_context().unwrap();
+        let seen = seen.borrow();
+        assert_eq!(
+            header_values(&seen[0].1, "x-erpx-requested-company"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            header_values(&seen[0].1, "x-erpx-context-company"),
+            vec!["co-a"]
+        );
+    }
+
+    #[test]
+    fn invalid_selector_is_never_sent() {
+        for selector in ["bad\nco", " acme-co", "acme-co ", "", "café"] {
+            let (spy, seen) = Spy::new(vec![ok(CTX_A)]);
+            let mut inbox =
+                HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+                    .with_requested_company(Some(selector.to_owned()));
+            inbox.fetch_work_context().unwrap();
+            let seen = seen.borrow();
+            assert!(
+                header_values(&seen[0].1, "x-erpx-requested-company").is_empty(),
+                "{selector:?}"
+            );
+        }
+        let long = "a".repeat(201);
+        let (spy, seen) = Spy::new(vec![ok(CTX_A)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_requested_company(Some(long));
+        inbox.fetch_work_context().unwrap();
+        let seen = seen.borrow();
+        assert!(header_values(&seen[0].1, "x-erpx-requested-company").is_empty());
+    }
+
+    #[test]
+    fn caller_supplied_requested_company_is_replaced_by_the_derived_one() {
+        let (spy, seen) = Spy::new(vec![ok(CTX_A)]);
+        let headers = vec![(
+            "X-ERPX-Requested-Company".to_owned(),
+            "caller-co".to_owned(),
+        )];
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", headers, spy)
+            .with_requested_company(Some("beacon-co".to_owned()));
+        inbox.fetch_work_context().unwrap();
+        let seen = seen.borrow();
+        assert_eq!(
+            header_values(&seen[0].1, "x-erpx-requested-company"),
+            vec!["beacon-co"]
         );
     }
 }

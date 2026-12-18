@@ -304,6 +304,19 @@ fn clear_company_selector() {
 #[cfg(not(target_arch = "wasm32"))]
 fn clear_company_selector() {}
 
+#[cfg(target_arch = "wasm32")]
+fn stored_company_selector() -> Option<String> {
+    let storage =
+        web_sys::window().and_then(|window| window.session_storage().ok().flatten())?;
+    let value = storage.get_item(SELECTOR_KEY).ok().flatten()?;
+    valid_company_selector(&value).then_some(value)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn stored_company_selector() -> Option<String> {
+    None
+}
+
 fn apply_company_selector(work: Option<&erpx_client::WorkContext>, expired: bool, denied: bool) {
     let Some(selector) = try_consume_context::<CompanySelector>() else {
         return;
@@ -1103,6 +1116,23 @@ fn trap_next(current: usize, count: usize, reverse: bool) -> usize {
         0
     } else {
         current + 1
+    }
+}
+
+fn rove(current: usize, count: usize, key: &Key) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::ArrowDown | NamedKey::ArrowRight) => {
+            Some(trap_next(current, count, false))
+        }
+        Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft) => {
+            Some(trap_next(current, count, true))
+        }
+        Key::Named(NamedKey::Home) => Some(0),
+        Key::Named(NamedKey::End) => Some(count - 1),
+        _ => None,
     }
 }
 
@@ -2824,7 +2854,8 @@ fn live_inbox() -> (
     let slug = config.slug.clone();
     let transport = client_transport(config.fingerprint.clone());
     let mut http =
-        erpx_client::HttpInbox::new(config.base.clone(), slug.clone(), headers, transport);
+        erpx_client::HttpInbox::new(config.base.clone(), slug.clone(), headers, transport)
+            .with_requested_company(stored_company_selector());
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -3026,9 +3057,16 @@ fn FinanceAppView(port: FinPort, slug: String) -> Element {
     erpx_finance_product_ui::FinanceApp(port.0, slug)
 }
 
+const FIN_IDS: [&str; 21] = [
+    "fx-fin-0", "fx-fin-1", "fx-fin-2", "fx-fin-3", "fx-fin-4", "fx-fin-5", "fx-fin-6",
+    "fx-fin-7", "fx-fin-8", "fx-fin-9", "fx-fin-10", "fx-fin-11", "fx-fin-12", "fx-fin-13",
+    "fx-fin-14", "fx-fin-15", "fx-fin-16", "fx-fin-17", "fx-fin-18", "fx-fin-19", "fx-fin-20",
+];
+
 #[component]
 fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> Element {
     let mut screen = use_signal(|| FinanceScreen::Home);
+    let mut fin_focus = use_signal(|| 0usize);
     let mut invoice_text = use_signal(String::new);
     let mut invoice_id = use_signal(|| None::<String>);
     let mut journal_text = use_signal(String::new);
@@ -3049,10 +3087,21 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
     rsx! {
         section { class: "fx-card", aria_label: "Finance",
             nav { class: "fx-tiles", aria_label: "Finance screens",
+                onkeydown: move |evt| {
+                    let key = evt.key();
+                    let current = *fin_focus.read();
+                    if let Some(i) = rove(current, FIN_IDS.len(), &key) {
+                        evt.prevent_default();
+                        fin_focus.set(i);
+                        focus_id(FIN_IDS[i]);
+                    }
+                },
                 button {
                     class: if now == FinanceScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::Home { "true" } else { "false" },
+                    id: FIN_IDS[0],
                     aria_label: "Open finance home",
+                    onfocus: move |_| fin_focus.set(0),
                     onclick: move |_| screen.set(FinanceScreen::Home),
                     span { class: "fx-tile-label", "Home" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3060,7 +3109,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::Invoices { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::Invoices { "true" } else { "false" },
+                    id: FIN_IDS[1],
                     aria_label: "Open invoices",
+                    onfocus: move |_| fin_focus.set(1),
                     onclick: move |_| screen.set(FinanceScreen::Invoices),
                     span { class: "fx-tile-label", "Invoices" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3068,7 +3119,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::Invoice { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::Invoice { "true" } else { "false" },
+                    id: FIN_IDS[2],
                     aria_label: "Open invoice",
+                    onfocus: move |_| fin_focus.set(2),
                     onclick: move |_| screen.set(FinanceScreen::Invoice),
                     span { class: "fx-tile-label", "Invoice" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3076,7 +3129,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::Journals { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::Journals { "true" } else { "false" },
+                    id: FIN_IDS[3],
                     aria_label: "Open journals",
+                    onfocus: move |_| fin_focus.set(3),
                     onclick: move |_| screen.set(FinanceScreen::Journals),
                     span { class: "fx-tile-label", "Journals" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3084,7 +3139,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::NewJournal { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::NewJournal { "true" } else { "false" },
+                    id: FIN_IDS[4],
                     aria_label: "Open new journal",
+                    onfocus: move |_| fin_focus.set(4),
                     onclick: move |_| screen.set(FinanceScreen::NewJournal),
                     span { class: "fx-tile-label", "New journal" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3092,7 +3149,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::Journal { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::Journal { "true" } else { "false" },
+                    id: FIN_IDS[5],
                     aria_label: "Open journal",
+                    onfocus: move |_| fin_focus.set(5),
                     onclick: move |_| screen.set(FinanceScreen::Journal),
                     span { class: "fx-tile-label", "Journal" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3100,7 +3159,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::Bank { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::Bank { "true" } else { "false" },
+                    id: FIN_IDS[6],
                     aria_label: "Open bank reconciliation",
+                    onfocus: move |_| fin_focus.set(6),
                     onclick: move |_| screen.set(FinanceScreen::Bank),
                     span { class: "fx-tile-label", "Bank reconciliation" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3108,7 +3169,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::Payments { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::Payments { "true" } else { "false" },
+                    id: FIN_IDS[7],
                     aria_label: "Open payments",
+                    onfocus: move |_| fin_focus.set(7),
                     onclick: move |_| screen.set(FinanceScreen::Payments),
                     span { class: "fx-tile-label", "Payments" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3116,7 +3179,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::Payment { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::Payment { "true" } else { "false" },
+                    id: FIN_IDS[8],
                     aria_label: "Open payment",
+                    onfocus: move |_| fin_focus.set(8),
                     onclick: move |_| screen.set(FinanceScreen::Payment),
                     span { class: "fx-tile-label", "Payment" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3124,7 +3189,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::Refunds { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::Refunds { "true" } else { "false" },
+                    id: FIN_IDS[9],
                     aria_label: "Open refunds",
+                    onfocus: move |_| fin_focus.set(9),
                     onclick: move |_| screen.set(FinanceScreen::Refunds),
                     span { class: "fx-tile-label", "Refunds" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3132,7 +3199,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::Refund { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::Refund { "true" } else { "false" },
+                    id: FIN_IDS[10],
                     aria_label: "Open refund",
+                    onfocus: move |_| fin_focus.set(10),
                     onclick: move |_| screen.set(FinanceScreen::Refund),
                     span { class: "fx-tile-label", "Refund" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3140,7 +3209,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::Books { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::Books { "true" } else { "false" },
+                    id: FIN_IDS[11],
                     aria_label: "Open books",
+                    onfocus: move |_| fin_focus.set(11),
                     onclick: move |_| screen.set(FinanceScreen::Books),
                     span { class: "fx-tile-label", "Books" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3148,7 +3219,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::DueDrafts { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::DueDrafts { "true" } else { "false" },
+                    id: FIN_IDS[12],
                     aria_label: "Open due drafts",
+                    onfocus: move |_| fin_focus.set(12),
                     onclick: move |_| screen.set(FinanceScreen::DueDrafts),
                     span { class: "fx-tile-label", "Due drafts" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3156,7 +3229,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::BookAdjustments { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::BookAdjustments { "true" } else { "false" },
+                    id: FIN_IDS[13],
                     aria_label: "Open book adjustments",
+                    onfocus: move |_| fin_focus.set(13),
                     onclick: move |_| screen.set(FinanceScreen::BookAdjustments),
                     span { class: "fx-tile-label", "Book adjustments" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3164,7 +3239,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::Accruals { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::Accruals { "true" } else { "false" },
+                    id: FIN_IDS[14],
                     aria_label: "Open accruals",
+                    onfocus: move |_| fin_focus.set(14),
                     onclick: move |_| screen.set(FinanceScreen::Accruals),
                     span { class: "fx-tile-label", "Accruals" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3172,7 +3249,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::YearClosings { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::YearClosings { "true" } else { "false" },
+                    id: FIN_IDS[15],
                     aria_label: "Open fiscal closings",
+                    onfocus: move |_| fin_focus.set(15),
                     onclick: move |_| screen.set(FinanceScreen::YearClosings),
                     span { class: "fx-tile-label", "Fiscal closings" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3180,7 +3259,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::Periods { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::Periods { "true" } else { "false" },
+                    id: FIN_IDS[16],
                     aria_label: "Open periods",
+                    onfocus: move |_| fin_focus.set(16),
                     onclick: move |_| screen.set(FinanceScreen::Periods),
                     span { class: "fx-tile-label", "Periods" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3188,7 +3269,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::Engines { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::Engines { "true" } else { "false" },
+                    id: FIN_IDS[17],
                     aria_label: "Open calculations",
+                    onfocus: move |_| fin_focus.set(17),
                     onclick: move |_| screen.set(FinanceScreen::Engines),
                     span { class: "fx-tile-label", "Calculations" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3196,7 +3279,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::AssetPolicies { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::AssetPolicies { "true" } else { "false" },
+                    id: FIN_IDS[18],
                     aria_label: "Open asset policies",
+                    onfocus: move |_| fin_focus.set(18),
                     onclick: move |_| screen.set(FinanceScreen::AssetPolicies),
                     span { class: "fx-tile-label", "Asset policies" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3204,7 +3289,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::AccountingProfiles { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::AccountingProfiles { "true" } else { "false" },
+                    id: FIN_IDS[19],
                     aria_label: "Open accounting profiles",
+                    onfocus: move |_| fin_focus.set(19),
                     onclick: move |_| screen.set(FinanceScreen::AccountingProfiles),
                     span { class: "fx-tile-label", "Accounting profiles" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -3212,7 +3299,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 button {
                     class: if now == FinanceScreen::App { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == FinanceScreen::App { "true" } else { "false" },
+                    id: FIN_IDS[20],
                     aria_label: "Open finance app",
+                    onfocus: move |_| fin_focus.set(20),
                     onclick: move |_| screen.set(FinanceScreen::App),
                     span { class: "fx-tile-label", "Finance app" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
@@ -15107,6 +15196,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut pending = use_signal(|| None::<String>);
     let mut drawer_open = use_signal(|| false);
     let mut drawer_focus = use_signal(|| 0usize);
+    let mut ctx_focus = use_signal(|| 0usize);
+    let mut sum_focus = use_signal(|| 0usize);
+    let mut area_focus = use_signal(|| 0usize);
+    let mut sec_focus = use_signal(|| 0usize);
     let mut error = use_signal(|| None::<String>);
     let mut notice = use_signal(|| None::<String>);
     let land = landing(state.read().0.work_context(), state.read().0.preference());
@@ -15563,6 +15656,14 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         "Try another filter or a different search."
     };
     let shown_ids: Vec<u64> = shown.iter().map(|row| row.id).collect();
+    let ctx_ids: Vec<String> = (0..=ctx_nav.len())
+        .map(|i| format!("fx-tile-ctx-{i}"))
+        .collect();
+    let sum_ids = ["fx-tile-sum-0", "fx-tile-sum-1", "fx-tile-sum-2"];
+    let area_ids: Vec<String> = (0..areas.len())
+        .map(|i| format!("fx-tile-area-{i}"))
+        .collect();
+    let sec_ids: Vec<String> = (0..secs.len()).map(|i| format!("fx-tile-sec-{i}")).collect();
     let query_text = query.read().clone();
     let detail_error = preserved_error(error.read().clone().as_deref());
     let load_retry = preserved_error(load_error.as_deref())
@@ -15610,10 +15711,21 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             }
             if !ctx_nav.is_empty() {
                 nav { class: "fx-tiles", aria_label: "Work context",
+                    onkeydown: move |evt| {
+                        let key = evt.key();
+                        let current = *ctx_focus.read();
+                        if let Some(i) = rove(current, ctx_ids.len(), &key) {
+                            evt.prevent_default();
+                            ctx_focus.set(i);
+                            focus_id(&ctx_ids[i]);
+                        }
+                    },
                     button {
+                        id: "fx-tile-ctx-0",
                         class: if area_now.is_none() { "fx-tile fx-tile-active" } else { "fx-tile" },
                         aria_pressed: if area_now.is_none() { "true" } else { "false" },
                         aria_label: "Open area: All tasks",
+                        onfocus: move |_| ctx_focus.set(0),
                         onclick: move |_| {
                             cancel_link(want, link_pages, link_stamp);
                             area.set(None);
@@ -15625,12 +15737,14 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         }
                         span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                     }
-                    for item in ctx_nav.clone() {
+                    for (i, item) in ctx_nav.clone().into_iter().enumerate() {
                         button {
                             key: "{item.term}",
+                            id: format!("fx-tile-ctx-{}", i + 1),
                             class: if area_now.as_deref() == Some(item.term.as_str()) { "fx-tile fx-tile-active" } else { "fx-tile" },
                             aria_pressed: if area_now.as_deref() == Some(item.term.as_str()) { "true" } else { "false" },
                             aria_label: "Open area: {item.label}",
+                            onfocus: move |_| ctx_focus.set(i + 1),
                             onclick: move |_| {
                                 cancel_link(want, link_pages, link_stamp);
                                 area.set(Some(item.term.clone()));
@@ -15643,9 +15757,20 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
             }
             section { class: "fx-tiles", aria_label: "Task summary",
+                onkeydown: move |evt| {
+                    let key = evt.key();
+                    let current = *sum_focus.read();
+                    if let Some(i) = rove(current, sum_ids.len(), &key) {
+                        evt.prevent_default();
+                        sum_focus.set(i);
+                        focus_id(sum_ids[i]);
+                    }
+                },
                 button {
+                    id: sum_ids[0],
                     class: if *filter.read() == Filter::Open { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if *filter.read() == Filter::Open { "true" } else { "false" },
+                    onfocus: move |_| sum_focus.set(0),
                     onclick: move |_| {
                         cancel_link(want, link_pages, link_stamp);
                         filter.set(Filter::Open);
@@ -15657,8 +15782,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
                 button {
+                    id: sum_ids[1],
                     class: if *filter.read() == Filter::Done { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if *filter.read() == Filter::Done { "true" } else { "false" },
+                    onfocus: move |_| sum_focus.set(1),
                     onclick: move |_| {
                         cancel_link(want, link_pages, link_stamp);
                         filter.set(Filter::Done);
@@ -15670,8 +15797,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
                 button {
+                    id: sum_ids[2],
                     class: if *filter.read() == Filter::All { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if *filter.read() == Filter::All { "true" } else { "false" },
+                    onfocus: move |_| sum_focus.set(2),
                     onclick: move |_| {
                         cancel_link(want, link_pages, link_stamp);
                         filter.set(Filter::All);
@@ -15728,12 +15857,23 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             }
             if !areas.is_empty() {
                 section { class: "fx-tiles", aria_label: "Work areas",
-                    for (term, label, count, caption) in areas.clone() {
+                    onkeydown: move |evt| {
+                        let key = evt.key();
+                        let current = *area_focus.read();
+                        if let Some(i) = rove(current, area_ids.len(), &key) {
+                            evt.prevent_default();
+                            area_focus.set(i);
+                            focus_id(&area_ids[i]);
+                        }
+                    },
+                    for (i, (term, label, count, caption)) in areas.clone().into_iter().enumerate() {
                         button {
                             key: "{label}",
+                            id: format!("fx-tile-area-{i}"),
                             class: if area_now.as_deref() == Some(term.as_str()) { "fx-tile fx-tile-active" } else { "fx-tile" },
                             aria_pressed: if area_now.as_deref() == Some(term.as_str()) { "true" } else { "false" },
                             aria_label: "Open area: {label}",
+                            onfocus: move |_| area_focus.set(i),
                             onclick: move |_| {
                                 cancel_link(want, link_pages, link_stamp);
                                 area.set(Some(term.clone()));
@@ -15750,12 +15890,23 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             }
             if !secs.is_empty() {
                 section { class: "fx-tiles", aria_label: "Start page sections",
-                    for (term, label, caption) in secs.clone() {
+                    onkeydown: move |evt| {
+                        let key = evt.key();
+                        let current = *sec_focus.read();
+                        if let Some(i) = rove(current, sec_ids.len(), &key) {
+                            evt.prevent_default();
+                            sec_focus.set(i);
+                            focus_id(&sec_ids[i]);
+                        }
+                    },
+                    for (i, (term, label, caption)) in secs.clone().into_iter().enumerate() {
                         button {
                             key: "{term}",
+                            id: format!("fx-tile-sec-{i}"),
                             class: if area_now.as_deref() == Some(term.as_str()) { "fx-tile fx-tile-active" } else { "fx-tile" },
                             aria_pressed: if area_now.as_deref() == Some(term.as_str()) { "true" } else { "false" },
                             aria_label: "Open area: {label}",
+                            onfocus: move |_| sec_focus.set(i),
                             onclick: move |_| {
                                 cancel_link(want, link_pages, link_stamp);
                                 area.set(Some(term.clone()));
@@ -18031,6 +18182,114 @@ mod tests {
         for expected in [0usize, 2, 1, 0] {
             current = trap_next(current, targets.len(), true);
             assert_eq!(current, expected);
+        }
+    }
+
+    #[test]
+    fn rove_arrow_down_and_right_move_to_the_next_tile() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let right = Key::Named(NamedKey::ArrowRight);
+
+        assert_eq!(rove(0, 3, &down), Some(1));
+        assert_eq!(rove(1, 3, &down), Some(2));
+        assert_eq!(rove(0, 3, &right), Some(1));
+        assert_eq!(rove(1, 3, &right), Some(2));
+    }
+
+    #[test]
+    fn rove_arrow_down_and_right_wrap_from_the_last_tile_to_the_first() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let right = Key::Named(NamedKey::ArrowRight);
+
+        assert_eq!(rove(2, 3, &down), Some(0));
+        assert_eq!(rove(2, 3, &right), Some(0));
+    }
+
+    #[test]
+    fn rove_arrow_up_and_left_move_to_the_previous_tile() {
+        let up = Key::Named(NamedKey::ArrowUp);
+        let left = Key::Named(NamedKey::ArrowLeft);
+
+        assert_eq!(rove(2, 3, &up), Some(1));
+        assert_eq!(rove(1, 3, &left), Some(0));
+    }
+
+    #[test]
+    fn rove_arrow_up_and_left_wrap_from_the_first_tile_to_the_last() {
+        let up = Key::Named(NamedKey::ArrowUp);
+        let left = Key::Named(NamedKey::ArrowLeft);
+
+        assert_eq!(rove(0, 3, &up), Some(2));
+        assert_eq!(rove(0, 3, &left), Some(2));
+    }
+
+    #[test]
+    fn rove_home_and_end_move_to_the_first_and_last_tile() {
+        let home = Key::Named(NamedKey::Home);
+        let end = Key::Named(NamedKey::End);
+
+        assert_eq!(rove(1, 3, &home), Some(0));
+        assert_eq!(rove(1, 3, &end), Some(2));
+        assert_eq!(rove(0, 3, &home), Some(0));
+        assert_eq!(rove(2, 3, &end), Some(2));
+    }
+
+    #[test]
+    fn rove_ignores_keys_that_keep_their_existing_meaning() {
+        for key in [
+            Key::Named(NamedKey::Tab),
+            Key::Named(NamedKey::Escape),
+            Key::Named(NamedKey::Enter),
+        ] {
+            assert_eq!(rove(1, 3, &key), None);
+        }
+    }
+
+    #[test]
+    fn rove_on_empty_and_single_tile_groups() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let up = Key::Named(NamedKey::ArrowUp);
+        let home = Key::Named(NamedKey::Home);
+        let end = Key::Named(NamedKey::End);
+
+        assert_eq!(rove(0, 0, &down), None);
+        assert_eq!(rove(0, 0, &home), None);
+        assert_eq!(rove(0, 1, &down), Some(0));
+        assert_eq!(rove(0, 1, &up), Some(0));
+        assert_eq!(rove(0, 1, &end), Some(0));
+    }
+
+    #[test]
+    fn rove_with_a_stale_current_index_restarts_from_an_edge() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let up = Key::Named(NamedKey::ArrowUp);
+
+        assert_eq!(rove(9, 3, &down), Some(0));
+        assert_eq!(rove(9, 3, &up), Some(2));
+    }
+
+    #[test]
+    fn rove_walks_the_finance_tab_bar_and_back() {
+        let down = Key::Named(NamedKey::ArrowDown);
+        let up = Key::Named(NamedKey::ArrowUp);
+        let mut current = 0usize;
+
+        for expected in [1usize, 2, 3, 0] {
+            current = rove(current, 4, &down).unwrap();
+            assert_eq!(current, expected);
+        }
+        for expected in [3usize, 2, 1, 0] {
+            current = rove(current, 4, &up).unwrap();
+            assert_eq!(current, expected);
+        }
+    }
+
+    #[test]
+    fn finance_tab_ids_are_unique_for_every_screen() {
+        assert_eq!(FIN_IDS.len(), 21);
+        let mut seen = std::collections::HashSet::new();
+        for id in FIN_IDS {
+            assert!(seen.insert(id), "duplicate finance tab id {id}");
         }
     }
 
