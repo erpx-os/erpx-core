@@ -9,7 +9,7 @@ const srcRoot = resolve(__dirname, '../../../modules/sales/server/src');
 const read = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
 const registry = read('native_sales_read_sql.rs');
 const shared = existsSync(resolve(srcRoot, 'adapters/followup-source-sql.ts')) ? read('followup-source-sql.ts') : ''; // lane400 retired
-const followups = read('followups.ts');
+const followups = read('followups.rs');
 const calendar = read('calendar-customer-followups-facts.ts');
 
 describe('native Sales owner-name projection', () => {
