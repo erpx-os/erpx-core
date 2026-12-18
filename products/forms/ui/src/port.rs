@@ -16,6 +16,7 @@ pub enum FormError {
     RateLimited(String),
     Campaign(String),
     NoBranch(String),
+    Gone(String),
     NotReady(String),
     PresentationInvalid(String),
     Unavailable(String),
@@ -46,6 +47,7 @@ impl FormError {
             | FormError::RateLimited(message)
             | FormError::Campaign(message)
             | FormError::NoBranch(message)
+            | FormError::Gone(message)
             | FormError::NotReady(message)
             | FormError::PresentationInvalid(message)
             | FormError::Unavailable(message) => message,
@@ -436,6 +438,9 @@ fn map_status(status: u16, body: &str) -> FormError {
     if status == 404 && code.as_deref() == Some("FORM_NOT_READY") {
         return FormError::NotReady(text);
     }
+    if status == 404 && code.as_deref() == Some("FORM_NOT_FOUND") {
+        return FormError::Gone(text);
+    }
     if status == 422 && code.as_deref() == Some("MARKETING_PRESENTATION_INVALID") {
         return FormError::PresentationInvalid(text);
     }
@@ -479,7 +484,9 @@ fn approved_text(presentation: &Value, key: &str) -> Option<String> {
         return None;
     }
     match content.get(key) {
-        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        Some(Value::String(text)) if !text.is_empty() && scalars(text) <= MAX_TEXT => {
+            Some(text.clone())
+        }
         _ => None,
     }
 }
@@ -652,9 +659,15 @@ impl<T: Transport + Send + Sync> FormPort for HttpFormPort<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use erpx_client::{Transport, TransportResponse};
     use serde_json::json;
 
-    use super::{FormError, map_status, parse_presentation, tracking_from_query};
+    use super::{
+        Config, FormError, FormPort, HttpFormPort, Submission, map_status, parse_presentation,
+        parse_receipt, tracking_from_query,
+    };
 
     fn presentation_body(content: serde_json::Value) -> String {
         json!({
@@ -841,7 +854,7 @@ mod tests {
         );
         assert!(!error.retryable());
         assert!(error.load_retryable());
-        for code in ["NOT_FOUND", "FORM_NOT_FOUND"] {
+        for code in ["NOT_FOUND"] {
             let body = format!(r#"{{"error":{{"code":"{code}","message":"Not found."}}}}"#);
             let error = map_status(404, &body);
             assert!(matches!(error, FormError::NotFound(_)), "{code}: {error:?}");
@@ -852,6 +865,324 @@ mod tests {
             r#"{"error":{"code":"FORM_NOT_READY","message":"The approved form presentation is currently unavailable."}}"#,
         );
         assert!(matches!(wrong_status, FormError::Invalid(_)), "{wrong_status:?}");
+    }
+
+    #[test]
+    fn form_not_found_maps_to_gone_while_generic_not_found_stays_not_found() {
+        let body = r#"{"error":{"code":"FORM_NOT_FOUND","message":"Form not found."}}"#;
+        let error = map_status(404, body);
+        assert!(matches!(error, FormError::Gone(_)), "{error:?}");
+        assert_eq!(error.message(), "Form not found.");
+        assert!(!error.retryable());
+        assert!(!error.load_retryable());
+        let generic = map_status(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        );
+        assert!(matches!(generic, FormError::NotFound(_)), "{generic:?}");
+        assert!(!generic.load_retryable());
+        let wrong_status = map_status(422, body);
+        assert!(matches!(wrong_status, FormError::Invalid(_)), "{wrong_status:?}");
+    }
+
+    struct Stub {
+        reply: (u16, String),
+        calls: Arc<Mutex<usize>>,
+    }
+
+    impl Transport for Stub {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            *self.calls.lock().unwrap() += 1;
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            *self.calls.lock().unwrap() += 1;
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            *self.calls.lock().unwrap() += 1;
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+    }
+
+    #[test]
+    fn submit_form_not_found_maps_to_gone_without_retry() {
+        let calls = Arc::new(Mutex::new(0usize));
+        let stub = Stub {
+            reply: (
+                404,
+                r#"{"error":{"code":"FORM_NOT_FOUND","message":"Form not found."}}"#.to_owned(),
+            ),
+            calls: calls.clone(),
+        };
+        let port = HttpFormPort::new(stub);
+        let config = Config::new("https://acme.example.test", "acme", "form-1")
+            .with_origin("https://acme.example.test");
+        let error = port
+            .submit(
+                &config,
+                2,
+                &Submission {
+                    contact_name: "Ada Lovelace".into(),
+                    contact_detail: "ada@example.invalid".into(),
+                    brief: "Please help with delivery".into(),
+                    consent: true,
+                    source: "Direct web form".into(),
+                    campaign_id: None,
+                },
+                "pubform-0123456789abcdef0123456789abcdef",
+            )
+            .unwrap_err();
+        assert!(matches!(error, FormError::Gone(_)), "{error:?}");
+        assert!(!error.retryable());
+        assert_eq!(error.message(), "Form not found.");
+        assert_eq!(*calls.lock().unwrap(), 1);
+    }
+
+    fn presentation_body_full(
+        content: serde_json::Value,
+        media: serde_json::Value,
+        ready: bool,
+        blockers: serde_json::Value,
+        consent: serde_json::Value,
+    ) -> String {
+        json!({
+            "data": {
+                "id": "form-1",
+                "name": "Contact",
+                "version": 2,
+                "preview": {"headline": "Preview hi", "summary": "Preview sum"},
+                "presentation": {
+                    "ready": ready,
+                    "blockers": blockers,
+                    "content": content,
+                    "media": media,
+                },
+                "consentRequired": consent,
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn consent_gate_is_generic_not_found_without_a_load_retry() {
+        for consent in [json!(false), serde_json::Value::Null] {
+            let body = presentation_body_full(
+                serde_json::Value::Null,
+                serde_json::Value::Null,
+                true,
+                json!([]),
+                consent,
+            );
+            let error = parse_presentation(&body, "form-1").unwrap_err();
+            assert!(matches!(error, FormError::NotFound(_)), "{error:?}");
+            assert_eq!(error.message(), "Form not found.");
+            assert!(!error.retryable());
+            assert!(!error.load_retryable());
+        }
+    }
+
+    #[test]
+    fn not_ready_presentation_is_generic_not_found_without_a_load_retry() {
+        for (ready, blockers) in [
+            (false, json!([])),
+            (true, json!(["reviewed_content_unavailable"])),
+            (false, json!(["approved_creative_unavailable"])),
+        ] {
+            let body = presentation_body_full(
+                serde_json::Value::Null,
+                serde_json::Value::Null,
+                ready,
+                blockers,
+                json!(true),
+            );
+            let error = parse_presentation(&body, "form-1").unwrap_err();
+            assert!(matches!(error, FormError::NotFound(_)), "{error:?}");
+            assert_eq!(
+                error.message(),
+                "The approved form presentation is currently unavailable."
+            );
+            assert!(!error.retryable());
+            assert!(!error.load_retryable());
+        }
+    }
+
+    #[test]
+    fn approved_media_is_independent_of_approved_text() {
+        let media = json!({"id": "pub-1", "altText": "Team at work"});
+        let loaded = parse_presentation(
+            &presentation_body_full(serde_json::Value::Null, media.clone(), true, json!([]), json!(true)),
+            "form-1",
+        )
+        .unwrap();
+        assert_eq!(loaded.media.as_ref().map(|item| item.id.as_str()), Some("pub-1"));
+        assert_eq!(
+            loaded.media.as_ref().map(|item| item.alt_text.as_str()),
+            Some("Team at work")
+        );
+        assert!(!loaded.approved_text);
+        assert_eq!(loaded.headline.as_deref(), Some("Preview hi"));
+
+        let loaded = parse_presentation(
+            &presentation_body_full(
+                json!({"id": "content-1", "version": 3, "headline": "Approved hi"}),
+                media,
+                true,
+                json!([]),
+                json!(true),
+            ),
+            "form-1",
+        )
+        .unwrap();
+        assert!(loaded.media.is_some());
+        assert!(loaded.approved_text);
+        assert_eq!(loaded.headline.as_deref(), Some("Approved hi"));
+    }
+
+    #[test]
+    fn malformed_media_is_omitted_while_the_form_still_loads() {
+        let cases = [
+            json!({"id": "bad id", "altText": "Team at work"}),
+            json!({"id": "", "altText": "Team at work"}),
+            json!({"id": "pub-1", "altText": ""}),
+            json!({"id": "pub-1", "altText": 7}),
+            json!({"id": "pub-1"}),
+            json!("pub-1"),
+            json!(["pub-1"]),
+        ];
+        for media in cases {
+            let loaded = parse_presentation(
+                &presentation_body_full(
+                    json!({"id": "content-1", "version": 3, "headline": "Approved hi"}),
+                    media.clone(),
+                    true,
+                    json!([]),
+                    json!(true),
+                ),
+                "form-1",
+            )
+            .unwrap();
+            assert_eq!(loaded.media, None, "{media}");
+            assert_eq!(loaded.headline.as_deref(), Some("Approved hi"), "{media}");
+        }
+        let wide_id = format!("p{}", "x".repeat(179));
+        let loaded = parse_presentation(
+            &presentation_body_full(
+                serde_json::Value::Null,
+                json!({"id": wide_id, "altText": "é".repeat(500)}),
+                true,
+                json!([]),
+                json!(true),
+            ),
+            "form-1",
+        )
+        .unwrap();
+        assert!(loaded.media.is_some());
+        let loaded = parse_presentation(
+            &presentation_body_full(
+                serde_json::Value::Null,
+                json!({"id": "pub-1", "altText": "é".repeat(501)}),
+                true,
+                json!([]),
+                json!(true),
+            ),
+            "form-1",
+        )
+        .unwrap();
+        assert_eq!(loaded.media, None);
+    }
+
+    #[test]
+    fn oversized_approved_text_falls_back_to_the_preview_pair() {
+        let loaded = parse_presentation(
+            &presentation_body_full(
+                json!({"id": "content-1", "version": 3, "headline": "x".repeat(1_048_577)}),
+                serde_json::Value::Null,
+                true,
+                json!([]),
+                json!(true),
+            ),
+            "form-1",
+        )
+        .unwrap();
+        assert_eq!(loaded.headline.as_deref(), Some("Preview hi"));
+        assert_eq!(loaded.summary.as_deref(), Some("Preview sum"));
+        assert!(!loaded.approved_text);
+    }
+
+    #[test]
+    fn receipt_requires_the_exact_pending_acknowledgement() {
+        let receipt = parse_receipt(r#"{"data":{"id":"lead-1","status":"pending"}}"#).unwrap();
+        assert_eq!(receipt.id, "lead-1");
+        assert_eq!(receipt.status, "pending");
+        for (body, message) in [
+            (
+                r#"{"data":{"id":"lead-1","status":"processing"}}"#,
+                "invalid form acknowledgement",
+            ),
+            (
+                r#"{"data":{"id":"lead-1","status":"pending","extra":1}}"#,
+                "invalid form acknowledgement",
+            ),
+            (
+                r#"{"data":{"id":"lead-1"}}"#,
+                "invalid form acknowledgement",
+            ),
+            (
+                r#"{"data":{"status":"pending"}}"#,
+                "invalid form acknowledgement",
+            ),
+            (
+                r#"{"data":{"id":"bad id","status":"pending"}}"#,
+                "invalid form acknowledgement",
+            ),
+            (
+                r#"{"data":{"id":"","status":"pending"}}"#,
+                "invalid form acknowledgement",
+            ),
+            (
+                r#"{"data":["lead-1","pending"]}"#,
+                "invalid form acknowledgement",
+            ),
+            (
+                r#"{"other":{"id":"lead-1","status":"pending"}}"#,
+                "invalid form response",
+            ),
+            ("not json", "invalid form response"),
+        ] {
+            let error = parse_receipt(body).unwrap_err();
+            assert!(
+                matches!(error, FormError::Unavailable(_)),
+                "{body}: {error:?}"
+            );
+            assert!(error.retryable(), "{body}");
+            assert_eq!(error.message(), message, "{body}");
+        }
     }
 
     #[test]

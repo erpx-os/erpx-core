@@ -119,6 +119,14 @@ pub fn held_draft(view: &View, draft: &Draft) -> Option<Draft> {
     }
 }
 
+pub fn held_draft_for(view: &View, draft: &Draft, held: Option<&Attempt>) -> Option<Draft> {
+    match held {
+        Some(attempt) if draft.edits > attempt.edits => Some(draft.clone()),
+        Some(_) => None,
+        None => held_draft(view, draft),
+    }
+}
+
 pub fn stash_draft(list: &mut Vec<Draft>, draft: Draft) {
     list.retain(|other| !same_form(&other.config, &draft.config));
     list.push(draft);
@@ -158,6 +166,9 @@ pub fn fail_hint(error: &FormError) -> Option<&'static str> {
         ),
         FormError::NoBranch(_) => Some(
             "This form is not accepting requests right now. Your details are still here.",
+        ),
+        FormError::Gone(_) => Some(
+            "This form is no longer available. Your details are still here.",
         ),
         FormError::NotReady(_) => Some(
             "This form is not ready to receive requests right now. Your details are still here.",
@@ -220,6 +231,37 @@ pub fn invalid_fields(field: Option<Field>) -> Invalid {
             ..Default::default()
         },
         _ => Invalid::default(),
+    }
+}
+
+pub fn error_focus(
+    local: Option<&(Option<Field>, FormError)>,
+    view: &View,
+) -> Option<(&'static str, String)> {
+    if let Some((field, error)) = local {
+        let target = match field {
+            Some(Field::Name) => "frm-name",
+            Some(Field::Detail) => "frm-detail",
+            Some(Field::Brief) => "frm-brief",
+            Some(Field::Consent) => "frm-consent",
+            _ => "frm-form-error",
+        };
+        return Some((target, format!("local:{field:?}:{}", error.message())));
+    }
+    match view {
+        View::Failed(error) => Some((
+            "frm-submit-error",
+            format!("failed:{}", error.message()),
+        )),
+        View::Uncertain(error) => Some((
+            "frm-submit-error",
+            format!("uncertain:{}", error.message()),
+        )),
+        View::Recorded(receipt, true) => Some((
+            "frm-thanks",
+            format!("recorded:{}:{}", receipt.id, receipt.status),
+        )),
+        _ => None,
     }
 }
 
@@ -402,6 +444,27 @@ pub fn leave_trav(cancelable: bool, traverse: bool, destination: &str, source: &
     cancelable && traverse && destination != source
 }
 
+pub fn leave_trap(current: usize, count: usize, reverse: bool) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    if reverse {
+        if current == 0 || current >= count {
+            count - 1
+        } else {
+            current - 1
+        }
+    } else if current + 1 >= count {
+        0
+    } else {
+        current + 1
+    }
+}
+
+pub fn guard_focus_script(id: &str) -> String {
+    format!("document.getElementById({id:?})?.focus();")
+}
+
 pub fn leave_text() -> &'static str {
     "Your newer details have not been submitted. A request with an uncertain result keeps its original body and key while this form stays open."
 }
@@ -457,6 +520,8 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     let mut held_error = use_signal(|| None::<FormError>);
     let mut drop_campaign = use_signal(|| false);
     let mut leave_dest = use_signal(|| None::<String>);
+    let mut leave_focus = use_signal(|| 0usize);
+    let mut last_focus = use_signal(|| "frm-name");
     let leave_poll = use_resource(move || {
         let destination = leave_dest;
         async move {
@@ -506,6 +571,25 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             guard_js(guard_keep_script());
         }
     });
+    let mut focus_seen = use_signal(|| None::<String>);
+    use_effect(move || {
+        let view_now = effective_view(
+            attempt.read().as_ref(),
+            (*submit.read()).as_ref(),
+            *edits.read(),
+            held_error.read().as_ref(),
+        );
+        let target = error_focus(local_error.read().as_ref(), &view_now);
+        let seen = focus_seen.read().clone();
+        match target {
+            Some((id, signature)) if seen.as_deref() != Some(signature.as_str()) => {
+                focus_seen.set(Some(signature));
+                guard_js(&guard_focus_script(id));
+            }
+            None if seen.is_some() => focus_seen.set(None),
+            _ => {}
+        }
+    });
     use_effect(move || {
         let active = leave_guard(
             *edits.read(),
@@ -533,11 +617,13 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             *edits.read(),
             held_error.read().as_ref(),
         );
-        if let Some(hold) = held_attempt(&now_view, attempt.read().as_ref()) {
+        let hold = held_attempt(&now_view, attempt.read().as_ref());
+        if let Some(hold) = &hold {
             let mut list = held.read().clone();
-            stash_held(&mut list, hold);
+            stash_held(&mut list, hold.clone());
             held.set(list);
-        } else if let Some(draft) = held_draft(
+        }
+        if let Some(draft) = held_draft_for(
             &now_view,
             &Draft {
                 config: live_config.read().clone(),
@@ -547,6 +633,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 consent: *consent.read(),
                 edits: *edits.read(),
             },
+            hold.as_ref(),
         ) {
             let mut list = drafts.read().clone();
             stash_draft(&mut list, draft);
@@ -581,20 +668,18 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 "You returned to this form before its result was confirmed.".into(),
             )));
         }
-        if attempt.read().is_none() {
-            let draft = {
-                let mut list = drafts.read().clone();
-                let found = unstash_draft(&mut list, &config);
-                drafts.set(list);
-                found
-            };
-            if let Some(draft) = draft {
-                contact_name.set(draft.contact_name);
-                contact_detail.set(draft.contact_detail);
-                brief.set(draft.brief);
-                consent.set(draft.consent);
-                edits.set(draft.edits);
-            }
+        let draft = {
+            let mut list = drafts.read().clone();
+            let found = unstash_draft(&mut list, &config);
+            drafts.set(list);
+            found
+        };
+        if let Some(draft) = draft {
+            contact_name.set(draft.contact_name);
+            contact_detail.set(draft.contact_detail);
+            brief.set(draft.brief);
+            consent.set(draft.consent);
+            edits.set(draft.edits);
         }
         let mut r = loaded;
         r.restart();
@@ -795,6 +880,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             let on_keep = Callback::new(move |_: ()| {
                 leave_dest.set(None);
                 guard_js(guard_keep_script());
+                guard_js(&guard_focus_script(*last_focus.read()));
             });
             let on_leave = Callback::new(move |_: ()| {
                 let destination = leave_dest.read().clone().unwrap_or_default();
@@ -823,6 +909,8 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 leave_dest.read().clone(),
                 on_keep,
                 on_leave,
+                leave_focus,
+                last_focus,
             )
         }
     }
@@ -847,6 +935,32 @@ pub fn PublicFormRoute<T: Transport + Send + Sync + 'static>(
         origin.as_deref(),
         utm_source.as_deref(),
         campaign_id.as_deref(),
+    ) {
+        Some(config) => {
+            let port: Arc<dyn FormPort> = Arc::new(HttpFormPort::new(transport));
+            PublicForm(port, config)
+        }
+        None => not_found_element(),
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PublicFormRouteFromQuery<T: Transport + Send + Sync + 'static>(
+    transport: T,
+    host_key: Option<String>,
+    base_url: String,
+    holding_slug: String,
+    form_id: String,
+    origin: Option<String>,
+    query: Option<String>,
+) -> Element {
+    match route_config_from_query(
+        &base_url,
+        host_key.as_deref(),
+        &holding_slug,
+        &form_id,
+        origin.as_deref(),
+        query.as_deref(),
     ) {
         Some(config) => {
             let port: Arc<dyn FormPort> = Arc::new(HttpFormPort::new(transport));
@@ -895,13 +1009,15 @@ fn form_element(
     leave_dest: Option<String>,
     on_keep: Callback<()>,
     on_leave: Callback<()>,
+    mut leave_focus_sig: Signal<usize>,
+    mut last_focus_sig: Signal<&'static str>,
 ) -> Element {
     if let View::Recorded(receipt, true) = view {
         return rsx! {
             div { class: "frm-root",
                 style { "{CSS}" }
                 main { class: "frm-card", aria_label: "Public form", role: "status",
-                    h2 { "Thank you" }
+                    h2 { id: "frm-thanks", tabindex: "-1", "Thank you" }
                     p { class: "frm-muted", "Your message is awaiting review." }
                     p { class: "frm-note", "Reference {receipt.id} ({receipt.status})." }
                 }
@@ -939,6 +1055,7 @@ fn form_element(
     let detail_by = if bad.detail { "frm-form-error" } else { "" };
     let brief_by = if bad.brief { "frm-form-error" } else { "" };
     let consent_by = if bad.consent { "frm-form-error" } else { "" };
+    let keep_escape = on_keep;
     rsx! {
         div { class: "frm-root",
             style { "{CSS}" }
@@ -977,6 +1094,7 @@ fn form_element(
                     label { class: "frm-label", r#for: "frm-name", "Name" }
                     input {
                         id: "frm-name",
+                        name: "name",
                         class: "frm-input",
                         r#type: "text",
                         autocomplete: "name",
@@ -985,6 +1103,7 @@ fn form_element(
                         aria_invalid: bad.name,
                         aria_describedby: "{name_by}",
                         value: "{name_now}",
+                        onfocus: move |_| last_focus_sig.set("frm-name"),
                         oninput: move |event| {
                             clear_stale(local_sig);
                             name_sig.set(event.value());
@@ -995,6 +1114,7 @@ fn form_element(
                     label { class: "frm-label", r#for: "frm-detail", "How can we contact you?" }
                     textarea {
                         id: "frm-detail",
+                        name: "detail",
                         class: "frm-input",
                         rows: "3",
                         minlength: "3",
@@ -1002,6 +1122,7 @@ fn form_element(
                         aria_invalid: bad.detail,
                         aria_describedby: "{detail_by}",
                         value: "{detail_now}",
+                        onfocus: move |_| last_focus_sig.set("frm-detail"),
                         oninput: move |event| {
                             clear_stale(local_sig);
                             detail_sig.set(event.value());
@@ -1012,6 +1133,7 @@ fn form_element(
                     label { class: "frm-label", r#for: "frm-brief", "How can we help?" }
                     textarea {
                         id: "frm-brief",
+                        name: "brief",
                         class: "frm-input",
                         rows: "3",
                         minlength: "3",
@@ -1019,6 +1141,7 @@ fn form_element(
                         aria_invalid: bad.brief,
                         aria_describedby: "{brief_by}",
                         value: "{brief_now}",
+                        onfocus: move |_| last_focus_sig.set("frm-brief"),
                         oninput: move |event| {
                             clear_stale(local_sig);
                             brief_sig.set(event.value());
@@ -1029,10 +1152,12 @@ fn form_element(
                     label { class: "frm-note", r#for: "frm-consent",
                         input {
                             id: "frm-consent",
+                            name: "consent",
                             r#type: "checkbox",
                             checked: consent_now,
                             aria_invalid: bad.consent,
                             aria_describedby: "{consent_by}",
+                            onfocus: move |_| last_focus_sig.set("frm-consent"),
                             onclick: move |_| {
                                 clear_stale(local_sig);
                                 let now = *consent_sig.read();
@@ -1062,13 +1187,13 @@ fn form_element(
                     }
                     match view {
                         View::Uncertain(error) => rsx! {
-                            div { class: "frm-load-error", role: "alert",
+                            div { class: "frm-load-error", id: "frm-submit-error", tabindex: "-1", role: "alert",
                                 p { class: "frm-error", "{error.message()}" }
                                 p { class: "frm-note", "The result is uncertain. Retry sends the exact submitted request." }
                             }
                         },
                         View::Failed(error) => rsx! {
-                            div { class: "frm-load-error", role: "alert",
+                            div { class: "frm-load-error", id: "frm-submit-error", tabindex: "-1", role: "alert",
                                 p { class: "frm-error", "{error.message()}" }
                                 if let Some(hint) = fail_hint(error) {
                                     p { class: "frm-note", "{hint}" }
@@ -1098,23 +1223,45 @@ fn form_element(
                         _ => rsx! { span {} },
                     }
                     if let Some((_, error)) = local {
-                        p { id: "frm-form-error", class: "frm-error", role: "alert", "{error.message()}" }
+                        p { id: "frm-form-error", class: "frm-error", tabindex: "-1", role: "alert", "{error.message()}" }
                     }
                 }
                 if leave_dest.is_some() {
-                    div { class: "frm-leave", role: "dialog", aria_label: "Leave this request?",
+                    div { class: "frm-leave", id: "frm-leave", role: "dialog", aria_modal: "true", aria_label: "Leave this request?",
+                        onkeydown: move |event| {
+                            if event.key() == Key::Named(NamedKey::Escape) {
+                                keep_escape.call(());
+                            } else if event.key() == Key::Named(NamedKey::Tab) {
+                                event.prevent_default();
+                                let targets = ["frm-leave-keep", "frm-leave-leave"];
+                                let next = leave_trap(
+                                    *leave_focus_sig.read(),
+                                    targets.len(),
+                                    event.modifiers().contains(Modifiers::SHIFT),
+                                );
+                                leave_focus_sig.set(next);
+                                if let Some(id) = targets.get(next) {
+                                    guard_js(&guard_focus_script(id));
+                                }
+                            }
+                        },
                         h2 { "Leave this request?" }
                         p { class: "frm-muted", "{leave_text()}" }
                         div {
                             button {
                                 class: "frm-btn",
+                                id: "frm-leave-keep",
                                 type: "button",
+                                autofocus: true,
+                                onfocus: move |_| leave_focus_sig.set(0),
                                 onclick: move |_| on_keep.call(()),
                                 "Keep editing"
                             }
                             button {
                                 class: "frm-btn frm-btn-danger",
+                                id: "frm-leave-leave",
                                 type: "button",
+                                onfocus: move |_| leave_focus_sig.set(1),
                                 onclick: move |_| on_leave.call(()),
                                 "Leave this form"
                             }
@@ -1130,13 +1277,15 @@ fn form_element(
 mod tests {
     use super::{
         AttemptPlan, Click, Draft, View, approved_lines, attempt_plan, effective_view,
-        fail_campaign, fail_hint, fail_reload,
-        guard_go_script, guard_install_script, guard_keep_script, guard_remove_script,
-        guard_script, held_attempt, held_draft, intro_text, leave_click, leave_guard, leave_pop,
-        leave_text, leave_trav, route_config_from_query, same_form, show_approved, stash_draft,
+        error_focus, fail_campaign, fail_hint, fail_reload,
+        guard_focus_script, guard_go_script, guard_install_script, guard_keep_script,
+        guard_remove_script, guard_script, held_attempt, held_draft, held_draft_for, intro_text,
+        leave_click,
+        leave_guard, leave_pop, leave_text, leave_trap, leave_trav, route_config_from_query,
+        same_form, show_approved, stash_draft,
         stash_held, unstash_draft, unstash_held, view_for,
     };
-    use crate::port::{Config, Field, FormError, Presentation, Receipt, Submission};
+    use crate::port::{Config, Field, FormError, Media, Presentation, Receipt, Submission};
 
     fn receipt() -> Receipt {
         Receipt {
@@ -1159,6 +1308,61 @@ mod tests {
             media: None,
             approved_text: approved,
         }
+    }
+
+    #[test]
+    fn error_focus_targets_the_invalid_field_then_the_submit_error_then_thanks() {
+        let consent = FormError::Invalid("Agree to be contacted ".into());
+        let local_consent = (Some(Field::Consent), consent.clone());
+        let focused = error_focus(Some(&local_consent), &View::Ready).unwrap();
+        assert_eq!(focused.0, "frm-consent");
+        for (field, target) in [
+            (Field::Name, "frm-name"),
+            (Field::Detail, "frm-detail"),
+            (Field::Brief, "frm-brief"),
+        ] {
+            let local = (Some(field), consent.clone());
+            assert_eq!(error_focus(Some(&local), &View::Ready).unwrap().0, target);
+        }
+        let local_none = (None, consent.clone());
+        assert_eq!(
+            error_focus(Some(&local_none), &View::Ready).unwrap().0,
+            "frm-form-error"
+        );
+        assert_ne!(
+            error_focus(Some(&local_consent), &View::Ready).unwrap().1,
+            error_focus(Some(&local_none), &View::Ready).unwrap().1
+        );
+        let source_local = (Some(Field::Source), consent.clone());
+        assert_eq!(
+            error_focus(Some(&source_local), &View::Ready).unwrap().0,
+            "frm-form-error"
+        );
+        let denied = FormError::Denied("Use the form website.".into());
+        assert_eq!(
+            error_focus(Some(&local_consent), &View::Failed(denied.clone()))
+                .unwrap()
+                .0,
+            "frm-consent"
+        );
+        assert_eq!(
+            error_focus(None, &View::Failed(denied.clone())).unwrap().0,
+            "frm-submit-error"
+        );
+        let down = FormError::Unavailable("Form service is unavailable.".into());
+        let uncertain = error_focus(None, &View::Uncertain(down)).unwrap();
+        assert_eq!(uncertain.0, "frm-submit-error");
+        assert_ne!(
+            uncertain.1,
+            error_focus(None, &View::Failed(denied)).unwrap().1
+        );
+        assert_eq!(
+            error_focus(None, &View::Recorded(receipt(), true)).unwrap().0,
+            "frm-thanks"
+        );
+        assert_eq!(error_focus(None, &View::Ready), None);
+        assert_eq!(error_focus(None, &View::Sending), None);
+        assert_eq!(error_focus(None, &View::Recorded(receipt(), false)), None);
     }
 
     #[test]
@@ -1429,6 +1633,16 @@ mod tests {
             fail_hint(&branch),
             Some("This form is not accepting requests right now. Your details are still here.")
         );
+        let gone = FormError::Gone("Form not found.".into());
+        assert!(!fail_reload(&gone));
+        assert!(!fail_campaign(&gone));
+        assert_eq!(
+            fail_hint(&gone),
+            Some("This form is no longer available. Your details are still here.")
+        );
+        assert!(!gone.retryable());
+        assert!(!gone.load_retryable());
+        assert_eq!(attempt_plan(&View::Failed(gone), true), AttemptPlan::Mint);
         let not_ready = FormError::NotReady(
             "The approved form presentation is currently unavailable.".into(),
         );
@@ -1508,6 +1722,35 @@ mod tests {
     }
 
     #[test]
+    fn held_draft_for_keeps_newer_edits_beside_a_held_attempt() {
+        let held = attempt(form_config(), "pubform-0123456789abcdef0123456789abcdef");
+        let uncertain = View::Uncertain(FormError::Unavailable("Down.".into()));
+        let mut newer = draft(form_config(), held.edits + 1);
+        newer.brief = "A newer room inquiry".into();
+        assert_eq!(
+            held_draft_for(&uncertain, &newer, Some(&held)),
+            Some(newer.clone())
+        );
+        assert_eq!(
+            held_draft_for(
+                &uncertain,
+                &draft(form_config(), held.edits),
+                Some(&held)
+            ),
+            None
+        );
+        assert_eq!(
+            held_draft_for(&View::Sending, &newer, Some(&held)),
+            Some(newer.clone())
+        );
+        assert_eq!(
+            held_draft_for(&View::Ready, &draft(form_config(), 2), None),
+            Some(draft(form_config(), 2))
+        );
+        assert_eq!(held_draft_for(&uncertain, &newer, None), None);
+    }
+
+    #[test]
     fn stash_draft_replaces_same_form_and_unstash_matches_by_identity() {
         let first = draft(form_config(), 1);
         let mut second = draft(form_config().with_source("spring sale"), 3);
@@ -1578,6 +1821,22 @@ mod tests {
     }
 
     #[test]
+    fn leave_trap_cycles_both_ways_and_wraps_at_the_edges() {
+        assert_eq!(leave_trap(0, 2, false), 1);
+        assert_eq!(leave_trap(1, 2, false), 0);
+        assert_eq!(leave_trap(0, 2, true), 1);
+        assert_eq!(leave_trap(1, 2, true), 0);
+        assert_eq!(leave_trap(0, 1, false), 0);
+        assert_eq!(leave_trap(0, 1, true), 0);
+        assert_eq!(leave_trap(0, 0, false), 0);
+        assert_eq!(leave_trap(0, 0, true), 0);
+        assert_eq!(leave_trap(9, 2, false), 0);
+        assert_eq!(leave_trap(9, 2, true), 1);
+        assert_eq!(guard_focus_script("frm-leave-keep"), "document.getElementById(\"frm-leave-keep\")?.focus();");
+        assert_eq!(guard_focus_script("frm-brief"), "document.getElementById(\"frm-brief\")?.focus();");
+    }
+
+    #[test]
     fn leave_guard_scripts_cover_pop_click_and_traverse() {
         let install = guard_install_script();
         assert!(install.contains("addEventListener('popstate'"));
@@ -1616,7 +1875,8 @@ mod tests {
         AnimationData, BeforeInputData, CancelData, ClipboardData, CompositionData, DragData,
         FileData, FocusData, FormData, FormValue, HasFileData, HasFormData, HasMouseData,
         HtmlEventConverter, ImageData, InteractionElementOffset, InteractionLocation,
-        KeyboardData, MediaData, Modifiers, ModifiersInteraction, MountedData, MouseData,
+        Code, HasKeyboardData, Key, KeyboardData, Location, MediaData, Modifiers,
+        ModifiersInteraction, MountedData, MouseData, NamedKey,
         PlatformEventData, PointerData, PointerInteraction, ResizeData, ScrollData,
         SelectionData, ToggleData, TouchData, TransitionData, VisibleData, WheelData,
         set_event_converter,
@@ -1624,7 +1884,9 @@ mod tests {
     use dioxus::prelude::*;
     use erpx_client::wire::valid_command_key;
 
-    use super::PublicForm;
+    use erpx_client::{Transport, TransportResponse};
+
+    use super::{PublicForm, PublicFormRouteFromQuery};
     use crate::port::FormPort;
 
     #[derive(Clone, Debug)]
@@ -1756,6 +2018,8 @@ mod tests {
         let consent = use_signal(|| false);
         let edits = use_signal(|| 0u64);
         let local = use_signal(|| None::<(Option<Field>, FormError)>);
+        let leave_focus = use_signal(|| 0usize);
+        let last_focus = use_signal(|| "frm-name");
         let keep_hits = props.hits.clone();
         let leave_hits = props.hits.clone();
         super::form_element(
@@ -1780,6 +2044,115 @@ mod tests {
             props.dest.clone(),
             Callback::new(move |_: ()| keep_hits.lock().unwrap().push("keep".to_owned())),
             Callback::new(move |_: ()| leave_hits.lock().unwrap().push("leave".to_owned())),
+            leave_focus,
+            last_focus,
+        )
+    }
+
+    #[derive(Clone)]
+    struct QCall {
+        method: String,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: String,
+    }
+
+    struct QInner {
+        calls: Mutex<Vec<QCall>>,
+        replies: Mutex<VecDeque<(u16, String)>>,
+    }
+
+    #[derive(Clone)]
+    struct QRec {
+        inner: Arc<QInner>,
+    }
+
+    impl PartialEq for QRec {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.inner, &other.inner)
+        }
+    }
+
+    impl QRec {
+        fn new(replies: Vec<(u16, String)>) -> Self {
+            Self {
+                inner: Arc::new(QInner {
+                    calls: Mutex::new(Vec::new()),
+                    replies: Mutex::new(replies.into_iter().collect()),
+                }),
+            }
+        }
+
+        fn calls(&self) -> Vec<QCall> {
+            self.inner.calls.lock().unwrap().clone()
+        }
+
+        fn next(
+            &self,
+            method: &str,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.inner.calls.lock().unwrap().push(QCall {
+                method: method.to_owned(),
+                url: url.to_owned(),
+                headers: headers.to_owned(),
+                body: body.to_owned(),
+            });
+            self.inner
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .map(|(status, reply)| TransportResponse { status, body: reply })
+                .ok_or_else(|| "no scripted reply".to_owned())
+        }
+    }
+
+    impl Transport for QRec {
+        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.next("GET", url, headers, "")
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.next("POST", url, headers, body)
+        }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.next("PATCH", url, headers, body)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct QProps {
+        rec: QRec,
+        host: String,
+        slug: String,
+        form: String,
+        query: Option<String>,
+    }
+
+    #[allow(non_snake_case)]
+    fn qroot(props: QProps) -> Element {
+        PublicFormRouteFromQuery(
+            props.rec,
+            Some(props.host),
+            "https://acme.example.test".to_owned(),
+            props.slug,
+            props.form,
+            Some("https://acme.example.test".to_owned()),
+            props.query,
         )
     }
 
@@ -2079,6 +2452,48 @@ mod tests {
         }
     }
 
+    struct KeyData {
+        key: Key,
+        code: Code,
+        shift: bool,
+    }
+
+    impl ModifiersInteraction for KeyData {
+        fn modifiers(&self) -> Modifiers {
+            if self.shift {
+                Modifiers::SHIFT
+            } else {
+                Modifiers::empty()
+            }
+        }
+    }
+
+    impl HasKeyboardData for KeyData {
+        fn key(&self) -> Key {
+            self.key.clone()
+        }
+
+        fn code(&self) -> Code {
+            self.code
+        }
+
+        fn location(&self) -> Location {
+            Location::Standard
+        }
+
+        fn is_auto_repeating(&self) -> bool {
+            false
+        }
+
+        fn is_composing(&self) -> bool {
+            false
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
     struct Text {
         value: String,
     }
@@ -2149,8 +2564,15 @@ mod tests {
             panic!("unsupported test event conversion")
         }
 
-        fn convert_keyboard_data(&self, _event: &PlatformEventData) -> KeyboardData {
-            panic!("unsupported test event conversion")
+        fn convert_keyboard_data(&self, event: &PlatformEventData) -> KeyboardData {
+            let data = event
+                .downcast::<KeyData>()
+                .expect("test key events carry key data");
+            KeyboardData::new(KeyData {
+                key: data.key.clone(),
+                code: data.code,
+                shift: data.shift,
+            })
         }
 
         fn convert_media_data(&self, _event: &PlatformEventData) -> MediaData {
@@ -2291,6 +2713,30 @@ mod tests {
             live
         }
 
+        fn start_query(rec: QRec, host: &str, slug: &str, form: &str, query: Option<&str>) -> Self {
+            install_converter();
+            let mut live = Self {
+                dom: VirtualDom::new_with_props(
+                    qroot,
+                    QProps {
+                        rec,
+                        host: host.to_owned(),
+                        slug: slug.to_owned(),
+                        form: form.to_owned(),
+                        query: query.map(ToOwned::to_owned),
+                    },
+                ),
+                tree: Tree::new(),
+                texts: Vec::new(),
+                slot: None,
+            };
+            let mutations = live.dom.rebuild_to_vec();
+            live.collect(&mutations);
+            live.tree.apply(mutations);
+            live.settle();
+            live
+        }
+
         fn switch_to(&mut self, config: Config) {
             let mut signal = self
                 .slot
@@ -2377,6 +2823,40 @@ mod tests {
             self.send("click", Box::new(MouseData::new(ClickData)), idx);
         }
 
+        fn key_on_button(&mut self, needle: &str, key: Key, code: Code) {
+            self.key_on_button_shift(needle, key, code, false);
+        }
+
+        fn key_on_button_shift(&mut self, needle: &str, key: Key, code: Code, shift: bool) {
+            let idx = self.tree.button(needle);
+            self.send(
+                "keydown",
+                Box::new(KeyData { key, code, shift }),
+                idx,
+            );
+        }
+
+        fn dialog_attr(&self, name: &str) -> Option<String> {
+            self.tree
+                .live()
+                .into_iter()
+                .find(|idx| self.tree.attr(*idx, "role") == Some("dialog"))
+                .and_then(|idx| self.tree.attr(idx, name).map(ToOwned::to_owned))
+        }
+
+        fn button_attr(&self, needle: &str, name: &str) -> Option<String> {
+            let idx = self.tree.button(needle);
+            self.tree.attr(idx, name).map(ToOwned::to_owned)
+        }
+
+        fn img_attr(&self, name: &str) -> Option<String> {
+            self.tree
+                .live()
+                .into_iter()
+                .find(|idx| self.tree.els[*idx].tag == "img")
+                .and_then(|idx| self.tree.attr(idx, name).map(ToOwned::to_owned))
+        }
+
         fn submit(&mut self) {
             let idx = self.tree.form();
             self.send(
@@ -2452,6 +2932,84 @@ mod tests {
             Some("true")
         );
         assert_eq!(live.attr("frm-name", "aria-invalid").as_deref(), Some("false"));
+    }
+
+    #[test]
+    fn live_fields_carry_names_and_validation_error_is_focusable() {
+        let fake = Fake::new(vec![Ok(ready())], vec![Ok(receipt())]);
+        let mut live = live(fake.clone());
+        assert_eq!(live.attr("frm-name", "name").as_deref(), Some("name"));
+        assert_eq!(live.attr("frm-detail", "name").as_deref(), Some("detail"));
+        assert_eq!(live.attr("frm-brief", "name").as_deref(), Some("brief"));
+        assert_eq!(
+            live.attr("frm-consent", "name").as_deref(),
+            Some("consent")
+        );
+        fill(&mut live);
+        live.submit();
+        assert!(fake.sent().is_empty());
+        assert_eq!(
+            live.attr("frm-form-error", "tabindex").as_deref(),
+            Some("-1")
+        );
+        assert_eq!(
+            live.attr("frm-consent", "aria-invalid").as_deref(),
+            Some("true")
+        );
+    }
+
+    #[test]
+    fn live_failed_and_uncertain_submit_errors_are_focusable_regions() {
+        {
+            let fake = Fake::new(
+                vec![Ok(ready())],
+                vec![Err(FormError::Denied("Use the form website.".into()))],
+            );
+            let mut live = live(fake.clone());
+            fill(&mut live);
+            live.click_field("frm-consent");
+            live.submit();
+            assert!(live.has("Use the form website."), "{:?}", live.texts);
+            assert_eq!(
+                live.attr("frm-submit-error", "tabindex").as_deref(),
+                Some("-1")
+            );
+        }
+        {
+            let fake = Fake::new(
+                vec![Ok(ready())],
+                vec![Err(FormError::Unavailable(
+                    "Form service is unavailable.".into(),
+                ))],
+            );
+            let mut live = live(fake.clone());
+            fill(&mut live);
+            live.click_field("frm-consent");
+            live.submit();
+            assert!(
+                live.has("The result is uncertain. Retry sends the exact submitted request."),
+                "{:?}",
+                live.texts
+            );
+            assert_eq!(
+                live.attr("frm-submit-error", "tabindex").as_deref(),
+                Some("-1")
+            );
+        }
+    }
+
+    #[test]
+    fn live_thanks_heading_is_the_focus_target_after_a_recorded_send() {
+        let fake = Fake::new(vec![Ok(ready())], vec![Ok(receipt())]);
+        let mut live = live(fake.clone());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+        assert_eq!(
+            live.attr("frm-thanks", "tabindex").as_deref(),
+            Some("-1")
+        );
     }
 
     #[test]
@@ -2652,6 +3210,22 @@ mod tests {
     }
 
     #[test]
+    fn live_gone_load_shows_terminal_without_retry() {
+        let fake = Fake::new(
+            vec![
+                Err(FormError::Gone("Form not found.".into())),
+                Ok(ready()),
+            ],
+            vec![Ok(receipt())],
+        );
+        let live = live(fake.clone());
+        assert!(live.has("Form not found."), "{:?}", live.texts);
+        assert!(!live.has("Try again"), "{:?}", live.texts);
+        assert!(!live.has("Send request"), "{:?}", live.texts);
+        assert_eq!(*fake.load_count.lock().unwrap(), 1);
+    }
+
+    #[test]
     fn live_presentation_invalid_submit_reload_recovers_with_new_version() {
         let mut next = ready();
         next.version = 3;
@@ -2748,6 +3322,34 @@ mod tests {
         );
         let mut live = live(fake.clone());
         assert!(live.has("Form service is unavailable."), "{:?}", live.texts);
+        assert!(!live.has("Send request"), "{:?}", live.texts);
+        live.click_button("Try again");
+        assert_eq!(*fake.load_count.lock().unwrap(), 2);
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert_eq!(fake.sent().len(), 1);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_read_changed_load_retry_then_form() {
+        let fake = Fake::new(
+            vec![
+                Err(FormError::Conflict(
+                    "The approved form presentation changed. Reload the form.".into(),
+                )),
+                Ok(ready()),
+            ],
+            vec![Ok(receipt())],
+        );
+        let mut live = live(fake.clone());
+        assert!(
+            live.has("The approved form presentation changed. Reload the form."),
+            "{:?}",
+            live.texts
+        );
+        assert!(live.has("Try again"), "{:?}", live.texts);
         assert!(!live.has("Send request"), "{:?}", live.texts);
         live.click_button("Try again");
         assert_eq!(*fake.load_count.lock().unwrap(), 2);
@@ -2959,6 +3561,46 @@ mod tests {
     }
 
     #[test]
+    fn live_gone_submit_keeps_details_without_reload_loop() {
+        let fake = Fake::new(
+            vec![Ok(ready())],
+            vec![
+                Err(FormError::Gone("Form not found.".into())),
+                Ok(receipt()),
+            ],
+        );
+        let mut live = live(fake.clone());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 1);
+        assert!(live.has("Form not found."), "{:?}", live.texts);
+        assert!(
+            live.has("This form is no longer available. Your details are still here."),
+            "{:?}",
+            live.texts
+        );
+        assert!(!live.has("Reload form"), "{:?}", live.texts);
+        assert!(!live.has("Retry submitted request"), "{:?}", live.texts);
+        assert!(!live.has("Send without campaign"), "{:?}", live.texts);
+        assert_eq!(
+            live.attr("frm-name", "value").as_deref(),
+            Some("  Ada Lovelace  ")
+        );
+        assert_eq!(
+            live.attr("frm-brief", "value").as_deref(),
+            Some("Please help with delivery")
+        );
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2);
+        assert_ne!(sent[1].key, sent[0].key);
+        assert_eq!(sent[1].body, sent[0].body);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
     fn live_uncertain_resubmit_replays_exact() {
         let fake = Fake::new(
             vec![Ok(ready())],
@@ -3111,6 +3753,60 @@ mod tests {
     }
 
     #[test]
+    fn live_switch_keeps_newer_edits_beside_an_uncertain_attempt() {
+        let fake = Fake::new(
+            vec![Ok(ready()), Ok(other_ready()), Ok(ready())],
+            vec![
+                Err(FormError::Unavailable(
+                    "Form service is unavailable.".into(),
+                )),
+                Ok(receipt()),
+            ],
+        );
+        let mut live = Live::start_switch(fake.clone(), form_config());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert_eq!(fake.sent().len(), 1);
+        assert!(live.showing("Retry submitted request"), "{:?}", live.texts);
+        live.type_in("frm-brief", "A newer delivery question");
+        live.switch_to(other_config());
+        assert!(live.showing("Pickup"), "{:?}", live.texts);
+        live.switch_to(form_config());
+        assert!(
+            live.showing("You returned to this form before its result was confirmed."),
+            "{:?}",
+            live.texts
+        );
+        assert!(live.showing("Retry submitted request"), "{:?}", live.texts);
+        assert_eq!(
+            live.attr("frm-brief", "value").as_deref(),
+            Some("A newer delivery question")
+        );
+        assert_eq!(
+            live.attr("frm-name", "value").as_deref(),
+            Some("  Ada Lovelace  ")
+        );
+        live.click_button("Retry submitted request");
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].key, sent[0].key);
+        assert_eq!(sent[1].body, sent[0].body);
+        assert_eq!(sent[0].body.brief, "Please help with delivery");
+        assert!(
+            live.showing(
+                "Your submitted request is awaiting review. Your newer details are still here."
+            ),
+            "{:?}",
+            live.texts
+        );
+        assert_eq!(
+            live.attr("frm-brief", "value").as_deref(),
+            Some("A newer delivery question")
+        );
+    }
+
+    #[test]
     fn live_leave_dialog_offers_keep_and_leave() {
         let hits = Arc::new(Mutex::new(Vec::new()));
         let mut live = Live::start_leave(
@@ -3134,5 +3830,248 @@ mod tests {
         let live = Live::start_leave(hits, None);
         assert!(!live.showing("Leave this request?"), "{:?}", live.texts);
         assert!(!live.showing("Keep editing"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_leave_escape_keeps_editing_with_autofocus() {
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let mut live = Live::start_leave(
+            hits.clone(),
+            Some("https://acme.example.test/next".to_owned()),
+        );
+        assert_eq!(
+            live.button_attr("Keep editing", "autofocus").as_deref(),
+            Some("true")
+        );
+        live.key_on_button("Keep editing", Key::Named(NamedKey::Enter), Code::Enter);
+        assert!(
+            hits.lock().unwrap().is_empty(),
+            "{:?}",
+            hits.lock().unwrap()
+        );
+        live.key_on_button(
+            "Keep editing",
+            Key::Named(NamedKey::Escape),
+            Code::Escape,
+        );
+        assert_eq!(*hits.lock().unwrap(), vec!["keep".to_owned()]);
+    }
+
+    #[test]
+    fn live_leave_tab_traps_focus_inside_the_dialog() {
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let mut live = Live::start_leave(
+            hits.clone(),
+            Some("https://acme.example.test/next".to_owned()),
+        );
+        assert_eq!(live.dialog_attr("aria-modal").as_deref(), Some("true"));
+        assert_eq!(
+            live.button_attr("Keep editing", "id").as_deref(),
+            Some("frm-leave-keep")
+        );
+        assert_eq!(
+            live.button_attr("Leave this form", "id").as_deref(),
+            Some("frm-leave-leave")
+        );
+        live.key_on_button("Leave this form", Key::Named(NamedKey::Tab), Code::Tab);
+        live.key_on_button_shift("Keep editing", Key::Named(NamedKey::Tab), Code::Tab, true);
+        assert!(
+            hits.lock().unwrap().is_empty(),
+            "{:?}",
+            hits.lock().unwrap()
+        );
+        assert!(live.showing("Leave this request?"), "{:?}", live.texts);
+    }
+
+    fn qbody() -> String {
+        "{\"data\":{\"id\":\"form-1\",\"name\":\"Contact\",\"version\":2,\"preview\":{\"headline\":\"Preview hi\"},\"presentation\":{\"ready\":true,\"blockers\":[],\"content\":{\"id\":\"content-1\",\"version\":3,\"headline\":\"Approved hi\"},\"media\":null},\"consentRequired\":true}}".to_owned()
+    }
+
+    fn qreceipt() -> String {
+        "{\"data\":{\"id\":\"lead-1\",\"status\":\"pending\"}}".to_owned()
+    }
+
+    #[test]
+    fn live_query_link_sends_tracking() {
+        let rec = QRec::new(vec![(200, qbody()), (201, qreceipt())]);
+        let mut live = Live::start_query(
+            rec.clone(),
+            "forms",
+            "acme",
+            "form-1",
+            Some("?utm_source=spring+sale&campaignId=camp-1"),
+        );
+        assert!(live.showing("Approved hi"), "{:?}", live.texts);
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].method, "GET");
+        assert_eq!(
+            calls[0].url,
+            "https://acme.example.test/api/public/marketing/acme/form-1"
+        );
+        assert_eq!(calls[1].method, "POST");
+        assert_eq!(calls[1].url, calls[0].url);
+        let body: serde_json::Value = serde_json::from_str(&calls[1].body).unwrap();
+        assert_eq!(body["source"], "spring sale");
+        assert_eq!(body["campaignId"], "camp-1");
+        assert_eq!(body["formVersion"], 2);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_query_link_deny_makes_no_call() {
+        for (host, slug) in [("portal", "acme"), ("forms", "Acme"), ("forms", "acme")] {
+            let rec = QRec::new(vec![(200, qbody())]);
+            let form = if slug == "acme" && host == "forms" {
+                "bad id"
+            } else {
+                "form-1"
+            };
+            let live = Live::start_query(
+                rec.clone(),
+                host,
+                slug,
+                form,
+                Some("utm_source=spring&campaignId=camp-1"),
+            );
+            assert!(
+                live.showing("This page is not available."),
+                "{host} {slug} {form}: {:?}",
+                live.texts
+            );
+            assert!(!live.showing("Send request"), "{:?}", live.texts);
+            assert!(rec.calls().is_empty(), "{host} {slug} {form}");
+        }
+    }
+
+    #[test]
+    fn live_query_link_bad_tracking_still_sends() {
+        let rec = QRec::new(vec![(200, qbody()), (201, qreceipt())]);
+        let mut live = Live::start_query(
+            rec.clone(),
+            "forms",
+            "acme",
+            "form-1",
+            Some("utm_source=a%00b&campaignId="),
+        );
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        let body: serde_json::Value = serde_json::from_str(&calls[1].body).unwrap();
+        assert_eq!(body["source"], "Direct web form");
+        assert!(body.as_object().unwrap().get("campaignId").is_none(), "{body}");
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    fn with_media(mut base: Presentation) -> Presentation {
+        base.media = Some(Media {
+            id: "pub-1".to_owned(),
+            alt_text: "Team at work".to_owned(),
+        });
+        base
+    }
+
+    #[test]
+    fn live_approved_media_renders_and_the_form_submits() {
+        let fake = Fake::new(
+            vec![Ok(with_media(ready()))],
+            vec![Ok(receipt())],
+        );
+        let mut live = live(fake.clone());
+        assert_eq!(
+            live.img_attr("src").as_deref(),
+            Some("https://acme.example.test/api/public/holdings/acme/media-publications/pub-1/content")
+        );
+        assert_eq!(live.img_attr("alt").as_deref(), Some("Team at work"));
+        assert_eq!(live.img_attr("width").as_deref(), Some("640"));
+        assert_eq!(live.img_attr("height").as_deref(), Some("400"));
+        assert!(live.showing("Approved hi"), "{:?}", live.texts);
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert_eq!(fake.sent().len(), 1);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_media_without_approved_text_still_renders() {
+        let bare = presentation(None, None, false);
+        let fake = Fake::new(
+            vec![Ok(with_media(bare))],
+            vec![Ok(receipt())],
+        );
+        let mut live = live(fake.clone());
+        assert_eq!(
+            live.img_attr("src").as_deref(),
+            Some("https://acme.example.test/api/public/holdings/acme/media-publications/pub-1/content")
+        );
+        assert_eq!(live.img_attr("alt").as_deref(), Some("Team at work"));
+        assert!(live.showing("Contact our team."), "{:?}", live.texts);
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert_eq!(fake.sent().len(), 1);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_without_media_renders_no_image() {
+        let fake = Fake::new(vec![Ok(ready())], vec![Ok(receipt())]);
+        let live = live(fake);
+        assert_eq!(live.img_attr("src"), None);
+        assert!(live.showing("Approved hi"), "{:?}", live.texts);
+    }
+
+    fn header_of(call: &QCall, name: &str) -> Option<String> {
+        call.headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    }
+
+    #[test]
+    fn live_bad_receipt_replays_the_exact_wire_request() {
+        let rec = QRec::new(vec![
+            (200, qbody()),
+            (
+                201,
+                "{\"data\":{\"id\":\"lead-1\",\"status\":\"processing\"}}".to_owned(),
+            ),
+            (201, qreceipt()),
+        ]);
+        let mut live = Live::start_query(
+            rec.clone(),
+            "forms",
+            "acme",
+            "form-1",
+            None,
+        );
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(live.has("invalid form acknowledgement"), "{:?}", live.texts);
+        assert!(
+            live.has("The result is uncertain. Retry sends the exact submitted request."),
+            "{:?}",
+            live.texts
+        );
+        assert!(live.has("Retry submitted request"), "{:?}", live.texts);
+        let key = header_of(&calls[1], "idempotency-key").expect("idempotency key");
+        assert!(valid_command_key(&key), "{key}");
+        live.click_button("Retry submitted request");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2].method, "POST");
+        assert_eq!(calls[2].url, calls[1].url);
+        assert_eq!(calls[2].body, calls[1].body);
+        assert_eq!(header_of(&calls[2], "idempotency-key").as_deref(), Some(key.as_str()));
+        assert!(live.has("Thank you"), "{:?}", live.texts);
     }
 }
