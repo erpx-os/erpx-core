@@ -2670,6 +2670,126 @@ fn http_list_transfer_options_forbidden_and_malformed() {
 }
 
 #[test]
+fn transfer_options_populated_surface_drives_screen_helpers() {
+    let port = http(Rec::new(200, &transfer_options_json()));
+    let options = run(port.list_transfer_options()).expect("options");
+    assert_eq!(
+        transfer_source_options(&options),
+        vec![("wh1".to_owned(), "Main".to_owned())]
+    );
+    assert_eq!(
+        transfer_warehouse_options(&options)
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<String>>(),
+        vec!["wh1".to_owned(), "wh2".to_owned()]
+    );
+    assert_eq!(
+        transfer_product_options(&options, "wh1", &[]),
+        vec![
+            ("prod1".to_owned(), "SKU-1 · Chairs".to_owned()),
+            ("prod2".to_owned(), "SKU-2 · Labels".to_owned()),
+        ]
+    );
+    let lots = transfer_lot_options(&options, "wh1", "prod2", &[]);
+    assert_eq!(lots.len(), 1);
+    assert_eq!(lots[0].0, "lot1");
+    assert!(lots[0].1.contains("LOT-A"));
+    assert!(lots[0].1.contains("4 available"));
+    let input = TransferSaveInput {
+        source_warehouse_id: "wh1".to_owned(),
+        target_warehouse_id: "wh2".to_owned(),
+        transfer_date: "2027-01-20".to_owned(),
+        delivery_mode: "direct".to_owned(),
+        arrival_due_date: None,
+        reason: "Rebalance branch stock".to_owned(),
+        lines: vec![none_transfer_line(), lot_transfer_line()],
+    };
+    assert!(transfer_save_problems(&input, &options).is_empty());
+}
+
+#[test]
+fn transfer_options_empty_surface_is_ready_but_offers_nothing() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"warehouses":[],"sources":[],"stock":[],"lots":[]}}"#,
+    ));
+    let options = run(port.list_transfer_options()).expect("empty options are ready");
+    assert!(options.warehouses.is_empty());
+    assert!(options.sources.is_empty());
+    assert!(options.stock.is_empty());
+    assert!(options.lots.is_empty());
+    assert!(transfer_source_options(&options).is_empty());
+    assert!(transfer_warehouse_options(&options).is_empty());
+    assert!(transfer_product_options(&options, "wh1", &[]).is_empty());
+    assert!(transfer_lot_options(&options, "wh1", "prod2", &[]).is_empty());
+    let problems = transfer_save_problems(&valid_transfer_input(), &options);
+    assert_eq!(problems.len(), 3);
+    assert!(problems
+        .iter()
+        .all(|problem| problem == "Choose a product with stock at the source warehouse."));
+}
+
+#[test]
+fn transfer_options_denied_surfaces_permission_and_sign_in() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let error = run(port.list_transfer_options()).expect_err("prepare permission must gate");
+    assert_eq!(error, SupplyError::Forbidden);
+    assert!(error_line(&error).contains("don't have permission"));
+    assert!(retryable(&error));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"INVENTORY_SCOPE_REQUIRED","message":"An inventory or finance assignment is required."}}"#,
+    ));
+    assert_eq!(
+        run(port.list_transfer_options()).expect_err("scope must gate options"),
+        SupplyError::Forbidden
+    );
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign-in required."}}"#,
+    ));
+    let error = run(port.list_transfer_options()).expect_err("signed-out must gate options");
+    assert_eq!(error, SupplyError::Unauthorized);
+    assert!(error_line(&error).contains("Sign-in required"));
+    assert!(retryable(&error));
+}
+
+#[test]
+fn http_list_transfer_options_duplicate_rows_fail_closed() {
+    let dup_warehouse = transfer_options_json().replace(
+        "{\"id\":\"wh2\",\"name\":\"Branch\",\"branch_id\":\"b2\"}]",
+        "{\"id\":\"wh2\",\"name\":\"Branch\",\"branch_id\":\"b2\"},{\"id\":\"wh2\",\"name\":\"Branch\",\"branch_id\":\"b2\"}]",
+    );
+    let port = http(Rec::new(200, &dup_warehouse));
+    assert!(matches!(
+        run(port.list_transfer_options()).expect_err("duplicate warehouse must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let dup_stock = transfer_options_json().replace(
+        "\"version\":2}]",
+        "\"version\":2},{\"warehouse_id\":\"wh1\",\"product_id\":\"prod2\",\"sku\":\"SKU-2\",\"name\":\"Labels\",\"unit\":\"roll\",\"tracking_mode\":\"lot\",\"quantity_milli\":5000,\"available_milli\":5000,\"value_minor\":25000,\"version\":2}]",
+    );
+    let port = http(Rec::new(200, &dup_stock));
+    assert!(matches!(
+        run(port.list_transfer_options()).expect_err("duplicate stock pair must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let dup_lot = transfer_options_json().replace(
+        "\"quality_held\":1}]}",
+        "\"quality_held\":1},{\"id\":\"lot2\",\"company_id\":\"co1\",\"product_id\":\"prod2\",\"warehouse_id\":\"wh1\",\"tracking_mode\":\"lot\",\"lot_code\":\"LOT-B\",\"serial_number\":null,\"expiry_date\":null,\"quantity_milli\":2000,\"value_minor\":10000,\"quality_held\":1}]}",
+    );
+    let port = http(Rec::new(200, &dup_lot));
+    assert!(matches!(
+        run(port.list_transfer_options()).expect_err("duplicate lot must fail"),
+        SupplyError::Unavailable(_)
+    ));
+}
+
+#[test]
 fn http_create_transfer_success_shape_and_receipt() {
     let rec = Rec::new(
         201,

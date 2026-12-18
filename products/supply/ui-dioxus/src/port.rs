@@ -1985,22 +1985,40 @@ fn transfer_options_of(data: &Value) -> Result<TransferOptions, SupplyError> {
             .ok_or_else(bad)
             .map(|rows| rows.to_vec())
     };
-    let warehouses = pick("warehouses")?
-        .iter()
-        .map(|row| warehouse_option_of(row).ok_or_else(bad))
-        .collect::<Result<Vec<CountWarehouseOption>, SupplyError>>()?;
-    let sources = pick("sources")?
-        .iter()
-        .map(|row| warehouse_option_of(row).ok_or_else(bad))
-        .collect::<Result<Vec<CountWarehouseOption>, SupplyError>>()?;
-    let stock = pick("stock")?
-        .iter()
-        .map(|row| transfer_stock_of(row).ok_or_else(bad))
-        .collect::<Result<Vec<TransferStockOption>, SupplyError>>()?;
-    let lots = pick("lots")?
-        .iter()
-        .map(|row| transfer_lot_of(row).ok_or_else(bad))
-        .collect::<Result<Vec<TransferLotOption>, SupplyError>>()?;
+    let mut warehouses = Vec::new();
+    for row in pick("warehouses")?.iter() {
+        let item = warehouse_option_of(row).ok_or_else(bad)?;
+        if warehouses.iter().any(|seen: &CountWarehouseOption| seen.id == item.id) {
+            return Err(bad());
+        }
+        warehouses.push(item);
+    }
+    let mut sources = Vec::new();
+    for row in pick("sources")?.iter() {
+        let item = warehouse_option_of(row).ok_or_else(bad)?;
+        if sources.iter().any(|seen: &CountWarehouseOption| seen.id == item.id) {
+            return Err(bad());
+        }
+        sources.push(item);
+    }
+    let mut stock = Vec::new();
+    for row in pick("stock")?.iter() {
+        let item = transfer_stock_of(row).ok_or_else(bad)?;
+        if stock.iter().any(|seen: &TransferStockOption| {
+            seen.warehouse_id == item.warehouse_id && seen.product_id == item.product_id
+        }) {
+            return Err(bad());
+        }
+        stock.push(item);
+    }
+    let mut lots = Vec::new();
+    for row in pick("lots")?.iter() {
+        let item = transfer_lot_of(row).ok_or_else(bad)?;
+        if lots.iter().any(|seen: &TransferLotOption| seen.id == item.id) {
+            return Err(bad());
+        }
+        lots.push(item);
+    }
     Ok(TransferOptions {
         warehouses,
         sources,
