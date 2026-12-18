@@ -772,6 +772,11 @@ path = "../../tests/integration/legal/rust-legal-exit-read-proof-postgres.test.r
 required-features = ["existing-business"]
 
 [[test]]
+name = "legal_http_postgres"
+path = "../../tests/integration/legal/rust-legal-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "manufacturing_exit_read_proof_postgres"
 path = "../../tests/integration/manufacturing/rust-manufacturing-exit-read-proof-postgres.test.rs"
 required-features = ["existing-business"]
@@ -879,6 +884,11 @@ required-features = ["existing-business"]
 [[test]]
 name = "pms_pair_room_charge_postgres"
 path = "../../tests/integration/pms/rust-pms-pair-room-charge-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "pair_outcome_inbox_postgres"
+path = "../../tests/integration/collaboration/rust-pair-outcome-inbox-postgres.test.rs"
 required-features = ["existing-business"]
 
 [[test]]
