@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_sales_product_ui::{
-    FollowupList, FollowupRecord, HttpSalesPort, OrderList, OrderRecord, PricingList,
-    PricingRecord, QuoteList, QuoteRecord, SalesCustomers, SalesHome, SalesPort, SalesReturns,
-    ServiceCatalogue,
+    FollowupList, FollowupRecord, HttpSalesPort, InvoiceSettlement, OrderList, OrderRecord,
+    PricingList, PricingRecord, QuoteList, QuoteRecord, SalesCustomers, SalesHome, SalesPort,
+    SalesReturns, ServiceCatalogue,
 };
 
 #[derive(Clone)]
@@ -30,10 +30,11 @@ enum Screen {
     Followup,
     Customers,
     Returns,
+    Settlement,
 }
 
 impl Screen {
-    fn all() -> [Screen; 12] {
+    fn all() -> [Screen; 13] {
         [
             Screen::Home,
             Screen::Quotes,
@@ -47,6 +48,7 @@ impl Screen {
             Screen::Followup,
             Screen::Customers,
             Screen::Returns,
+            Screen::Settlement,
         ]
     }
 
@@ -64,6 +66,7 @@ impl Screen {
             Screen::Followup => "sal-followup",
             Screen::Customers => "sal-customers",
             Screen::Returns => "sal-returns",
+            Screen::Settlement => "sal-settlement",
         }
     }
 
@@ -81,6 +84,7 @@ impl Screen {
             Screen::Followup => "Follow-up",
             Screen::Customers => "Customers",
             Screen::Returns => "Returns",
+            Screen::Settlement => "Invoice settlement",
         }
     }
 }
@@ -292,6 +296,11 @@ fn SalesReturnsView(port: Port, slug: String) -> Element {
 }
 
 #[component]
+fn InvoiceSettlementView(port: Port, slug: String) -> Element {
+    InvoiceSettlement(port.0, slug)
+}
+
+#[component]
 pub fn SalesStandalone() -> Element {
     let stand = crate::select::stand("SALES");
     let mut http = HttpSalesPort::new(
@@ -427,6 +436,11 @@ pub fn SalesStandalone() -> Element {
                 SalesReturnsView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::Settlement => rsx! {
+            div { key: "{active.key()}",
+                InvoiceSettlementView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
         nav { aria_label: "Sales screens",
@@ -452,7 +466,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 12);
+        assert_eq!(all.len(), 13);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
