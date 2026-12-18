@@ -41,9 +41,12 @@ pub use attachments::{
     upload_file_ok, upload_media_type, upload_view_for,
 };
 pub use booking::{
-    BookingPanel, BookingPaymentRecord, BookingPort, GuestInput, Hotel, HttpBookingPort,
-    ManagedBooking, OfferGroup, PaymentStatus, Quote, Quoted, Receipt, RoomSelection, SearchInput,
-    manage_href, payment_of, pin_ok, polls,
+    BookingPanel, BookingPaymentRecord, BookingPort, ChangeItemDraft, ChangeQuote,
+    ChangeQuoteItem, ChangeReceipt, EditableRate, GuestDocument, GuestDocumentEntry, GuestInput,
+    Hotel, HttpBookingPort, ManageDocument, ManageHistory, ManageRefund, ManagedBooking,
+    ManagedRoom, OfferGroup, PaymentStatus, PendingChange, Quote, Quoted, Receipt, RoomSelection,
+    SearchInput, change_draft_error, change_quote_of, change_receipt_of, change_receipt_ok,
+    checkout_continuation, guest_document_of, manage_href, managed_of, payment_of, pin_ok, polls,
 };
 pub use duplicates::{
     CustomerDuplicates, CustomerDuplicatesFor, DupChangeInput, DupChangeIntent, DupChangeView,

@@ -58,3 +58,5 @@
 .cus-note-body{white-space:pre-wrap;margin:0 0 8px;font-size:15px}
 .cus-note-history{padding:10px 0 0 12px;border-left:3px solid var(--ui-card-2,#e9eef4);margin-top:10px}
 @media (prefers-reduced-motion:reduce){.cus-root,.cus-root *,.cus-root *::before,.cus-root *::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+.cus-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.cus-field-block{border-top:1px solid var(--ui-card-2,#e9eef4);padding:12px 0}

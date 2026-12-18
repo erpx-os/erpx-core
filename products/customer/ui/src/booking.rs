@@ -200,6 +200,56 @@ pub struct ManagedRoom {
     pub arrival: String,
     pub departure: String,
     pub state: String,
+    pub type_id: String,
+    pub rate_id: String,
+    pub adults: i64,
+    pub child_ages: Vec<i64>,
+    pub nights_total: i64,
+    pub policy_text: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditableRate {
+    pub id: String,
+    pub type_id: String,
+    pub name: String,
+    pub room_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManageRefund {
+    pub id: String,
+    pub amount_minor: i64,
+    pub state: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManageDocument {
+    pub id: String,
+    pub kind: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManageHistory {
+    pub at: i64,
+    pub action: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PendingChange {
+    pub attempt_token: String,
+    pub expires_at: i64,
+}
+
+impl std::fmt::Debug for PendingChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingChange")
+            .field("attempt_token", &"***")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,11 +258,113 @@ pub struct ManagedBooking {
     pub number: String,
     pub state: String,
     pub hotel_name: String,
+    pub hotel_address: String,
+    pub hotel_contact_email: String,
+    pub hotel_contact_phone: String,
     pub guest_name: String,
     pub currency: String,
     pub total: i64,
     pub payment_state: String,
     pub rooms: Vec<ManagedRoom>,
+    pub purchases_new_work: bool,
+    pub purchases_settle_existing: bool,
+    pub purchases_history: bool,
+    pub editable_rates: Vec<EditableRate>,
+    pub refunds: Vec<ManageRefund>,
+    pub documents: Vec<ManageDocument>,
+    pub history: Vec<ManageHistory>,
+    pub due_at_hotel: Option<i64>,
+    pub pending_change: Option<PendingChange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangeItemDraft {
+    pub stay_id: String,
+    pub type_id: String,
+    pub rate_id: String,
+    pub arrival: String,
+    pub departure: String,
+    pub adults: i64,
+    pub child_ages: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangeQuoteItem {
+    pub stay_id: String,
+    pub old_total: i64,
+    pub new_total: i64,
+    pub fee: i64,
+    pub due_at_hotel: i64,
+    pub due_now: i64,
+    pub refund: i64,
+    pub quote_total: Option<i64>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChangeQuote {
+    pub token: String,
+    pub items: Vec<ChangeQuoteItem>,
+    pub fee: i64,
+    pub due_now: i64,
+    pub refund: i64,
+}
+
+impl std::fmt::Debug for ChangeQuote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChangeQuote")
+            .field("token", &"***")
+            .field("items", &self.items)
+            .field("fee", &self.fee)
+            .field("due_now", &self.due_now)
+            .field("refund", &self.refund)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChangeReceipt {
+    pub id: String,
+    pub number: String,
+    pub state: String,
+    pub checkout_url: Option<String>,
+    pub attempt_token: Option<String>,
+}
+
+impl std::fmt::Debug for ChangeReceipt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChangeReceipt")
+            .field("id", &self.id)
+            .field("number", &self.number)
+            .field("state", &self.state)
+            .field("checkout_url", &self.checkout_url)
+            .field("attempt_token", &"***")
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestDocumentEntry {
+    pub date: String,
+    pub description: String,
+    pub net: i64,
+    pub service: i64,
+    pub tax: i64,
+    pub total: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestDocument {
+    pub number: String,
+    pub kind: String,
+    pub issued_at: i64,
+    pub date: String,
+    pub hotel: String,
+    pub currency: String,
+    pub guest: String,
+    pub guest_account: String,
+    pub amount: i64,
+    pub due_at_issue: i64,
+    pub entries: Vec<GuestDocumentEntry>,
 }
 
 fn bad_response() -> CustomerError {
@@ -771,6 +923,89 @@ pub fn payment_of(
     }))
 }
 
+fn opt_text(value: &Value, field: &str, max: usize) -> Result<String, CustomerError> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(_) => present_text(value, field, max).ok_or_else(bad_response),
+    }
+}
+
+fn opt_list<'a>(value: &'a Value, field: &str, max: usize) -> Result<Vec<&'a Value>, CustomerError> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(raw) => {
+            let rows = raw.as_array().ok_or_else(bad_response)?;
+            if rows.len() > max {
+                return Err(bad_response());
+            }
+            Ok(rows.iter().collect())
+        }
+    }
+}
+
+pub fn change_draft_error(
+    booking: &ManagedBooking,
+    room: &ManagedRoom,
+    draft: &ChangeItemDraft,
+) -> Option<String> {
+    if draft.stay_id != room.id {
+        return Some("Select the current booking rooms again.".to_owned());
+    }
+    let Some(arrival) = date_days(&draft.arrival) else {
+        return Some("Choose a valid check-in date.".to_owned());
+    };
+    let Some(departure) = date_days(&draft.departure) else {
+        return Some("Choose a valid check-out date.".to_owned());
+    };
+    if !booking.purchases_new_work {
+        let (Some(orig_arrival), Some(orig_departure)) =
+            (date_days(&room.arrival), date_days(&room.departure))
+        else {
+            return Some("Select the current booking rooms again.".to_owned());
+        };
+        if arrival < orig_arrival || departure > orig_departure {
+            return Some(
+                "Without a new purchase you can only shorten this stay between its contracted dates."
+                    .to_owned(),
+            );
+        }
+        if draft.rate_id != room.rate_id {
+            return Some("Without a new purchase the room rate cannot change.".to_owned());
+        }
+    } else if !booking
+        .editable_rates
+        .iter()
+        .any(|rate| rate.id == draft.rate_id && rate.type_id == draft.type_id)
+    {
+        return Some("Choose a room and rate from the rates offered for this booking.".to_owned());
+    }
+    if departure <= arrival {
+        return Some("Check-out must be after check-in.".to_owned());
+    }
+    if !(1..=50).contains(&draft.adults)
+        || draft.child_ages.len() > 20
+        || draft.child_ages.iter().any(|age| !(0..=17).contains(age))
+        || draft.type_id.is_empty()
+        || draft.rate_id.is_empty()
+    {
+        return Some("Review the room details, then try again.".to_owned());
+    }
+    None
+}
+
+pub fn change_receipt_ok(booking: &ManagedBooking, receipt: &ChangeReceipt) -> bool {
+    receipt.id == booking.id && receipt.number == booking.number && !receipt.state.is_empty()
+}
+
+pub fn checkout_continuation(receipt: &ChangeReceipt, booking: &ManagedBooking) -> Option<String> {
+    let attempt = receipt.attempt_token.as_ref()?;
+    let pending = booking.pending_change.as_ref()?;
+    (attempt == &pending.attempt_token)
+        .then(|| receipt.checkout_url.clone())
+        .flatten()
+        .filter(|url| checkout_url_ok(url))
+}
+
 pub fn managed_of(data: &Value) -> Result<ManagedBooking, CustomerError> {
     let bad = bad_response;
     let hotel = data.get("hotel").ok_or_else(bad)?;
@@ -784,29 +1019,323 @@ pub fn managed_of(data: &Value) -> Result<ManagedBooking, CustomerError> {
     }
     let mut rooms = Vec::new();
     for room in room_rows {
+        let child_ages = match room.get("childAges") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(raw) => {
+                let rows = raw.as_array().ok_or_else(bad)?;
+                if rows.len() > MAX_CHILD_AGES {
+                    return Err(bad());
+                }
+                let mut ages = Vec::new();
+                for age in rows {
+                    let age = age.as_i64().ok_or_else(bad)?;
+                    if !(0..=17).contains(&age) {
+                        return Err(bad());
+                    }
+                    ages.push(age);
+                }
+                ages
+            }
+        };
+        let adults = match room.get("adults") {
+            None | Some(Value::Null) => 0,
+            Some(raw) => {
+                let adults = raw.as_i64().ok_or_else(bad)?;
+                if !(0..=50).contains(&adults) {
+                    return Err(bad());
+                }
+                adults
+            }
+        };
+        let nights_total = match room.get("nights") {
+            None | Some(Value::Null) => 0,
+            Some(raw) => {
+                let rows = raw.as_array().ok_or_else(bad)?;
+                if rows.len() > MAX_NIGHTS {
+                    return Err(bad());
+                }
+                let mut total = 0i64;
+                for night in rows {
+                    total = total
+                        .checked_add(amount_of(night, "total").ok_or_else(bad)?)
+                        .ok_or_else(bad)?;
+                }
+                total
+            }
+        };
+        let policy_text = match room.get("policy") {
+            None | Some(Value::Null) => None,
+            Some(policy) if policy.is_object() => {
+                present_text(policy, "text", 2000).or_else(|| text_of(policy, "text").map(str::to_owned)).filter(|text| !text.chars().any(char::is_control) && text.chars().count() <= 2000)
+            }
+            Some(_) => return Err(bad()),
+        };
         let room = ManagedRoom {
             id: present_text(room, "id", 200).ok_or_else(bad)?,
             room_name: present_text(room, "roomName", 500).ok_or_else(bad)?,
             arrival: present_text(room, "arrival", 32).ok_or_else(bad)?,
             departure: present_text(room, "departure", 32).ok_or_else(bad)?,
             state: present_text(room, "state", 64).ok_or_else(bad)?,
+            type_id: opt_text(room, "typeId", 200)?,
+            rate_id: opt_text(room, "rateId", 200)?,
+            adults,
+            child_ages,
+            nights_total,
+            policy_text,
         };
         if rooms.iter().any(|seen: &ManagedRoom| seen.id == room.id) {
             return Err(bad());
         }
         rooms.push(room);
     }
+    let (new_work, settle_existing, history_flag) = match data.get("purchases") {
+        None | Some(Value::Null) => (false, false, false),
+        Some(raw) if raw.is_object() => {
+            let flag = |key: &str| -> Result<bool, CustomerError> {
+                match raw.get(key) {
+                    None | Some(Value::Null) => Ok(false),
+                    Some(Value::Bool(value)) => Ok(*value),
+                    Some(_) => Err(bad()),
+                }
+            };
+            (
+                flag("newWork")?,
+                flag("settleExisting")?,
+                flag("history")?,
+            )
+        }
+        Some(_) => return Err(bad()),
+    };
+    let mut editable_rates = Vec::new();
+    for row in opt_list(data, "editableRates", MAX_ROOMS)? {
+        let rate = EditableRate {
+            id: present_text(row, "id", 200).ok_or_else(bad)?,
+            type_id: present_text(row, "typeId", 200).ok_or_else(bad)?,
+            name: present_text(row, "name", 500).ok_or_else(bad)?,
+            room_name: present_text(row, "roomName", 500).ok_or_else(bad)?,
+        };
+        if editable_rates
+            .iter()
+            .any(|seen: &EditableRate| seen.id == rate.id)
+        {
+            return Err(bad());
+        }
+        editable_rates.push(rate);
+    }
+    let mut refunds = Vec::new();
+    for row in opt_list(data, "refunds", 100)? {
+        refunds.push(ManageRefund {
+            id: present_text(row, "id", 200).ok_or_else(bad)?,
+            amount_minor: amount_of(row, "amount_minor").ok_or_else(bad)?,
+            state: present_text(row, "state", 64).ok_or_else(bad)?,
+            reason: text_of(row, "reason")
+                .filter(|reason| {
+                    reason.chars().count() <= 2000 && !reason.chars().any(char::is_control)
+                })
+                .map(str::to_owned)
+                .ok_or_else(bad)?,
+        });
+    }
+    let mut documents = Vec::new();
+    for row in opt_list(data, "documents", 100)? {
+        let created_at = row
+            .get("created_at")
+            .or_else(|| row.get("createdAt"))
+            .and_then(Value::as_i64)
+            .filter(|at| *at >= 0)
+            .ok_or_else(bad)?;
+        documents.push(ManageDocument {
+            id: present_text(row, "id", 200).ok_or_else(bad)?,
+            kind: present_text(row, "kind", 64).ok_or_else(bad)?,
+            created_at,
+        });
+    }
+    let mut history = Vec::new();
+    for row in opt_list(data, "history", 365)? {
+        history.push(ManageHistory {
+            at: row
+                .get("at")
+                .and_then(Value::as_i64)
+                .filter(|at| *at >= 0)
+                .ok_or_else(bad)?,
+            action: present_text(row, "action", 500).ok_or_else(bad)?,
+        });
+    }
+    let due_at_hotel = match data.get("dueAtHotel") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(amount_of(data, "dueAtHotel").ok_or_else(bad)?),
+    };
+    let pending_change = match data.get("pendingChange") {
+        None | Some(Value::Null) => None,
+        Some(raw) if raw.is_object() => Some(PendingChange {
+            attempt_token: present_text(raw, "attemptToken", 500).ok_or_else(bad)?,
+            expires_at: raw
+                .get("expiresAt")
+                .and_then(Value::as_i64)
+                .filter(|at| *at >= 0)
+                .ok_or_else(bad)?,
+        }),
+        Some(_) => return Err(bad()),
+    };
     Ok(ManagedBooking {
         id: present_text(data, "id", 200).ok_or_else(bad)?,
         number: present_text(data, "number", 200).ok_or_else(bad)?,
         state: present_text(data, "state", 64).ok_or_else(bad)?,
         hotel_name: present_text(hotel, "name", 500).ok_or_else(bad)?,
+        hotel_address: opt_text(hotel, "address", 1000)?,
+        hotel_contact_email: opt_text(hotel, "contactEmail", 500)?,
+        hotel_contact_phone: opt_text(hotel, "contactPhone", 200)?,
         guest_name: present_text(data.get("guest").ok_or_else(bad)?, "name", 500)
             .ok_or_else(bad)?,
         currency: present_text(data, "currency", 8).ok_or_else(bad)?,
         total: amount_of(data, "total").ok_or_else(bad)?,
         payment_state: present_text(data, "paymentState", 64).ok_or_else(bad)?,
         rooms,
+        purchases_new_work: new_work,
+        purchases_settle_existing: settle_existing,
+        purchases_history: history_flag,
+        editable_rates,
+        refunds,
+        documents,
+        history,
+        due_at_hotel,
+        pending_change,
+    })
+}
+
+pub fn change_quote_of(data: &Value) -> Result<ChangeQuote, CustomerError> {
+    let bad = bad_response;
+    let token = text_of(data, "token")
+        .filter(|token| !token.is_empty() && token.chars().count() <= 100_000)
+        .ok_or_else(bad)?;
+    let proposal = data.get("proposal").ok_or_else(bad)?;
+    let item_rows = proposal
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    if item_rows.is_empty() || item_rows.len() > MAX_ROOMS {
+        return Err(bad());
+    }
+    let mut items = Vec::new();
+    for row in item_rows {
+        let quote_total = match row.get("quote") {
+            None | Some(Value::Null) => None,
+            Some(quote) if quote.is_object() => Some(amount_of(quote, "total").ok_or_else(bad)?),
+            Some(_) => return Err(bad()),
+        };
+        let item = ChangeQuoteItem {
+            stay_id: present_text(row, "stayId", 200).ok_or_else(bad)?,
+            old_total: amount_of(row, "oldTotal").ok_or_else(bad)?,
+            new_total: amount_of(row, "newTotal").ok_or_else(bad)?,
+            fee: amount_of(row, "fee").ok_or_else(bad)?,
+            due_at_hotel: amount_of(row, "dueAtHotel").ok_or_else(bad)?,
+            due_now: amount_of(row, "dueNow").ok_or_else(bad)?,
+            refund: amount_of(row, "refund").ok_or_else(bad)?,
+            quote_total,
+        };
+        if items
+            .iter()
+            .any(|seen: &ChangeQuoteItem| seen.stay_id == item.stay_id)
+        {
+            return Err(bad());
+        }
+        items.push(item);
+    }
+    let amount = |key: &str| amount_of(proposal, key).ok_or_else(bad);
+    let fee = amount("fee")?;
+    let due_now = amount("dueNow")?;
+    let refund = amount("refund")?;
+    let item_due_now = items
+        .iter()
+        .try_fold(0i64, |acc, item| acc.checked_add(item.due_now))
+        .ok_or_else(bad)?;
+    let item_refund = items
+        .iter()
+        .try_fold(0i64, |acc, item| acc.checked_add(item.refund))
+        .ok_or_else(bad)?;
+    let item_fee = items
+        .iter()
+        .try_fold(0i64, |acc, item| acc.checked_add(item.fee))
+        .ok_or_else(bad)?;
+    if item_due_now != due_now || item_refund != refund || item_fee != fee {
+        return Err(bad());
+    }
+    Ok(ChangeQuote {
+        token: token.to_owned(),
+        items,
+        fee,
+        due_now,
+        refund,
+    })
+}
+
+pub fn change_receipt_of(data: &Value) -> Result<ChangeReceipt, CustomerError> {
+    let bad = bad_response;
+    let checkout_url = match data.get("checkoutUrl") {
+        None | Some(Value::Null) => None,
+        Some(raw) => {
+            let url = raw.as_str().ok_or_else(bad)?;
+            if !checkout_url_ok(url) {
+                return Err(bad());
+            }
+            Some(url.to_owned())
+        }
+    };
+    let attempt_token = match data.get("attemptToken") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(present_text(data, "attemptToken", 500).ok_or_else(bad)?),
+    };
+    Ok(ChangeReceipt {
+        id: present_text(data, "id", 200).ok_or_else(bad)?,
+        number: present_text(data, "number", 200).ok_or_else(bad)?,
+        state: present_text(data, "state", 64).ok_or_else(bad)?,
+        checkout_url,
+        attempt_token,
+    })
+}
+
+pub fn guest_document_of(data: &Value) -> Result<GuestDocument, CustomerError> {
+    let bad = bad_response;
+    let entry_rows = data
+        .get("entries")
+        .ok_or_else(bad)?
+        .as_array()
+        .ok_or_else(bad)?;
+    if entry_rows.len() > MAX_NIGHTS {
+        return Err(bad());
+    }
+    let mut entries = Vec::new();
+    for row in entry_rows {
+        entries.push(GuestDocumentEntry {
+            date: present_text(row, "date", 64).ok_or_else(bad)?,
+            description: text_of(row, "description")
+                .filter(|text| {
+                    text.chars().count() <= 2000 && !text.chars().any(char::is_control)
+                })
+                .map(str::to_owned)
+                .ok_or_else(bad)?,
+            net: amount_of(row, "net").ok_or_else(bad)?,
+            service: amount_of(row, "service").ok_or_else(bad)?,
+            tax: amount_of(row, "tax").ok_or_else(bad)?,
+            total: amount_of(row, "total").ok_or_else(bad)?,
+        });
+    }
+    Ok(GuestDocument {
+        number: present_text(data, "number", 200).ok_or_else(bad)?,
+        kind: present_text(data, "kind", 64).ok_or_else(bad)?,
+        issued_at: data
+            .get("issuedAt")
+            .and_then(Value::as_i64)
+            .filter(|at| *at >= 0)
+            .ok_or_else(bad)?,
+        date: present_text(data, "date", 64).ok_or_else(bad)?,
+        hotel: present_text(data, "hotel", 500).ok_or_else(bad)?,
+        currency: present_text(data, "currency", 8).ok_or_else(bad)?,
+        guest: present_text(data, "guest", 500).ok_or_else(bad)?,
+        guest_account: present_text(data, "guestAccount", 500).ok_or_else(bad)?,
+        amount: amount_of(data, "amount").ok_or_else(bad)?,
+        due_at_issue: amount_of(data, "dueAtIssue").ok_or_else(bad)?,
+        entries,
     })
 }
 
@@ -837,6 +1366,60 @@ pub trait BookingPort: Send + Sync {
         Box::pin(async move {
             Err(CustomerError::Invalid(
                 "Booking payment status is not available for this booking.".into(),
+            ))
+        })
+    }
+    fn change_quote<'a>(
+        &'a self,
+        token: &'a str,
+        items: &'a [ChangeItemDraft],
+    ) -> Fut<'a, ChangeQuote> {
+        let _ = (token, items);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Booking changes are not available for this booking.".into(),
+            ))
+        })
+    }
+    fn cancel_quote<'a>(&'a self, token: &'a str, stay_ids: &'a [String]) -> Fut<'a, ChangeQuote> {
+        let _ = (token, stay_ids);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Booking changes are not available for this booking.".into(),
+            ))
+        })
+    }
+    fn change_confirm<'a>(
+        &'a self,
+        token: &'a str,
+        proposal_token: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ChangeReceipt> {
+        let _ = (token, proposal_token, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Booking changes are not available for this booking.".into(),
+            ))
+        })
+    }
+    fn cancel_confirm<'a>(
+        &'a self,
+        token: &'a str,
+        proposal_token: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ChangeReceipt> {
+        let _ = (token, proposal_token, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Booking changes are not available for this booking.".into(),
+            ))
+        })
+    }
+    fn document<'a>(&'a self, token: &'a str, document_id: &'a str) -> Fut<'a, GuestDocument> {
+        let _ = (token, document_id);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Booking documents are not available for this booking.".into(),
             ))
         })
     }
@@ -1189,6 +1772,148 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
             payment_of(&data_of(&reply.body)?, attempt, property_id)
         })
     }
+
+    fn change_quote<'a>(
+        &'a self,
+        token: &'a str,
+        items: &'a [ChangeItemDraft],
+    ) -> Fut<'a, ChangeQuote> {
+        Box::pin(async move {
+            if !valid_token(token) {
+                return Err(invalid("Enter the private booking link token."));
+            }
+            let body = change_items_body(items)?;
+            let reply = self.post("change-quote", &body, Some(token), None)?;
+            change_quote_of(&data_of(&reply.body)?)
+        })
+    }
+
+    fn cancel_quote<'a>(&'a self, token: &'a str, stay_ids: &'a [String]) -> Fut<'a, ChangeQuote> {
+        Box::pin(async move {
+            if !valid_token(token) {
+                return Err(invalid("Enter the private booking link token."));
+            }
+            let body = cancel_items_body(stay_ids)?;
+            let reply = self.post("cancel-quote", &body, Some(token), None)?;
+            change_quote_of(&data_of(&reply.body)?)
+        })
+    }
+
+    fn change_confirm<'a>(
+        &'a self,
+        token: &'a str,
+        proposal_token: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ChangeReceipt> {
+        Box::pin(async move {
+            let body = confirm_body(token, proposal_token, key)?;
+            let reply = self.post("change-confirm", &body, Some(token), Some(key))?;
+            change_receipt_of(&data_of(&reply.body)?)
+        })
+    }
+
+    fn cancel_confirm<'a>(
+        &'a self,
+        token: &'a str,
+        proposal_token: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ChangeReceipt> {
+        Box::pin(async move {
+            let body = confirm_body(token, proposal_token, key)?;
+            let reply = self.post("cancel-confirm", &body, Some(token), Some(key))?;
+            change_receipt_of(&data_of(&reply.body)?)
+        })
+    }
+
+    fn document<'a>(&'a self, token: &'a str, document_id: &'a str) -> Fut<'a, GuestDocument> {
+        Box::pin(async move {
+            if !valid_token(token) {
+                return Err(invalid("Enter the private booking link token."));
+            }
+            if document_id.is_empty() || document_id.chars().count() > 128 {
+                return Err(invalid("Select a document from this booking."));
+            }
+            let body = serde_json::json!({ "id": document_id });
+            let reply = self.post("document", &body.to_string(), Some(token), None)?;
+            guest_document_of(&data_of(&reply.body)?)
+        })
+    }
+}
+
+fn valid_stay_ids(ids: &[String]) -> Result<(), CustomerError> {
+    if ids.is_empty() || ids.len() > 20 {
+        return Err(invalid("Choose each room once."));
+    }
+    for id in ids {
+        if id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control) {
+            return Err(invalid("Choose each room once."));
+        }
+    }
+    for (index, id) in ids.iter().enumerate() {
+        if ids[..index].contains(id) {
+            return Err(invalid("Choose each room once."));
+        }
+    }
+    Ok(())
+}
+
+fn change_items_body(items: &[ChangeItemDraft]) -> Result<String, CustomerError> {
+    let ids: Vec<String> = items.iter().map(|item| item.stay_id.clone()).collect();
+    valid_stay_ids(&ids)?;
+    for item in items {
+        if item.type_id.is_empty()
+            || item.type_id.chars().count() > 200
+            || item.rate_id.is_empty()
+            || item.rate_id.chars().count() > 200
+            || date_days(&item.arrival).is_none()
+            || date_days(&item.departure).is_none()
+            || !(1..=50).contains(&item.adults)
+            || item.child_ages.len() > 20
+            || item.child_ages.iter().any(|age| !(0..=17).contains(age))
+        {
+            return Err(invalid("Review the room details, then try again."));
+        }
+    }
+    let rows: Vec<Value> = items
+        .iter()
+        .map(|item| {
+            serde_json::json!({
+                "stayId": item.stay_id,
+                "room": {
+                    "typeId": item.type_id,
+                    "rateId": item.rate_id,
+                    "arrival": item.arrival,
+                    "departure": item.departure,
+                    "adults": item.adults,
+                    "childAges": item.child_ages,
+                    "quantity": 1,
+                },
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({ "items": rows }).to_string())
+}
+
+fn cancel_items_body(stay_ids: &[String]) -> Result<String, CustomerError> {
+    valid_stay_ids(stay_ids)?;
+    let rows: Vec<Value> = stay_ids
+        .iter()
+        .map(|id| serde_json::json!({ "stayId": id }))
+        .collect();
+    Ok(serde_json::json!({ "items": rows }).to_string())
+}
+
+fn confirm_body(token: &str, proposal_token: &str, key: &str) -> Result<String, CustomerError> {
+    if !valid_token(token) {
+        return Err(invalid("Enter the private booking link token."));
+    }
+    if proposal_token.is_empty() || proposal_token.chars().count() > 100_000 {
+        return Err(invalid("Review a new proposal before confirming."));
+    }
+    if !valid_command_key(key) {
+        return Err(invalid("Secure request key is unavailable. Reload the page, then try again."));
+    }
+    Ok(serde_json::json!({ "proposalToken": proposal_token }).to_string())
 }
 
 pub fn mint_reservation_key() -> Option<String> {
@@ -1242,6 +1967,107 @@ struct ReserveIntent {
 struct RecoverIntent {
     number: String,
     email: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ManageKind {
+    Change,
+    Cancel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ManageEdit {
+    kind: ManageKind,
+    drafts: Vec<ChangeItemDraft>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ManageQuoteIntent {
+    kind: ManageKind,
+    token: String,
+    drafts: Vec<ChangeItemDraft>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ManagePending {
+    kind: ManageKind,
+    proposal_token: String,
+    key: String,
+    refund: i64,
+    booking_id: String,
+    booking_number: String,
+    token: String,
+    receipt: Option<ChangeReceipt>,
+}
+
+impl std::fmt::Debug for ManagePending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManagePending")
+            .field("kind", &self.kind)
+            .field("proposal_token", &"***")
+            .field("key", &"***")
+            .field("token", &"***")
+            .field("receipt", &self.receipt)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ManageOutcome {
+    receipt: ChangeReceipt,
+    booking: ManagedBooking,
+    refund: i64,
+}
+
+fn days_text(days: i64) -> String {
+    crate::tickets::format_day(days.saturating_mul(86_400_000))
+}
+
+fn current_booking(
+    confirm: &Option<Option<Result<ManageOutcome, CustomerError>>>,
+    manage: &Option<Option<Result<ManagedBooking, CustomerError>>>,
+) -> Option<ManagedBooking> {
+    match confirm {
+        Some(Some(Ok(outcome))) => Some(outcome.booking.clone()),
+        _ => match manage {
+            Some(Some(Ok(booking))) => Some(booking.clone()),
+            _ => None,
+        },
+    }
+}
+
+fn room_name_of<'a>(booking: &'a ManagedBooking, stay_id: &str) -> &'a str {
+    booking
+        .rooms
+        .iter()
+        .find(|room| room.id == stay_id)
+        .map(|room| room.room_name.as_str())
+        .unwrap_or("Room")
+}
+
+fn quote_item_label(kind: ManageKind, item: &ChangeQuoteItem, booking: &ManagedBooking) -> String {
+    match (kind, item.quote_total) {
+        (ManageKind::Change, Some(total)) => format!(
+            "{} · {}",
+            room_name_of(booking, &item.stay_id),
+            money_text(&booking.currency, total)
+        ),
+        _ => format!(
+            "Cancel room · {}",
+            money_text(&booking.currency, item.old_total)
+        ),
+    }
+}
+
+fn refund_label(state: &str) -> &'static str {
+    match state {
+        "requested" => "Awaiting independent approval",
+        "requires_action" => "Waiting for bank details",
+        "processing" => "Refund in progress",
+        "succeeded" => "Refund completed",
+        "failed" => "Refund failed; hotel review required",
+        _ => "Refund approved",
+    }
 }
 
 fn receipt_title(state: &str) -> String {
@@ -1599,6 +2425,113 @@ pub fn BookingPanel(
             }
         }
     });
+    let mut manage_selected = use_signal(Vec::<String>::new);
+    let mut manage_edit = use_signal(|| None::<ManageEdit>);
+    let mut manage_pending = use_signal(|| None::<ManagePending>);
+    let mut manage_quote_intent = use_signal(|| None::<ManageQuoteIntent>);
+    let quote_port = port.clone();
+    let manage_quote_res = use_resource(move || {
+        let p = quote_port.clone();
+        async move {
+            match manage_quote_intent.read().clone() {
+                Some(intent) => Some(match intent.kind {
+                    ManageKind::Change => {
+                        p.change_quote(&intent.token, &intent.drafts).await
+                    }
+                    ManageKind::Cancel => {
+                        let ids: Vec<String> =
+                            intent.drafts.iter().map(|draft| draft.stay_id.clone()).collect();
+                        p.cancel_quote(&intent.token, &ids).await
+                    }
+                }),
+                None => None,
+            }
+        }
+    });
+    let mut manage_confirm_intent = use_signal(|| None::<ManagePending>);
+    let confirm_port = port.clone();
+    let mut confirm_pending = manage_pending;
+    let confirm_manage = manage_res;
+    let mut confirm_edit = manage_edit;
+    let mut confirm_selected = manage_selected;
+    let mut confirm_quote_intent = manage_quote_intent;
+    let manage_confirm_res = use_resource(move || {
+        let p = confirm_port.clone();
+        async move {
+            let Some(intent) = manage_confirm_intent.read().clone() else {
+                return None;
+            };
+            let receipt = match intent.receipt.clone() {
+                Some(receipt) => receipt,
+                None => {
+                    let called = match intent.kind {
+                        ManageKind::Change => {
+                            p.change_confirm(&intent.token, &intent.proposal_token, &intent.key)
+                                .await
+                        }
+                        ManageKind::Cancel => {
+                            p.cancel_confirm(&intent.token, &intent.proposal_token, &intent.key)
+                                .await
+                        }
+                    };
+                    let receipt = match called {
+                        Ok(receipt) => receipt,
+                        Err(error) => return Some(Err(error)),
+                    };
+                    if receipt.id != intent.booking_id
+                        || receipt.number != intent.booking_number
+                        || receipt.state.is_empty()
+                    {
+                        return Some(Err(invalid(
+                            "The booking confirmation is incomplete. Recover the original action.",
+                        )));
+                    }
+                    let mut stored = intent.clone();
+                    stored.receipt = Some(receipt.clone());
+                    confirm_pending.set(Some(stored));
+                    receipt
+                }
+            };
+            match p.manage(&intent.token).await {
+                Ok(booking)
+                    if booking.id == intent.booking_id
+                        && booking.number == intent.booking_number =>
+                {
+                    if confirm_pending
+                        .read()
+                        .as_ref()
+                        .is_some_and(|pending| pending.key == intent.key)
+                    {
+                        confirm_pending.set(None);
+                        confirm_edit.set(None);
+                        confirm_selected.set(Vec::new());
+                        confirm_quote_intent.set(None);
+                    }
+                    let mut refresh = confirm_manage;
+                    refresh.restart();
+                    Some(Ok(ManageOutcome {
+                        receipt,
+                        booking,
+                        refund: intent.refund,
+                    }))
+                }
+                _ => Some(Err(invalid(
+                    "Your confirmation was received, but booking history could not refresh. Recover to refresh it; the confirmation will not be submitted again.",
+                ))),
+            }
+        }
+    });
+    let mut manage_doc_intent = use_signal(|| None::<(String, String)>);
+    let doc_port = port.clone();
+    let manage_doc_res = use_resource(move || {
+        let p = doc_port.clone();
+        async move {
+            match manage_doc_intent.read().clone() {
+                Some((token, id)) => Some(p.document(&token, &id).await),
+                None => None,
+            }
+        }
+    });
     let mut recover_number = use_signal(String::new);
     let mut recover_email = use_signal(String::new);
     let mut recover_intent = use_signal(|| None::<RecoverIntent>);
@@ -1920,9 +2853,273 @@ pub fn BookingPanel(
             return;
         }
         local_error.set(None);
+        manage_selected.set(Vec::new());
+        manage_edit.set(None);
+        manage_quote_intent.set(None);
+        manage_confirm_intent.set(None);
+        manage_doc_intent.set(None);
         manage_intent.set(Some(token));
         let mut r = manage_res;
         r.restart();
+        let mut q = manage_quote_res;
+        q.restart();
+        let mut c = manage_confirm_res;
+        c.restart();
+        let mut d = manage_doc_res;
+        d.restart();
+    });
+    let on_toggle_room = Callback::new(move |stay_id: String| {
+        let mut selected = manage_selected.read().clone();
+        match selected.iter().position(|seen| seen == &stay_id) {
+            Some(pos) => {
+                selected.remove(pos);
+            }
+            None => selected.push(stay_id),
+        }
+        manage_selected.set(selected);
+    });
+    let on_open_manage = Callback::new(move |kind: ManageKind| {
+        if manage_pending.read().is_some() {
+            local_error.set(Some(
+                "Recover the original booking action before starting another change."
+                    .to_owned(),
+            ));
+            return;
+        }
+        let confirm_state = (*manage_confirm_res.read()).clone();
+        let manage_state_now = (*manage_res.read()).clone();
+        let Some(booking) = current_booking(&confirm_state, &manage_state_now) else {
+            local_error.set(Some("Load the booking before changing rooms.".to_owned()));
+            return;
+        };
+        let selected = manage_selected.read().clone();
+        let drafts: Vec<ChangeItemDraft> = booking
+            .rooms
+            .iter()
+            .filter(|room| selected.contains(&room.id) && room.state == "reserved")
+            .map(|room| ChangeItemDraft {
+                stay_id: room.id.clone(),
+                type_id: room.type_id.clone(),
+                rate_id: room.rate_id.clone(),
+                arrival: room.arrival.clone(),
+                departure: room.departure.clone(),
+                adults: room.adults,
+                child_ages: room.child_ages.clone(),
+            })
+            .collect();
+        if drafts.is_empty() {
+            local_error.set(Some("Choose at least one reserved room.".to_owned()));
+            return;
+        }
+        local_error.set(None);
+        manage_quote_intent.set(None);
+        manage_edit.set(Some(ManageEdit { kind, drafts }));
+        let mut q = manage_quote_res;
+        q.restart();
+    });
+    let on_draft_arrival = Callback::new(move |(stay_id, value): (String, String)| {
+        let current = manage_edit.read().clone();
+        if let Some(mut edit) = current {
+            for draft in edit.drafts.iter_mut() {
+                if draft.stay_id == stay_id {
+                    draft.arrival = value.clone();
+                }
+            }
+            manage_edit.set(Some(edit));
+        }
+    });
+    let on_draft_departure = Callback::new(move |(stay_id, value): (String, String)| {
+        let current = manage_edit.read().clone();
+        if let Some(mut edit) = current {
+            for draft in edit.drafts.iter_mut() {
+                if draft.stay_id == stay_id {
+                    draft.departure = value.clone();
+                }
+            }
+            manage_edit.set(Some(edit));
+        }
+    });
+    let on_draft_rate = Callback::new(move |(stay_id, rate_id): (String, String)| {
+        let confirm_state = (*manage_confirm_res.read()).clone();
+        let manage_state_now = (*manage_res.read()).clone();
+        let Some(booking) = current_booking(&confirm_state, &manage_state_now) else {
+            return;
+        };
+        let Some(rate) = booking.editable_rates.iter().find(|rate| rate.id == rate_id) else {
+            return;
+        };
+        let current = manage_edit.read().clone();
+        if let Some(mut edit) = current {
+            for draft in edit.drafts.iter_mut() {
+                if draft.stay_id == stay_id {
+                    draft.rate_id = rate.id.clone();
+                    draft.type_id = rate.type_id.clone();
+                }
+            }
+            manage_edit.set(Some(edit));
+        }
+    });
+    let on_review_manage_quote = Callback::new(move |_: ()| {
+        let Some(edit) = manage_edit.read().clone() else {
+            return;
+        };
+        let token = manage_token.read().trim().to_owned();
+        if token.is_empty() {
+            local_error.set(Some("Enter the private booking link token.".to_owned()));
+            return;
+        }
+        if manage_pending.read().is_some() {
+            local_error.set(Some(
+                "Recover the original booking action before reviewing different changes."
+                    .to_owned(),
+            ));
+            return;
+        }
+        let confirm_state = (*manage_confirm_res.read()).clone();
+        let manage_state_now = (*manage_res.read()).clone();
+        let Some(booking) = current_booking(&confirm_state, &manage_state_now) else {
+            local_error.set(Some("Load the booking before changing rooms.".to_owned()));
+            return;
+        };
+        if edit.kind == ManageKind::Change {
+            for draft in &edit.drafts {
+                let Some(room) = booking.rooms.iter().find(|room| room.id == draft.stay_id)
+                else {
+                    local_error.set(Some("Select the current booking rooms again.".to_owned()));
+                    return;
+                };
+                if let Some(message) = change_draft_error(&booking, room, draft) {
+                    local_error.set(Some(message));
+                    return;
+                }
+            }
+        }
+        local_error.set(None);
+        manage_quote_intent.set(Some(ManageQuoteIntent {
+            kind: edit.kind,
+            token,
+            drafts: edit.drafts.clone(),
+        }));
+        let mut q = manage_quote_res;
+        q.restart();
+    });
+    let on_back_manage_quote = Callback::new(move |_: ()| {
+        manage_quote_intent.set(None);
+        let mut q = manage_quote_res;
+        q.restart();
+    });
+    let on_close_manage_edit = Callback::new(move |_: ()| {
+        manage_edit.set(None);
+        manage_quote_intent.set(None);
+        let mut q = manage_quote_res;
+        q.restart();
+    });
+    let on_confirm_manage = Callback::new(move |_: ()| {
+        let Some(edit) = manage_edit.read().clone() else {
+            return;
+        };
+        let quote_state_now = (*manage_quote_res.read()).clone();
+        let Some(Some(Ok(quote))) = quote_state_now else {
+            local_error.set(Some("Review the price and terms before confirming.".to_owned()));
+            return;
+        };
+        let confirm_state = (*manage_confirm_res.read()).clone();
+        let manage_state_now = (*manage_res.read()).clone();
+        let Some(booking) = current_booking(&confirm_state, &manage_state_now) else {
+            local_error.set(Some("Load the booking before confirming.".to_owned()));
+            return;
+        };
+        let token = manage_token.read().trim().to_owned();
+        let want = ManagePending {
+            kind: edit.kind,
+            proposal_token: quote.token.clone(),
+            key: String::new(),
+            refund: quote.refund,
+            booking_id: booking.id.clone(),
+            booking_number: booking.number.clone(),
+            token: token.clone(),
+            receipt: None,
+        };
+        let intent = match manage_pending.read().clone() {
+            Some(existing) => {
+                if existing.kind != want.kind
+                    || existing.proposal_token != want.proposal_token
+                    || existing.booking_id != want.booking_id
+                    || existing.booking_number != want.booking_number
+                    || existing.token != want.token
+                {
+                    local_error.set(Some(
+                        "Recover the original booking action before reviewing different changes."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+                existing
+            }
+            None => match mint_reservation_key() {
+                Some(key) => ManagePending {
+                    key,
+                    ..want
+                },
+                None => {
+                    local_error.set(Some(
+                        "Secure request key is unavailable. Reload the page, then try again."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+            },
+        };
+        local_error.set(None);
+        manage_pending.set(Some(intent.clone()));
+        manage_confirm_intent.set(Some(intent));
+        let mut c = manage_confirm_res;
+        c.restart();
+    });
+    let on_recover_manage = Callback::new(move |_: ()| {
+        let Some(intent) = manage_pending.read().clone() else {
+            return;
+        };
+        let token = manage_token.read().trim().to_owned();
+        let confirm_state = (*manage_confirm_res.read()).clone();
+        let manage_state_now = (*manage_res.read()).clone();
+        let booking = current_booking(&confirm_state, &manage_state_now);
+        let matches = token == intent.token
+            && booking.as_ref().is_some_and(|loaded| {
+                loaded.id == intent.booking_id && loaded.number == intent.booking_number
+            });
+        if !matches {
+            local_error.set(Some(
+                "Booking context changed. Return to the original booking before recovering this action."
+                    .to_owned(),
+            ));
+            return;
+        }
+        local_error.set(None);
+        manage_confirm_intent.set(Some(intent));
+        let mut c = manage_confirm_res;
+        c.restart();
+    });
+    let on_discard_manage_confirm = Callback::new(move |_: ()| {
+        manage_pending.set(None);
+        manage_confirm_intent.set(None);
+        let mut c = manage_confirm_res;
+        c.restart();
+    });
+    let on_refresh_manage = Callback::new(move |_: ()| {
+        let mut r = manage_res;
+        r.restart();
+    });
+    let on_load_manage_document = Callback::new(move |id: String| {
+        let token = manage_token.read().trim().to_owned();
+        if token.is_empty() {
+            local_error.set(Some("Enter the private booking link token.".to_owned()));
+            return;
+        }
+        local_error.set(None);
+        manage_doc_intent.set(Some((token, id)));
+        let mut d = manage_doc_res;
+        d.restart();
     });
     let on_recover_access = Callback::new(move |_: ()| {
         if recover_number.read().trim().is_empty() {
@@ -1950,9 +3147,25 @@ pub fn BookingPanel(
         Some(Some(Err(error))) => Some(error.clone()),
         _ => None,
     };
-    let managed: Option<ManagedBooking> = match &manage_state {
-        Some(Some(Ok(booking))) => Some(booking.clone()),
+    let manage_quote_got = manage_quote_res.read();
+    let manage_quote_state: Option<Option<Result<ChangeQuote, CustomerError>>> =
+        (*manage_quote_got).clone();
+    let manage_confirm_got = manage_confirm_res.read();
+    let manage_confirm_state: Option<Option<Result<ManageOutcome, CustomerError>>> =
+        (*manage_confirm_got).clone();
+    let manage_doc_got = manage_doc_res.read();
+    let manage_doc_state: Option<Option<Result<GuestDocument, CustomerError>>> =
+        (*manage_doc_got).clone();
+    let change_outcome: Option<ManageOutcome> = match &manage_confirm_state {
+        Some(Some(Ok(outcome))) => Some(outcome.clone()),
         _ => None,
+    };
+    let managed: Option<ManagedBooking> = match &change_outcome {
+        Some(outcome) => Some(outcome.booking.clone()),
+        None => match &manage_state {
+            Some(Some(Ok(booking))) => Some(booking.clone()),
+            _ => None,
+        },
     };
     let manage_error: Option<CustomerError> = match &manage_state {
         Some(Some(Err(error))) => Some(error.clone()),
@@ -1999,6 +3212,50 @@ pub fn BookingPanel(
     let catalog_loading = catalog_state.is_none();
     let manage_waiting = manage_intent.read().is_some() && manage_state.is_none();
     let recover_waiting = recover_intent.read().is_some() && recover_state.is_none();
+    let manage_selected_now = manage_selected.read().clone();
+    let manage_edit_now = manage_edit.read().clone();
+    let manage_pending_now = manage_pending.read().clone();
+    let manage_quote_now: Option<ChangeQuote> = match &manage_quote_state {
+        Some(Some(Ok(quote))) => Some(quote.clone()),
+        _ => None,
+    };
+    let manage_quote_error: Option<CustomerError> = match &manage_quote_state {
+        Some(Some(Err(error))) => Some(error.clone()),
+        _ => None,
+    };
+    let manage_confirm_error: Option<CustomerError> = match &manage_confirm_state {
+        Some(Some(Err(error))) => Some(error.clone()),
+        _ => None,
+    };
+    let manage_doc_now: Option<GuestDocument> = match &manage_doc_state {
+        Some(Some(Ok(document))) => Some(document.clone()),
+        _ => None,
+    };
+    let manage_doc_error: Option<CustomerError> = match &manage_doc_state {
+        Some(Some(Err(error))) => Some(error.clone()),
+        _ => None,
+    };
+    let manage_quote_waiting =
+        manage_quote_intent.read().is_some() && manage_quote_state.is_none();
+    let manage_confirm_waiting =
+        manage_confirm_intent.read().is_some() && manage_confirm_state.is_none();
+    let manage_doc_waiting =
+        manage_doc_intent.read().is_some() && manage_doc_state.is_none();
+    let manage_continuation: Option<String> = match (&change_outcome, &managed) {
+        (Some(outcome), Some(booking)) => checkout_continuation(&outcome.receipt, booking),
+        _ => None,
+    };
+    let manage_notice: Option<String> = change_outcome.as_ref().map(|outcome| {
+        if manage_continuation.is_some() {
+            "Complete the additional payment to apply your change. Your original booking remains confirmed."
+                .to_owned()
+        } else if outcome.refund > 0 {
+            "Your booking has been updated. The refund request is awaiting independent approval."
+                .to_owned()
+        } else {
+            "Your booking has been updated.".to_owned()
+        }
+    });
     rsx! {
         div { class: "cus-root",
             style { "{CSS}" }
@@ -2381,6 +3638,41 @@ pub fn BookingPanel(
                 if let Some(error) = &manage_error {
                     p { class: "cus-error", role: "alert", "{booking_error_line(error)}" }
                 }
+                if let Some(notice) = &manage_notice {
+                    p { class: "cus-note", role: "status", "{notice}" }
+                }
+                if let Some(url) = &manage_continuation {
+                    a { class: "cus-btn", href: "{url}", "Continue to secure payment" }
+                }
+                if let Some(pending) = &manage_pending_now {
+                    div { class: "cus-empty", role: "alert",
+                        if pending.receipt.is_some() {
+                            p { class: "cus-muted", "Your confirmation was received. Refresh booking history to finish." }
+                        } else {
+                            p { class: "cus-muted", "The result of your original confirmation is uncertain. Recover it before making other changes." }
+                        }
+                        button {
+                            class: "cus-btn cus-btn-ghost",
+                            disabled: manage_confirm_waiting,
+                            onclick: move |_| on_recover_manage.call(()),
+                            if pending.receipt.is_some() {
+                                "Refresh confirmed booking"
+                            } else {
+                                "Recover original confirmation"
+                            }
+                        }
+                    }
+                }
+                if let Some(error) = &manage_confirm_error {
+                    p { class: "cus-error", role: "alert", "{booking_error_line(error)}" }
+                    if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
+                        button {
+                            class: "cus-btn cus-btn-ghost",
+                            onclick: move |_| on_discard_manage_confirm.call(()),
+                            "Discard and review again"
+                        }
+                    }
+                }
                 if let Some(booking) = &managed {
                     dl { class: "cus-fields",
                         div { class: "cus-field", dt { "Booking" } dd { "{booking.number}" } }
@@ -2389,11 +3681,267 @@ pub fn BookingPanel(
                         div { class: "cus-field", dt { "Guest" } dd { "{booking.guest_name}" } }
                         div { class: "cus-field", dt { "Payment" } dd { "{booking.payment_state}" } }
                         div { class: "cus-field", dt { "Total" } dd { "{money_text(&booking.currency, booking.total)}" } }
+                        if let Some(due) = booking.due_at_hotel {
+                            div { class: "cus-field", dt { "Pay at hotel" } dd { "{money_text(&booking.currency, due)}" } }
+                        }
+                    }
+                    if !booking.purchases_new_work {
+                        if booking.purchases_settle_existing {
+                            p { class: "cus-note", "Existing bookings remain available. You can shorten or cancel eligible stays; contact the hotel for other changes." }
+                        } else {
+                            p { class: "cus-note", "Your booking history and documents are available. Contact the hotel for further changes." }
+                        }
                     }
                     div { class: "cus-rows",
                         for room in booking.rooms.iter() {
-                            div { key: "{room.id}", class: "cus-row cus-row-static",
-                                span { class: "cus-row-title", "{room.room_name} · {room.arrival} to {room.departure} · {room.state}" }
+                            div { key: "manage-{room.id}", class: "cus-row cus-row-static",
+                                label { class: "cus-support-label",
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: manage_selected_now.contains(&room.id),
+                                        disabled: room.state != "reserved" || booking.pending_change.is_some() || manage_pending_now.is_some() || manage_edit_now.is_some(),
+                                        aria_label: "Select {room.room_name} {room.arrival}",
+                                        onchange: {
+                                            let stay_id = room.id.clone();
+                                            move |_| on_toggle_room.call(stay_id.clone())
+                                        },
+                                    }
+                                    span { class: "cus-row-title", "{room.room_name} · {room.arrival} to {room.departure} · {room.state}" }
+                                }
+                                span { class: "cus-row-sub", "{room.adults} adult(s) · {room.child_ages.len()} child(ren)" }
+                                if let Some(policy) = &room.policy_text {
+                                    span { class: "cus-row-sub", "{policy}" }
+                                }
+                                span { class: "cus-row-amount", "{money_text(&booking.currency, room.nights_total)}" }
+                            }
+                        }
+                    }
+                    if booking.pending_change.is_some() {
+                        div { class: "cus-empty",
+                            p { class: "cus-muted", "Your original booking remains confirmed while the change awaits payment." }
+                            button {
+                                class: "cus-btn cus-btn-ghost",
+                                disabled: manage_waiting,
+                                onclick: move |_| on_refresh_manage.call(()),
+                                "Refresh payment status"
+                            }
+                        }
+                    }
+                    div { class: "cus-actions",
+                        button {
+                            class: "cus-btn",
+                            disabled: manage_selected_now.is_empty() || manage_quote_waiting || manage_confirm_waiting || manage_pending_now.is_some() || booking.editable_rates.is_empty() || (!booking.purchases_settle_existing && !booking.purchases_new_work),
+                            onclick: move |_| on_open_manage.call(ManageKind::Change),
+                            "Change selected rooms"
+                        }
+                        button {
+                            class: "cus-btn cus-btn-ghost",
+                            disabled: manage_selected_now.is_empty() || manage_quote_waiting || manage_confirm_waiting || manage_pending_now.is_some() || !booking.purchases_settle_existing,
+                            onclick: move |_| on_open_manage.call(ManageKind::Cancel),
+                            "Cancel selected rooms"
+                        }
+                        button {
+                            class: "cus-btn cus-btn-ghost",
+                            disabled: manage_waiting || manage_confirm_waiting,
+                            onclick: move |_| on_refresh_manage.call(()),
+                            "Refresh booking"
+                        }
+                    }
+                    if !booking.refunds.is_empty() {
+                        h3 { class: "cus-h2", "Refunds" }
+                        div { class: "cus-rows",
+                            for refund in booking.refunds.iter() {
+                                div { key: "refund-{refund.id}", class: "cus-row cus-row-static",
+                                    span { class: "cus-row-title", "{money_text(&booking.currency, refund.amount_minor)} · {refund_label(&refund.state)}" }
+                                    span { class: "cus-row-sub", "{refund.reason}" }
+                                }
+                            }
+                        }
+                    }
+                    if !booking.documents.is_empty() {
+                        h3 { class: "cus-h2", "Documents" }
+                        div { class: "cus-rows",
+                            for document in booking.documents.iter() {
+                                div { key: "doc-{document.id}", class: "cus-row cus-row-static",
+                                    span { class: "cus-row-title", "{document.kind} · {crate::tickets::format_day(document.created_at)}" }
+                                    button {
+                                        class: "cus-btn cus-btn-ghost",
+                                        disabled: manage_doc_waiting,
+                                        onclick: {
+                                            let id = document.id.clone();
+                                            move |_| on_load_manage_document.call(id.clone())
+                                        },
+                                        "View document"
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(error) = &manage_doc_error {
+                            p { class: "cus-error", role: "alert", "{booking_error_line(error)}" }
+                        }
+                        if let Some(document) = &manage_doc_now {
+                            dl { class: "cus-fields",
+                                div { class: "cus-field", dt { "Document" } dd { "{document.kind} · {document.number}" } }
+                                div { class: "cus-field", dt { "Hotel" } dd { "{document.hotel}" } }
+                                div { class: "cus-field", dt { "Date" } dd { "{document.date}" } }
+                                div { class: "cus-field", dt { "Guest" } dd { "{document.guest} · {document.guest_account}" } }
+                                div { class: "cus-field", dt { "Total" } dd { "{money_text(&document.currency, document.amount)}" } }
+                                div { class: "cus-field", dt { "Balance due at issue" } dd { "{money_text(&document.currency, document.due_at_issue)}" } }
+                            }
+                            div { class: "cus-rows",
+                                for entry in document.entries.iter() {
+                                    div { class: "cus-row cus-row-static",
+                                        span { class: "cus-row-title", "{entry.date} · {entry.description}" }
+                                        span { class: "cus-row-sub", "Net {money_text(&document.currency, entry.net)} · Service {money_text(&document.currency, entry.service)} · Tax {money_text(&document.currency, entry.tax)}" }
+                                        span { class: "cus-row-amount", "{money_text(&document.currency, entry.total)}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !booking.history.is_empty() {
+                        h3 { class: "cus-h2", "Booking history" }
+                        div { class: "cus-rows",
+                            for item in booking.history.iter() {
+                                div { class: "cus-row cus-row-static",
+                                    span { class: "cus-row-title", "{crate::tickets::format_day(item.at)} · {item.action}" }
+                                }
+                            }
+                        }
+                    }
+                    if !booking.hotel_address.is_empty() || !booking.hotel_contact_phone.is_empty() || !booking.hotel_contact_email.is_empty() {
+                        p { class: "cus-muted", "{booking.hotel_address} · {booking.hotel_contact_phone} · {booking.hotel_contact_email}" }
+                    }
+                }
+                if let (Some(booking), Some(edit)) = (&managed, &manage_edit_now) {
+                    section { class: "cus-card", aria_label: "Booking change",
+                        h2 { class: "cus-h2",
+                            if edit.kind == ManageKind::Change {
+                                "Change your stay"
+                            } else {
+                                "Review cancellation"
+                            }
+                        }
+                        if let Some(quote) = &manage_quote_now {
+                            p { class: "cus-muted", "Review the changes before confirming. Your original booking remains confirmed until any additional payment succeeds." }
+                            div { class: "cus-rows",
+                                for item in quote.items.iter() {
+                                    div { key: "quote-{item.stay_id}", class: "cus-row cus-row-static",
+                                        span { class: "cus-row-title",
+                                            "{quote_item_label(edit.kind, item, booking)}"
+                                        }
+                                    }
+                                }
+                            }
+                            dl { class: "cus-fields",
+                                div { class: "cus-field", dt { "Cancellation fee" } dd { "{money_text(&booking.currency, quote.fee)}" } }
+                                div { class: "cus-field", dt { "Selected rooms: pay at hotel after this change" } dd { "{money_text(&booking.currency, quote.items.iter().map(|item| item.due_at_hotel).sum::<i64>())}" } }
+                                div { class: "cus-field", dt { "Additional payment" } dd { "{money_text(&booking.currency, quote.due_now)}" } }
+                                div { class: "cus-field", dt { "Refund to request" } dd { "{money_text(&booking.currency, quote.refund)}" } }
+                            }
+                            p { class: "cus-note", "Refunds need independent approval. Cancelled rooms are released immediately." }
+                            if let Some(error) = &manage_confirm_error {
+                                p { class: "cus-error", role: "alert", "{booking_error_line(error)}" }
+                            }
+                            div { class: "cus-actions",
+                                button {
+                                    class: "cus-btn cus-btn-ghost",
+                                    disabled: manage_pending_now.is_some() || manage_confirm_waiting,
+                                    onclick: move |_| on_back_manage_quote.call(()),
+                                    "Back"
+                                }
+                                button {
+                                    class: "cus-btn",
+                                    disabled: manage_pending_now.is_some() || manage_confirm_waiting,
+                                    onclick: move |_| on_confirm_manage.call(()),
+                                    "Confirm changes"
+                                }
+                                if manage_pending_now.is_some() {
+                                    button {
+                                        class: "cus-btn cus-btn-ghost",
+                                        onclick: move |_| on_close_manage_edit.call(()),
+                                        "Close and keep confirmation"
+                                    }
+                                }
+                            }
+                        } else {
+                            for draft in edit.drafts.iter() {
+                                div { key: "draft-{draft.stay_id}", class: "cus-field-block",
+                                    h3 { class: "cus-h2",
+                                        "{room_name_of(booking, &draft.stay_id)}"
+                                    }
+                                    if edit.kind == ManageKind::Change {
+                                        label { class: "cus-support-label", "Check-in"
+                                            input {
+                                                class: "cus-input",
+                                                r#type: "date",
+                                                required: true,
+                                                value: "{draft.arrival}",
+                                                min: if booking.purchases_new_work { String::new() } else { booking.rooms.iter().find(|room| room.id == draft.stay_id).map(|room| room.arrival.clone()).unwrap_or_default() },
+                                                max: if booking.purchases_new_work { String::new() } else { date_days(&draft.departure).map(|days| days_text(days - 1)).unwrap_or_default() },
+                                                onchange: {
+                                                    let stay_id = draft.stay_id.clone();
+                                                    move |event| on_draft_arrival.call((stay_id.clone(), event.value()))
+                                                },
+                                            }
+                                        }
+                                        label { class: "cus-support-label", "Check-out"
+                                            input {
+                                                class: "cus-input",
+                                                r#type: "date",
+                                                required: true,
+                                                value: "{draft.departure}",
+                                                min: date_days(&draft.arrival).map(|days| days_text(days + 1)).unwrap_or_default(),
+                                                max: if booking.purchases_new_work { String::new() } else { booking.rooms.iter().find(|room| room.id == draft.stay_id).map(|room| room.departure.clone()).unwrap_or_default() },
+                                                onchange: {
+                                                    let stay_id = draft.stay_id.clone();
+                                                    move |event| on_draft_departure.call((stay_id.clone(), event.value()))
+                                                },
+                                            }
+                                        }
+                                        label { class: "cus-support-label", "Room and rate"
+                                            select {
+                                                class: "cus-input",
+                                                required: true,
+                                                disabled: !booking.purchases_new_work,
+                                                onchange: {
+                                                    let stay_id = draft.stay_id.clone();
+                                                    move |event| on_draft_rate.call((stay_id.clone(), event.value()))
+                                                },
+                                                for rate in booking.editable_rates.iter() {
+                                                    option {
+                                                        key: "rate-{rate.id}",
+                                                        value: "{rate.id}",
+                                                        selected: rate.id == draft.rate_id,
+                                                        "{rate.room_name} · {rate.name}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        p { class: "cus-muted", "This room will be cancelled according to its accepted cancellation terms." }
+                                    }
+                                }
+                            }
+                            if let Some(error) = &manage_quote_error {
+                                p { class: "cus-error", role: "alert", "{booking_error_line(error)}" }
+                            }
+                            div { class: "cus-actions",
+                                button {
+                                    class: "cus-btn",
+                                    disabled: manage_quote_waiting || manage_pending_now.is_some(),
+                                    onclick: move |_| on_review_manage_quote.call(()),
+                                    "Review price and terms"
+                                }
+                                button {
+                                    class: "cus-btn cus-btn-ghost",
+                                    onclick: move |_| on_close_manage_edit.call(()),
+                                    if manage_pending_now.is_some() {
+                                        "Close and keep confirmation"
+                                    } else {
+                                        "Close"
+                                    }
+                                }
                             }
                         }
                     }
@@ -2945,5 +4493,360 @@ mod tests {
             manage_href("acme", "tok/en"),
             "/book/acme/manage#token=tok%2Fen"
         );
+    }
+
+    fn manage_json() -> serde_json::Value {
+        serde_json::json!({
+            "id": "res-1",
+            "number": "BK-1",
+            "state": "confirmed",
+            "hotel": {
+                "id": "hotel-1",
+                "name": "Hotel One",
+                "address": "1 Road",
+                "contactEmail": "stay@example.test",
+                "contactPhone": "021234567"
+            },
+            "guest": {"name": "Ada", "email": "ada@example.test"},
+            "paymentState": "pay_at_hotel",
+            "currency": "THB",
+            "total": 321000,
+            "dueAtHotel": 214000,
+            "history": [{"at": 1700000000000_i64, "actor": "guest", "action": "created"}],
+            "rooms": [{
+                "id": "stay-1",
+                "typeId": "type-1",
+                "rateId": "rate-1",
+                "guestAccountId": "guest-1",
+                "roomName": "Deluxe",
+                "arrival": "2026-11-01",
+                "departure": "2026-11-03",
+                "adults": 2,
+                "childAges": [7],
+                "state": "reserved",
+                "nights": [
+                    {"date": "2026-11-01", "total": 107000},
+                    {"date": "2026-11-02", "total": 214000}
+                ],
+                "policy": {"text": "Free cancellation until 2026-10-25."}
+            }],
+            "purchases": {"newWork": true, "settleExisting": true, "history": true},
+            "editableRates": [
+                {"id": "rate-1", "typeId": "type-1", "name": "Base", "roomName": "Deluxe"},
+                {"id": "rate-2", "typeId": "type-1", "name": "Flex", "roomName": "Deluxe"}
+            ],
+            "refunds": [{"id": "refund-1", "amount_minor": 500, "state": "requested", "reason": "cancel"}],
+            "documents": [{"id": "doc-1", "kind": "receipt", "created_at": 42}],
+            "pendingChange": null
+        })
+    }
+
+    fn change_draft() -> ChangeItemDraft {
+        ChangeItemDraft {
+            stay_id: "stay-1".to_owned(),
+            type_id: "type-1".to_owned(),
+            rate_id: "rate-1".to_owned(),
+            arrival: "2026-11-02".to_owned(),
+            departure: "2026-11-04".to_owned(),
+            adults: 2,
+            child_ages: vec![7],
+        }
+    }
+
+    fn change_quote_json() -> serde_json::Value {
+        serde_json::json!({
+            "token": "proposal-secret",
+            "proposal": {
+                "reservationId": "res-1",
+                "kind": "change",
+                "items": [{
+                    "stayId": "stay-1",
+                    "quote": {"propertyId": "hotel-1", "total": 428000, "dueNow": 107000, "dueAtHotel": 321000},
+                    "oldTotal": 321000,
+                    "newTotal": 428000,
+                    "fee": 0,
+                    "dueAtHotel": 321000,
+                    "dueNow": 107000,
+                    "refund": 0
+                }],
+                "dueNow": 107000,
+                "refund": 0,
+                "fee": 0
+            }
+        })
+    }
+
+    #[test]
+    fn managed_of_parses_full_wire_and_minimal_wire() {
+        let managed = managed_of(&manage_json()).expect("full manage wire");
+        assert_eq!(managed.rooms[0].type_id, "type-1");
+        assert_eq!(managed.rooms[0].rate_id, "rate-1");
+        assert_eq!(managed.rooms[0].nights_total, 321000);
+        assert_eq!(
+            managed.rooms[0].policy_text.as_deref(),
+            Some("Free cancellation until 2026-10-25.")
+        );
+        assert!(managed.purchases_new_work && managed.purchases_settle_existing);
+        assert_eq!(managed.editable_rates.len(), 2);
+        assert_eq!(managed.refunds[0].amount_minor, 500);
+        assert_eq!(managed.documents[0].created_at, 42);
+        assert_eq!(managed.history[0].action, "created");
+        assert_eq!(managed.due_at_hotel, Some(214000));
+        assert_eq!(managed.pending_change, None);
+        let minimal = managed_of(&serde_json::json!({
+            "id": "res-1", "number": "BK-1", "state": "confirmed",
+            "hotel": {"name": "Hotel One"}, "guest": {"name": "Ada"},
+            "currency": "THB", "total": 100, "paymentState": "pay_at_hotel",
+            "rooms": [{"id": "stay-1", "roomName": "Deluxe", "arrival": "2026-11-01", "departure": "2026-11-03", "state": "confirmed"}]
+        }))
+        .expect("minimal manage wire");
+        assert!(!minimal.purchases_new_work && !minimal.purchases_settle_existing);
+        assert!(minimal.editable_rates.is_empty() && minimal.refunds.is_empty());
+        assert_eq!(minimal.due_at_hotel, None);
+    }
+
+    #[test]
+    fn managed_of_rejects_malformed_manage_extras() {
+        let mut bad = manage_json();
+        bad["purchases"]["newWork"] = serde_json::json!("yes");
+        assert!(matches!(
+            managed_of(&bad),
+            Err(CustomerError::Unavailable(_))
+        ));
+        let mut bad = manage_json();
+        bad["pendingChange"] = serde_json::json!({"attemptToken": "", "expiresAt": 9});
+        assert!(managed_of(&bad).is_err());
+        let mut bad = manage_json();
+        bad["rooms"][0]["childAges"] = serde_json::json!([19]);
+        assert!(managed_of(&bad).is_err());
+        let mut bad = manage_json();
+        bad["refunds"][0].as_object_mut().unwrap().remove("amount_minor");
+        assert!(managed_of(&bad).is_err());
+        let mut bad = manage_json();
+        let room0 = bad["rooms"][0].clone();
+        bad["rooms"].as_array_mut().unwrap().push(room0);
+        assert!(managed_of(&bad).is_err());
+    }
+
+    #[test]
+    fn http_change_quote_posts_items_and_parses_proposal() {
+        let fake = Fake::default();
+        fake.respond(
+            200,
+            &serde_json::json!({"data": change_quote_json()}).to_string(),
+        );
+        let p = port(fake);
+        let quote = futures_block(p.change_quote("manage-tok", &[change_draft()]))
+            .expect("change quote");
+        assert_eq!(quote.items[0].quote_total, Some(428000));
+        assert_eq!(quote.due_now, 107000);
+        let calls = p.transport.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].0,
+            "https://api.example.test/api/public/booking/acme/change-quote"
+        );
+        assert!(calls[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "authorization" && value == "Bearer manage-tok"), "{:?}", calls[0].1);
+        assert!(!calls[0]
+            .1
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("idempotency-key")));
+        let body: serde_json::Value = serde_json::from_str(&calls[0].2).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"items": [{
+                "stayId": "stay-1",
+                "room": {
+                    "typeId": "type-1", "rateId": "rate-1",
+                    "arrival": "2026-11-02", "departure": "2026-11-04",
+                    "adults": 2, "childAges": [7], "quantity": 1
+                }
+            }]})
+        );
+    }
+
+    #[test]
+    fn http_cancel_quote_posts_stay_ids_only() {
+        let fake = Fake::default();
+        fake.respond(
+            200,
+            &serde_json::json!({"data": change_quote_json()}).to_string(),
+        );
+        let p = port(fake);
+        futures_block(p.cancel_quote("manage-tok", &["stay-1".to_owned()]))
+            .expect("cancel quote");
+        let calls = p.transport.calls();
+        assert!(calls[0].0.ends_with("/cancel-quote"));
+        let body: serde_json::Value = serde_json::from_str(&calls[0].2).unwrap();
+        assert_eq!(body, serde_json::json!({"items": [{"stayId": "stay-1"}]}));
+    }
+
+    #[test]
+    fn http_change_validation_makes_no_call() {
+        let fake = Fake::default();
+        let p = port(fake);
+        let mut dup = change_draft();
+        let err = futures_block(p.change_quote("manage-tok", &[dup.clone(), dup.clone()]))
+            .unwrap_err();
+        assert!(matches!(err, CustomerError::Invalid(_)));
+        dup.adults = 0;
+        assert!(futures_block(p.change_quote("manage-tok", &[dup])).is_err());
+        assert!(futures_block(p.change_quote("manage-tok", &[])).is_err());
+        assert!(futures_block(p.cancel_quote("manage-tok", &[])).is_err());
+        assert!(futures_block(p.change_quote("bad token", &[change_draft()])).is_err());
+        assert!(p.transport.calls().is_empty());
+    }
+
+    #[test]
+    fn change_quote_of_rejects_mismatched_totals() {
+        let mut bad = change_quote_json();
+        bad["proposal"]["dueNow"] = serde_json::json!(1);
+        assert!(change_quote_of(&bad).is_err());
+        let mut bad = change_quote_json();
+        bad["token"] = serde_json::json!("");
+        assert!(change_quote_of(&bad).is_err());
+        let mut bad = change_quote_json();
+        bad["proposal"]["items"][0]["stayId"] = serde_json::json!("");
+        assert!(change_quote_of(&bad).is_err());
+    }
+
+    #[test]
+    fn http_change_confirm_posts_proposal_token_with_key() {
+        let fake = Fake::default();
+        fake.respond(
+            200,
+            r#"{"data":{"id":"res-1","number":"BK-1","state":"confirmed","checkoutUrl":"https://checkout.stripe.com/pay/cs-1","attemptToken":"attempt-secret"}}"#,
+        );
+        let p = port(fake);
+        let receipt = futures_block(
+            p.change_confirm("manage-tok", "proposal-secret", "change-key-0001"),
+        )
+        .expect("change receipt");
+        assert_eq!(receipt.attempt_token.as_deref(), Some("attempt-secret"));
+        let calls = p.transport.calls();
+        assert!(calls[0].0.ends_with("/change-confirm"));
+        assert!(calls[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == "change-key-0001"));
+        assert!(calls[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "authorization" && value == "Bearer manage-tok"), "{:?}", calls[0].1);
+        let body: serde_json::Value = serde_json::from_str(&calls[0].2).unwrap();
+        assert_eq!(body, serde_json::json!({"proposalToken": "proposal-secret"}));
+        assert!(futures_block(p.cancel_confirm("manage-tok", "", "change-key-0001")).is_err());
+        assert!(futures_block(p.change_confirm("manage-tok", "proposal-secret", "x")).is_err());
+        assert_eq!(p.transport.calls().len(), 1);
+    }
+
+    #[test]
+    fn change_receipt_of_rejects_foreign_checkout() {
+        let good = serde_json::json!({
+            "id": "res-1", "number": "BK-1", "state": "confirmed",
+            "checkoutUrl": null, "attemptToken": null
+        });
+        let receipt = change_receipt_of(&good).expect("null checkout receipt");
+        assert_eq!(receipt.checkout_url, None);
+        assert_eq!(receipt.attempt_token, None);
+        let mut bad = good.clone();
+        bad["checkoutUrl"] = serde_json::json!("https://evil.example.test/pay");
+        assert!(change_receipt_of(&bad).is_err());
+    }
+
+    #[test]
+    fn change_draft_error_gates_by_purchase_flags() {
+        let mut booking = managed_of(&manage_json()).expect("booking");
+        let room = booking.rooms[0].clone();
+        let mut draft = change_draft();
+        draft.arrival = "2026-11-01".to_owned();
+        draft.departure = "2026-11-03".to_owned();
+        assert_eq!(change_draft_error(&booking, &room, &draft), None);
+        booking.purchases_new_work = false;
+        assert_eq!(change_draft_error(&booking, &room, &draft), None);
+        let mut extended = draft.clone();
+        extended.departure = "2026-11-04".to_owned();
+        assert!(change_draft_error(&booking, &room, &extended).is_some());
+        let mut rerated = draft.clone();
+        rerated.rate_id = "rate-2".to_owned();
+        assert!(change_draft_error(&booking, &room, &rerated).is_some());
+        booking.purchases_new_work = true;
+        assert_eq!(change_draft_error(&booking, &room, &rerated), None);
+        let mut bad_rate = draft.clone();
+        bad_rate.rate_id = "rate-9".to_owned();
+        assert!(change_draft_error(&booking, &room, &bad_rate).is_some());
+        let mut reversed = draft.clone();
+        reversed.arrival = "2026-11-03".to_owned();
+        reversed.departure = "2026-11-03".to_owned();
+        assert!(change_draft_error(&booking, &room, &reversed).is_some());
+    }
+
+    #[test]
+    fn checkout_continuation_requires_exact_pending_attempt() {
+        let mut booking = managed_of(&manage_json()).expect("booking");
+        let receipt = ChangeReceipt {
+            id: "res-1".to_owned(),
+            number: "BK-1".to_owned(),
+            state: "payment_pending".to_owned(),
+            checkout_url: Some("https://checkout.stripe.com/pay/cs-1".to_owned()),
+            attempt_token: Some("attempt-1".to_owned()),
+        };
+        assert!(change_receipt_ok(&booking, &receipt));
+        assert_eq!(checkout_continuation(&receipt, &booking), None);
+        booking.pending_change = Some(PendingChange {
+            attempt_token: "attempt-1".to_owned(),
+            expires_at: 9_999,
+        });
+        assert_eq!(
+            checkout_continuation(&receipt, &booking).as_deref(),
+            Some("https://checkout.stripe.com/pay/cs-1")
+        );
+        let mut other = receipt.clone();
+        other.attempt_token = Some("attempt-2".to_owned());
+        assert_eq!(checkout_continuation(&other, &booking), None);
+        let mut foreign = receipt.clone();
+        foreign.number = "BK-9".to_owned();
+        assert!(!change_receipt_ok(&booking, &foreign));
+    }
+
+    #[test]
+    fn http_document_posts_id_and_parses_entries() {
+        let fake = Fake::default();
+        fake.respond(
+            200,
+            r#"{"data":{"number":"INV-1","kind":"receipt","issuedAt":1700000000000,"date":"2026-11-01","hotel":"Hotel One","currency":"THB","guest":"Ada","guestAccount":"GA-1","amount":107000,"dueAtIssue":0,"entries":[{"date":"2026-11-01","description":"Deluxe night","net":100000,"service":0,"tax":7000,"total":107000}]}}"#,
+        );
+        let p = port(fake);
+        let document = futures_block(p.document("manage-tok", "doc-1")).expect("document");
+        assert_eq!(document.entries[0].total, 107000);
+        let calls = p.transport.calls();
+        assert!(calls[0].0.ends_with("/document"));
+        let body: serde_json::Value = serde_json::from_str(&calls[0].2).unwrap();
+        assert_eq!(body, serde_json::json!({"id": "doc-1"}));
+        assert!(futures_block(p.document("manage-tok", "")).is_err());
+        assert_eq!(p.transport.calls().len(), 1);
+    }
+
+    #[test]
+    fn manage_change_tokens_stay_out_of_debug() {
+        let quote = change_quote_of(&change_quote_json()).expect("quote");
+        let rendered = format!("{quote:?}");
+        assert!(!rendered.contains("proposal-secret"), "{rendered}");
+        let pending = PendingChange {
+            attempt_token: "attempt-secret".to_owned(),
+            expires_at: 1,
+        };
+        assert!(!format!("{pending:?}").contains("attempt-secret"));
+        let receipt = ChangeReceipt {
+            id: "res-1".to_owned(),
+            number: "BK-1".to_owned(),
+            state: "confirmed".to_owned(),
+            checkout_url: None,
+            attempt_token: Some("attempt-secret".to_owned()),
+        };
+        assert!(!format!("{receipt:?}").contains("attempt-secret"));
     }
 }
