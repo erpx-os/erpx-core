@@ -314,19 +314,6 @@ async fn require_return_kind(
         }
         return Ok(());
     }
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM commerce_fulfillments f WHERE f.id=$1)",
-    )
-    .bind(fulfillment_id)
-    .fetch_one(&mut *c)
-    .await?;
-    if exists {
-        return Err(forbidden(
-            "PERMISSION_REQUIRED",
-            "Your selected role does not grant this permission.",
-        )
-        .into());
-    }
     Err(BusinessError::new(
         FailureKind::NotFound,
         "INVOICED_FULFILLMENT_NOT_FOUND",
@@ -371,18 +358,6 @@ async fn require_requested_by(
     .await?;
     if let Some(row) = row {
         return Ok((row.try_get("requested_by")?, row.try_get("kind")?));
-    }
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM commerce_returns r WHERE r.id=$1)")
-            .bind(return_id)
-            .fetch_one(&mut *c)
-            .await?;
-    if exists {
-        return Err(forbidden(
-            "PERMISSION_REQUIRED",
-            "Your selected role does not grant this permission.",
-        )
-        .into());
     }
     Err(BusinessError::new(
         FailureKind::NotFound,

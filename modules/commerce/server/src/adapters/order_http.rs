@@ -7,7 +7,7 @@
 //! feature/package admission and serializable owner unit remain composition
 //! responsibilities supplied through the backend trait.
 use crate::adapters::native_commerce_read_exec::{
-    CommerceReadTarget, command_plan_executes, resolve_read, run_lock_on_pool, run_on_pool,
+    CommerceReadTarget, run_lock_on_pool,
 };
 use crate::adapters::receipt_http::{allowed, optional_date, optional_text, parse_milli};
 use crate::domain::fulfillment::ServiceCompletionLineInput;
@@ -523,39 +523,18 @@ impl CommerceOrderHttpState {
         query: Option<&str>,
         body: &[u8],
     ) -> Response {
-        if query.is_some_and(|value| !value.is_empty()) {
-            return self.plan_read(headers, holding_slug, query, body);
+        let target = match self.target(headers, holding_slug) {
+            Ok(target) => target,
+            Err(error) => return error_response(error),
+        };
+        let origin = match unique_header(headers, "origin") {
+            Ok(origin) => origin,
+            Err(error) => return error_response(error),
+        };
+        if origin != Some(target.target.origin.as_str()) {
+            return error_response(origin_forbidden());
         }
-        let Ok(target) = self.target(headers, holding_slug) else {
-            return self.plan_read(headers, holding_slug, query, body);
-        };
-        let Ok(value) = serde_json::from_slice::<Value>(body) else {
-            return self.plan_read(headers, holding_slug, query, body);
-        };
-        let (Some(kind), Some(values)) = (
-            value.get("kind").and_then(Value::as_str),
-            value.get("values").and_then(Value::as_array),
-        ) else {
-            return self.plan_read(headers, holding_slug, query, body);
-        };
-        if values.len() > 64 || !command_plan_executes(kind, values) {
-            return self.plan_read(headers, holding_slug, query, body);
-        }
-        let Some(pool) = self
-            .read_pools
-            .get(&(target.host.to_owned(), holding_slug.to_owned()))
-        else {
-            return self.plan_read(headers, holding_slug, query, body);
-        };
-        let Some((sql, binds)) = resolve_read(kind, values) else {
-            return self.plan_read(headers, holding_slug, query, body);
-        };
-        match run_on_pool(pool, kind, values).await {
-            Ok(rows) => bounded(serde_json::json!({
-                "data": {"statements": [{"sql": sql, "values": binds}], "results": rows}
-            })),
-            Err(error) => error_response(error),
-        }
+        self.plan_read(headers, holding_slug, query, body)
     }
 
     /// Resolve one allow-listed owner lock kind to its exact statement. Every
@@ -2542,7 +2521,7 @@ mod tests {
             post(
                 &format!("{base}/command-plan"),
                 "acme.example.test",
-                None,
+                Some("https://acme.example.test"),
                 None,
                 r#"{"kind":"commerce_rd_pms_warehouse_active","values":["company-1"]}"#,
             ),
@@ -2573,7 +2552,7 @@ mod tests {
             post(
                 &format!("{base}/command-plan?print=1"),
                 "acme.example.test",
-                None,
+                Some("https://acme.example.test"),
                 None,
                 r#"{"kind":"commerce_rd_pms_warehouse_active","values":["company-1"]}"#,
             ),
@@ -2614,7 +2593,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_plan_with_read_pools_executes_bound_reads_and_preserves_plans() {
+    async fn command_plan_with_read_pools_stays_plan_only_and_requires_origin() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://127.0.0.1:1/erpx")
@@ -2654,33 +2633,46 @@ mod tests {
             post(
                 &plan_path,
                 "acme.example.test",
-                None,
+                Some("https://acme.example.test"),
                 None,
                 r#"{"kind":"commerce_rd_settings_by_company","values":["company-1"]}"#,
             ),
         )
         .await;
-        assert_eq!((status, body.as_str()), (503, UNAVAILABLE));
+        assert_eq!(status, 200);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["data"]["statements"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            value["data"]["statements"][0]["values"],
+            serde_json::json!(["company-1"])
+        );
+        assert!(value["data"].get("results").is_none());
 
         let (status, body, _) = http(
             addr,
             post(
                 &plan_path,
                 "acme.example.test",
-                None,
+                Some("https://acme.example.test"),
                 None,
                 r#"{"kind":"commerce_rd_guard_warehouse_product_active","values":["warehouse-1","product-1","company-1"]}"#,
             ),
         )
         .await;
-        assert_eq!((status, body.as_str()), (503, UNAVAILABLE));
+        assert_eq!(status, 200);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            value["data"]["statements"][0]["values"],
+            serde_json::json!(["warehouse-1", "product-1", "company-1"])
+        );
+        assert!(value["data"].get("results").is_none());
 
         let (status, body, _) = http(
             addr,
             post(
                 &plan_path,
                 "acme.example.test",
-                None,
+                Some("https://acme.example.test"),
                 None,
                 r#"{"kind":"commerce_rd_sales_settlement_lines","values":[]}"#,
             ),
@@ -2699,7 +2691,7 @@ mod tests {
             post(
                 &plan_path,
                 "acme.example.test",
-                None,
+                Some("https://acme.example.test"),
                 None,
                 r#"{"kind":"commerce_write_attachment_order_version_step","values":[1,"order-1",2]}"#,
             ),
@@ -2718,13 +2710,19 @@ mod tests {
             post(
                 &plan_path,
                 "acme.example.test",
-                None,
+                Some("https://acme.example.test"),
                 None,
                 r#"{"kind":"commerce_rd_billing_test_finance_schema","values":[]}"#,
             ),
         )
         .await;
-        assert_eq!((status, body.as_str()), (503, UNAVAILABLE));
+        assert_eq!(status, 200);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            value["data"]["statements"][0]["values"],
+            serde_json::json!([])
+        );
+        assert!(value["data"].get("results").is_none());
 
         let (status, body, _) = http(
             addr,
@@ -2744,11 +2742,23 @@ mod tests {
                 "acme.example.test",
                 None,
                 r#"{"kind":"commerce_rd_settings_by_company","values":[]}"#,
-                (422, REQUEST_INVALID),
+                (403, FORBIDDEN),
             ),
             (
                 "acme.example.test",
                 None,
+                r#"{"kind":"commerce_rd_unknown","values":[]}"#,
+                (403, FORBIDDEN),
+            ),
+            (
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                r#"{"kind":"commerce_rd_settings_by_company","values":[]}"#,
+                (422, REQUEST_INVALID),
+            ),
+            (
+                "acme.example.test",
+                Some("https://acme.example.test"),
                 r#"{"kind":"commerce_rd_unknown","values":[]}"#,
                 (422, REQUEST_INVALID),
             ),

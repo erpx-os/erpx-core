@@ -20,6 +20,22 @@ fn conflict() -> BusinessError {
     )
 }
 
+fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PERMISSION_REQUIRED",
+        "Your selected role does not grant this permission.",
+    )
+}
+
+fn row_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "COMMERCE_OWNER_WRITE_CONFLICT",
+        "This Commerce write did not apply to a current row.",
+    )
+}
+
 fn kind_sql(kind: &str) -> &'static str {
     match kind {
         "settings_initialize" => {
@@ -188,11 +204,15 @@ pub struct PgOwnerWrite<'c> {
     company: String,
 }
 impl<'c> PgOwnerWrite<'c> {
-    pub fn new(connection: &'c mut PgConnection, actor: &OwnerWriteActor) -> Self {
-        Self {
+    pub fn new(
+        connection: &'c mut PgConnection,
+        actor: &OwnerWriteActor,
+    ) -> Result<Self, BusinessError> {
+        actor.validate()?;
+        Ok(Self {
             connection,
             company: actor.company_id.clone(),
-        }
+        })
     }
     async fn ready(&mut self) -> Result<(), Error> {
         if !self.connection.is_in_transaction() {
@@ -248,30 +268,157 @@ impl<'c> PgOwnerWrite<'c> {
         .bind(&payload).bind(entry.now).execute(&mut *self.connection).await?;
         Ok(())
     }
+    async fn require_parent(
+        &mut self,
+        sql: &'static str,
+        id: Option<&Value>,
+    ) -> Result<(), Error> {
+        let id = match id {
+            Some(Value::String(text)) if !text.is_empty() => text,
+            _ => return Err(forbidden().into()),
+        };
+        let exists: bool = sqlx::query_scalar(sql)
+            .bind(id.as_str())
+            .bind(self.company.as_str())
+            .fetch_one(&mut *self.connection)
+            .await?;
+        if !exists {
+            return Err(forbidden().into());
+        }
+        Ok(())
+    }
+    async fn require_parents(&mut self, write: &OwnerWrite) -> Result<(), Error> {
+        match write.kind {
+            "return_create" => {
+                self.require_parent(
+                    "SELECT EXISTS(SELECT 1 FROM organization_nodes WHERE id=$1 AND company_id=$2)",
+                    write.values.get(2),
+                )
+                .await?;
+                self.require_parent(
+                    "SELECT EXISTS(SELECT 1 FROM commerce_orders WHERE id=$1 AND company_id=$2)",
+                    write.values.get(3),
+                )
+                .await?;
+                self.require_parent(
+                    "SELECT EXISTS(SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE f.id=$1 AND o.company_id=$2)",
+                    write.values.get(4),
+                )
+                .await?;
+                self.require_parent(
+                    "SELECT EXISTS(SELECT 1 FROM finance_invoices WHERE id=$1 AND company_id=$2)",
+                    write.values.get(5),
+                )
+                .await?;
+            }
+            "return_line" | "return_stock_move" => {
+                self.require_parent(
+                    "SELECT EXISTS(SELECT 1 FROM commerce_returns WHERE id=$1 AND company_id=$2)",
+                    write.values.get(1),
+                )
+                .await?;
+            }
+            "return_lot_allocation" => {
+                self.require_parent(
+                    "SELECT EXISTS(SELECT 1 FROM commerce_return_lines rl JOIN commerce_returns r ON r.id=rl.return_id WHERE rl.id=$1 AND r.company_id=$2)",
+                    write.values.get(1),
+                )
+                .await?;
+            }
+            "order_lines_create" => {
+                self.require_parent(
+                    "SELECT EXISTS(SELECT 1 FROM commerce_orders WHERE id=$1 AND company_id=$2)",
+                    write.values.get(1),
+                )
+                .await?;
+            }
+            "order_lines_delete" => {
+                self.require_parent(
+                    "SELECT EXISTS(SELECT 1 FROM commerce_orders WHERE id=$1 AND company_id=$2)",
+                    write.values.get(0),
+                )
+                .await?;
+            }
+            "order_lines_convert" => {
+                self.require_parent(
+                    "SELECT EXISTS(SELECT 1 FROM commerce_orders WHERE id=$1 AND company_id=$2)",
+                    write.values.get(2),
+                )
+                .await?;
+            }
+            "billing_test_entry" => {
+                self.require_parent(
+                    "SELECT EXISTS(SELECT 1 FROM billing_test_finance_documents WHERE stripe_invoice_id=$1 AND company_id=$2)",
+                    write.values.get(1),
+                )
+                .await?;
+            }
+            "billing_test_line" => {
+                self.require_parent(
+                    "SELECT EXISTS(SELECT 1 FROM billing_test_finance_entries e JOIN billing_test_finance_documents d ON d.stripe_invoice_id=e.stripe_invoice_id WHERE e.source_key=$1 AND d.company_id=$2)",
+                    write.values.get(0),
+                )
+                .await?;
+                self.require_parent(
+                    "SELECT EXISTS(SELECT 1 FROM billing_test_finance_entries e JOIN billing_test_finance_documents d ON d.stripe_invoice_id=e.stripe_invoice_id WHERE e.source_key=$1 AND d.company_id=$2)",
+                    write.values.get(4),
+                )
+                .await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    async fn verify_conflict_row(&mut self, write: &OwnerWrite) -> Result<(), Error> {
+        let (sql, id) = match write.kind {
+            "billing_test_document" => (
+                "SELECT EXISTS(SELECT 1 FROM billing_test_finance_documents WHERE stripe_invoice_id=$1 AND company_id=$2)",
+                write.values.get(0),
+            ),
+            "billing_test_entry" => (
+                "SELECT EXISTS(SELECT 1 FROM billing_test_finance_entries e JOIN billing_test_finance_documents d ON d.stripe_invoice_id=e.stripe_invoice_id WHERE e.source_key=$1 AND d.company_id=$2)",
+                write.values.get(0),
+            ),
+            "goods_carrying" => (
+                "SELECT EXISTS(SELECT 1 FROM commerce_invoice_goods_carrying WHERE invoice_id=$1 AND company_id=$2)",
+                write.values.get(0),
+            ),
+            "product_create" => (
+                "SELECT EXISTS(SELECT 1 FROM commerce_products WHERE id=$1 AND company_id=$2)",
+                write.values.get(0),
+            ),
+            _ => return Ok(()),
+        };
+        self.require_parent(sql, id).await
+    }
     async fn apply_owner(&mut self, write: &OwnerWrite) -> Result<(), Error> {
         let sql = kind_sql(write.kind);
         if sql.is_empty() {
             return Err(invalid().into());
         }
+        self.require_parents(write).await?;
         if write.kind == "supplier_fulfillment_links" {
             let invoice = &write.values[0];
             let ids: Vec<String> =
                 serde_json::from_value(write.values[1].clone()).map_err(|_| invalid())?;
             for id in ids {
-                match invoice {
+                let rows = match invoice {
                     Value::String(value) => {
                         sqlx::query("UPDATE commerce_fulfillments SET invoice_id=$1,version=version+1 WHERE id=$2 AND EXISTS(SELECT 1 FROM commerce_orders o WHERE o.id=commerce_fulfillments.order_id AND o.company_id=$3)")
                             .bind(value.as_str())
                             .bind(id.as_str())
                             .bind(self.company.as_str())
-                            .execute(&mut *self.connection).await?;
+                            .execute(&mut *self.connection).await?.rows_affected()
                     }
                     _ => {
                         sqlx::query("UPDATE commerce_fulfillments SET invoice_id=NULL,version=version+1 WHERE id=$1 AND EXISTS(SELECT 1 FROM commerce_orders o WHERE o.id=commerce_fulfillments.order_id AND o.company_id=$2)")
                             .bind(id.as_str())
                             .bind(self.company.as_str())
-                            .execute(&mut *self.connection).await?;
+                            .execute(&mut *self.connection).await?.rows_affected()
                     }
+                };
+                if rows != 1 {
+                    return Err(row_conflict().into());
                 }
             }
             return Ok(());
@@ -280,9 +427,19 @@ impl<'c> PgOwnerWrite<'c> {
         if appended_company(write.kind) {
             values.push(Value::String(self.company.clone()));
         }
-        bind_all(sqlx::query(sql), &values)
+        let rows = bind_all(sqlx::query(sql), &values)
             .execute(&mut *self.connection)
-            .await?;
+            .await?
+            .rows_affected();
+        if rows == 0 {
+            self.verify_conflict_row(write).await?;
+        }
+        let require_one = (appended_company(write.kind)
+            && !matches!(write.kind, "order_lines_delete" | "order_lines_convert"))
+            || write.kind == "order_posted_revision";
+        if require_one && rows != 1 {
+            return Err(row_conflict().into());
+        }
         Ok(())
     }
 }

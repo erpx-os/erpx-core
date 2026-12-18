@@ -337,12 +337,12 @@ const READ_EXPENSE_RECEIPT_IMAGE: NativeCommerceReadStatement = NativeCommerceRe
 /// binds `[command_id]`; the short `r.command_id=?` predicate stays byte-for-byte.
 pub const RD_EXPENSE_RECEIPT_SOURCE_IMAGE: &str = "commerce_rd_expense_receipt_source_image";
 const SQL_EXPENSE_RECEIPT_SOURCE_IMAGE: &str =
-    "SELECT to_jsonb(r)::text image FROM command_receipts r WHERE r.command_id=? AND r.authority_json::jsonb->>'companyId'=?";
+    "SELECT to_jsonb(r)::text image FROM command_receipts r WHERE r.command_id=? AND (r.authority_json::jsonb->>'companyId'=? OR (r.authority_json::jsonb->>'companyId' IS NULL AND r.actor_id=?))";
 const READ_EXPENSE_RECEIPT_SOURCE_IMAGE: NativeCommerceReadStatement =
     NativeCommerceReadStatement {
         kind: RD_EXPENSE_RECEIPT_SOURCE_IMAGE,
         sql: SQL_EXPENSE_RECEIPT_SOURCE_IMAGE,
-        bind_count: 2,
+        bind_count: 3,
     };
 
 /// Native successor of the r30 existing Manufacturing receipt-image read. The
@@ -5209,7 +5209,7 @@ mod tests {
             (
                 RD_EXPENSE_RECEIPT_SOURCE_IMAGE,
                 SQL_EXPENSE_RECEIPT_SOURCE_IMAGE,
-                2usize,
+                3usize,
             ),
             (
                 RD_MFG_EXISTING_RECEIPT_IMAGE,
@@ -7266,10 +7266,10 @@ mod tests {
             .expect("expense receipt source image read");
         assert_eq!(
             statement.sql,
-            "SELECT to_jsonb(r)::text image FROM command_receipts r WHERE r.command_id=? AND r.authority_json::jsonb->>'companyId'=?"
+            "SELECT to_jsonb(r)::text image FROM command_receipts r WHERE r.command_id=? AND (r.authority_json::jsonb->>'companyId'=? OR (r.authority_json::jsonb->>'companyId' IS NULL AND r.actor_id=?))"
         );
-        assert_eq!(statement.bind_count, 2);
-        assert_eq!(statement.sql.matches('?').count(), 2);
+        assert_eq!(statement.bind_count, 3);
+        assert_eq!(statement.sql.matches('?').count(), 3);
         assert!(statement.sql.starts_with("SELECT "));
         assert!(!statement.sql.contains(';'));
     }

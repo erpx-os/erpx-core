@@ -164,11 +164,72 @@ pub fn scoped_by_id(kind: &str) -> bool {
     )
 }
 
+fn company_positions_in_sql(sql: &str) -> Vec<usize> {
+    let mut positions = Vec::new();
+    let mut bind = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = sql.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                    chars.next();
+                } else {
+                    in_single = false;
+                }
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '?' => {
+                let tail: String = sql[..index]
+                    .chars()
+                    .rev()
+                    .take_while(|c| !matches!(c, '(' | ','))
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                if tail.ends_with("company_id=")
+                    || tail.ends_with("\"company_id\"=")
+                    || tail.ends_with("'companyId'=")
+                {
+                    positions.push(bind);
+                }
+                bind += 1;
+            }
+            _ => {}
+        }
+    }
+    positions
+}
+
 pub fn resolve_read_scoped(
     kind: &str,
     values: &[Value],
+    actor_id: &str,
     company_id: &str,
 ) -> Option<(String, Vec<Value>)> {
+    if kind == RD_EXPENSE_RECEIPT_SOURCE_IMAGE {
+        let statement = read_statement(kind)?;
+        if values.len() + 2 != statement.bind_count {
+            return None;
+        }
+        let mut binds = values.to_vec();
+        binds.push(Value::String(company_id.to_owned()));
+        binds.push(Value::String(actor_id.to_owned()));
+        return Some((statement.sql.to_owned(), binds));
+    }
     if scoped_by_id(kind) {
         let statement = read_statement(kind)?;
         if values.len() + 1 != statement.bind_count {
@@ -178,7 +239,55 @@ pub fn resolve_read_scoped(
         binds.push(Value::String(company_id.to_owned()));
         return Some((statement.sql.to_owned(), binds));
     }
-    resolve_read(kind, values)
+    if kind == RD_POSTING_SETUP_PRODUCT_ENTRY_BUILT
+        || kind == RD_SERVICE_PARTS_POSTING_ENTRY_BUILT
+        || kind == RD_POSTING_SETUP_PRODUCT_ENTRY_ENG
+        || kind == RD_SERVICE_PARTS_POSTING_ENTRY_ENG
+    {
+        return None;
+    }
+    if plan_commerce_dynamic(kind, values).is_some() {
+        let mut rewritten = values.to_vec();
+        rewritten[0] = Value::String(company_id.to_owned());
+        return plan_commerce_dynamic(kind, &rewritten);
+    }
+    if source_fragment(kind).is_some() {
+        return None;
+    }
+    if let Some(statement) = read_statement(kind) {
+        if statement.bind_count != values.len() {
+            return None;
+        }
+        let positions = company_positions_in_sql(statement.sql);
+        if positions.is_empty() {
+            return None;
+        }
+        let mut binds = values.to_vec();
+        for position in positions {
+            binds[position] = Value::String(company_id.to_owned());
+        }
+        return Some((statement.sql.to_owned(), binds));
+    }
+    let plan = crate::public::native_read::plan(kind)?;
+    if plan.binds.len() != values.len() {
+        return None;
+    }
+    let positions: Vec<usize> = plan
+        .binds
+        .iter()
+        .enumerate()
+        .filter_map(|(index, field)| {
+            matches!(field, crate::public::native_read::BindField::CompanyId).then_some(index)
+        })
+        .collect();
+    if positions.is_empty() {
+        return None;
+    }
+    let mut binds = values.to_vec();
+    for position in positions {
+        binds[position] = Value::String(company_id.to_owned());
+    }
+    Some((plan.sql.to_owned(), binds))
 }
 
 pub fn command_plan_executes(kind: &str, values: &[Value]) -> bool {
@@ -212,9 +321,11 @@ pub async fn run_on_pool_scoped(
     pool: &PgPool,
     kind: &str,
     values: &[Value],
+    actor_id: &str,
     company_id: &str,
 ) -> Result<Vec<Value>, BusinessError> {
-    let (sql, binds) = resolve_read_scoped(kind, values, company_id).ok_or_else(invalid)?;
+    let (sql, binds) =
+        resolve_read_scoped(kind, values, actor_id, company_id).ok_or_else(invalid)?;
     let owned = sql_with_dollar_binds(&sql);
     let rows = bind_values(sqlx::query(AssertSqlSafe(owned.as_str())), &binds)
         .fetch_all(pool)
@@ -383,21 +494,30 @@ fn bind_values<'q>(mut query: BoundQuery<'q>, values: &'q [Value]) -> BoundQuery
 /// Executing read on a caller-owned connection (composition unit).
 pub struct PgCommerceRead<'c> {
     connection: &'c mut PgConnection,
+    user_id: String,
     company_id: String,
 }
 
 impl<'c> PgCommerceRead<'c> {
-    pub fn new(connection: &'c mut PgConnection, company_id: &str) -> Self {
-        Self {
-            connection,
-            company_id: company_id.to_owned(),
+    pub fn new(
+        connection: &'c mut PgConnection,
+        user_id: &str,
+        company_id: &str,
+    ) -> Result<Self, BusinessError> {
+        if !valid_actor_id(user_id) || !valid_actor_id(company_id) {
+            return Err(session_required());
         }
+        Ok(Self {
+            connection,
+            user_id: user_id.to_owned(),
+            company_id: company_id.to_owned(),
+        })
     }
 
     /// Execute one allow-listed read and return every row as a JSON object.
     pub async fn run(&mut self, kind: &str, values: &[Value]) -> Result<Vec<Value>, BusinessError> {
-        let (sql, binds) =
-            resolve_read_scoped(kind, values, &self.company_id).ok_or_else(invalid)?;
+        let (sql, binds) = resolve_read_scoped(kind, values, &self.user_id, &self.company_id)
+            .ok_or_else(invalid)?;
         let owned = sql_with_dollar_binds(&sql);
         let rows = bind_values(sqlx::query(AssertSqlSafe(owned.as_str())), &binds)
             .fetch_all(&mut *self.connection)
@@ -432,9 +552,10 @@ impl PgCommerceReadPool {
         &self,
         kind: &str,
         values: &[Value],
+        actor_id: &str,
         company_id: &str,
     ) -> Result<Vec<Value>, BusinessError> {
-        run_on_pool_scoped(&self.pool, kind, values, company_id).await
+        run_on_pool_scoped(&self.pool, kind, values, actor_id, company_id).await
     }
 }
 
@@ -540,7 +661,9 @@ async fn read_execute(
         if values.len() > MAX_VALUES {
             return Err(invalid());
         }
-        let rows = reader.run(kind, values, &actor.company_id).await?;
+        let rows = reader
+            .run(kind, values, &actor.user_id, &actor.company_id)
+            .await?;
         Ok(serde_json::json!({"data": {"results": rows}}))
     }
     .await;
@@ -814,18 +937,18 @@ mod tests {
     fn scoped_by_id_kinds_derive_company_bind_from_actor() {
         for kind in [
             RD_FULFILLMENT,
-            RD_EXPENSE_RECEIPT_SOURCE_IMAGE,
             RD_POS_WAREHOUSE_BY_ID_ACTIVE,
             RD_ORDER_BY_SOURCE_ID,
         ] {
             let wire = vec![Value::String("subject-1".into())];
             let (sql, binds) =
-                resolve_read_scoped(kind, &wire, "company-actor").expect("scoped plan");
+                resolve_read_scoped(kind, &wire, "user-actor", "company-actor")
+                    .expect("scoped plan");
             assert!(sql.contains("company"), "{kind}: {sql}");
             assert_eq!(binds.len(), 2, "{kind}");
             assert_eq!(binds[1], Value::String("company-actor".into()), "{kind}");
             assert!(
-                resolve_read_scoped(kind, &[], "company-actor").is_none(),
+                resolve_read_scoped(kind, &[], "user-actor", "company-actor").is_none(),
                 "{kind} short binds"
             );
             assert!(
@@ -835,6 +958,7 @@ mod tests {
                         Value::String("subject-1".into()),
                         Value::String("company-caller".into()),
                     ],
+                    "user-actor",
                     "company-actor",
                 )
                 .is_none(),
@@ -852,12 +976,95 @@ mod tests {
             assert_eq!(sql, full_sql, "{kind}");
             assert_eq!(binds, full_binds, "{kind}");
         }
-        let statement = read_statement("commerce_rd_settings_by_company").expect("read kind");
-        let values = vec![Value::String("company".into()); statement.bind_count];
+        let (sql, binds) = resolve_read_scoped(
+            RD_EXPENSE_RECEIPT_SOURCE_IMAGE,
+            &[Value::String("command-1".into())],
+            "user-actor",
+            "company-actor",
+        )
+        .expect("scoped plan");
         assert_eq!(
-            resolve_read_scoped("commerce_rd_settings_by_company", &values, "company-actor"),
-            resolve_read("commerce_rd_settings_by_company", &values)
+            binds,
+            vec![
+                Value::String("command-1".into()),
+                Value::String("company-actor".into()),
+                Value::String("user-actor".into()),
+            ]
         );
+        assert!(sql.contains("r.actor_id=?"));
+        assert!(
+            resolve_read_scoped(
+                RD_EXPENSE_RECEIPT_SOURCE_IMAGE,
+                &[
+                    Value::String("command-1".into()),
+                    Value::String("company-caller".into()),
+                ],
+                "user-actor",
+                "company-actor",
+            )
+            .is_none()
+        );
+        let statement = read_statement("commerce_rd_settings_by_company").expect("read kind");
+        let values = vec![Value::String("company-caller".into()); statement.bind_count];
+        let (sql, binds) = resolve_read_scoped(
+            "commerce_rd_settings_by_company",
+            &values,
+            "user-actor",
+            "company-actor",
+        )
+        .expect("scoped plan");
+        assert_eq!(sql, statement.sql);
+        assert_eq!(binds, vec![Value::String("company-actor".into())]);
+        let (_, binds) = resolve_read_scoped(
+            "commerce_rd_product_active",
+            &[
+                Value::String("product-1".into()),
+                Value::String("company-caller".into()),
+            ],
+            "user-actor",
+            "company-actor",
+        )
+        .expect("scoped plan");
+        assert_eq!(
+            binds,
+            vec![
+                Value::String("product-1".into()),
+                Value::String("company-actor".into()),
+            ]
+        );
+        assert!(
+            resolve_read_scoped(
+                "commerce_rd_fulfillment_totals",
+                &[Value::String("fulfillment-1".into())],
+                "user-actor",
+                "company-actor",
+            )
+            .is_none()
+        );
+        assert!(
+            resolve_read_scoped("warehouse.identity", &[], "user-actor", "company-actor")
+                .is_none()
+        );
+        let (_, binds) = resolve_read_scoped(
+            "settings.by-company",
+            &[Value::String("company-caller".into())],
+            "user-actor",
+            "company-actor",
+        )
+        .expect("scoped plan");
+        assert_eq!(binds, vec![Value::String("company-actor".into())]);
+        let (_, binds) = resolve_read_scoped(
+            "purchase.assertion-eval",
+            &[
+                Value::String("company-caller".into()),
+                Value::String("support.tickets".into()),
+                Value::String("history".into()),
+            ],
+            "user-actor",
+            "company-actor",
+        )
+        .expect("scoped plan");
+        assert_eq!(binds, vec![Value::String("company-actor".into())]);
     }
 
     #[test]
