@@ -15,6 +15,7 @@ pub enum FormError {
     Conflict(String),
     RateLimited(String),
     Campaign(String),
+    NoBranch(String),
     Unavailable(String),
 }
 
@@ -38,6 +39,7 @@ impl FormError {
             | FormError::Conflict(message)
             | FormError::RateLimited(message)
             | FormError::Campaign(message)
+            | FormError::NoBranch(message)
             | FormError::Unavailable(message) => message,
         }
     }
@@ -420,6 +422,9 @@ fn map_status(status: u16, body: &str) -> FormError {
     if status == 422 && code.as_deref() == Some("FORM_VERSION_REQUIRED") {
         return FormError::Conflict(text);
     }
+    if status == 409 && code.as_deref() == Some("FORM_BRANCH_REQUIRED") {
+        return FormError::NoBranch(text);
+    }
     match status {
         404 => FormError::NotFound(text),
         401 | 403 => FormError::Denied(text),
@@ -791,5 +796,23 @@ mod tests {
             r#"{"error":{"code":"MARKETING_PUBLIC_SUBMISSION_INVALID","message":"Use one bounded public form submission."}}"#,
         );
         assert!(matches!(generic, FormError::Invalid(_)), "{generic:?}");
+    }
+
+    #[test]
+    fn branch_required_maps_to_no_branch_while_other_conflicts_stay_conflict() {
+        let body =
+            r#"{"error":{"code":"FORM_BRANCH_REQUIRED","message":"The form has no active receiving branch."}}"#;
+        let error = map_status(409, body);
+        assert!(matches!(error, FormError::NoBranch(_)), "{error:?}");
+        assert_eq!(error.message(), "The form has no active receiving branch.");
+        assert!(!error.retryable());
+        assert!(!error.load_retryable());
+        for code in ["FORM_CHANGED", "IDEMPOTENCY_CONFLICT"] {
+            let body = format!(
+                r#"{{"error":{{"code":"{code}","message":"Changed."}}}}"#
+            );
+            let error = map_status(409, &body);
+            assert!(matches!(error, FormError::Conflict(_)), "{code}: {error:?}");
+        }
     }
 }

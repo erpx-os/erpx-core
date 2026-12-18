@@ -153,6 +153,9 @@ pub fn fail_hint(error: &FormError) -> Option<&'static str> {
         FormError::Campaign(_) => Some(
             "This link's campaign is no longer available. Your details are still here.",
         ),
+        FormError::NoBranch(_) => Some(
+            "This form is not accepting requests right now. Your details are still here.",
+        ),
         _ => None,
     }
 }
@@ -1409,6 +1412,13 @@ mod tests {
         assert_eq!(
             fail_hint(&campaign),
             Some("This link's campaign is no longer available. Your details are still here.")
+        );
+        let branch = FormError::NoBranch("The form has no active receiving branch.".into());
+        assert!(!fail_reload(&branch));
+        assert!(!fail_campaign(&branch));
+        assert_eq!(
+            fail_hint(&branch),
+            Some("This form is not accepting requests right now. Your details are still here.")
         );
     }
 
@@ -2694,6 +2704,52 @@ mod tests {
         assert_ne!(sent[1].key, sent[0].key);
         assert_eq!(sent[1].body.contact_name, "Ada Lovelace");
         assert_eq!(sent[1].body.brief, "Please help with delivery");
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_no_branch_keeps_details_without_reload_loop() {
+        let fake = Fake::new(
+            vec![Ok(ready())],
+            vec![
+                Err(FormError::NoBranch(
+                    "The form has no active receiving branch.".into(),
+                )),
+                Ok(receipt()),
+            ],
+        );
+        let mut live = live(fake.clone());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 1);
+        assert!(
+            live.has("The form has no active receiving branch."),
+            "{:?}",
+            live.texts
+        );
+        assert!(
+            live.has("This form is not accepting requests right now."),
+            "{:?}",
+            live.texts
+        );
+        assert!(!live.has("Reload form"), "{:?}", live.texts);
+        assert!(!live.has("Retry submitted request"), "{:?}", live.texts);
+        assert!(!live.has("Send without campaign"), "{:?}", live.texts);
+        assert_eq!(
+            live.attr("frm-name", "value").as_deref(),
+            Some("  Ada Lovelace  ")
+        );
+        assert_eq!(
+            live.attr("frm-brief", "value").as_deref(),
+            Some("Please help with delivery")
+        );
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2);
+        assert_ne!(sent[1].key, sent[0].key);
+        assert_eq!(sent[1].body, sent[0].body);
         assert!(live.has("Thank you"), "{:?}", live.texts);
     }
 
