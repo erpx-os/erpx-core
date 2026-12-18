@@ -1093,7 +1093,7 @@ mod tests {
         leave_text, leave_trav, route_config_from_query, same_form, show_approved, stash_draft,
         stash_held, unstash_draft, unstash_held, view_for,
     };
-    use crate::port::{Config, FormError, Presentation, Receipt, Submission};
+    use crate::port::{Config, Field, FormError, Presentation, Receipt, Submission};
 
     fn receipt() -> Receipt {
         Receipt {
@@ -1543,6 +1543,8 @@ mod tests {
 
     #[derive(Clone, Debug)]
     struct Sent {
+        slug: String,
+        form: String,
         version: i64,
         body: Submission,
         key: String,
@@ -1585,12 +1587,14 @@ mod tests {
 
         fn submit(
             &self,
-            _config: &Config,
+            config: &Config,
             form_version: i64,
             submission: &Submission,
             key: &str,
         ) -> Result<Receipt, FormError> {
             self.sent.lock().unwrap().push(Sent {
+                slug: config.holding_slug.clone(),
+                form: config.form_id.clone(),
                 version: form_version,
                 body: submission.clone(),
                 key: key.to_owned(),
@@ -1620,6 +1624,76 @@ mod tests {
 
     fn root(props: FormProps) -> Element {
         PublicForm(props.port.0, props.config)
+    }
+
+    #[derive(Clone)]
+    struct SwitchProps {
+        port: Port,
+        config: Config,
+        slot: Arc<Mutex<Option<Signal<Config>>>>,
+    }
+
+    impl PartialEq for SwitchProps {
+        fn eq(&self, other: &Self) -> bool {
+            self.port == other.port && self.config == other.config
+        }
+    }
+
+    #[allow(non_snake_case)]
+    fn switch_root(props: SwitchProps) -> Element {
+        let config = use_signal(|| props.config.clone());
+        *props.slot.lock().unwrap() = Some(config);
+        PublicForm(props.port.0.clone(), config.read().clone())
+    }
+
+    #[derive(Clone)]
+    struct LeaveProps {
+        presentation: Presentation,
+        config: Config,
+        dest: Option<String>,
+        hits: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl PartialEq for LeaveProps {
+        fn eq(&self, other: &Self) -> bool {
+            self.presentation == other.presentation
+                && self.config == other.config
+                && self.dest == other.dest
+        }
+    }
+
+    #[allow(non_snake_case)]
+    fn leave_root(props: LeaveProps) -> Element {
+        let name = use_signal(String::new);
+        let detail = use_signal(String::new);
+        let brief = use_signal(String::new);
+        let consent = use_signal(|| false);
+        let edits = use_signal(|| 0u64);
+        let local = use_signal(|| None::<(Option<Field>, FormError)>);
+        let keep_hits = props.hits.clone();
+        let leave_hits = props.hits.clone();
+        super::form_element(
+            &props.presentation,
+            &props.config,
+            &View::Ready,
+            None,
+            String::new(),
+            String::new(),
+            String::new(),
+            false,
+            Callback::new(move |_: ()| {}),
+            Callback::new(move |_: ()| {}),
+            Callback::new(move |_: ()| {}),
+            name,
+            detail,
+            brief,
+            consent,
+            edits,
+            local,
+            props.dest.clone(),
+            Callback::new(move |_: ()| keep_hits.lock().unwrap().push("keep".to_owned())),
+            Callback::new(move |_: ()| leave_hits.lock().unwrap().push("leave".to_owned())),
+        )
     }
 
     struct El {
@@ -2053,6 +2127,7 @@ mod tests {
         dom: VirtualDom,
         tree: Tree,
         texts: Vec<String>,
+        slot: Option<Arc<Mutex<Option<Signal<Config>>>>>,
     }
 
     impl Live {
@@ -2073,12 +2148,79 @@ mod tests {
                 ),
                 tree: Tree::new(),
                 texts: Vec::new(),
+                slot: None,
             };
             let mutations = live.dom.rebuild_to_vec();
             live.collect(&mutations);
             live.tree.apply(mutations);
             live.settle();
             live
+        }
+
+        fn start_switch(fake: Arc<Fake>, config: Config) -> Self {
+            install_converter();
+            let port: Arc<dyn FormPort> = fake;
+            let slot: Arc<Mutex<Option<Signal<Config>>>> = Arc::new(Mutex::new(None));
+            let mut live = Self {
+                dom: VirtualDom::new_with_props(
+                    switch_root,
+                    SwitchProps {
+                        port: Port(port),
+                        config,
+                        slot: slot.clone(),
+                    },
+                ),
+                tree: Tree::new(),
+                texts: Vec::new(),
+                slot: Some(slot),
+            };
+            let mutations = live.dom.rebuild_to_vec();
+            live.collect(&mutations);
+            live.tree.apply(mutations);
+            live.settle();
+            live
+        }
+
+        fn start_leave(hits: Arc<Mutex<Vec<String>>>, dest: Option<String>) -> Self {
+            install_converter();
+            let mut live = Self {
+                dom: VirtualDom::new_with_props(
+                    leave_root,
+                    LeaveProps {
+                        presentation: ready(),
+                        config: form_config(),
+                        dest,
+                        hits,
+                    },
+                ),
+                tree: Tree::new(),
+                texts: Vec::new(),
+                slot: None,
+            };
+            let mutations = live.dom.rebuild_to_vec();
+            live.collect(&mutations);
+            live.tree.apply(mutations);
+            live.settle();
+            live
+        }
+
+        fn switch_to(&mut self, config: Config) {
+            let signal = self
+                .slot
+                .as_ref()
+                .expect("switch slot")
+                .lock()
+                .unwrap()
+                .expect("switch signal");
+            signal.set(config);
+            self.settle();
+        }
+
+        fn showing(&self, needle: &str) -> bool {
+            self.tree
+                .live()
+                .into_iter()
+                .any(|idx| self.tree.text_of(idx).contains(needle))
         }
 
         fn collect(&mut self, mutations: &Mutations) {
@@ -2510,5 +2652,141 @@ mod tests {
         assert_eq!(sent[0].body.source, "spring sale");
         assert_eq!(sent[0].body.campaign_id.as_deref(), Some("camp-1"));
         assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    fn other_config() -> Config {
+        Config::new("https://acme.example.test", "acme", "form-2")
+            .with_origin("https://acme.example.test")
+    }
+
+    fn other_ready() -> Presentation {
+        let mut found = presentation(Some("Pickup hi"), None, true);
+        found.id = "form-2".into();
+        found.name = "Pickup".into();
+        found.version = 5;
+        found
+    }
+
+    #[test]
+    fn live_switch_restores_each_forms_draft() {
+        let fake = Fake::new(
+            vec![Ok(ready()), Ok(other_ready()), Ok(ready()), Ok(other_ready())],
+            vec![Ok(receipt())],
+        );
+        let mut live = Live::start_switch(fake.clone(), form_config());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.switch_to(other_config());
+        assert_eq!(*fake.load_count.lock().unwrap(), 2);
+        assert!(live.showing("Pickup"), "{:?}", live.texts);
+        assert_eq!(live.attr("frm-name", "value").as_deref(), Some(""));
+        assert_ne!(live.attr("frm-consent", "checked").as_deref(), Some("true"));
+        live.type_in("frm-brief", "Pickup vans on Friday");
+        live.switch_to(form_config());
+        assert_eq!(*fake.load_count.lock().unwrap(), 3);
+        assert_eq!(
+            live.attr("frm-name", "value").as_deref(),
+            Some("  Ada Lovelace  ")
+        );
+        assert_eq!(
+            live.attr("frm-detail", "value").as_deref(),
+            Some("ada@example.invalid")
+        );
+        assert_eq!(
+            live.attr("frm-brief", "value").as_deref(),
+            Some("Please help with delivery")
+        );
+        assert_eq!(live.attr("frm-consent", "checked").as_deref(), Some("true"));
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].slug, "acme");
+        assert_eq!(sent[0].form, "form-1");
+        assert_eq!(sent[0].version, 2);
+        assert_eq!(sent[0].body.contact_name, "Ada Lovelace");
+        assert!(sent[0].body.consent);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+        live.switch_to(other_config());
+        assert_eq!(*fake.load_count.lock().unwrap(), 4);
+        assert_eq!(
+            live.attr("frm-brief", "value").as_deref(),
+            Some("Pickup vans on Friday")
+        );
+        assert_eq!(live.attr("frm-name", "value").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn live_switch_restores_uncertain_attempt_for_exact_replay() {
+        let fake = Fake::new(
+            vec![Ok(ready()), Ok(other_ready()), Ok(ready())],
+            vec![
+                Err(FormError::Unavailable(
+                    "Form service is unavailable.".into(),
+                )),
+                Ok(receipt()),
+            ],
+        );
+        let mut live = Live::start_switch(fake.clone(), form_config());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert_eq!(fake.sent().len(), 1);
+        assert!(live.showing("Retry submitted request"), "{:?}", live.texts);
+        live.switch_to(other_config());
+        assert_eq!(*fake.load_count.lock().unwrap(), 2);
+        assert!(live.showing("Pickup"), "{:?}", live.texts);
+        assert!(!live.showing("Retry submitted request"), "{:?}", live.texts);
+        assert_eq!(live.attr("frm-name", "value").as_deref(), Some(""));
+        live.switch_to(form_config());
+        assert_eq!(*fake.load_count.lock().unwrap(), 3);
+        assert!(
+            live.showing("You returned to this form before its result was confirmed."),
+            "{:?}",
+            live.texts
+        );
+        assert!(live.showing("Retry submitted request"), "{:?}", live.texts);
+        assert_eq!(
+            live.attr("frm-name", "value").as_deref(),
+            Some("Ada Lovelace")
+        );
+        assert_eq!(
+            live.attr("frm-brief", "value").as_deref(),
+            Some("Please help with delivery")
+        );
+        live.click_button("Retry submitted request");
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].slug, "acme");
+        assert_eq!(sent[1].form, "form-1");
+        assert_eq!(sent[1].key, sent[0].key);
+        assert_eq!(sent[1].body, sent[0].body);
+        assert_eq!(sent[1].version, sent[0].version);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_leave_dialog_offers_keep_and_leave() {
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let mut live = Live::start_leave(
+            hits.clone(),
+            Some("https://acme.example.test/next".to_owned()),
+        );
+        assert!(live.showing("Leave this request?"), "{:?}", live.texts);
+        assert!(live.showing(leave_text()), "{:?}", live.texts);
+        live.click_button("Keep editing");
+        assert_eq!(*hits.lock().unwrap(), vec!["keep".to_owned()]);
+
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let mut live = Live::start_leave(
+            hits.clone(),
+            Some("https://acme.example.test/next".to_owned()),
+        );
+        live.click_button("Leave this form");
+        assert_eq!(*hits.lock().unwrap(), vec!["leave".to_owned()]);
+
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let live = Live::start_leave(hits, None);
+        assert!(!live.showing("Leave this request?"), "{:?}", live.texts);
+        assert!(!live.showing("Keep editing"), "{:?}", live.texts);
     }
 }
