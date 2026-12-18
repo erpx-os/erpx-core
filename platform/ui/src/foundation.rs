@@ -9317,6 +9317,7 @@ enum PeopleScreen {
     UsersAccessRoles,
     UsersAccessTeams,
     UsersAccessOrganizations,
+    MoveReview,
 }
 
 fn people_id(text: &str) -> Option<String> {
@@ -9368,6 +9369,11 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
     let mut clearance_id = use_signal(|| None::<String>);
     let mut payroll_month_text = use_signal(String::new);
     let mut payroll_month_id = use_signal(|| None::<String>);
+    let mut move_kind_text = use_signal(String::new);
+    let mut move_id_text = use_signal(String::new);
+    let mut move_target_kind_text = use_signal(String::new);
+    let mut move_target_id_text = use_signal(String::new);
+    let mut move_held = use_signal(|| None::<(String, String, String, String)>);
     let created = Callback::new(move |_: ()| screen.set(PeopleScreen::People));
     let now = *screen.read();
     let person_value = person_text.read().clone();
@@ -9385,6 +9391,10 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
     let benefit_plan_value = benefit_plan_text.read().clone();
     let clearance_value = clearance_text.read().clone();
     let payroll_month_value = payroll_month_text.read().clone();
+    let move_kind_value = move_kind_text.read().clone();
+    let move_id_value = move_id_text.read().clone();
+    let move_target_kind_value = move_target_kind_text.read().clone();
+    let move_target_id_value = move_target_id_text.read().clone();
     let person = person_id.read().clone();
     let manage = manage_id.read().clone();
     let run = run_id.read().clone();
@@ -9400,6 +9410,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
     let benefit_plan = benefit_plan_id.read().clone();
     let clearance = clearance_id.read().clone();
     let payroll_month = payroll_month_id.read().clone();
+    let move_review = move_held.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "People",
             nav { class: "fx-tiles", aria_label: "People screens",
@@ -9809,6 +9820,14 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open access organizations",
                     onclick: move |_| screen.set(PeopleScreen::UsersAccessOrganizations),
                     span { class: "fx-tile-label", "Access organizations" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PeopleScreen::MoveReview { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::MoveReview { "true" } else { "false" },
+                    aria_label: "Open move review",
+                    onclick: move |_| screen.set(PeopleScreen::MoveReview),
+                    span { class: "fx-tile-label", "Move review" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
             }
@@ -10310,6 +10329,63 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                 },
                 PeopleScreen::UsersAccessOrganizations => rsx! {
                     { erpx_people_product_ui::UsersAccessOrganizations(port.0.clone(), slug.clone()) }
+                },
+                PeopleScreen::MoveReview => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{move_kind_value}",
+                            placeholder: "Move kind",
+                            aria_label: "Move kind",
+                            oninput: move |evt| move_kind_text.set(evt.value()),
+                        }
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{move_id_value}",
+                            placeholder: "Move ID",
+                            aria_label: "Move ID",
+                            oninput: move |evt| move_id_text.set(evt.value()),
+                        }
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{move_target_kind_value}",
+                            placeholder: "Target kind",
+                            aria_label: "Target kind",
+                            oninput: move |evt| move_target_kind_text.set(evt.value()),
+                        }
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{move_target_id_value}",
+                            placeholder: "Target ID",
+                            aria_label: "Target ID",
+                            oninput: move |evt| move_target_id_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: people_id(&move_id_value).is_none() || people_id(&move_target_id_value).is_none() || !erpx_people_product_ui::move_review_supported(move_kind_value.trim(), move_target_kind_value.trim()),
+                            onclick: move |_| {
+                                let kind = move_kind_text.read().trim().to_owned();
+                                let target_kind = move_target_kind_text.read().trim().to_owned();
+                                move_held.set(match (people_id(&move_id_text.read()), people_id(&move_target_id_text.read())) {
+                                    (Some(id), Some(target_id)) if erpx_people_product_ui::move_review_supported(&kind, &target_kind) => Some((kind, id, target_kind, target_id)),
+                                    _ => None,
+                                });
+                            },
+                            "Open move review"
+                        }
+                    }
+                    if let Some((kind, id, target_kind, target_id)) = &move_review {
+                        div { key: "people-move-review-{kind}-{id}-{target_kind}-{target_id}",
+                            { erpx_people_product_ui::MoveReview(port.0.clone(), slug.clone(), kind.clone(), id.clone(), target_kind.clone(), target_id.clone()) }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a move kind, ID, target kind, and target ID to open the move review." }
+                    }
                 },
             }
         }
