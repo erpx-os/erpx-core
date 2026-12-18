@@ -33,6 +33,14 @@ pub fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
 
+pub fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "QUALITY_NATIVE_READ_FORBIDDEN",
+        "Use an authorized Quality assignment.",
+    )
+}
+
 pub fn unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -199,6 +207,8 @@ mod tests {
     fn failure_codes_match_the_native_transport_contract() {
         assert_eq!(missing().code, "NOT_FOUND");
         assert_eq!(missing().kind, FailureKind::NotFound);
+        assert_eq!(forbidden().code, "QUALITY_NATIVE_READ_FORBIDDEN");
+        assert_eq!(forbidden().kind, FailureKind::Forbidden);
         assert_eq!(unavailable().kind, FailureKind::Unavailable);
         assert_eq!(numeric_overflow().code, "DATABASE_NUMBER_OUT_OF_RANGE");
         assert_eq!(numeric_overflow().kind, FailureKind::Unavailable);

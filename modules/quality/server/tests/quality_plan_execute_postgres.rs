@@ -45,6 +45,22 @@ async fn plan_executor_reads_guards_writes_and_locks_on_postgres() {
             .unwrap()
             .unwrap();
         assert!(missing.is_empty());
+        sqlx::query(
+            "INSERT INTO inventory_quality_holds(id,company_id,branch_id,warehouse_id,product_id,reason,due_date,status,created_by,created_at,updated_at,quantity_scope)VALUES('hold-foreign','company-other','branch','warehouse','product','Foreign packaging requires independent review','2026-11-10','held','maker',0,0,'whole')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let foreign_scope = executor
+            .read_plan(&context, "quality_rd_legacy_attachment_scope", &[json!("hold-foreign")])
+            .await
+            .unwrap_err();
+        assert_eq!(foreign_scope.code, "QUALITY_PLAN_FORBIDDEN");
+        let foreign_rows = executor
+            .read_plan(&context, "quality_rd_purchase_source_rows", &[])
+            .await
+            .unwrap_err();
+        assert_eq!(foreign_rows.code, "QUALITY_PLAN_FORBIDDEN");
         let allowed = executor
             .read_plan(
                 &context,
@@ -62,9 +78,8 @@ async fn plan_executor_reads_guards_writes_and_locks_on_postgres() {
                 &[json!("spec"), json!("company-other"), json!(2)],
             )
             .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(denied[0]["allowed"], false);
+            .unwrap_err();
+        assert_eq!(denied.code, "QUALITY_PLAN_FORBIDDEN");
         let step_values = [json!(1_800_000_000_000_i64), json!("spec"), json!(2)];
         let refused = executor
             .read_plan(&context, "quality_rd_attachment_spec_version_step", &step_values)
@@ -111,7 +126,7 @@ async fn plan_executor_reads_guards_writes_and_locks_on_postgres() {
             .read_plan(
                 &context,
                 "quality_rd_alerts",
-                &[json!("user-1"), json!("company"), Value::Null, Value::Null],
+                &[json!("user-1"), json!("company"), json!("branch"), json!("branch")],
             )
             .await
             .unwrap()
@@ -123,12 +138,11 @@ async fn plan_executor_reads_guards_writes_and_locks_on_postgres() {
             .read_plan(
                 &context,
                 "quality_rd_alerts",
-                &[json!("user-1"), json!("company-other"), Value::Null, Value::Null],
+                &[json!("user-1"), json!("company-other"), json!("branch"), json!("branch")],
             )
             .await
-            .unwrap()
-            .unwrap();
-        assert!(foreign_alerts.is_empty());
+            .unwrap_err();
+        assert_eq!(foreign_alerts.code, "QUALITY_PLAN_FORBIDDEN");
         let insert_values = vec![
             json!("hold-2"),
             json!("company"),

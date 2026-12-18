@@ -538,27 +538,27 @@ mod tests {
 
     #[test]
     fn missing_scope_unknown_target_and_bad_metric_fail_closed() {
-        let state = actor_state(false);
+        let lane = actor_state(false);
         let mut no_company = headers();
         no_company.remove(CONTEXT_COMPANY);
         assert_eq!(
-            block_on(state.search(&no_company, "acme", &body())).status(),
+            block_on(lane.search(&no_company, "acme", &body())).status(),
             StatusCode::OK
         );
         let mut wrong_company = headers();
         wrong_company.insert(CONTEXT_COMPANY, "other-co".parse().unwrap());
         assert_eq!(
-            block_on(state.search(&wrong_company, "acme", &body())).status(),
+            block_on(lane.search(&wrong_company, "acme", &body())).status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
         let mut stray_branch = headers();
         stray_branch.insert(WORKSPACE_BRANCH, "br-1".parse().unwrap());
         assert_eq!(
-            block_on(state.search(&stray_branch, "acme", &body())).status(),
+            block_on(lane.search(&stray_branch, "acme", &body())).status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
         assert_eq!(
-            block_on(state.search(&headers(), "other", &body())).status(),
+            block_on(lane.search(&headers(), "other", &body())).status(),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
@@ -572,12 +572,12 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            block_on(state.search(&headers(), "acme", &bad)).status(),
+            block_on(lane.search(&headers(), "acme", &bad)).status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
         bad.push(b'}');
         assert_eq!(
-            block_on(state.search(&headers(), "acme", &bad)).status(),
+            block_on(lane.search(&headers(), "acme", &bad)).status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
     }

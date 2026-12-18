@@ -392,6 +392,149 @@ fn forbidden() -> BusinessError {
     )
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Tenant {
+    Company,
+    Branch,
+    User,
+}
+
+fn placeholders(sql: &str) -> Vec<usize> {
+    let mut positions = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut chars = sql.char_indices().peekable();
+    while let Some((index, character)) = chars.next() {
+        match quote {
+            Some(current) => {
+                if character == current {
+                    if chars.peek().map(|(_, next)| *next) == Some(current) {
+                        chars.next();
+                    } else {
+                        quote = None;
+                    }
+                }
+            }
+            None if character == '\'' || character == '"' => quote = Some(character),
+            None if character == '?' => positions.push(index),
+            None => {}
+        }
+    }
+    positions
+}
+
+fn tenant_binds(sql: &str) -> Vec<(usize, Tenant, bool)> {
+    let positions = placeholders(sql);
+    let mut binds = Vec::new();
+    for (index, position) in positions.iter().enumerate() {
+        let before: String = sql[..*position]
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        let mut after = sql[position + 1..].trim_start();
+        if let Some(rest) = after.strip_prefix("::") {
+            let cast_end = rest
+                .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+                .unwrap_or(rest.len());
+            after = rest[cast_end..].trim_start();
+        }
+        let mut alias = after.split(|character: char| {
+            !(character.is_ascii_alphanumeric() || character == '_')
+        });
+        let alias_name = alias.next().unwrap_or_default().to_ascii_lowercase();
+        let guard = alias_name == "is"
+            && after[alias_name.len()..]
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("null");
+        let classified = match alias_name.as_str() {
+            "company_id" => Some(Tenant::Company),
+            "branch_id" => Some(Tenant::Branch),
+            "user_id" => Some(Tenant::User),
+            "department_id" => None,
+            _ if before.ends_with("company_id=") => Some(Tenant::Company),
+            _ if before.ends_with("branch_id=") => Some(Tenant::Branch),
+            _ if before.ends_with("user_id=")
+                || before.ends_with("created_by=")
+                || before.ends_with("last_inspector=")
+                || before.ends_with("user_id,") =>
+            {
+                Some(Tenant::User)
+            }
+            _ if guard => {
+                let end = positions.get(index + 1).copied().unwrap_or(sql.len());
+                let segment = sql[position + 1..end.min(position + 513)].to_ascii_lowercase();
+                if segment.contains("branch_id=") {
+                    Some(Tenant::Branch)
+                } else if segment.contains("department_id=") {
+                    None
+                } else if segment.contains("created_by")
+                    || segment.contains("user_id=")
+                    || segment.contains("user_id,")
+                {
+                    Some(Tenant::User)
+                } else if segment.contains("company_id=") {
+                    Some(Tenant::Company)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(tenant) = classified {
+            binds.push((index, tenant, guard));
+        }
+    }
+    binds
+}
+
+fn validate_binds(
+    context: &PlanExecutionContext,
+    resolved: &ResolvedPlan,
+) -> Result<(), BusinessError> {
+    for (index, tenant, guard) in tenant_binds(&resolved.sql) {
+        let value = &resolved.binds[index];
+        match tenant {
+            Tenant::Company => {
+                if value.as_str() != Some(context.actor.company_id.as_str()) {
+                    return Err(forbidden());
+                }
+            }
+            Tenant::Branch => {
+                let actor_branch = context.actor.branch_id.as_ref().map(|branch| branch.as_str());
+                let allowed = match (value.as_str(), actor_branch) {
+                    (Some(bind), Some(actor)) => bind == actor,
+                    (None, None) => value.is_null(),
+                    _ => false,
+                };
+                if !allowed {
+                    return Err(forbidden());
+                }
+            }
+            Tenant::User => {
+                if value.is_null() && guard {
+                    continue;
+                }
+                if value.as_str() != Some(context.actor.user_id.as_str()) {
+                    return Err(forbidden());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_rows(context: &PlanExecutionContext, rows: &[Value]) -> Result<(), BusinessError> {
+    for row in rows {
+        if let Some(company) = row.get("company_id").and_then(Value::as_str)
+            && company != context.actor.company_id.as_str()
+        {
+            return Err(forbidden());
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_context(
     context: &PlanExecutionContext,
     headers: Option<&HeaderMap>,
@@ -446,19 +589,22 @@ impl PgQualityPlanExecutor {
         if resolved.fragment || resolved.lock || resolved.write {
             return Err(invalid());
         }
+        validate_binds(context, &resolved)?;
         let unit = PgUnitOfWork::new(self.pool.clone());
-        unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-            let resolved = resolved.clone();
-            Box::pin(async move {
-                execute_read_plan_on(connection, &resolved.kind, &resolved.binds)
-                    .await
-                    .map(|rows| rows.unwrap_or_default())
-                    .map_err(PgTransactionError::Business)
+        let rows = unit
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let resolved = resolved.clone();
+                Box::pin(async move {
+                    execute_read_plan_on(connection, &resolved.kind, &resolved.binds)
+                        .await
+                        .map(|rows| rows.unwrap_or_default())
+                        .map_err(PgTransactionError::Business)
+                })
             })
-        })
-        .await
-        .map(Some)
-        .map_err(persistence)
+            .await
+            .map_err(persistence)?;
+        validate_rows(context, &rows)?;
+        Ok(Some(rows))
     }
     pub async fn lock_plan(
         &self,
@@ -471,6 +617,7 @@ impl PgQualityPlanExecutor {
         if !resolved.lock {
             return Err(invalid());
         }
+        validate_binds(context, &resolved)?;
         let unit = PgUnitOfWork::new(self.pool.clone());
         unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
             let resolved = resolved.clone();
@@ -725,6 +872,106 @@ mod tests {
         empty_origin.origin.clear();
         assert_eq!(
             validate_context(&empty_origin, None).unwrap_err().code,
+            "QUALITY_PLAN_FORBIDDEN"
+        );
+    }
+    #[test]
+    fn tenant_binds_derive_from_registry_statements() {
+        assert_eq!(
+            tenant_binds(plan_statement(RD_ATTACH_SPEC_CAS).unwrap().sql),
+            vec![(1, Tenant::Company, false)]
+        );
+        assert_eq!(
+            tenant_binds(plan_statement(RD_CURRENT_SCOPE).unwrap().sql),
+            vec![
+                (1, Tenant::User, false),
+                (3, Tenant::Company, false),
+                (4, Tenant::Branch, false)
+            ]
+        );
+        assert_eq!(
+            tenant_binds(plan_statement(RD_HOLD_SOURCE).unwrap().sql),
+            vec![
+                (1, Tenant::Company, false),
+                (2, Tenant::Branch, true),
+                (3, Tenant::Branch, false)
+            ]
+        );
+        assert_eq!(
+            tenant_binds(plan_statement(RD_ALERTS).unwrap().sql),
+            vec![
+                (0, Tenant::User, false),
+                (1, Tenant::Company, false),
+                (2, Tenant::Branch, true),
+                (3, Tenant::Branch, false)
+            ]
+        );
+        assert!(tenant_binds(plan_statement(RD_LEGACY_ATTACHMENT_SCOPE).unwrap().sql).is_empty());
+        assert!(tenant_binds(plan_statement(RD_PURCHASE_SOURCE_ROWS).unwrap().sql).is_empty());
+    }
+    #[test]
+    fn tenant_binds_reject_foreign_company_branch_and_user() {
+        let context = test_context(&["quality.read"], false);
+        let resolved = resolve_plan(RD_ATTACH_SPEC_CAS, &[json!("spec"), json!("company"), json!(2)]).unwrap();
+        assert!(validate_binds(&context, &resolved).is_ok());
+        let foreign = resolve_plan(RD_ATTACH_SPEC_CAS, &[json!("spec"), json!("company-other"), json!(2)]).unwrap();
+        assert_eq!(
+            validate_binds(&context, &foreign).unwrap_err().code,
+            "QUALITY_PLAN_FORBIDDEN"
+        );
+        let null_branch = resolve_plan(
+            RD_ALERTS,
+            &[json!("user-1"), json!("company"), Value::Null, Value::Null],
+        )
+        .unwrap();
+        assert_eq!(
+            validate_binds(&context, &null_branch).unwrap_err().code,
+            "QUALITY_PLAN_FORBIDDEN"
+        );
+        let own_alerts = resolve_plan(
+            RD_ALERTS,
+            &[json!("user-1"), json!("company"), json!("branch"), json!("branch")],
+        )
+        .unwrap();
+        assert!(validate_binds(&context, &own_alerts).is_ok());
+        let foreign_user = resolve_plan(
+            RD_ALERTS,
+            &[json!("user-2"), json!("company"), json!("branch"), json!("branch")],
+        )
+        .unwrap();
+        assert_eq!(
+            validate_binds(&context, &foreign_user).unwrap_err().code,
+            "QUALITY_PLAN_FORBIDDEN"
+        );
+        let legacy = resolve_plan(RD_LEGACY_ATTACHMENT_SCOPE, &[json!("hold-1")]).unwrap();
+        assert!(validate_binds(&context, &legacy).is_ok());
+        let mut holding = test_context(&["quality.read"], false);
+        holding.actor.branch_id = None;
+        let holding_alerts = resolve_plan(
+            RD_ALERTS,
+            &[json!("user-1"), json!("company"), Value::Null, Value::Null],
+        )
+        .unwrap();
+        assert!(validate_binds(&holding, &holding_alerts).is_ok());
+        let named_branch = resolve_plan(
+            RD_ALERTS,
+            &[json!("user-1"), json!("company"), json!("branch"), json!("branch")],
+        )
+        .unwrap();
+        assert_eq!(
+            validate_binds(&holding, &named_branch).unwrap_err().code,
+            "QUALITY_PLAN_FORBIDDEN"
+        );
+    }
+    #[test]
+    fn returned_rows_from_an_unscoped_kind_must_stay_in_actor_company() {
+        let context = test_context(&["quality.read"], false);
+        assert!(validate_rows(&context, &[json!({"company_id": "company"})]).is_ok());
+        assert!(validate_rows(&context, &[json!({"allowed": true})]).is_ok());
+        assert_eq!(
+            validate_rows(&context, &[json!({"company_id": "company-other"})])
+                .unwrap_err()
+                .code,
             "QUALITY_PLAN_FORBIDDEN"
         );
     }
