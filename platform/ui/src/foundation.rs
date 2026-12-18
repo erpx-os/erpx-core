@@ -12182,6 +12182,7 @@ enum ServiceScreen {
     Inbox,
     Evidence,
     Reports,
+    PartsPrerequisites,
 }
 
 fn service_id(text: &str) -> Option<String> {
@@ -12280,6 +12281,11 @@ fn ExecutiveEvidenceView(port: ServicePort, slug: String) -> Element {
 #[component]
 fn ExecutiveReportView(port: ServicePort, slug: String) -> Element {
     erpx_service_product_ui::ExecutiveScreen(port.0, slug)
+}
+
+#[component]
+fn PartsPrerequisitesView(port: ServicePort, slug: String) -> Element {
+    erpx_service_product_ui::PartsPrerequisitesScreen(port.0, slug)
 }
 
 #[component]
@@ -12441,6 +12447,14 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     span { class: "fx-tile-label", "Field reports" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
+                button {
+                    class: if now == ServiceScreen::PartsPrerequisites { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ServiceScreen::PartsPrerequisites { "true" } else { "false" },
+                    aria_label: "Open service parts prerequisites",
+                    onclick: move |_| screen.set(ServiceScreen::PartsPrerequisites),
+                    span { class: "fx-tile-label", "Service parts prerequisites" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
             }
             match now {
                 ServiceScreen::Home => rsx! {
@@ -12585,6 +12599,9 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                 },
                 ServiceScreen::Reports => rsx! {
                     ExecutiveReportView { port: port.clone(), slug: slug.clone() }
+                },
+                ServiceScreen::PartsPrerequisites => rsx! {
+                    PartsPrerequisitesView { port: port.clone(), slug: slug.clone() }
                 },
             }
         }
