@@ -9,7 +9,8 @@ pub use port::{
     GdView, HttpSalesPort, InvoiceReceipt, IsAct, IsBranch, IsDecision, IsLot, IsProduct,
     IsRecord, IsReceipt, IsSeedIn, IsSeedReceipt, IsSelection, IsTransitionIn, IsView,
     IsWarehouse, Line, NotesView, NtAct, NtChange, NtCreate, NtCustomer,
-    NtHistory, NtNote, NtOrder, NtReceipt, PriceAct, PriceInput, PriceItem, PriceItemIn,
+    NtHistory, NtNote, NtOrder, NtReceipt, PlFilters, PlForecast, PlPurchase, PlRow, PlView,
+    PriceAct, PriceInput, PriceItem, PriceItemIn,
     PriceList, PriceReceipt, PriceWorkspace, PsAccount, PsAccountIn, PsChart, PsChartIn, PsDecide,
     PsDecideIn, PsDefault, PsDefaultsIn, PsPeriod, PsPeriodIn, PsRate, PsRateIn, PsReceipt,
     PsView, Receipt, RepAccess, RepBreak, RepDef, RepFilters, RepMetric, RepOption, RepOutcome,
@@ -20,6 +21,7 @@ pub use port::{
 pub use screens::{
     DocumentNotes, FollowupList, FollowupRecord, InitialStockRecord, InitialStockSettings,
     NotificationRecord, NotificationSettings, OrderList, OrderRecord, PostingSettings,
-    PricingList, PricingRecord, QuoteList, QuoteRecord, SalesHome, SalesReports, SalesToday,
+    PricingList, PricingRecord, QuoteList, QuoteRecord, SalesHome, SalesPipeline, SalesReports,
+    SalesToday,
     ServiceCatalogue, TdSourceOption,
 };

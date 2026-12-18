@@ -10,13 +10,14 @@ use crate::port::{
     FuReceipt, FuView, FulfillReceipt, GdConfig, GdDefaultRef, GdIn, GdView, InvoiceReceipt,
     IsAct, IsBranch, IsProduct, IsRecord, IsReceipt, IsSeedIn, IsSeedReceipt,
     IsTransitionIn, IsView, IsWarehouse, Line,
-    NotesView, NtAct, NtChange, NtCreate, NtHistory, NtNote, NtReceipt, PriceAct, PriceInput,
+    NotesView, NtAct, NtChange, NtCreate, NtHistory, NtNote, NtReceipt, PlFilters, PlForecast,
+    PlRow, PlView, PriceAct, PriceInput,
     PriceItem, PriceItemIn, PriceList, PriceReceipt, PriceWorkspace, PsAccount, PsAccountIn,
     PsChart, PsChartIn, PsDecide, PsDecideIn, PsDefault, PsDefaultsIn, PsPeriod, PsPeriodIn,
     PsRate, PsRateIn, PsReceipt, PsView, Receipt, RepAccess, RepBreak, RepFilters, RepMetric,
     RepOption, RepOutcome, RepValue, RepView, ReserveAction, ReserveReceipt, SalesError,
     SalesPort, SvcInput, SvcProduct, SvcReceipt, SvcView, TdFilters, TdItem, TdView,
-    MAX_SAFE_VERSION, NT_CHANNELS, PS_CATEGORIES,
+    MAX_SAFE_VERSION, NT_CHANNELS, PL_STAGE_FILTERS, PS_CATEGORIES,
     PS_CONTROL_KINDS, valid_date,
 };
 
@@ -1759,6 +1760,14 @@ pub fn home_service_tile(view: &SvcView) -> (String, String) {
     )
 }
 
+pub fn home_pipeline_tile(view: &PlView) -> (String, String) {
+    let opportunities = view.items.iter().filter(|item| item.stage.is_some()).count();
+    (
+        view.items.len().to_string(),
+        format!("{opportunities} opportunities"),
+    )
+}
+
 #[allow(non_snake_case)]
 pub fn SalesHome(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -1799,6 +1808,17 @@ pub fn SalesHome(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
         let p = sixth.clone();
         async move { p.service_view().await }
     });
+    let seventh = port.clone();
+    let pipeline_filters = PlFilters {
+        search: String::new(),
+        stage: None,
+        cursor: None,
+    };
+    let pipeline = use_resource(move || {
+        let p = seventh.clone();
+        let filters = pipeline_filters.clone();
+        async move { p.sales_pipeline(&filters).await }
+    });
     let got_quotes = quotes.read();
     let (quo_value, quo_caption) = tile(view((*got_quotes).as_ref()), |page: &DocPage| {
         (page.items.len(), page.next_cursor.is_some())
@@ -1815,6 +1835,8 @@ pub fn SalesHome(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
     let (pri_value, pri_caption) = home_tile(view((*got_pricing).as_ref()), home_pricing_tile);
     let got_services = services.read();
     let (svc_value, svc_caption) = home_tile(view((*got_services).as_ref()), home_service_tile);
+    let got_pipeline = pipeline.read();
+    let (pl_value, pl_caption) = home_tile(view((*got_pipeline).as_ref()), home_pipeline_tile);
     rsx! {
         div { class: "sal-root",
             style { "{CSS}" }
@@ -1849,6 +1871,11 @@ pub fn SalesHome(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
                     span { class: "sal-tile-label", "Services" }
                     span { class: "sal-tile-value", "{svc_value}" }
                     span { class: "sal-tile-caption", "{svc_caption}" }
+                }
+                div { class: "sal-tile",
+                    span { class: "sal-tile-label", "Pipeline" }
+                    span { class: "sal-tile-value", "{pl_value}" }
+                    span { class: "sal-tile-caption", "{pl_caption}" }
                 }
             }
         }
@@ -9025,6 +9052,420 @@ pub fn SalesToday(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
     }
 }
 
+pub fn pl_stage_text(row: &PlRow) -> String {
+    match row.stage.as_deref().unwrap_or(row.status.as_str()) {
+        "open" => "Lead".to_owned(),
+        "qualified" => "Qualified".to_owned(),
+        "disqualified" => "Disqualified".to_owned(),
+        "discovery" => "Discovery".to_owned(),
+        "proposal" => "Proposal".to_owned(),
+        "negotiation" => "Negotiation".to_owned(),
+        "won" => "Won".to_owned(),
+        "lost" => "Lost".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn pl_next_date(row: &PlRow) -> &str {
+    row.close_date.as_deref().unwrap_or(row.due_date.as_str())
+}
+
+pub fn pl_row(row: &PlRow) -> Row {
+    let customer = row.customer_name.as_deref().unwrap_or("Prospect");
+    let owner = row.owner_name.as_deref().unwrap_or("Owner unavailable");
+    let stage = pl_stage_text(row);
+    Row {
+        id: row.id.clone(),
+        title: row.title.clone(),
+        sub: join_bits(&[customer, &stage, owner, pl_next_date(row)]),
+        amount: match (row.expected_minor, row.currency.as_deref()) {
+            (Some(expected), Some(currency)) => money(expected, currency),
+            _ => "—".to_owned(),
+        },
+    }
+}
+
+pub fn pl_rows(view: &PlView) -> Vec<Row> {
+    view.items.iter().map(pl_row).collect()
+}
+
+pub fn pl_forecast_row(total: &PlForecast) -> Row {
+    Row {
+        id: total.currency.clone(),
+        title: format!("{} forecast", total.currency),
+        sub: format!(
+            "Weighted {} · Won {}",
+            money(total.weighted_minor, &total.currency),
+            money(total.won_minor, &total.currency)
+        ),
+        amount: money(total.unweighted_minor, &total.currency),
+    }
+}
+
+pub fn pl_forecast_rows(view: &PlView) -> Vec<Row> {
+    view.forecast.iter().map(pl_forecast_row).collect()
+}
+
+pub fn pl_can_create(view: &PlView) -> bool {
+    view.can_create
+        && view
+            .purchase
+            .as_ref()
+            .map_or(true, |held| held.new_work)
+}
+
+pub fn pl_filters_input(search: &str, stage: &str) -> Result<PlFilters, String> {
+    let search = search.trim();
+    if search.chars().count() > 200 || search.chars().any(char::is_control) {
+        return Err("Review the pipeline search and try again.".to_owned());
+    }
+    let stage = stage.trim();
+    if stage.is_empty() {
+        return Ok(PlFilters {
+            search: search.to_owned(),
+            stage: None,
+            cursor: None,
+        });
+    }
+    if !PL_STAGE_FILTERS.contains(&stage) {
+        return Err("Choose an available pipeline stage.".to_owned());
+    }
+    Ok(PlFilters {
+        search: search.to_owned(),
+        stage: Some(stage.to_owned()),
+        cursor: None,
+    })
+}
+
+pub fn pl_merge(seen: &[PlRow], page: &PlView) -> Vec<PlRow> {
+    let mut out: Vec<PlRow> = Vec::new();
+    for item in &page.items {
+        if seen.iter().any(|held| held.id == item.id)
+            || out.iter().any(|held| held.id == item.id)
+        {
+            continue;
+        }
+        out.push(item.clone());
+    }
+    out
+}
+
+pub fn pl_next_tail(fetched_for: &str, page: &PlView) -> Option<String> {
+    match &page.next_cursor {
+        Some(cursor) if !cursor.is_empty() && cursor != fetched_for => Some(cursor.clone()),
+        _ => None,
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SalesPipeline(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let f_search = use_signal(String::new);
+    let f_stage = use_signal(String::new);
+    let applied = use_signal(|| PlFilters {
+        search: String::new(),
+        stage: None,
+        cursor: None,
+    });
+    let filter_failed = use_signal(|| None::<String>);
+    let first = port.clone();
+    let view_resource = use_resource(move || {
+        let p = first.clone();
+        let filters = applied.read().clone();
+        async move { p.sales_pipeline(&filters).await }
+    });
+    let extra = use_signal(Vec::<PlRow>::new);
+    let tail = use_signal(|| None::<String>);
+    let more_for = use_signal(|| None::<String>);
+    let more_failed = use_signal(|| None::<SalesError>);
+    let second = port.clone();
+    let more = use_resource(move || {
+        let p = second.clone();
+        let base = applied.read().clone();
+        async move {
+            let cur = more_for.read().clone();
+            match cur {
+                Some(c) => {
+                    let filters = PlFilters {
+                        search: base.search.clone(),
+                        stage: base.stage.clone(),
+                        cursor: Some(c.clone()),
+                    };
+                    Some((c, p.sales_pipeline(&filters).await))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let page = match view((*view_resource.read()).as_ref()) {
+            View::Ready(page) => page.clone(),
+            _ => return,
+        };
+        let mut e = extra;
+        e.set(Vec::new());
+        let mut t = tail;
+        t.set(page.next_cursor.clone().filter(|cursor| !cursor.is_empty()));
+        let mut f = more_failed;
+        f.set(None);
+        let mut m = more_for;
+        m.set(None);
+    });
+    use_effect(move || {
+        let current = more_for.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*more.read()).clone();
+        let Some(Some((came_cursor, result))) = outcome else {
+            return;
+        };
+        if came_cursor != current {
+            return;
+        }
+        let mut m = more_for;
+        m.set(None);
+        match result {
+            Ok(page) => {
+                let first_items = match view((*view_resource.read()).as_ref()) {
+                    View::Ready(first) => first.items.clone(),
+                    _ => Vec::new(),
+                };
+                let mut seen = first_items;
+                seen.extend(extra.read().iter().cloned());
+                let fresh = pl_merge(&seen, &page);
+                let tail_cursor = pl_next_tail(&current, &page);
+                let mut merged_extra = extra.read().clone();
+                merged_extra.extend(fresh);
+                let mut e = extra;
+                e.set(merged_extra);
+                let mut t = tail;
+                t.set(tail_cursor);
+                let mut f = more_failed;
+                f.set(None);
+            }
+            Err(error) => {
+                let mut f = more_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let apply = Callback::new(move |_: ()| {
+        match pl_filters_input(&f_search.read().clone(), &f_stage.read().clone()) {
+            Ok(filters) => {
+                let mut a = applied;
+                a.set(filters);
+                let mut f = filter_failed;
+                f.set(None);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let clear_filter = Callback::new(move |_: ()| {
+        let mut s = f_search;
+        s.set(String::new());
+        let mut st = f_stage;
+        st.set(String::new());
+        apply.call(());
+    });
+    let retry_view = Callback::new(move |_: ()| {
+        let mut e = extra;
+        e.set(Vec::new());
+        let mut t = tail;
+        t.set(None);
+        let mut m = more_for;
+        m.set(None);
+        let mut f = more_failed;
+        f.set(None);
+        let mut r = view_resource;
+        r.restart();
+    });
+    let retry_more = Callback::new(move |_: ()| {
+        if let Some(cursor) = tail.read().clone() {
+            let mut f = more_failed;
+            f.set(None);
+            let mut m = more_for;
+            m.set(Some(cursor));
+        }
+    });
+    let got = view_resource.read();
+    let ready_view: Option<PlView> = match &*got {
+        Some(Ok(held)) => Some(held.clone()),
+        _ => None,
+    };
+    let waiting = got.is_none();
+    let view_error = match &*got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let extra_items = extra.read().clone();
+    let mut all_items: Vec<PlRow> = ready_view
+        .as_ref()
+        .map(|held| held.items.clone())
+        .unwrap_or_default();
+    all_items.extend(extra_items.iter().cloned());
+    let rows: Vec<Row> = all_items.iter().map(pl_row).collect();
+    let forecast_rows: Vec<Row> = ready_view
+        .as_ref()
+        .map(|held| pl_forecast_rows(held))
+        .unwrap_or_default();
+    let can_create = ready_view.as_ref().is_some_and(pl_can_create);
+    let more_cursor = tail.read().clone();
+    let more_busy = more_for.read().is_some();
+    let more_error = more_failed.read().clone();
+    let show_more = !waiting && view_error.is_none() && more_cursor.is_some();
+    let show_end = !waiting
+        && view_error.is_none()
+        && !rows.is_empty()
+        && more_cursor.is_none()
+        && !more_busy;
+    let search_text = f_search.read().clone();
+    let stage_text = f_stage.read().clone();
+    let applied_value = applied.read().clone();
+    let filter_active = !applied_value.search.is_empty() || applied_value.stage.is_some();
+    let filter_error = filter_failed.read().clone();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Sales pipeline", &holding_slug)}
+            section { class: "sal-card", aria_label: "Pipeline filters",
+                h2 { class: "sal-h2", "Sales pipeline" }
+                p { class: "sal-hint", "Open leads and opportunities for this workspace, newest first. Reading requires a CRM-enabled role; your permission is checked again when the pipeline is loaded." }
+                if can_create {
+                    p { class: "sal-hint", "Your role can also create leads in CRM. Lead detail and qualification live in CRM." }
+                }
+                label { class: "sal-label",
+                    "Search opportunities"
+                    input {
+                        class: "sal-input",
+                        value: "{search_text}",
+                        placeholder: "Title or contact name",
+                        aria_label: "Search pipeline opportunities",
+                        oninput: move |e| {
+                            let mut s = f_search;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Pipeline stage"
+                    select {
+                        class: "sal-input",
+                        value: "{stage_text}",
+                        aria_label: "Pipeline stage filter",
+                        onchange: move |e| {
+                            let mut s = f_stage;
+                            s.set(e.value());
+                        },
+                        option { value: "", "All stages" }
+                        option { value: "open", "Lead" }
+                        option { value: "qualified", "Qualified" }
+                        option { value: "disqualified", "Disqualified" }
+                        option { value: "discovery", "Discovery" }
+                        option { value: "proposal", "Proposal" }
+                        option { value: "negotiation", "Negotiation" }
+                        option { value: "won", "Won" }
+                        option { value: "lost", "Lost" }
+                    }
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        aria_label: "Apply pipeline filters",
+                        onclick: move |_| apply.call(()),
+                        "Apply filters"
+                    }
+                    if filter_active {
+                        button {
+                            class: "sal-btn sal-btn-ghost",
+                            aria_label: "Clear pipeline filters",
+                            onclick: move |_| clear_filter.call(()),
+                            "Clear filters"
+                        }
+                    }
+                }
+                if let Some(message) = &filter_error {
+                    p { class: "sal-error", role: "alert", "{message}" }
+                }
+            }
+            section { class: "sal-card", aria_label: "Sales pipeline results",
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if ready_view.is_some() {
+                    if !forecast_rows.is_empty() {
+                        h2 { class: "sal-h2", "Forecast" }
+                        div { class: "sal-rows",
+                            for row in forecast_rows.iter() {
+                                div {
+                                    key: "forecast-{row.id}",
+                                    class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{row.title}" }
+                                        span { class: "sal-row-sub", "{row.sub}" }
+                                    }
+                                    span { class: "sal-row-amount", "{row.amount}" }
+                                }
+                            }
+                        }
+                    }
+                    if rows.is_empty() {
+                        div { class: "sal-empty",
+                            p { class: "sal-empty-title", "No opportunities match" }
+                            p { class: "sal-muted", "Adjust your search or stage." }
+                        }
+                    }
+                    div { class: "sal-rows",
+                        for row in rows.iter() {
+                            div {
+                                key: "{row.id}",
+                                class: "sal-line",
+                                span {
+                                    span { class: "sal-row-title", "{row.title}" }
+                                    span { class: "sal-row-sub", "{row.sub}" }
+                                }
+                                span { class: "sal-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                    if let Some(error) = &more_error {
+                        { fail_block(error, retry_more) }
+                    }
+                    if show_more {
+                        div { class: "sal-more",
+                            button {
+                                class: "sal-btn sal-btn-ghost",
+                                disabled: more_busy,
+                                aria_label: "Load more pipeline opportunities",
+                                onclick: move |_| {
+                                    if let Some(cursor) = more_cursor.clone() {
+                                        let mut f = more_failed;
+                                        f.set(None);
+                                        let mut m = more_for;
+                                        m.set(Some(cursor));
+                                    }
+                                },
+                                "Load more"
+                            }
+                        }
+                    }
+                    if more_busy {
+                        p { class: "sal-muted", role: "status", "Loading more…" }
+                    }
+                    if show_end {
+                        p { class: "sal-muted", "End of list." }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn ps_status_text(status: &str) -> String {
     match status {
         "draft" => "Draft".to_owned(),
@@ -12448,6 +12889,166 @@ mod home_tests {
         assert_eq!(
             home_service_tile(&silent),
             ("!".to_owned(), "Service catalogue unavailable".to_owned())
+        );
+    }
+}
+
+#[cfg(test)]
+mod pipeline_tests {
+    use super::*;
+    use crate::port::PlPurchase;
+
+    fn sample_row(id: &str, status: &str, stage: Option<&str>) -> PlRow {
+        let opportunity = stage.is_some();
+        PlRow {
+            id: id.to_owned(),
+            company_id: "co1".to_owned(),
+            branch_id: "br1".to_owned(),
+            department_id: None,
+            title: "Office installation".to_owned(),
+            contact_name: "Nid".to_owned(),
+            status: status.to_owned(),
+            stage: stage.map(str::to_owned),
+            opportunity_id: opportunity.then(|| "opp1".to_owned()),
+            expected_minor: opportunity.then_some(150_000),
+            currency: opportunity.then(|| "THB".to_owned()),
+            close_date: opportunity.then(|| "2026-12-20".to_owned()),
+            due_date: "2026-12-05".to_owned(),
+            owner_id: "u1".to_owned(),
+            owner_name: Some("Nid".to_owned()),
+            customer_id: opportunity.then(|| "cust1".to_owned()),
+            customer_name: opportunity.then(|| "Northstar".to_owned()),
+            version: 1,
+            opportunity_version: opportunity.then_some(1),
+            updated_at: 100,
+        }
+    }
+
+    fn pl_view(items: Vec<PlRow>, can_create: bool, purchase: Option<PlPurchase>) -> PlView {
+        PlView {
+            items,
+            forecast: Vec::new(),
+            can_create,
+            purchase,
+            next_cursor: None,
+            has_more: false,
+        }
+    }
+
+    #[test]
+    fn pl_stage_text_covers_statuses_and_stages() {
+        assert_eq!(pl_stage_text(&sample_row("a", "open", None)), "Lead");
+        assert_eq!(pl_stage_text(&sample_row("a", "qualified", Some("discovery"))), "Discovery");
+        assert_eq!(pl_stage_text(&sample_row("a", "qualified", Some("won"))), "Won");
+        assert_eq!(pl_stage_text(&sample_row("a", "disqualified", None)), "Disqualified");
+    }
+
+    #[test]
+    fn pl_rows_label_customer_owner_date_and_value() {
+        let lead = PlRow {
+            owner_name: None,
+            ..sample_row("lead-1", "open", None)
+        };
+        let row = pl_row(&lead);
+        assert!(row.sub.contains("Prospect"), "{}", row.sub);
+        assert!(row.sub.contains("Lead"), "{}", row.sub);
+        assert!(row.sub.contains("Owner unavailable"), "{}", row.sub);
+        assert!(row.sub.contains("2026-12-05"), "{}", row.sub);
+        assert_eq!(row.amount, "—");
+        let opp = sample_row("lead-2", "qualified", Some("proposal"));
+        let row = pl_row(&opp);
+        assert!(row.sub.contains("Northstar"), "{}", row.sub);
+        assert!(row.sub.contains("Proposal"), "{}", row.sub);
+        assert!(row.sub.contains("2026-12-20"), "{}", row.sub);
+        assert_eq!(row.amount, "1,500.00 THB");
+    }
+
+    #[test]
+    fn pl_forecast_rows_show_all_three_totals() {
+        let mut view = pl_view(Vec::new(), false, None);
+        view.forecast = vec![PlForecast {
+            currency: "THB".to_owned(),
+            unweighted_minor: 150_000,
+            weighted_minor: 75_000,
+            won_minor: 0,
+        }];
+        let rows = pl_forecast_rows(&view);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "THB forecast");
+        assert!(rows[0].sub.contains("Weighted 750.00 THB"), "{}", rows[0].sub);
+        assert!(rows[0].sub.contains("Won 0.00 THB"), "{}", rows[0].sub);
+        assert_eq!(rows[0].amount, "1,500.00 THB");
+    }
+
+    #[test]
+    fn pl_can_create_matches_server_purchase_gate() {
+        let purchase = |new_work: bool| {
+            Some(PlPurchase {
+                new_work,
+                settle_existing: false,
+                history: true,
+                revision: "r1".to_owned(),
+            })
+        };
+        assert!(pl_can_create(&pl_view(Vec::new(), true, purchase(true))));
+        assert!(pl_can_create(&pl_view(Vec::new(), true, None)));
+        assert!(!pl_can_create(&pl_view(Vec::new(), true, purchase(false))));
+        assert!(!pl_can_create(&pl_view(Vec::new(), false, purchase(true))));
+    }
+
+    #[test]
+    fn pl_filters_input_trims_and_rejects() {
+        assert_eq!(
+            pl_filters_input("  office ", " won "),
+            Ok(PlFilters {
+                search: "office".to_owned(),
+                stage: Some("won".to_owned()),
+                cursor: None,
+            })
+        );
+        assert_eq!(
+            pl_filters_input("", "").expect("empty stage"),
+            PlFilters {
+                search: String::new(),
+                stage: None,
+                cursor: None,
+            }
+        );
+        assert!(pl_filters_input("", "closed").is_err());
+        assert!(pl_filters_input(&"x".repeat(201), "").is_err());
+        assert!(pl_filters_input("a\tb", "").is_err());
+    }
+
+    #[test]
+    fn pl_merge_dedupes_and_tail_advances() {
+        let first = sample_row("lead-1", "open", None);
+        let second = sample_row("lead-2", "qualified", Some("discovery"));
+        let seen = vec![first.clone()];
+        let mut page = pl_view(vec![first, second.clone()], false, None);
+        page.next_cursor = Some("cur2".to_owned());
+        page.has_more = true;
+        let fresh = pl_merge(&seen, &page);
+        assert_eq!(fresh, vec![second]);
+        assert_eq!(pl_next_tail("cur1", &page).as_deref(), Some("cur2"));
+        assert_eq!(pl_next_tail("cur2", &page), None);
+        let mut done = pl_view(Vec::new(), false, None);
+        done.next_cursor = Some("cur2".to_owned());
+        assert_eq!(pl_next_tail("cur2", &done), None);
+    }
+
+    #[test]
+    fn home_pipeline_tile_counts_rows_and_opportunities() {
+        let view = pl_view(
+            vec![
+                sample_row("lead-1", "open", None),
+                sample_row("lead-2", "qualified", Some("negotiation")),
+            ],
+            false,
+            None,
+        );
+        assert_eq!(
+            home_pipeline_tile(&view),
+            ("2".to_owned(), "1 opportunities".to_owned())
         );
     }
 }

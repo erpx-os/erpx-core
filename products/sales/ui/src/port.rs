@@ -610,6 +610,74 @@ pub struct TdView {
     pub can_read_documents: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlFilters {
+    pub search: String,
+    pub stage: Option<String>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlRow {
+    pub id: String,
+    pub company_id: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub title: String,
+    pub contact_name: String,
+    pub status: String,
+    pub stage: Option<String>,
+    pub opportunity_id: Option<String>,
+    pub expected_minor: Option<i64>,
+    pub currency: Option<String>,
+    pub close_date: Option<String>,
+    pub due_date: String,
+    pub owner_id: String,
+    pub owner_name: Option<String>,
+    pub customer_id: Option<String>,
+    pub customer_name: Option<String>,
+    pub version: i64,
+    pub opportunity_version: Option<i64>,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlForecast {
+    pub currency: String,
+    pub unweighted_minor: i64,
+    pub weighted_minor: i64,
+    pub won_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlPurchase {
+    pub new_work: bool,
+    pub settle_existing: bool,
+    pub history: bool,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlView {
+    pub items: Vec<PlRow>,
+    pub forecast: Vec<PlForecast>,
+    pub can_create: bool,
+    pub purchase: Option<PlPurchase>,
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+}
+
+pub const PL_STAGE_FILTERS: [&str; 8] = [
+    "open",
+    "qualified",
+    "disqualified",
+    "discovery",
+    "proposal",
+    "negotiation",
+    "won",
+    "lost",
+];
+
 pub const PS_CATEGORIES: [&str; 7] = [
     "asset",
     "liability",
@@ -1345,6 +1413,13 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "sales today is not available from this source".into(),
+            ))
+        })
+    }
+    fn sales_pipeline<'a>(&'a self, _filters: &'a PlFilters) -> Fut<'a, PlView> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "sales pipeline is not available from this source".into(),
             ))
         })
     }
@@ -3927,6 +4002,371 @@ fn td_suffix(filters: &TdFilters) -> Result<String, SalesError> {
         suffix.push_str(&format!("&orderId={}", escape(held)));
     }
     Ok(suffix)
+}
+
+fn pl_id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && !value.chars().any(char::is_control)
+}
+
+fn pl_text_ok(value: &str, max: usize, empty_ok: bool) -> bool {
+    (empty_ok || !value.is_empty())
+        && value.chars().count() <= max
+        && !value.chars().any(char::is_control)
+}
+
+fn pl_opt_id(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if pl_id_ok(text) => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn pl_opt_name(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if pl_text_ok(text, 300, true) => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn pl_currency_ok(value: &str) -> bool {
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+fn pl_amount(value: &str) -> Option<i64> {
+    if value.is_empty() || value.chars().count() > 20 {
+        return None;
+    }
+    if value != "0" && value.starts_with('0') {
+        return None;
+    }
+    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<i64>().ok()
+}
+
+fn pl_row_of(
+    row: &Value,
+    search: &str,
+    stage: Option<&str>,
+    company: Option<&str>,
+    branch: Option<&str>,
+    department: Option<&str>,
+) -> Option<PlRow> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "company_id",
+            "branch_id",
+            "department_id",
+            "title",
+            "contact_name",
+            "status",
+            "stage",
+            "opportunity_id",
+            "expected_minor",
+            "currency",
+            "close_date",
+            "due_date",
+            "owner_id",
+            "owner_name",
+            "customer_id",
+            "customer_name",
+            "version",
+            "opportunity_version",
+            "updated_at",
+        ],
+    ) {
+        return None;
+    }
+    let id = text_req(row, &["id"])?;
+    let company_id = text_req(row, &["company_id"])?;
+    let branch_id = text_req(row, &["branch_id"])?;
+    if !pl_id_ok(&id) || !pl_id_ok(&company_id) || !pl_id_ok(&branch_id) {
+        return None;
+    }
+    let department_id = pl_opt_id(row, "department_id")?;
+    let title = text_req(row, &["title"])?;
+    if !pl_text_ok(&title, 160, false) {
+        return None;
+    }
+    let contact_name = text_req(row, &["contact_name"])?;
+    if !pl_text_ok(&contact_name, 300, false) {
+        return None;
+    }
+    let status = text_req(row, &["status"])?;
+    if !matches!(status.as_str(), "open" | "qualified" | "disqualified") {
+        return None;
+    }
+    let due_date = text_req(row, &["due_date"])?;
+    if !valid_date(&due_date) {
+        return None;
+    }
+    let owner_id = text_req(row, &["owner_id"])?;
+    if !pl_id_ok(&owner_id) {
+        return None;
+    }
+    let owner_name = pl_opt_name(row, "owner_name")?;
+    let customer_name = pl_opt_name(row, "customer_name")?;
+    let version = num_req(row, "version").filter(|value| (1..=MAX_SAFE_VERSION).contains(value))?;
+    let updated_at = num_req(row, "updated_at").filter(|value| *value >= 0)?;
+    let stage_text = match row.get("stage") {
+        Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        _ => return None,
+    };
+    let opportunity_id = pl_opt_id(row, "opportunity_id")?;
+    let customer_id = pl_opt_id(row, "customer_id")?;
+    let currency = match row.get("currency") {
+        Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        _ => return None,
+    };
+    let close_date = match row.get("close_date") {
+        Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        _ => return None,
+    };
+    let expected_minor = match row.get("expected_minor") {
+        Some(Value::Null) => None,
+        Some(Value::Number(_)) => Some(num_req(row, "expected_minor")?),
+        _ => return None,
+    };
+    let opportunity_version = match row.get("opportunity_version") {
+        Some(Value::Null) => None,
+        Some(Value::Number(_)) => Some(num_req(row, "opportunity_version")?),
+        _ => return None,
+    };
+    if opportunity_id.is_none() {
+        if stage_text.is_some()
+            || expected_minor.is_some()
+            || currency.is_some()
+            || close_date.is_some()
+            || customer_id.is_some()
+            || customer_name.is_some()
+            || opportunity_version.is_some()
+            || status == "qualified"
+        {
+            return None;
+        }
+    } else {
+        let stage_ok = stage_text
+            .as_deref()
+            .is_some_and(|held| matches!(held, "discovery" | "proposal" | "negotiation" | "won" | "lost"));
+        let close_ok = close_date.as_deref().is_some_and(valid_date);
+        if !stage_ok
+            || customer_id.is_none()
+            || !currency.as_deref().is_some_and(pl_currency_ok)
+            || !close_ok
+            || !expected_minor.is_some_and(|value| value >= 0)
+            || !opportunity_version.is_some_and(|value| (1..=MAX_SAFE_VERSION).contains(&value))
+            || status != "qualified"
+        {
+            return None;
+        }
+    }
+    if company.is_some_and(|held| held != company_id) {
+        return None;
+    }
+    if branch.is_some_and(|held| held != branch_id) {
+        return None;
+    }
+    if department.is_some_and(|held| department_id.as_deref() != Some(held)) {
+        return None;
+    }
+    if !search.is_empty() {
+        let needle = search.to_lowercase();
+        if !title.to_lowercase().contains(&needle)
+            && !contact_name.to_lowercase().contains(&needle)
+        {
+            return None;
+        }
+    }
+    if let Some(want) = stage {
+        let held = stage_text.as_deref().unwrap_or(status.as_str());
+        if held != want {
+            return None;
+        }
+    }
+    Some(PlRow {
+        id,
+        company_id,
+        branch_id,
+        department_id,
+        title,
+        contact_name,
+        status,
+        stage: stage_text,
+        opportunity_id,
+        expected_minor,
+        currency,
+        close_date,
+        due_date,
+        owner_id,
+        owner_name,
+        customer_id,
+        customer_name,
+        version,
+        opportunity_version,
+        updated_at,
+    })
+}
+
+fn pl_forecast_of(data: &Value) -> Option<Vec<PlForecast>> {
+    let object = data.get("forecast")?.as_object()?;
+    if object.len() > 32 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(object.len());
+    for (currency, total) in object {
+        if !pl_currency_ok(currency) {
+            return None;
+        }
+        if !exact_keys(total, &["unweightedMinor", "weightedMinor", "wonMinor"]) {
+            return None;
+        }
+        out.push(PlForecast {
+            currency: currency.clone(),
+            unweighted_minor: pl_amount(total.get("unweightedMinor")?.as_str()?)?,
+            weighted_minor: pl_amount(total.get("weightedMinor")?.as_str()?)?,
+            won_minor: pl_amount(total.get("wonMinor")?.as_str()?)?,
+        });
+    }
+    out.sort_by(|first, second| first.currency.cmp(&second.currency));
+    Some(out)
+}
+
+fn pl_purchase_of(data: &Value) -> Option<Option<PlPurchase>> {
+    match data.get("purchase") {
+        Some(Value::Null) => Some(None),
+        Some(row) => {
+            if !exact_keys(row, &["newWork", "settleExisting", "history", "revision"]) {
+                return None;
+            }
+            let revision = text_req(row, &["revision"])?;
+            if !pl_text_ok(&revision, 200, false) {
+                return None;
+            }
+            Some(Some(PlPurchase {
+                new_work: row.get("newWork")?.as_bool()?,
+                settle_existing: row.get("settleExisting")?.as_bool()?,
+                history: row.get("history")?.as_bool()?,
+                revision,
+            }))
+        }
+        None => None,
+    }
+}
+
+fn pl_view_of(
+    data: &Value,
+    filters: &PlFilters,
+    company: Option<&str>,
+    branch: Option<&str>,
+    department: Option<&str>,
+) -> Result<PlView, SalesError> {
+    let bad = || SalesError::Unavailable("malformed sales pipeline".into());
+    if !exact_keys(
+        data,
+        &["items", "forecast", "canCreate", "purchase", "nextCursor", "hasMore"],
+    ) {
+        return Err(bad());
+    }
+    let can_create = data
+        .get("canCreate")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    let has_more = data
+        .get("hasMore")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    let next_cursor = match data.get("nextCursor") {
+        Some(Value::Null) => None,
+        Some(Value::String(text))
+            if !text.is_empty() && text.chars().count() <= 4096 =>
+        {
+            Some(text.clone())
+        }
+        _ => return Err(bad()),
+    };
+    if has_more != next_cursor.is_some() {
+        return Err(bad());
+    }
+    let forecast = pl_forecast_of(data).ok_or_else(bad)?;
+    let purchase = pl_purchase_of(data).ok_or_else(bad)?;
+    let search = filters.search.trim();
+    let rows = data
+        .get("items")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 30)
+        .ok_or_else(bad)?;
+    let mut items = Vec::with_capacity(rows.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut previous: Option<i64> = None;
+    let stage = filters
+        .stage
+        .as_deref()
+        .map(str::trim)
+        .filter(|held| !held.is_empty());
+    for row in rows {
+        let item = pl_row_of(row, search, stage, company, branch, department)
+            .ok_or_else(bad)?;
+        if !seen.insert(item.id.clone()) {
+            return Err(bad());
+        }
+        if previous.is_some_and(|held| item.updated_at >= held) {
+            return Err(bad());
+        }
+        previous = Some(item.updated_at);
+        items.push(item);
+    }
+    Ok(PlView {
+        items,
+        forecast,
+        can_create,
+        purchase,
+        next_cursor,
+        has_more,
+    })
+}
+
+fn pl_suffix(filters: &PlFilters) -> Result<String, SalesError> {
+    let invalid = || SalesError::Invalid("Choose an available pipeline filter.".into());
+    let search = filters.search.trim();
+    if search.chars().count() > 200 || search.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    let stage = filters.stage.as_deref().map(str::trim).filter(|held| !held.is_empty());
+    if stage.is_some_and(|held| !PL_STAGE_FILTERS.contains(&held)) {
+        return Err(invalid());
+    }
+    if let Some(cursor) = &filters.cursor {
+        if cursor.is_empty() || cursor.chars().count() > 4096 {
+            return Err(SalesError::Invalid(
+                "Restart this pipeline search to load more results.".into(),
+            ));
+        }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if !search.is_empty() {
+        parts.push(format!("q={}", escape(search)));
+    }
+    if let Some(held) = stage {
+        parts.push(format!("stage={}", escape(held)));
+    }
+    if let Some(cursor) = &filters.cursor {
+        parts.push(format!("cursor={}", escape(cursor)));
+    }
+    if parts.is_empty() {
+        Ok("/crm/leads".to_owned())
+    } else {
+        Ok(format!("/crm/leads?{}", parts.join("&")))
+    }
 }
 
 fn ps_ctx_ok(value: &str) -> bool {
@@ -6754,6 +7194,23 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
         })
     }
 
+    fn sales_pipeline<'a>(&'a self, filters: &'a PlFilters) -> Fut<'a, PlView> {
+        Box::pin(async move {
+            let suffix = pl_suffix(filters)?;
+            let reply = self.get(&suffix)?;
+            let company = self.context.as_ref().map(|held| held.company());
+            let branch = self.context.as_ref().and_then(|held| held.branch());
+            let department = self.context.as_ref().and_then(|held| held.department());
+            pl_view_of(
+                &data_of(&reply.body)?,
+                filters,
+                company,
+                branch,
+                department,
+            )
+        })
+    }
+
     fn posting_view<'a>(&'a self) -> Fut<'a, PsView> {
         Box::pin(async move {
             let reply = self.get("/commerce/sales-posting-setup")?;
@@ -7855,6 +8312,264 @@ mod cn_tests {
             "sales-transition-submit-1",
         ))
         .expect_err("empty reply cannot bind");
+        assert!(matches!(err, SalesError::Unavailable(_)));
+    }
+}
+
+#[cfg(test)]
+mod pl_tests {
+    use super::*;
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct PlRec {
+        log: Arc<std::sync::Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+        reply: Arc<(u16, String)>,
+    }
+
+    impl PlRec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: Arc::new(std::sync::Mutex::new(Vec::new())),
+                reply: Arc::new((status, body.to_owned())),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for PlRec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("post is not used by pipeline reads".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by pipeline reads".to_owned())
+        }
+    }
+
+    fn pl_http(rec: PlRec) -> HttpSalesPort<PlRec> {
+        let context = Context::new("co1", "as1", 3, 1, Some("br1".to_owned()), None)
+            .expect("valid context");
+        HttpSalesPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec).with_context(context)
+    }
+
+    const LEAD: &str = r#"{"id":"lead-1","company_id":"co1","branch_id":"br1","department_id":null,"title":"Office inquiry","contact_name":"Somchai","status":"open","stage":null,"opportunity_id":null,"expected_minor":null,"currency":null,"close_date":null,"due_date":"2026-12-01","owner_id":"u1","owner_name":null,"customer_id":null,"customer_name":null,"version":1,"opportunity_version":null,"updated_at":200}"#;
+    const OPP: &str = r#"{"id":"lead-2","company_id":"co1","branch_id":"br1","department_id":null,"title":"Office installation","contact_name":"Nid","status":"qualified","stage":"discovery","opportunity_id":"opp1","expected_minor":150000,"currency":"THB","close_date":"2026-12-20","due_date":"2026-12-05","owner_id":"u1","owner_name":"Nid","customer_id":"cust1","customer_name":"Northstar","version":2,"opportunity_version":1,"updated_at":100}"#;
+    const PAGE: &str = r#"{"data":{"items":[__LEAD__,__OPP__],"forecast":{"USD":{"unweightedMinor":"500","weightedMinor":"250","wonMinor":"0"},"THB":{"unweightedMinor":"150000","weightedMinor":"75000","wonMinor":"0"}},"canCreate":true,"purchase":{"newWork":true,"settleExisting":false,"history":true,"revision":"r1"},"nextCursor":"cur1","hasMore":true},"context":{}}"#;
+
+    fn page() -> String {
+        PAGE.replace("__LEAD__", LEAD).replace("__OPP__", OPP)
+    }
+
+    fn filters() -> PlFilters {
+        PlFilters {
+            search: String::new(),
+            stage: None,
+            cursor: None,
+        }
+    }
+
+    #[test]
+    fn pl_suffix_builds_and_rejects_locally() {
+        assert_eq!(pl_suffix(&filters()).expect("empty"), "/crm/leads");
+        let full = PlFilters {
+            search: " office ".to_owned(),
+            stage: Some("won".to_owned()),
+            cursor: Some("cur/1?x".to_owned()),
+        };
+        let suffix = pl_suffix(&full).expect("full");
+        assert!(suffix.starts_with("/crm/leads?q=office&stage=won&cursor="), "{suffix}");
+        assert!(!suffix.contains("cur/1"), "{suffix}");
+        for bad in [
+            PlFilters {
+                search: "x".repeat(201),
+                stage: None,
+                cursor: None,
+            },
+            PlFilters {
+                search: "a\nb".to_owned(),
+                stage: None,
+                cursor: None,
+            },
+            PlFilters {
+                search: String::new(),
+                stage: Some("closed".to_owned()),
+                cursor: None,
+            },
+            PlFilters {
+                search: String::new(),
+                stage: None,
+                cursor: Some(String::new()),
+            },
+            PlFilters {
+                search: String::new(),
+                stage: None,
+                cursor: Some("x".repeat(4097)),
+            },
+        ] {
+            let err = pl_suffix(&bad).expect_err("must reject locally");
+            assert!(matches!(err, SalesError::Invalid(_)), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn pl_http_reads_page_and_sends_bounded_query() {
+        let rec = PlRec::new(200, &page());
+        let port = pl_http(rec.clone());
+        let wanted = PlFilters {
+            search: "office".to_owned(),
+            stage: None,
+            cursor: None,
+        };
+        let view = run(port.sales_pipeline(&wanted)).expect("pipeline read");
+        assert_eq!(view.items.len(), 2);
+        assert_eq!(view.items[0].id, "lead-1");
+        assert_eq!(view.items[1].stage.as_deref(), Some("discovery"));
+        assert_eq!(view.forecast.len(), 2);
+        assert_eq!(view.forecast[0].currency, "THB");
+        assert_eq!(view.forecast[1].currency, "USD");
+        assert_eq!(view.forecast[0].unweighted_minor, 150_000);
+        assert!(view.can_create);
+        assert_eq!(view.next_cursor.as_deref(), Some("cur1"));
+        assert!(view.has_more);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/crm/leads?q=office"
+        );
+    }
+
+    #[test]
+    fn pl_http_rejects_bad_filters_before_sending() {
+        let rec = PlRec::new(200, &page());
+        let port = pl_http(rec.clone());
+        let bad = PlFilters {
+            search: String::new(),
+            stage: Some("nope".to_owned()),
+            cursor: None,
+        };
+        let err = run(port.sales_pipeline(&bad)).expect_err("stage must fail locally");
+        assert!(matches!(err, SalesError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn pl_http_forbidden_maps_for_denied_roles() {
+        let body = r#"{"error":{"code":"CRM_PERMISSION_REQUIRED","message":"Your selected role does not grant CRM read access."}}"#;
+        let rec = PlRec::new(403, body);
+        let port = pl_http(rec);
+        let err = run(port.sales_pipeline(&filters())).expect_err("denied role must fail");
+        assert!(matches!(err, SalesError::Forbidden), "{err:?}");
+    }
+
+    #[test]
+    fn pl_view_rejects_malformed_pages() {
+        let body = page();
+        let data = data_of(&body).expect("data");
+        let ok = pl_view_of(&data, &filters(), Some("co1"), Some("br1"), None)
+            .expect("valid page");
+        assert_eq!(ok.items.len(), 2);
+        let mut extra = data.clone();
+        extra
+            .as_object_mut()
+            .expect("object")
+            .insert("surprise".to_owned(), Value::Null);
+        assert!(pl_view_of(&extra, &filters(), None, None, None).is_err());
+        let mut mismatch = data.clone();
+        mismatch["hasMore"] = Value::Bool(false);
+        assert!(pl_view_of(&mismatch, &filters(), None, None, None).is_err());
+        let mut wrong_company = data.clone();
+        assert!(
+            pl_view_of(&wrong_company, &filters(), Some("other"), None, None).is_err()
+        );
+        wrong_company["items"][0]["company_id"] = Value::String("other".to_owned());
+        wrong_company["items"][1]["company_id"] = Value::String("other".to_owned());
+        assert!(pl_view_of(&wrong_company, &filters(), Some("other"), None, None).is_ok());
+        let discovery = PlFilters {
+            search: String::new(),
+            stage: Some("discovery".to_owned()),
+            cursor: None,
+        };
+        assert!(pl_view_of(&data, &discovery, None, None, None).is_err());
+        let mut duplicate = data.clone();
+        duplicate["items"][1]["id"] = Value::String("lead-1".to_owned());
+        assert!(pl_view_of(&duplicate, &filters(), None, None, None).is_err());
+        let mut flat = data.clone();
+        flat["items"][1]["updated_at"] = Value::from(200);
+        assert!(pl_view_of(&flat, &filters(), None, None, None).is_err());
+        let mut unqualified = data.clone();
+        unqualified["items"][1]["status"] = Value::String("open".to_owned());
+        assert!(pl_view_of(&unqualified, &filters(), None, None, None).is_err());
+        let mut padded_amount = data.clone();
+        padded_amount["forecast"]["THB"]["unweightedMinor"] = Value::String("0150".to_owned());
+        assert!(pl_view_of(&padded_amount, &filters(), None, None, None).is_err());
+        let mut loose_purchase = data.clone();
+        loose_purchase["purchase"]["extra"] = Value::Bool(true);
+        assert!(pl_view_of(&loose_purchase, &filters(), None, None, None).is_err());
+    }
+
+    #[test]
+    fn pl_default_port_is_unavailable() {
+        struct Stub;
+        impl SalesPort for Stub {
+            fn list_quotes<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, DocPage> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn get_quote<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn list_orders<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, DocPage> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn get_order<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+        }
+        let err = run(Stub.sales_pipeline(&filters())).expect_err("default must fail closed");
         assert!(matches!(err, SalesError::Unavailable(_)));
     }
 }
