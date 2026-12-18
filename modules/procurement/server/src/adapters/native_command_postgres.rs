@@ -66,11 +66,11 @@ pub(crate) fn bind_batch(mut query: BoundQuery<'_>, values: Vec<Value>) -> Bound
     query
 }
 
-pub(crate) fn bind_batch_typed(
-    mut query: BoundQuery<'_>,
+pub(crate) fn bind_batch_typed<'a>(
+    mut query: BoundQuery<'a>,
     values: Vec<Value>,
     int_nulls: &[usize],
-) -> BoundQuery<'_> {
+) -> BoundQuery<'a> {
     for (index, value) in values.into_iter().enumerate() {
         query = bind_typed(query, value, int_nulls.contains(&index));
     }
