@@ -4169,20 +4169,23 @@ pub trait FinancePort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 6] = [
+const CTX_HEADERS: [&str; 9] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
     "x-erpx-context-assignment-version",
     "x-erpx-workspace-branch",
     "x-erpx-workspace-department",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
 ];
 
 pub struct HttpFinancePort<T: Transport> {
     base: String,
     slug: String,
     headers: Vec<(String, String)>,
-    context: Option<Context>,
+    context: std::sync::Arc<std::sync::Mutex<Option<Context>>>,
     transport: T,
     seen: std::sync::Mutex<Access>,
 }
@@ -4198,18 +4201,47 @@ impl<T: Transport> HttpFinancePort<T> {
             base: base_url.into().trim_end_matches('/').to_owned(),
             slug: holding_slug.into(),
             headers,
-            context: None,
+            context: std::sync::Arc::new(std::sync::Mutex::new(None)),
             transport,
             seen: std::sync::Mutex::new(Access::none()),
         }
     }
 
-    pub fn with_context(mut self, context: Context) -> Self {
-        self.context = Some(context);
-        if let Ok(mut slot) = self.seen.lock() {
-            *slot = Access::none();
-        }
+    pub fn with_context(self, context: Context) -> Self {
+        self.set_context(Some(context));
         self
+    }
+
+    pub fn set_context(&self, context: Option<Context>) {
+        let changed = match self.context.lock() {
+            Ok(mut held) => {
+                let changed = *held != context;
+                *held = context;
+                changed
+            }
+            Err(poisoned) => {
+                let mut held = poisoned.into_inner();
+                let changed = *held != context;
+                *held = context;
+                changed
+            }
+        };
+        if changed {
+            if let Ok(mut slot) = self.seen.lock() {
+                *slot = Access::none();
+            }
+        }
+    }
+
+    pub fn shared_context(&self) -> std::sync::Arc<std::sync::Mutex<Option<Context>>> {
+        self.context.clone()
+    }
+
+    fn held_context(&self) -> Option<Context> {
+        match self.context.lock() {
+            Ok(held) => held.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
@@ -4223,7 +4255,7 @@ impl<T: Transport> HttpFinancePort<T> {
             })
             .cloned()
             .collect();
-        if let Some(context) = &self.context {
+        if let Some(context) = self.held_context() {
             out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
             out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
             out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
@@ -4236,6 +4268,15 @@ impl<T: Transport> HttpFinancePort<T> {
             }
             if let Some(department) = context.department() {
                 out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
+            }
+            if let Some(module) = context.module() {
+                out.push((CTX_HEADERS[6].to_owned(), module.to_owned()));
+            }
+            if let Some(destination) = context.destination() {
+                out.push((CTX_HEADERS[7].to_owned(), destination.to_owned()));
+            }
+            if let Some(proof) = context.proof() {
+                out.push((CTX_HEADERS[8].to_owned(), proof.to_owned()));
             }
         }
         if !out
@@ -18916,6 +18957,88 @@ mod detail_tests {
         assert_eq!(head(&b[0], "x-erpx-workspace-branch"), Some("hkt"));
         assert_eq!(head(&b[0], "x-erpx-workspace-department"), None);
         assert_eq!(head(&b[0], "x-erpx-context-revision"), Some("2"));
+    }
+
+    #[test]
+    fn held_stamp_appears_only_after_hold_and_clears_on_release() {
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            vec![
+                ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+                ("x-erpx-context-module".to_owned(), "stale".to_owned()),
+                ("x-erpx-context-proof".to_owned(), "stale".to_owned()),
+            ],
+            FakeH {
+                seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        );
+        for name in CTX_HEADERS {
+            assert_eq!(head_count(&port.send_headers(), name), 0, "{name}");
+        }
+        port.set_context(Some(
+            erpx_client::Context::new(
+                "co-a",
+                "asg-a",
+                7,
+                3,
+                Some("bkk".to_owned()),
+                Some("fin".to_owned()),
+            )
+            .expect("context")
+            .with_module("finance")
+            .with_destination("finance")
+            .with_proof("proof-1"),
+        ));
+        let sent = port.send_headers();
+        for name in CTX_HEADERS {
+            assert_eq!(head_count(&sent, name), 1, "{name}");
+        }
+        assert_eq!(head(&sent, "x-erpx-context-company"), Some("co-a"));
+        assert_eq!(head(&sent, "x-erpx-context-assignment"), Some("asg-a"));
+        assert_eq!(head(&sent, "x-erpx-context-revision"), Some("7"));
+        assert_eq!(
+            head(&sent, "x-erpx-context-assignment-version"),
+            Some("3")
+        );
+        assert_eq!(head(&sent, "x-erpx-workspace-branch"), Some("bkk"));
+        assert_eq!(head(&sent, "x-erpx-workspace-department"), Some("fin"));
+        assert_eq!(head(&sent, "x-erpx-context-module"), Some("finance"));
+        assert_eq!(head(&sent, "x-erpx-context-destination"), Some("finance"));
+        assert_eq!(head(&sent, "x-erpx-context-proof"), Some("proof-1"));
+        port.set_context(None);
+        for name in CTX_HEADERS {
+            assert_eq!(head_count(&port.send_headers(), name), 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn refreshed_held_context_reaches_the_transport() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            FakeH {
+                seen: seen.clone(),
+            },
+        );
+        let slot = port.shared_context();
+        *slot.lock().expect("lock") = Some(
+            erpx_client::Context::new("co-a", "asg-a", 9, 2, Some("hq".to_owned()), None)
+                .expect("context"),
+        );
+        run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("void");
+        let sent = seen.lock().expect("lock");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(head(&sent[0], "x-erpx-context-company"), Some("co-a"));
+        assert_eq!(head(&sent[0], "x-erpx-context-assignment"), Some("asg-a"));
+        assert_eq!(head(&sent[0], "x-erpx-context-revision"), Some("9"));
+        assert_eq!(
+            head(&sent[0], "x-erpx-context-assignment-version"),
+            Some("2")
+        );
+        assert_eq!(head(&sent[0], "x-erpx-workspace-branch"), Some("hq"));
     }
 
     #[test]

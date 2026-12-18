@@ -1163,7 +1163,12 @@ fn cancel_link(
 }
 
 fn refresh_task<P: erpx_client::InboxPort + 'static>(
-    state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
+    state: Signal<(
+        erpx_client::Inbox<P>,
+        Option<String>,
+        String,
+        Option<erpx_client::Context>,
+    )>,
     selected: Signal<Option<u64>>,
     error: Signal<Option<String>>,
     notice: Signal<Option<String>>,
@@ -1173,7 +1178,12 @@ fn refresh_task<P: erpx_client::InboxPort + 'static>(
 }
 
 fn refresh_context_task<P: erpx_client::InboxPort + 'static>(
-    state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
+    state: Signal<(
+        erpx_client::Inbox<P>,
+        Option<String>,
+        String,
+        Option<erpx_client::Context>,
+    )>,
     selected: Signal<Option<u64>>,
     error: Signal<Option<String>>,
     notice: Signal<Option<String>>,
@@ -1183,7 +1193,12 @@ fn refresh_context_task<P: erpx_client::InboxPort + 'static>(
 }
 
 fn refresh_inbox_task<P: erpx_client::InboxPort + 'static>(
-    mut state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
+    mut state: Signal<(
+        erpx_client::Inbox<P>,
+        Option<String>,
+        String,
+        Option<erpx_client::Context>,
+    )>,
     mut selected: Signal<Option<u64>>,
     mut error: Signal<Option<String>>,
     mut notice: Signal<Option<String>>,
@@ -1217,7 +1232,12 @@ fn refresh_inbox_task<P: erpx_client::InboxPort + 'static>(
 }
 
 fn refresh_task_ctx<P: erpx_client::InboxPort + 'static>(
-    mut state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
+    mut state: Signal<(
+        erpx_client::Inbox<P>,
+        Option<String>,
+        String,
+        Option<erpx_client::Context>,
+    )>,
     mut selected: Signal<Option<u64>>,
     mut error: Signal<Option<String>>,
     mut notice: Signal<Option<String>>,
@@ -1270,7 +1290,12 @@ fn refresh_task_ctx<P: erpx_client::InboxPort + 'static>(
 }
 
 fn complete_task<P: erpx_client::InboxPort + 'static>(
-    mut state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
+    mut state: Signal<(
+        erpx_client::Inbox<P>,
+        Option<String>,
+        String,
+        Option<erpx_client::Context>,
+    )>,
     id: u64,
     retry: bool,
     mut selected: Signal<Option<u64>>,
@@ -1321,7 +1346,12 @@ fn complete_task<P: erpx_client::InboxPort + 'static>(
 }
 
 fn save_choice<P: erpx_client::InboxPort + 'static>(
-    mut state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
+    mut state: Signal<(
+        erpx_client::Inbox<P>,
+        Option<String>,
+        String,
+        Option<erpx_client::Context>,
+    )>,
     mut draft: Signal<Option<String>>,
     mut draft_origin: Signal<Option<String>>,
     mut draft_base: Signal<u64>,
@@ -2832,6 +2862,7 @@ fn live_inbox() -> (
     erpx_client::Inbox<erpx_client::HttpInbox<Live>>,
     Option<String>,
     String,
+    Option<erpx_client::Context>,
 ) {
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
@@ -2848,7 +2879,7 @@ fn live_inbox() -> (
             );
             let wrapped = erpx_client::Inbox::new(http);
             apply_company_selector(wrapped.work_context(), wrapped.session_expired(), false);
-            return (wrapped, Some(message), String::new());
+            return (wrapped, Some(message), String::new(), None);
         }
     };
     let slug = config.slug.clone();
@@ -2861,12 +2892,13 @@ fn live_inbox() -> (
     }
     let _ = http.bootstrap();
     let error = http.refresh().err().map(|error| error.to_string());
+    let held = http.context().cloned();
     let mut wrapped = erpx_client::Inbox::new(http);
     load_preference(&mut wrapped);
     let denied = error.as_deref().is_some_and(is_denial_message)
         || wrapped.work_error().is_some_and(is_denial_message);
     apply_company_selector(wrapped.work_context(), wrapped.session_expired(), denied);
-    (wrapped, error, slug)
+    (wrapped, error, slug, held)
 }
 
 #[derive(Clone)]
@@ -2878,7 +2910,7 @@ impl PartialEq for FinPort {
     }
 }
 
-fn live_finance_port() -> FinPort {
+fn live_finance_port(held: Option<erpx_client::Context>) -> FinPort {
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -2908,7 +2940,7 @@ fn live_finance_port() -> FinPort {
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
     let mut http = erpx_finance_product_ui::HttpFinancePort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = held.or_else(live_context) {
         http = http.with_context(context);
     }
     FinPort(Arc::new(http))
@@ -15177,7 +15209,12 @@ pub fn FoundationScreen() -> Element {
 }
 
 fn screen<P: erpx_client::InboxPort + 'static>(
-    state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
+    state: Signal<(
+        erpx_client::Inbox<P>,
+        Option<String>,
+        String,
+        Option<erpx_client::Context>,
+    )>,
 ) -> Element {
     let UrlQuery {
         filter: initial_filter,
@@ -15230,7 +15267,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         }
     });
     let choice_message = use_signal(|| None::<String>);
-    let finance_port = use_signal(live_finance_port);
+    let finance_port = use_signal(|| live_finance_port(state.read().3.clone()));
     let sales_port = use_signal(live_sales_port);
     let mut assets_port = use_signal(live_assets_port);
     let mut assets_bound = use_signal(|| None::<String>);
