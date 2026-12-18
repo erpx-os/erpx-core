@@ -848,25 +848,33 @@ struct CancelCall {
     booking_number: String,
 }
 
-fn drafts_for(booking: &ManagedBooking, selected: &[String]) -> Vec<EditDraft> {
+fn drafts_for(
+    booking: &ManagedBooking,
+    selected: &[String],
+    kind: ChangeKind,
+) -> Vec<EditDraft> {
     let mut drafts = Vec::new();
     for room in &booking.rooms {
         if !selected.contains(&room.id) {
             continue;
         }
-        let Some(rate) = booking
-            .editable_rates
-            .iter()
-            .find(|seen| seen.id == room.rate_id)
-        else {
+        let rate = booking.editable_rates.iter().find(|seen| seen.id == room.rate_id);
+        let (Some(rate_id), Some(type_id)) = (
+            rate.map(|seen| seen.id.clone()).or_else(|| {
+                (kind == ChangeKind::Cancel).then(|| room.rate_id.clone())
+            }),
+            rate.map(|seen| seen.type_id.clone()).or_else(|| {
+                (kind == ChangeKind::Cancel).then(|| room.type_id.clone())
+            }),
+        ) else {
             continue;
         };
         drafts.push(EditDraft {
             stay_id: room.id.clone(),
             arrival: room.arrival.clone(),
             departure: room.departure.clone(),
-            rate_id: rate.id.clone(),
-            type_id: rate.type_id.clone(),
+            rate_id,
+            type_id,
         });
     }
     drafts
@@ -1046,7 +1054,11 @@ fn ManageDetail(
     });
     let booking_for_open = booking.clone();
     let on_open_change = Callback::new(move |_: ()| {
-        drafts.set(drafts_for(&booking_for_open, &selected.read()));
+        drafts.set(drafts_for(
+            &booking_for_open,
+            &selected.read(),
+            ChangeKind::Change,
+        ));
         editor.set(Some(ChangeKind::Change));
         quote_intent.set(None);
         local_error.set(None);
@@ -1055,7 +1067,11 @@ fn ManageDetail(
     });
     let booking_for_cancel = booking.clone();
     let on_open_cancel = Callback::new(move |_: ()| {
-        drafts.set(drafts_for(&booking_for_cancel, &selected.read()));
+        drafts.set(drafts_for(
+            &booking_for_cancel,
+            &selected.read(),
+            ChangeKind::Cancel,
+        ));
         editor.set(Some(ChangeKind::Cancel));
         quote_intent.set(None);
         local_error.set(None);
@@ -1103,7 +1119,13 @@ fn ManageDetail(
             }
         }
         if items.is_empty() {
-            local_error.set(Some("Choose a room and rate from the offers.".to_owned()));
+            local_error.set(Some(
+                if kind == ChangeKind::Cancel {
+                    "Choose at least one room to cancel.".to_owned()
+                } else {
+                    "Choose a room and rate from the offers.".to_owned()
+                },
+            ));
             return;
         }
         local_error.set(None);
@@ -2914,24 +2936,183 @@ pub fn HotelRecord(
     property_id: String,
     search: SearchInput,
 ) -> Element {
+    let mut applied = use_signal(|| search.clone());
+    let mut arrival = use_signal(|| search.arrival.clone());
+    let mut departure = use_signal(|| search.departure.clone());
+    let mut adults = use_signal(|| search.adults.to_string());
+    let mut children = use_signal(|| {
+        search
+            .child_ages
+            .iter()
+            .map(|age| age.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
+    let mut quantity = use_signal(|| search.quantity.to_string());
+    let mut search_error = use_signal(|| None::<String>);
+    let mut cart = use_signal(Vec::<Sel>::new);
     let first = port.clone();
     let want = property_id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        let search = search.clone();
-        async move { p.get_hotel(&search, &want).await }
+        async move {
+            let wanted = applied.read().clone();
+            p.get_hotel(&wanted, &want).await
+        }
     });
     let got = record.read();
-    let cart = use_signal(Vec::<Sel>::new);
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
+    let apply = Callback::new(move |_: ()| {
+        match search_of(
+            &arrival.read(),
+            &departure.read(),
+            &adults.read(),
+            &children.read(),
+            &quantity.read(),
+        ) {
+            Ok(input) => {
+                if input != *applied.read() {
+                    cart.set(Vec::new());
+                }
+                applied.set(input);
+                search_error.set(None);
+                let mut r = record;
+                r.restart();
+            }
+            Err(error) => search_error.set(Some(error_line(&error))),
+        }
+    });
+    let arrival_now = arrival.read().clone();
+    let departure_now = departure.read().clone();
+    let adults_now = adults.read().clone();
+    let children_now = children.read().clone();
+    let quantity_now = quantity.read().clone();
+    let hotel_search_error = search_error.read().clone();
     rsx! {
         div { class: "bk-root",
             style { "{CSS}" }
             {head("Hotel", &holding_slug)}
+            section { class: "bk-card", aria_label: "Search availability",
+                div { class: "bk-form",
+                    div {
+                        label { class: "bk-label", r#for: "bk-h-arrival", "Check-in" }
+                        input {
+                            id: "bk-h-arrival",
+                            class: "bk-input",
+                            r#type: "date",
+                            required: true,
+                            value: "{arrival_now}",
+                            oninput: move |event| {
+                                arrival.set(event.value());
+                                search_error.set(None);
+                            },
+                            onkeydown: move |event| {
+                                if event.key() == Key::Named(NamedKey::Enter) {
+                                    event.prevent_default();
+                                    apply.call(());
+                                }
+                            },
+                        }
+                    }
+                    div {
+                        label { class: "bk-label", r#for: "bk-h-departure", "Check-out" }
+                        input {
+                            id: "bk-h-departure",
+                            class: "bk-input",
+                            r#type: "date",
+                            required: true,
+                            value: "{departure_now}",
+                            oninput: move |event| {
+                                departure.set(event.value());
+                                search_error.set(None);
+                            },
+                            onkeydown: move |event| {
+                                if event.key() == Key::Named(NamedKey::Enter) {
+                                    event.prevent_default();
+                                    apply.call(());
+                                }
+                            },
+                        }
+                    }
+                    div {
+                        label { class: "bk-label", r#for: "bk-h-adults", "Adults per room" }
+                        input {
+                            id: "bk-h-adults",
+                            class: "bk-input",
+                            r#type: "number",
+                            min: "1",
+                            max: "50",
+                            required: true,
+                            value: "{adults_now}",
+                            oninput: move |event| {
+                                adults.set(event.value());
+                                search_error.set(None);
+                            },
+                            onkeydown: move |event| {
+                                if event.key() == Key::Named(NamedKey::Enter) {
+                                    event.prevent_default();
+                                    apply.call(());
+                                }
+                            },
+                        }
+                    }
+                    div {
+                        label { class: "bk-label", r#for: "bk-h-children", "Child ages per room" }
+                        input {
+                            id: "bk-h-children",
+                            class: "bk-input",
+                            placeholder: "e.g. 4, 9",
+                            aria_describedby: "bk-h-children-help",
+                            value: "{children_now}",
+                            oninput: move |event| {
+                                children.set(event.value());
+                                search_error.set(None);
+                            },
+                            onkeydown: move |event| {
+                                if event.key() == Key::Named(NamedKey::Enter) {
+                                    event.prevent_default();
+                                    apply.call(());
+                                }
+                            },
+                        }
+                        p { id: "bk-h-children-help", class: "bk-muted", "Leave child ages blank for adults only. Every guest counts toward room capacity." }
+                    }
+                    div {
+                        label { class: "bk-label", r#for: "bk-h-quantity", "Rooms per selection" }
+                        input {
+                            id: "bk-h-quantity",
+                            class: "bk-input",
+                            r#type: "number",
+                            min: "1",
+                            max: "20",
+                            required: true,
+                            value: "{quantity_now}",
+                            oninput: move |event| {
+                                quantity.set(event.value());
+                                search_error.set(None);
+                            },
+                            onkeydown: move |event| {
+                                if event.key() == Key::Named(NamedKey::Enter) {
+                                    event.prevent_default();
+                                    apply.call(());
+                                }
+                            },
+                        }
+                    }
+                }
+                if let Some(message) = &hotel_search_error {
+                    p { class: "bk-error", role: "alert", "{message}" }
+                }
+                button {
+                    class: "bk-btn",
+                    onclick: move |_| apply.call(()),
+                    "Search availability"
+                }
+            }
             section { class: "bk-card", aria_label: "Hotel record",
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
@@ -3015,6 +3196,9 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
             &quantity.read(),
         ) {
             Ok(input) => {
+                if input != *applied.read() {
+                    cart.set(Vec::new());
+                }
                 applied.set(input);
                 search_error.set(None);
             }
@@ -3619,16 +3803,32 @@ mod tests {
         let drafts = drafts_for(
             &booking,
             &["room-1".to_owned(), "room-2".to_owned()],
+            ChangeKind::Change,
         );
         assert_eq!(drafts.len(), 1);
         assert_eq!(drafts[0].stay_id, "room-1");
         assert_eq!(drafts[0].rate_id, "flex");
         assert_eq!(drafts[0].type_id, "deluxe");
+        let cancel_drafts = drafts_for(
+            &booking,
+            &["room-1".to_owned(), "room-2".to_owned()],
+            ChangeKind::Cancel,
+        );
+        assert_eq!(cancel_drafts.len(), 2);
+        assert_eq!(cancel_drafts[0].stay_id, "room-1");
+        assert_eq!(cancel_drafts[0].rate_id, "flex");
+        assert_eq!(cancel_drafts[1].stay_id, "room-2");
+        assert_eq!(cancel_drafts[1].rate_id, "gone");
+        assert_eq!(cancel_drafts[1].type_id, "deluxe");
         let bare = ManagedBooking {
             editable_rates: Vec::new(),
             ..booking
         };
-        assert!(drafts_for(&bare, &["room-1".to_owned()]).is_empty());
+        assert!(drafts_for(&bare, &["room-1".to_owned()], ChangeKind::Change).is_empty());
+        assert_eq!(
+            drafts_for(&bare, &["room-1".to_owned()], ChangeKind::Cancel).len(),
+            1
+        );
     }
 
     #[test]
