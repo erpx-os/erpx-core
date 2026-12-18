@@ -9689,12 +9689,10 @@ pub fn ServiceTeamList(port: Arc<dyn SupportPort>, holding_slug: String) -> Elem
     if returned >= QUEUE_LIMIT {
         count_line.push_str(&format!(" · first {QUEUE_LIMIT} returned"));
     }
-    let picked_team = options.as_ref().and_then(|page| {
-        page.teams
-            .iter()
-            .find(|team| want.as_ref() == Some(&team.id))
-            .cloned()
-    });
+    let picked_team = match (&options, &want) {
+        (Some(page), Some(id)) => find_service_team(page, id),
+        _ => None,
+    };
     let editor_key = match &picked_team {
         Some(team) => format!("team-{}-v{}", team.id, team.version),
         None => format!("team-new-{}", draft.read()),
@@ -9839,6 +9837,136 @@ pub fn ServiceTeamList(port: Arc<dyn SupportPort>, holding_slug: String) -> Elem
                         options: page.clone(),
                         team: picked_team.clone(),
                         on_refresh: refresh.clone(),
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn find_service_team(options: &ServiceTeamOptions, id: &str) -> Option<ServiceTeam> {
+    let want = id.trim();
+    if want.is_empty() {
+        return None;
+    }
+    options
+        .teams
+        .iter()
+        .find(|team| team.id == want)
+        .cloned()
+}
+
+pub fn service_team_member_name(options: &ServiceTeamOptions, user_id: &str) -> String {
+    options
+        .members
+        .iter()
+        .find(|member| member.id == user_id)
+        .map(|member| member.name.clone())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| user_id.to_owned())
+}
+
+pub fn service_team_node_name(options: &ServiceTeamOptions, node_id: &str) -> String {
+    options
+        .nodes
+        .iter()
+        .find(|node| node.id == node_id)
+        .map(|node| node.display_name.clone())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| node_id.to_owned())
+}
+
+fn service_team_record_block(options: &ServiceTeamOptions, team: &ServiceTeam) -> Element {
+    let state = if team.active { "active" } else { "inactive" };
+    rsx! {
+        div {
+            h2 { class: "sup-h2", "{team.name}" }
+            p { class: "sup-muted", "{state} · v{team.version}" }
+            p { class: "sup-empty-title", "Members" }
+            if team.members.is_empty() {
+                p { class: "sup-muted", "No members recorded." }
+            }
+            div { class: "sup-rows",
+                for member in team.members.clone() {
+                    div { class: "sup-row", key: "{member.user_id}",
+                        span {
+                            span { class: "sup-row-title", "{service_team_member_name(options, &member.user_id)}" }
+                            span { class: "sup-row-sub", "{member.user_id}" }
+                        }
+                        span { class: "sup-row-tag", "{member.responsibility}" }
+                    }
+                }
+            }
+            p { class: "sup-empty-title", "Coverage" }
+            if team.coverage.is_empty() {
+                p { class: "sup-muted", "No coverage recorded." }
+            }
+            div { class: "sup-rows",
+                for row in team.coverage.clone() {
+                    div { class: "sup-row", key: "{row.category}-{row.scope_kind}-{row.scope_node_id}",
+                        span {
+                            span { class: "sup-row-title", "{row.category}" }
+                            span { class: "sup-row-sub", "{service_team_node_name(options, &row.scope_node_id)}" }
+                        }
+                        span { class: "sup-row-tag", "{row.scope_kind}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ServiceTeamRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.trim().is_empty() {
+                Ok(None)
+            } else {
+                p.service_team_options().await.map(Some)
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Service team", &holding_slug)}
+            section { class: "sup-card", aria_label: "Service team",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(None) => not_found("Service team not found"),
+                    View::Ready(Some(options)) => {
+                        match find_service_team(options, &id) {
+                            Some(team) => rsx! {
+                                {service_team_record_block(options, &team)}
+                                if options.owner {
+                                    ServiceTeamEditor {
+                                        key: "team-{team.id}-v{team.version}",
+                                        port: TicketPort(port.clone()),
+                                        options: options.clone(),
+                                        team: Some(team.clone()),
+                                        on_refresh: refresh.clone(),
+                                    }
+                                } else {
+                                    p { class: "sup-muted", role: "status", "Only a company owner can change service teams." }
+                                }
+                            },
+                            None => not_found("Service team not found"),
+                        }
                     }
                 }
             }
@@ -10499,5 +10627,53 @@ mod tests {
             sla_policy_approved_line(&policy_detail("", None)),
             "Not approved yet"
         );
+    }
+
+    fn team_options() -> ServiceTeamOptions {
+        ServiceTeamOptions {
+            owner: true,
+            categories: Vec::new(),
+            nodes: vec![crate::port::ServiceTeamNodeChoice {
+                id: "br-1".to_owned(),
+                kind: "branch".to_owned(),
+                display_name: "Central branch".to_owned(),
+                branch_id: "br-1".to_owned(),
+            }],
+            members: vec![crate::port::ServiceTeamMemberChoice {
+                id: "u7".to_owned(),
+                name: "Ann".to_owned(),
+            }],
+            teams: vec![team("t1", true), team("t2", false)],
+        }
+    }
+
+    #[test]
+    fn find_service_team_matches_exact_id_only() {
+        let options = team_options();
+        assert_eq!(
+            find_service_team(&options, "t2").map(|found| found.id),
+            Some("t2".to_owned())
+        );
+        assert_eq!(
+            find_service_team(&options, " t1 ").map(|found| found.version),
+            Some(1)
+        );
+        assert!(find_service_team(&options, "missing").is_none());
+        assert!(find_service_team(&options, "  ").is_none());
+        assert!(find_service_team(&options, "").is_none());
+        let empty = ServiceTeamOptions {
+            teams: Vec::new(),
+            ..options.clone()
+        };
+        assert!(find_service_team(&empty, "t1").is_none());
+    }
+
+    #[test]
+    fn service_team_names_resolve_choices_with_id_fallback() {
+        let options = team_options();
+        assert_eq!(service_team_member_name(&options, "u7"), "Ann");
+        assert_eq!(service_team_member_name(&options, "u9"), "u9");
+        assert_eq!(service_team_node_name(&options, "br-1"), "Central branch");
+        assert_eq!(service_team_node_name(&options, "br-9"), "br-9");
     }
 }
