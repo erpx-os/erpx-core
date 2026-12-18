@@ -10,7 +10,7 @@
 mod fixture;
 
 use erpx_collaboration_server::public::social_source_policy::{
-    PostRead, PublishedPost, SourceGuard, SourceItem, SourceSnapshot, into_business,
+    PostRead, PublishedPost, SourceGuard, SourceItem, SourceRead, SourceSnapshot, into_business,
     read_published_post, source_guard, source_hash, source_snapshot,
 };
 use erpx_platform_runtime_server::public::postgres::{
@@ -545,7 +545,17 @@ async fn snapshot(
         .unwrap();
     let owned: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
     let result = source_snapshot(
-        &mut tx, "company", user, branch, department, None, post_id, &owned, NOW,
+        &mut tx,
+        SourceRead {
+            company_id: "company",
+            user_id: user,
+            branch_id: branch,
+            department_id: department,
+            assignment_id: None,
+            post_id,
+            comment_ids: &owned,
+            now: NOW,
+        },
     )
     .await;
     match result {

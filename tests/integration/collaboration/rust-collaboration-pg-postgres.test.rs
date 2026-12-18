@@ -7,7 +7,8 @@ use erpx_collaboration_server::public::inbox::{
     InboxNotificationQuery, InboxScope, PgInboxUnit, UnavailableInboxTargets,
 };
 use erpx_collaboration_server::public::messaging_native::{
-    Change as MessagingChange, MessagingScope, PgMessagingUnit, RoomKind, execute as send_room,
+    BindAttachment, Change as MessagingChange, MessagingScope, PgMessagingUnit, RoomKind,
+    execute as send_room,
 };
 use erpx_collaboration_server::public::messaging_teams::{
     Change as TeamChange, MessagingTeamUnit, PgMessagingTeamUnit, execute as execute_team,
@@ -521,15 +522,15 @@ async fn collaboration_pg_units_mount_over_real_owner_rows() {
                         let headers =
                             erpx_platform_runtime_server::public::http_support::HeaderMap::new();
                         match unit
-                            .bind_attachment(
-                                "acme.example.test",
-                                "acme",
-                                &headers,
-                                &room_id,
-                                &["set-1".into()],
-                                None,
-                                None,
-                            )
+                            .bind_attachment(BindAttachment {
+                                host: "acme.example.test",
+                                holding_slug: "acme",
+                                headers: &headers,
+                                room_id: &room_id,
+                                attachment_set_ids: &["set-1".into()],
+                                message_id: None,
+                                files: None,
+                            })
                             .await
                         {
                             Err(PgTransactionError::Business(error))

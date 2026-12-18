@@ -998,7 +998,7 @@ async fn actual_router_plans_an_allow_listed_read_without_calling_the_backend() 
             "acme.example.test",
             "https://acme.example.test",
             "records:plan-1",
-            r#"{"kind":"records_rd_legal_request_source_image","values":["request","company"]}"#,
+            r#"{"kind":"records_rd_employee_request_row","values":["request","company"],"actorContext":{"userId":"actor-1","assignmentId":"assign-1","role":"recruiter","companyId":"company","modules":["talent"],"permissions":["records.read"]}}"#,
         ),
     )
     .await;
