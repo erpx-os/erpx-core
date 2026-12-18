@@ -2067,25 +2067,8 @@ fn setting(_name: &str) -> Option<String> {
     None
 }
 
-fn slug_for_host(host: &str) -> Option<&'static str> {
-    let lowered = host.to_ascii_lowercase();
-    let host = lowered.strip_suffix(":443").unwrap_or(&lowered);
-    match host {
-        "acme.jesadakorn.com" => Some("acme"),
-        "northstar.jesadakorn.com" => Some("northstar"),
-        "admin.jesadakorn.com" => Some("erpx"),
-        "ezze-dev.jesadakorn.com" => Some("ezze"),
-        _ => None,
-    }
-}
-
 fn slug_from(env_slug: Option<&str>, host: Option<&str>) -> String {
-    if let Some(slug) = env_slug.filter(|slug| !slug.is_empty()) {
-        return slug.to_owned();
-    }
-    host.and_then(slug_for_host)
-        .map(str::to_owned)
-        .unwrap_or_default()
+    erpx_client::slug_from(env_slug, host)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -4419,6 +4402,17 @@ enum PosScreen {
     ShiftRecord,
     Kitchen,
     History,
+    DayClose,
+    Settings,
+    DayReport,
+    InitialStock,
+    InitialStockRecord,
+    RoomCharges,
+    ProviderPayments,
+    Receipt,
+    PendingTransfers,
+    Readiness,
+    Startup,
 }
 
 fn pos_id(text: &str) -> Option<String> {
@@ -4475,19 +4469,88 @@ fn PosHistoryListView(port: PosPort, slug: String) -> Element {
 }
 
 #[component]
+fn PosDayCloseListView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::DayCloseList(port.0, slug)
+}
+
+#[component]
+fn PosSettingsListView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::SettingsList(port.0, slug)
+}
+
+#[component]
+fn PosDayReportRecordView(port: PosPort, slug: String, id: String) -> Element {
+    erpx_pos_product_ui::DayReportRecord(port.0, slug, id, String::new())
+}
+
+#[component]
+fn PosInitialStockListView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::InitialStockList(port.0, slug)
+}
+
+#[component]
+fn PosInitialStockRecordView(port: PosPort, slug: String, id: String) -> Element {
+    erpx_pos_product_ui::InitialStockRecord(port.0, slug, id)
+}
+
+#[component]
+fn PosRoomChargeReviewsView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::RoomChargeReviews(port.0, slug)
+}
+
+#[component]
+fn PosProviderPaymentsView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::ProviderPayments(port.0, slug)
+}
+
+#[component]
+fn PosReceiptRecordView(port: PosPort, slug: String, id: String) -> Element {
+    erpx_pos_product_ui::ReceiptRecord(port.0, slug, id)
+}
+
+#[component]
+fn PosPendingTransfersView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::PendingTransfers(port.0, slug)
+}
+
+#[component]
+fn PosReadinessView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::PosReadiness(port.0, slug)
+}
+
+#[component]
+fn PosStartupView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::PosStartup(port.0, slug)
+}
+
+#[component]
+fn PosPackageNoticeView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::PosPackageNotice(port.0, slug)
+}
+
+#[component]
 fn PosPanel(port: PosPort, slug: String) -> Element {
     let mut screen = use_signal(|| PosScreen::Home);
     let mut sale_text = use_signal(String::new);
     let mut sale_id = use_signal(|| None::<String>);
     let mut shift_text = use_signal(String::new);
     let mut shift_id = use_signal(|| None::<String>);
+    let mut day_text = use_signal(String::new);
+    let mut day_id = use_signal(|| None::<String>);
+    let mut stock_text = use_signal(String::new);
+    let mut stock_id = use_signal(|| None::<String>);
     let now = *screen.read();
     let sale_value = sale_text.read().clone();
     let shift_value = shift_text.read().clone();
+    let day_value = day_text.read().clone();
+    let stock_value = stock_text.read().clone();
     let sale = sale_id.read().clone();
     let shift = shift_id.read().clone();
+    let day = day_id.read().clone();
+    let stock = stock_id.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Point of sale",
+            PosPackageNoticeView { port: port.clone(), slug: slug.clone() }
             nav { class: "fx-tiles", aria_label: "Point of sale screens",
                 button {
                     class: if now == PosScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4551,6 +4614,94 @@ fn PosPanel(port: PosPort, slug: String) -> Element {
                     aria_label: "Open history",
                     onclick: move |_| screen.set(PosScreen::History),
                     span { class: "fx-tile-label", "History" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::DayClose { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::DayClose { "true" } else { "false" },
+                    aria_label: "Open day close",
+                    onclick: move |_| screen.set(PosScreen::DayClose),
+                    span { class: "fx-tile-label", "Day close" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::Settings { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::Settings { "true" } else { "false" },
+                    aria_label: "Open settings",
+                    onclick: move |_| screen.set(PosScreen::Settings),
+                    span { class: "fx-tile-label", "Settings" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::DayReport { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::DayReport { "true" } else { "false" },
+                    aria_label: "Open day report",
+                    onclick: move |_| screen.set(PosScreen::DayReport),
+                    span { class: "fx-tile-label", "Day report" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::InitialStock { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::InitialStock { "true" } else { "false" },
+                    aria_label: "Open initial stock",
+                    onclick: move |_| screen.set(PosScreen::InitialStock),
+                    span { class: "fx-tile-label", "Initial stock" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::InitialStockRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::InitialStockRecord { "true" } else { "false" },
+                    aria_label: "Open initial stock record",
+                    onclick: move |_| screen.set(PosScreen::InitialStockRecord),
+                    span { class: "fx-tile-label", "Initial stock record" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::RoomCharges { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::RoomCharges { "true" } else { "false" },
+                    aria_label: "Open room charges",
+                    onclick: move |_| screen.set(PosScreen::RoomCharges),
+                    span { class: "fx-tile-label", "Room charges" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::ProviderPayments { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::ProviderPayments { "true" } else { "false" },
+                    aria_label: "Open provider payments",
+                    onclick: move |_| screen.set(PosScreen::ProviderPayments),
+                    span { class: "fx-tile-label", "Provider payments" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::Receipt { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::Receipt { "true" } else { "false" },
+                    aria_label: "Open receipt",
+                    onclick: move |_| screen.set(PosScreen::Receipt),
+                    span { class: "fx-tile-label", "Receipt" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::PendingTransfers { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::PendingTransfers { "true" } else { "false" },
+                    aria_label: "Open pending transfers",
+                    onclick: move |_| screen.set(PosScreen::PendingTransfers),
+                    span { class: "fx-tile-label", "Pending transfers" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::Readiness { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::Readiness { "true" } else { "false" },
+                    aria_label: "Open readiness",
+                    onclick: move |_| screen.set(PosScreen::Readiness),
+                    span { class: "fx-tile-label", "Readiness" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == PosScreen::Startup { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PosScreen::Startup { "true" } else { "false" },
+                    aria_label: "Open startup",
+                    onclick: move |_| screen.set(PosScreen::Startup),
+                    span { class: "fx-tile-label", "Startup" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
             }
@@ -4647,6 +4798,108 @@ fn PosPanel(port: PosPort, slug: String) -> Element {
                 },
                 PosScreen::History => rsx! {
                     PosHistoryListView { port: port.clone(), slug: slug.clone() }
+                },
+                PosScreen::DayClose => rsx! {
+                    PosDayCloseListView { port: port.clone(), slug: slug.clone() }
+                },
+                PosScreen::Settings => rsx! {
+                    PosSettingsListView { port: port.clone(), slug: slug.clone() }
+                },
+                PosScreen::DayReport => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{day_value}",
+                            placeholder: "Day close id",
+                            aria_label: "Day close id",
+                            oninput: move |evt| day_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: pos_id(&day_value).is_none(),
+                            onclick: move |_| day_id.set(pos_id(&day_text.read())),
+                            "Open day report"
+                        }
+                    }
+                    if let Some(id) = &day {
+                        div { key: "{id}",
+                            PosDayReportRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a day close id to open the day report." }
+                    }
+                },
+                PosScreen::InitialStock => rsx! {
+                    PosInitialStockListView { port: port.clone(), slug: slug.clone() }
+                },
+                PosScreen::InitialStockRecord => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{stock_value}",
+                            placeholder: "Initial stock id",
+                            aria_label: "Initial stock id",
+                            oninput: move |evt| stock_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: pos_id(&stock_value).is_none(),
+                            onclick: move |_| stock_id.set(pos_id(&stock_text.read())),
+                            "Open initial stock record"
+                        }
+                    }
+                    if let Some(id) = &stock {
+                        div { key: "{id}",
+                            PosInitialStockRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter an initial stock id to open the initial stock record." }
+                    }
+                },
+                PosScreen::RoomCharges => rsx! {
+                    PosRoomChargeReviewsView { port: port.clone(), slug: slug.clone() }
+                },
+                PosScreen::ProviderPayments => rsx! {
+                    PosProviderPaymentsView { port: port.clone(), slug: slug.clone() }
+                },
+                PosScreen::Receipt => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{sale_value}",
+                            placeholder: "Sale id",
+                            aria_label: "Sale id",
+                            oninput: move |evt| sale_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: pos_id(&sale_value).is_none(),
+                            onclick: move |_| sale_id.set(pos_id(&sale_text.read())),
+                            "Open receipt"
+                        }
+                    }
+                    if let Some(id) = &sale {
+                        div { key: "{id}",
+                            PosReceiptRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a sale id to open the receipt." }
+                    }
+                },
+                PosScreen::PendingTransfers => rsx! {
+                    PosPendingTransfersView { port: port.clone(), slug: slug.clone() }
+                },
+                PosScreen::Readiness => rsx! {
+                    PosReadinessView { port: port.clone(), slug: slug.clone() }
+                },
+                PosScreen::Startup => rsx! {
+                    PosStartupView { port: port.clone(), slug: slug.clone() }
                 },
             }
         }
@@ -14987,6 +15240,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_client::slug_for_host;
 
     fn ids(rows: &[Row]) -> Vec<u64> {
         rows.iter().map(|row| row.id).collect()
@@ -17034,12 +17288,21 @@ mod tests {
     }
 
     #[test]
+    fn slug_for_host_maps_loopback_hosts_to_the_local_slug() {
+        assert_eq!(slug_for_host("localhost"), Some("local"));
+        assert_eq!(slug_for_host("127.0.0.1"), Some("local"));
+        assert_eq!(slug_for_host("::1"), Some("local"));
+        assert_eq!(slug_for_host("LOCALHOST"), Some("local"));
+        assert_eq!(slug_for_host("127.0.0.1:443"), Some("local"));
+    }
+
+    #[test]
     fn slug_for_host_rejects_unknown_and_empty_hosts() {
         assert_eq!(slug_for_host("example.com"), None);
-        assert_eq!(slug_for_host("localhost"), None);
-        assert_eq!(slug_for_host("127.0.0.1"), None);
         assert_eq!(slug_for_host(""), None);
         assert_eq!(slug_for_host("acme.jesadakorn.com."), None);
+        assert_eq!(slug_for_host("localhost:8443"), None);
+        assert_eq!(slug_for_host("[::1]"), None);
     }
 
     #[test]
@@ -17064,6 +17327,8 @@ mod tests {
             "northstar"
         );
         assert_eq!(slug_from(Some(""), Some("admin.jesadakorn.com")), "erpx");
+        assert_eq!(slug_from(None, Some("localhost")), "local");
+        assert_eq!(slug_from(None, Some("127.0.0.1")), "local");
     }
 
     #[test]
@@ -18497,8 +18762,6 @@ mod tests {
             "unknown.example.test",
             "account-dev-erpx.jesadakorn.com",
             "console-dev-erpx.jesadakorn.com",
-            "localhost",
-            "127.0.0.1",
         ] {
             assert!(
                 resolve_config(
