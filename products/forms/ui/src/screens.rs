@@ -166,6 +166,14 @@ pub fn show_approved(presentation: &Presentation) -> bool {
     presentation.approved_text || presentation.media.is_some()
 }
 
+fn approved_lines(presentation: &Presentation) -> (Option<String>, Option<String>) {
+    if presentation.approved_text {
+        (presentation.headline.clone(), presentation.summary.clone())
+    } else {
+        (None, None)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Invalid {
     pub name: bool,
@@ -868,10 +876,15 @@ fn form_element(
     }
     let submitting = matches!(view, View::Sending);
     let intro = intro_text(presentation);
-    let summary = presentation
-        .headline
-        .as_ref()
-        .and_then(|_| presentation.summary.clone());
+    let (approved_headline, approved_summary) = approved_lines(presentation);
+    let summary = if presentation.approved_text {
+        None
+    } else {
+        presentation
+            .headline
+            .as_ref()
+            .and_then(|_| presentation.summary.clone())
+    };
     let media_src = presentation
         .media
         .as_ref()
@@ -897,12 +910,20 @@ fn form_element(
             style { "{CSS}" }
             main { class: "frm-card", aria_label: "Public form",
                 h1 { class: "frm-title", "{presentation.name}" }
-                p { class: "frm-muted", "{intro}" }
+                if !presentation.approved_text {
+                    p { class: "frm-muted", "{intro}" }
+                }
                 if let Some(text) = summary {
                     p { class: "frm-muted", "{text}" }
                 }
                 if show_approved(presentation) {
                     section { aria_label: "Approved form content",
+                        if let Some(text) = approved_headline {
+                            h2 { "{text}" }
+                        }
+                        if let Some(text) = approved_summary {
+                            p { "{text}" }
+                        }
                         if let (Some(src), Some(alt)) = (media_src, media_alt) {
                             img {
                                 class: "frm-media",
@@ -1065,7 +1086,8 @@ fn form_element(
 #[cfg(test)]
 mod tests {
     use super::{
-        AttemptPlan, Click, Draft, View, attempt_plan, effective_view, fail_hint, fail_reload,
+        AttemptPlan, Click, Draft, View, approved_lines, attempt_plan, effective_view, fail_hint,
+        fail_reload,
         guard_go_script, guard_install_script, guard_keep_script, guard_remove_script,
         guard_script, held_attempt, held_draft, intro_text, leave_click, leave_guard, leave_pop,
         leave_text, leave_trav, route_config_from_query, same_form, show_approved, stash_draft,
@@ -1113,6 +1135,25 @@ mod tests {
         assert_eq!(intro_text(&presentation(None, None, false)), "Contact our team.");
         assert!(show_approved(&presentation(None, Some("Approved sum"), true)));
         assert!(!show_approved(&presentation(Some("Preview hi"), None, false)));
+    }
+
+    #[test]
+    fn approved_lines_carry_only_the_approved_pair() {
+        assert_eq!(
+            approved_lines(&presentation(Some("Approved hi"), Some("Approved sum"), true)),
+            (
+                Some("Approved hi".to_owned()),
+                Some("Approved sum".to_owned())
+            )
+        );
+        assert_eq!(
+            approved_lines(&presentation(None, Some("Approved sum"), true)),
+            (None, Some("Approved sum".to_owned()))
+        );
+        assert_eq!(
+            approved_lines(&presentation(Some("Preview hi"), Some("Preview sum"), false)),
+            (None, None)
+        );
     }
 
     #[test]

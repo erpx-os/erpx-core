@@ -452,7 +452,7 @@ fn approved_text(presentation: &Value, key: &str) -> Option<String> {
         return None;
     }
     match content.get(key) {
-        Some(Value::String(text)) => Some(text.clone()),
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
         _ => None,
     }
 }
@@ -695,6 +695,27 @@ mod tests {
             assert_eq!(loaded.summary.as_deref(), Some("Preview sum"));
             assert!(!loaded.approved_text);
         }
+    }
+
+    #[test]
+    fn empty_approved_text_falls_back_without_mixing_the_preview() {
+        let loaded = parse_presentation(
+            &presentation_body(json!({"id":"content-1","version":3,"headline":"","summary":""})),
+            "form-1",
+        )
+        .unwrap();
+        assert_eq!(loaded.headline.as_deref(), Some("Preview hi"));
+        assert_eq!(loaded.summary.as_deref(), Some("Preview sum"));
+        assert!(!loaded.approved_text);
+
+        let loaded = parse_presentation(
+            &presentation_body(json!({"id":"content-1","version":3,"headline":"","summary":"Approved sum"})),
+            "form-1",
+        )
+        .unwrap();
+        assert_eq!(loaded.headline, None);
+        assert_eq!(loaded.summary.as_deref(), Some("Approved sum"));
+        assert!(loaded.approved_text);
     }
 
     #[test]
