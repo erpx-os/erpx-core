@@ -575,6 +575,7 @@ impl MessagingUnit for PgMessagingUnit<'_> {
             actor.user_id.as_str(),
             &record_id,
             &request,
+            actor.company_id.as_str(),
         )
         .await?;
         self.change = Some(change.clone());
@@ -688,6 +689,7 @@ impl MessagingUnit for PgMessagingUnit<'_> {
                     )
                 })?),
                 actor: actor.user_id.as_str(),
+                company: actor.company_id.as_str(),
                 assignment: self.scope.assignment_id.as_str(),
                 record_id: &receipt.id,
                 record_version: receipt.version,
@@ -744,6 +746,7 @@ impl MessagingUnit for PgMessagingUnit<'_> {
             self.scope.user_id.as_str(),
             &record_id,
             request,
+            self.scope.company_id.as_str(),
         )
         .await?
         .ok_or_else(|| {
@@ -897,6 +900,7 @@ impl MessagingTeamUnit for PgMessagingTeamUnit<'_> {
             actor.user_id.as_str(),
             &record_id,
             &request,
+            actor.company_id.as_str(),
         )
         .await?;
         self.change = Some(change.clone());
@@ -987,6 +991,7 @@ impl MessagingTeamUnit for PgMessagingTeamUnit<'_> {
                     )
                 })?),
                 actor: actor.user_id.as_str(),
+                company: actor.company_id.as_str(),
                 assignment: self.scope.assignment_id.as_str(),
                 record_id: &receipt.id,
                 record_version: receipt.version,
@@ -1043,6 +1048,7 @@ impl MessagingTeamUnit for PgMessagingTeamUnit<'_> {
             self.scope.user_id.as_str(),
             &record_id,
             request,
+            self.scope.company_id.as_str(),
         )
         .await?
         .ok_or_else(|| {

@@ -217,6 +217,7 @@ impl InboxWriteRepository for PgInboxWriteRepository {
                 &actor.user_id,
                 record_id,
                 fingerprint,
+                &actor.company_id,
             )
             .await?;
             match value {
@@ -252,6 +253,7 @@ impl InboxWriteRepository for PgInboxWriteRepository {
                     key,
                     operation,
                     actor: &actor.user_id,
+                    company: &actor.company_id,
                     assignment: &actor.assignment_id,
                     record_id: &result.id,
                     record_version: 1,

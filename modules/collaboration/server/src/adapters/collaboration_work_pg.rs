@@ -572,6 +572,7 @@ where
             &actor.user_id,
             &command_id,
             &request,
+            &actor.company_id,
         )
         .await?
         {
@@ -621,6 +622,7 @@ where
                 key: &command_id,
                 operation: "collaboration.export",
                 actor: &actor.user_id,
+                company: &actor.company_id,
                 assignment: self.scope.assignment_id.as_str(),
                 record_id: &command_id,
                 record_version: 1,
@@ -867,6 +869,7 @@ where
             actor.user_id.as_str(),
             &record_id,
             &request,
+            actor.company_id.as_str(),
         )
         .await?;
         self.change = Some(change.clone());
@@ -986,6 +989,7 @@ where
                     )
                 })?),
                 actor: actor.user_id.as_str(),
+                company: actor.company_id.as_str(),
                 assignment: self.scope.assignment_id.as_str(),
                 record_id: &receipt.id,
                 record_version: receipt.version,
@@ -1064,6 +1068,7 @@ where
             self.scope.user_id.as_str(),
             &record_id,
             request,
+            self.scope.company_id.as_str(),
         )
         .await?
         .ok_or_else(|| {

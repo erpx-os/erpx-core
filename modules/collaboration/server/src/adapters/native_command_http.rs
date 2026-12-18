@@ -290,6 +290,26 @@ async fn command_plan(
     }
 }
 
+fn resolved_company_matches_path(headers: &HeaderMap, company_id: &str) -> Result<(), BusinessError> {
+    match unique_header(headers, HeaderName::from_static("x-erpx-context-company"))? {
+        Some(company) if company == company_id => Ok(()),
+        Some(_) => Err(forbidden()),
+        None => Ok(()),
+    }
+}
+
+fn body_company_matches_path(command: &NativeCommand, company_id: &str) -> Result<(), BusinessError> {
+    match command
+        .authority
+        .as_ref()
+        .and_then(|value| value.get("companyId"))
+        .and_then(serde_json::Value::as_str)
+    {
+        Some(company) if company != company_id => Err(forbidden()),
+        _ => Ok(()),
+    }
+}
+
 async fn company_command_plan(
     State(state): State<Arc<AppState>>,
     Path(company_id): Path<String>,
@@ -302,8 +322,10 @@ async fn company_command_plan(
             .ok_or_else(missing)?
             .clone();
         let headers = request.headers().clone();
+        resolved_company_matches_path(&headers, &company_id)?;
         let key = mutation_key(&headers)?;
         let command = bounded_body(request).await?;
+        body_company_matches_path(&command, &company_id)?;
         let request = NativeCommandHttpRequest {
             host: "",
             holding_slug: "",
@@ -344,8 +366,10 @@ async fn company_command(
             .ok_or_else(missing)?
             .clone();
         let headers = request.headers().clone();
+        resolved_company_matches_path(&headers, &company_id)?;
         let key = mutation_key(&headers)?;
         let command = bounded_body(request).await?;
+        body_company_matches_path(&command, &company_id)?;
         backend
             .execute(NativeCommandHttpRequest {
                 host: "",
@@ -1035,6 +1059,30 @@ mod tests {
         .await;
         assert_eq!(missing.status(), Code::NOT_FOUND);
         assert_eq!(body_text(missing).await, NOT_FOUND_BODY);
+    }
+
+    #[tokio::test]
+    async fn company_command_rejects_mismatched_context_company() {
+        let probe = Arc::new(Probe::default());
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/api/v1/companies/company-1/collaboration/native-command")
+            .header(header::HOST, "unused.example.test")
+            .header(header::ORIGIN, "https://unused.example.test")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(KEY_HEADER, "collab-key-0001")
+            .header("x-erpx-context-company", "company-2");
+        builder = builder.body(Body::from(
+            json!({"kind":"msg_room_insert","values":["a","b","c","d","e","f","g"]}).to_string(),
+        ));
+        let response = company_command(
+            State(company_state(probe.clone())),
+            Path("company-1".into()),
+            builder.unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), Code::FORBIDDEN);
+        assert!(probe.seen.lock().unwrap().is_empty());
     }
 
     struct ExecutingProbe {

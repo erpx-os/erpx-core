@@ -345,6 +345,15 @@ impl PgPostTaskBackend {
     ) -> Result<Vec<Value>, BusinessError> {
         let scope = read_scope(self.modes()?)?;
         let (sql, values) = planned(kind, values, &scope)?;
+        for value in &values {
+            if let Value::Number(number) = value
+                && ((number.is_u64() && number.as_i64().is_none())
+                    || (number.as_i64().is_none()
+                        && number.as_f64().is_none_or(|float| !float.is_finite())))
+            {
+                return Err(reads_unavailable());
+            }
+        }
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
         for value in &values {
             query = match value {

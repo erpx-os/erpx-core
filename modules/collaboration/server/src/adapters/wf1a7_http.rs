@@ -10,7 +10,7 @@ use crate::adapters::http_ingress::{
     bounded, command_key, error_response, json_body, unique_header, valid_origin,
 };
 use crate::adapters::notification_statement::NotificationStatement;
-use crate::adapters::wf1a7::{supported, system_supported};
+use crate::adapters::wf1a7::{resolve_predicate, supported, system_supported};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, Path, Request, Response, Router, State, header, routing::post,
 };
@@ -46,15 +46,10 @@ impl OwnerWriteCommand {
                 return Err(invalid());
             }
         if let Some(predicate) = &self.predicate
-            && (predicate.is_empty()
-                || predicate.chars().count() > 4_000
-                || predicate.contains(';')
-                || predicate.contains("--")
-                || predicate.contains("/*")
-                || predicate.contains("*/"))
-            {
-                return Err(invalid());
-            }
+            && resolve_predicate(predicate).is_none()
+        {
+            return Err(invalid());
+        }
         Ok(())
     }
 }
@@ -1090,10 +1085,15 @@ mod tests {
             target: None,
             predicate: Some("é".repeat(4_000)),
         };
-        assert!(at_limit.validate().is_ok());
+        assert!(at_limit.validate().is_err());
+        let accepted = OwnerWriteCommand {
+            predicate: Some("TRUE".into()),
+            ..at_limit
+        };
+        assert!(accepted.validate().is_ok());
         let over_limit = OwnerWriteCommand {
             predicate: Some("é".repeat(4_001)),
-            ..at_limit
+            ..accepted
         };
         assert!(over_limit.validate().is_err());
     }

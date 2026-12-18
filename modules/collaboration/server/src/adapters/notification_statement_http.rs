@@ -49,6 +49,78 @@ fn malformed() -> BusinessError {
         "Use one notification statement request.",
     )
 }
+fn check_origin(headers: &HeaderMap, t: &StatementTarget) -> Result<(), BusinessError> {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let first = origins.next().and_then(|v| v.to_str().ok());
+    if origins.next().is_some() || first != Some(t.origin.as_str()) {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "ORIGIN_FORBIDDEN",
+            "Use the application origin.",
+        ));
+    }
+    Ok(())
+}
+
+fn check_host(headers: &HeaderMap, t: &StatementTarget) -> Result<(), BusinessError> {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let host = hosts
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    if hosts.next().is_some() {
+        return Err(malformed());
+    }
+    if host != t.host.split(':').next().unwrap_or_default() {
+        return Err(BusinessError::new(
+            FailureKind::NotFound,
+            "NOT_FOUND",
+            "Not found.",
+        ));
+    }
+    Ok(())
+}
+
+fn context_company(headers: &HeaderMap) -> Result<Option<String>, BusinessError> {
+    let mut values = headers.get_all("x-erpx-context-company").iter();
+    match values.next() {
+        None => Ok(None),
+        Some(value) => {
+            if values.next().is_some() {
+                return Err(malformed());
+            }
+            let company = value.to_str().map_err(|_| malformed())?.to_owned();
+            if company.is_empty() {
+                return Err(malformed());
+            }
+            Ok(Some(company))
+        }
+    }
+}
+
+fn apply_context_company(
+    headers: &HeaderMap,
+    input: &mut NotificationStatementInput,
+) -> Result<(), BusinessError> {
+    if let Some(company) = context_company(headers)? {
+        if !input.company_id.is_empty() && input.company_id != company {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "COMPANY_FORBIDDEN",
+                "Use the current Company context.",
+            ));
+        }
+        if input.company_id.is_empty() {
+            input.company_id = company;
+        }
+    }
+    Ok(())
+}
+
 fn target<'a>(
     state: &'a AppState,
     headers: &HeaderMap,
@@ -70,15 +142,7 @@ fn target<'a>(
         .targets
         .get(&(host, slug.to_owned()))
         .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))?;
-    let mut origins = headers.get_all(header::ORIGIN).iter();
-    let first = origins.next().and_then(|v| v.to_str().ok());
-    if origins.next().is_some() || first != Some(t.origin.as_str()) {
-        return Err(BusinessError::new(
-            FailureKind::Forbidden,
-            "ORIGIN_FORBIDDEN",
-            "Use the application origin.",
-        ));
-    }
+    check_origin(headers, t)?;
     Ok(t)
 }
 fn error(error: BusinessError) -> Response {
@@ -107,8 +171,9 @@ async fn statement(
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| malformed())?;
-        let input: NotificationStatementInput =
+        let mut input: NotificationStatementInput =
             serde_json::from_slice(&bytes).map_err(|_| malformed())?;
+        apply_context_company(&headers, &mut input)?;
         if let Some(value) = t
             .backend
             .execute_plan(StatementRequest {
@@ -148,11 +213,26 @@ async fn system_statement(
             .or(state.default_company.as_ref())
             .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))?;
         let headers = request.headers().clone();
+        if let Some(company) = context_company(&headers)?
+            && company != company_id
+        {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "COMPANY_FORBIDDEN",
+                "Use the current Company context.",
+            ));
+        }
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| malformed())?;
-        let input: NotificationStatementInput =
+        let mut input: NotificationStatementInput =
             serde_json::from_slice(&bytes).map_err(|_| malformed())?;
+        if !input.company_id.is_empty() && input.company_id != company_id {
+            return Err(malformed());
+        }
+        if input.company_id.is_empty() {
+            input.company_id = company_id.clone();
+        }
         if let Some(value) = t
             .backend
             .execute_plan(StatementRequest {
@@ -224,12 +304,15 @@ async fn holding_statement(
             .holding_targets
             .get(&holding_id)
             .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))?;
+        check_host(request.headers(), t)?;
+        check_origin(request.headers(), t)?;
         let headers = request.headers().clone();
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| malformed())?;
-        let input: NotificationStatementInput =
+        let mut input: NotificationStatementInput =
             serde_json::from_slice(&bytes).map_err(|_| malformed())?;
+        apply_context_company(&headers, &mut input)?;
         if let Some(value) = t
             .backend
             .execute_plan(StatementRequest {
@@ -263,7 +346,12 @@ pub fn holding_notification_statement_router(
 ) -> Result<Router, BusinessError> {
     let mut holding_targets = BTreeMap::new();
     for (holding, target) in pairs {
-        if holding.is_empty() || holding_targets.insert(holding, target).is_some() {
+        if holding.is_empty()
+            || target.host.is_empty()
+            || target.holding_slug.is_empty()
+            || target.origin.is_empty()
+            || holding_targets.insert(holding, target).is_some()
+        {
             return Err(BusinessError::invalid(
                 "NOTIFICATION_STATEMENT_CONFIG_INVALID",
                 "Use exact distinct holdings.",
@@ -691,23 +779,31 @@ mod tests {
     async fn notification_statement_system_route_is_company_keyed_without_browser_headers() {
         let backend = Arc::new(FakeBackend::default());
         let state = system_state(vec![("company-1".into(), target(backend.clone()))]);
-        for company in ["company-1", "any-other-company"] {
-            let response = system_statement(
-                State(state.clone()),
-                Path(company.into()),
-                post(&[], &[], BODY),
-            )
-            .await;
-            assert_eq!(reply(response).await, (StatusCode::OK, SUCCESS.to_owned()));
-        }
-        assert_eq!(backend.seen.lock().unwrap().len(), 2);
+        let response = system_statement(
+            State(state.clone()),
+            Path("company-1".into()),
+            post(&[], &[], BODY),
+        )
+        .await;
+        assert_eq!(reply(response).await, (StatusCode::OK, SUCCESS.to_owned()));
+        let response = system_statement(
+            State(state.clone()),
+            Path("any-other-company".into()),
+            post(&[], &[], BODY),
+        )
+        .await;
+        assert_eq!(
+            reply(response).await,
+            (StatusCode::BAD_REQUEST, MALFORMED.to_owned())
+        );
+        assert_eq!(backend.seen.lock().unwrap().len(), 1);
         let response =
             system_statement(State(state), Path("company-1".into()), post(&[], &[], "{")).await;
         assert_eq!(
             reply(response).await,
             (StatusCode::BAD_REQUEST, MALFORMED.to_owned())
         );
-        assert_eq!(backend.seen.lock().unwrap().len(), 2);
+        assert_eq!(backend.seen.lock().unwrap().len(), 1);
 
         let backend = Arc::new(FakeBackend::default());
         let mut second = target(backend.clone());
@@ -735,9 +831,42 @@ mod tests {
             post(&[], &[], BODY),
         )
         .await;
+        assert_eq!(
+            reply(response).await,
+            (StatusCode::NOT_FOUND, NOT_FOUND.to_owned())
+        );
+        let response = holding_statement(
+            State(state.clone()),
+            Path("holding-1".into()),
+            post(&["acme.example.test"], &["https://evil.example.test"], BODY),
+        )
+        .await;
+        assert_eq!(
+            reply(response).await,
+            (StatusCode::FORBIDDEN, ORIGIN_FORBIDDEN.to_owned())
+        );
+        assert!(backend.seen.lock().unwrap().is_empty());
+        let response = holding_statement(
+            State(state.clone()),
+            Path("holding-1".into()),
+            post(
+                &["acme.example.test"],
+                &["https://acme.example.test"],
+                BODY,
+            ),
+        )
+        .await;
         assert_eq!(reply(response).await, (StatusCode::OK, SUCCESS.to_owned()));
-        let response =
-            holding_statement(State(state), Path("holding-2".into()), post(&[], &[], BODY)).await;
+        let response = holding_statement(
+            State(state),
+            Path("holding-2".into()),
+            post(
+                &["acme.example.test"],
+                &["https://acme.example.test"],
+                BODY,
+            ),
+        )
+        .await;
         assert_eq!(
             reply(response).await,
             (StatusCode::NOT_FOUND, NOT_FOUND.to_owned())

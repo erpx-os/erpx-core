@@ -39,8 +39,6 @@ pub(crate) async fn require_serializable(
     Ok(())
 }
 
-/// Read the exact command receipt and reject a key that belongs to another
-/// operation, actor, record or request body.
 pub(crate) async fn replay(
     connection: &mut PgConnection,
     key: &str,
@@ -48,9 +46,10 @@ pub(crate) async fn replay(
     actor: &str,
     record_id: &str,
     fingerprint: &str,
+    company: &str,
 ) -> Result<Option<Value>, Error> {
     let row = sqlx::query(
-        "SELECT operation,actor_id,record_id,request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR SHARE",
+        "SELECT operation,actor_id,record_id,request_hash,result_json,authority_json FROM command_receipts WHERE command_id=$1 FOR SHARE",
     )
     .bind(key)
     .fetch_optional(&mut *connection)
@@ -62,10 +61,16 @@ pub(crate) async fn replay(
     let stored_actor: String = row.try_get(1)?;
     let stored_record: String = row.try_get(2)?;
     let stored_fingerprint: String = row.try_get(3)?;
+    let stored_authority: Option<String> = row.try_get(5)?;
+    let stored_company = stored_authority
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|value| value.get("companyId").and_then(Value::as_str).map(str::to_owned));
     if stored_operation != operation
         || stored_actor != actor
         || stored_record != record_id
         || stored_fingerprint != fingerprint
+        || stored_company.as_deref() != Some(company)
     {
         return Err(idempotency_conflict());
     }
@@ -88,6 +93,7 @@ pub(crate) struct LedgerRows<'a> {
     pub key: &'a str,
     pub operation: &'a str,
     pub actor: &'a str,
+    pub company: &'a str,
     pub assignment: &'a str,
     pub record_id: &'a str,
     pub record_version: i64,
@@ -111,8 +117,9 @@ pub(crate) async fn write_ledger(
             "The owner result could not be encoded.",
         )
     })?;
+    let authority = serde_json::json!({"companyId": rows.company}).to_string();
     sqlx::query(
-        "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)",
+        "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
     )
     .bind(rows.key)
     .bind(rows.operation)
@@ -121,6 +128,7 @@ pub(crate) async fn write_ledger(
     .bind(rows.record_id)
     .bind(&raw)
     .bind(rows.now)
+    .bind(&authority)
     .execute(&mut *connection)
     .await?;
     sqlx::query(
@@ -154,11 +162,57 @@ pub(crate) async fn write_ledger(
     Ok(())
 }
 
-/// Deterministic request fingerprint for a typed owner command. The Debug form
-/// is stable for one binary and is intentionally not a replacement for the
-/// transport's JSON hash on the legacy TypeScript path.
 pub(crate) fn fingerprint<T: std::fmt::Debug>(operation: &str, value: &T) -> String {
-    format!("erpx-collaboration-command-v1|{operation}|{value:?}")
+    use sha2::{Digest, Sha256};
+    let preimage = format!("erpx-collaboration-command-v1\n{operation}\n{value:?}");
+    let digest = Sha256::digest(preimage.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub(crate) fn fingerprint_value(operation: &str, value: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let mut canonical = String::new();
+    canonical.push_str("erpx-collaboration-command-v1\n");
+    canonical.push_str(operation);
+    canonical.push('\n');
+    write_canonical(value, &mut canonical);
+    let digest = Sha256::digest(canonical.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn write_canonical(value: &Value, out: &mut String) {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
+        Value::Number(number) => out.push_str(&number.to_string()),
+        Value::String(text) => {
+            out.push_str(&serde_json::to_string(text).unwrap_or_default());
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_canonical(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (index, key) in keys.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(key).unwrap_or_default());
+                out.push(':');
+                write_canonical(&map[*key], out);
+            }
+            out.push('}');
+        }
+    }
 }
 
 #[cfg(test)]
@@ -174,14 +228,29 @@ mod tests {
 
     #[test]
     fn command_ledger_fingerprint_pins_exact_format() {
+        let send = fingerprint("messaging.send", &"hello");
+        assert_eq!(send.len(), 64);
+        assert!(send.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(send, "erpx-collaboration-command-v1|messaging.send|\"hello\"");
+        assert_eq!(send, fingerprint("messaging.send", &"hello"));
+        let export = fingerprint("collaboration.export", &"csv");
+        assert_eq!(export.len(), 64);
+        assert_ne!(send, export);
+    }
+
+    #[test]
+    fn command_ledger_fingerprint_value_is_canonical() {
+        let left = serde_json::json!({"b":1,"a":{"y":2,"x":3}});
+        let right = serde_json::json!({"a":{"x":3,"y":2},"b":1});
         assert_eq!(
-            fingerprint("messaging.send", &"hello"),
-            "erpx-collaboration-command-v1|messaging.send|\"hello\""
+            fingerprint_value("op", &left),
+            fingerprint_value("op", &right)
         );
-        assert_eq!(
-            fingerprint("collaboration.export", &"csv"),
-            "erpx-collaboration-command-v1|collaboration.export|\"csv\""
+        assert_ne!(
+            fingerprint_value("op", &left),
+            fingerprint_value("other", &left)
         );
+        assert_eq!(fingerprint_value("op", &left).len(), 64);
     }
 
     #[test]

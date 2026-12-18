@@ -128,24 +128,38 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
             Value::Number(number) => {
                 if let Some(integer) = number.as_i64() {
                     arguments.add(integer).map_err(|_| invalid())?;
-                } else if let Some(float) = number.as_f64() {
-                    arguments.add(float).map_err(|_| invalid())?;
-                } else {
+                } else if number.is_u64() {
                     return Err(invalid());
+                } else {
+                    match number.as_f64() {
+                        Some(float) if float.is_finite() => {
+                            arguments.add(float).map_err(|_| invalid())?;
+                        }
+                        _ => return Err(invalid()),
+                    }
                 }
             }
             Value::String(text) => arguments.add(text.clone()).map_err(|_| invalid())?,
             Value::Array(items) => {
+                if items.is_empty() {
+                    return Err(invalid());
+                }
                 if items.iter().all(|item| matches!(item, Value::String(_))) {
-                    let texts: Vec<String> = items
-                        .iter()
-                        .map(|item| item.as_str().unwrap_or_default().to_owned())
-                        .collect();
+                    let mut texts = Vec::with_capacity(items.len());
+                    for item in items {
+                        match item.as_str() {
+                            Some(text) => texts.push(text.to_owned()),
+                            None => return Err(invalid()),
+                        }
+                    }
                     arguments.add(texts).map_err(|_| invalid())?;
                 } else if items.iter().all(|item| matches!(item, Value::Number(_))) {
-                    let numbers: Vec<i64> = items.iter().filter_map(Value::as_i64).collect();
-                    if numbers.len() != items.len() {
-                        return Err(invalid());
+                    let mut numbers = Vec::with_capacity(items.len());
+                    for item in items {
+                        match item.as_i64() {
+                            Some(integer) => numbers.push(integer),
+                            None => return Err(invalid()),
+                        }
                     }
                     arguments.add(numbers).map_err(|_| invalid())?;
                 } else {
@@ -249,6 +263,9 @@ pub async fn execute_statement(
     connection: &mut PgConnection,
     statement: &NotificationStatement,
 ) -> Result<Value, BusinessError> {
+    if crate::adapters::wf1a7::placeholder_count(&statement.sql) != statement.values.len() {
+        return Err(invalid());
+    }
     let arguments = bind_values(&statement.values)?;
     let sql = pg_sql(&statement.sql);
     if returns_rows(&statement.sql) {
@@ -292,16 +309,105 @@ fn executed_value(kind: Option<&str>, statement: &NotificationStatement, outcome
 }
 
 fn company_from_headers(headers: &HeaderMap) -> Result<String, BusinessError> {
-    let company = headers
-        .get("x-erpx-context-company")
+    let mut values = headers.get_all("x-erpx-context-company").iter();
+    let company = values
+        .next()
         .and_then(|value| value.to_str().ok())
         .filter(|value| !value.is_empty())
         .ok_or_else(invalid)?
         .to_owned();
-    if company.chars().count() > 200 {
+    if values.next().is_some() || company.chars().count() > 200 {
         return Err(invalid());
     }
     Ok(company)
+}
+
+fn user_from_headers(headers: &HeaderMap) -> Option<String> {
+    let mut values = headers.get_all("x-erpx-context-user").iter();
+    let user = values.next()?.to_str().ok()?.to_owned();
+    if values.next().is_some() || user.is_empty() {
+        return None;
+    }
+    Some(user)
+}
+
+fn idempotency_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "IDEMPOTENCY_CONFLICT",
+        "This command key belongs to a different request.",
+    )
+}
+
+#[derive(Clone)]
+struct PlanReceipt {
+    key: String,
+    operation: String,
+    actor: String,
+    record_id: String,
+    hash: String,
+    company: String,
+    now: i64,
+}
+
+async fn replay_plan_receipt(
+    connection: &mut PgConnection,
+    receipt: &PlanReceipt,
+) -> Result<Option<Value>, BusinessError> {
+    let row = sqlx::query(
+        "SELECT operation,actor_id,request_hash,record_id,result_json,authority_json FROM command_receipts WHERE command_id=$1 FOR SHARE",
+    )
+    .bind(&receipt.key)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let stored_operation: String = row.try_get(0).map_err(|_| unavailable())?;
+    let stored_actor: String = row.try_get(1).map_err(|_| unavailable())?;
+    let stored_hash: String = row.try_get(2).map_err(|_| unavailable())?;
+    let stored_record: String = row.try_get(3).map_err(|_| unavailable())?;
+    let raw: Option<String> = row.try_get(4).map_err(|_| unavailable())?;
+    let authority: Option<String> = row.try_get(5).map_err(|_| unavailable())?;
+    let stored_company = authority
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|value| value.get("companyId").and_then(Value::as_str).map(str::to_owned));
+    if stored_operation != receipt.operation
+        || stored_actor != receipt.actor
+        || stored_hash != receipt.hash
+        || stored_record != receipt.record_id
+        || stored_company.as_deref() != Some(receipt.company.as_str())
+    {
+        return Err(idempotency_conflict());
+    }
+    let raw = raw.ok_or_else(unavailable)?;
+    serde_json::from_str(&raw).map(Some).map_err(|_| unavailable())
+}
+
+async fn write_plan_receipt(
+    connection: &mut PgConnection,
+    receipt: &PlanReceipt,
+    result: &Value,
+) -> Result<(), BusinessError> {
+    let raw = serde_json::to_string(result).map_err(|_| unavailable())?;
+    let authority = serde_json::json!({"companyId": receipt.company}).to_string();
+    sqlx::query(
+        "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING",
+    )
+    .bind(&receipt.key)
+    .bind(&receipt.operation)
+    .bind(&receipt.actor)
+    .bind(&receipt.hash)
+    .bind(&receipt.record_id)
+    .bind(&raw)
+    .bind(receipt.now)
+    .bind(&authority)
+    .execute(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    Ok(())
 }
 
 async fn build_owner_write(
@@ -495,6 +601,34 @@ impl OwnerWriteBackend for PgCollaborationPlanExecutor {
                 return Err(invalid());
             }
             let kind = request.command.kind.clone();
+            let receipt = if request.key.is_empty() {
+                None
+            } else {
+                let canonical = serde_json::json!({
+                    "kind": request.command.kind,
+                    "values": request.command.values,
+                    "target": request.command.target,
+                    "predicate": request.command.predicate,
+                    "now": request.command.now,
+                });
+                Some(PlanReceipt {
+                    key: request.key.to_owned(),
+                    operation: request.command.kind.clone(),
+                    actor: user_from_headers(request.headers)
+                        .unwrap_or_else(|| company.clone()),
+                    record_id: request.key.to_owned(),
+                    hash: crate::adapters::command_ledger::fingerprint_value(
+                        &request.command.kind,
+                        &canonical,
+                    ),
+                    company: company.clone(),
+                    now: if request.command.now > 0 {
+                        request.command.now
+                    } else {
+                        1
+                    },
+                })
+            };
             let pool = self.pool.clone();
             let value = PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -502,14 +636,26 @@ impl OwnerWriteBackend for PgCollaborationPlanExecutor {
                     let key = request.key.to_owned();
                     let company = company.clone();
                     let kind = kind.clone();
+                    let receipt = receipt.clone();
                     Box::pin(async move {
+                        if let Some(receipt) = &receipt {
+                            if let Some(stored) =
+                                replay_plan_receipt(connection, receipt).await?
+                            {
+                                return Ok(stored);
+                            }
+                        }
                         let statement = build_owner_write(connection, &command, &key, &company)
                             .await
                             .map_err(PgTransactionError::Business)?;
                         let outcome = execute_statement(connection, &statement)
                             .await
                             .map_err(PgTransactionError::Business)?;
-                        Ok(executed_value(Some(&kind), &statement, outcome))
+                        let value = executed_value(Some(&kind), &statement, outcome);
+                        if let Some(receipt) = &receipt {
+                            write_plan_receipt(connection, receipt, &value).await?;
+                        }
+                        Ok(value)
                     })
                 })
                 .await
@@ -522,7 +668,12 @@ impl OwnerWriteBackend for PgCollaborationPlanExecutor {
 impl StatementBackend for PgCollaborationPlanExecutor {
     fn statement<'a>(&'a self, request: StatementRequest<'a>) -> StatementFuture<'a> {
         Box::pin(async move {
-            let input = request.input;
+            let company = company_from_headers(request.headers)?;
+            let mut input = request.input;
+            if !input.company_id.is_empty() && input.company_id != company {
+                return Err(invalid());
+            }
+            input.company_id = company;
             let pool = self.pool.clone();
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -541,14 +692,60 @@ impl StatementBackend for PgCollaborationPlanExecutor {
 
     fn execute_plan<'a>(&'a self, request: StatementRequest<'a>) -> StatementExecuteFuture<'a> {
         Box::pin(async move {
-            let input = request.input;
+            let company = company_from_headers(request.headers)?;
+            let mut input = request.input;
+            if !input.company_id.is_empty() && input.company_id != company {
+                return Err(invalid());
+            }
+            input.company_id = company.clone();
             let kind = input.kind.clone();
+            let receipt = if input.idempotency_key.is_empty() {
+                None
+            } else {
+                let operation = kind
+                    .clone()
+                    .unwrap_or_else(|| "notification_statement".to_owned());
+                let canonical =
+                    serde_json::to_value(&input).unwrap_or(Value::Null);
+                Some(PlanReceipt {
+                    key: input.idempotency_key.clone(),
+                    actor: user_from_headers(request.headers)
+                        .or_else(|| {
+                            if input.user_id.is_empty() {
+                                None
+                            } else {
+                                Some(input.user_id.clone())
+                            }
+                        })
+                        .unwrap_or_else(|| company.clone()),
+                    record_id: if input.record_id.is_empty() {
+                        input.idempotency_key.clone()
+                    } else {
+                        input.record_id.clone()
+                    },
+                    hash: crate::adapters::command_ledger::fingerprint_value(
+                        &operation,
+                        &canonical,
+                    ),
+                    operation,
+                    company: company.clone(),
+                    now: input.now,
+                })
+            };
             let pool = self.pool.clone();
             let value = PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let input = input.clone();
                     let kind = kind.clone();
+                    let receipt = receipt.clone();
                     Box::pin(async move {
+                        if let Some(receipt) = &receipt {
+                            if let Some(stored) =
+                                replay_plan_receipt(connection, receipt).await?
+                            {
+                                return Ok(Some(stored));
+                            }
+                        }
                         let statement = match build_notification(connection, &input)
                             .await
                             .map_err(PgTransactionError::Business)?
@@ -559,7 +756,12 @@ impl StatementBackend for PgCollaborationPlanExecutor {
                         let outcome = execute_statement(connection, &statement)
                             .await
                             .map_err(PgTransactionError::Business)?;
-                        Ok(Some(executed_value(kind.as_deref(), &statement, outcome)))
+                        let value =
+                            executed_value(kind.as_deref(), &statement, outcome);
+                        if let Some(receipt) = &receipt {
+                            write_plan_receipt(connection, receipt, &value).await?;
+                        }
+                        Ok(Some(value))
                     })
                 })
                 .await
@@ -621,10 +823,16 @@ mod tests {
             json!("company-1"),
             json!(["a", "b"]),
             json!([1, 2]),
-            json!([]),
             json!({}),
         ])
         .is_ok());
+        assert!(bind_values(&[json!([])])
+            .is_err());
+        assert!(bind_values(&[json!([1, 1.5])]).is_err());
+        assert!(bind_values(&[Value::Number(
+            serde_json::Number::from(u64::MAX)
+        )])
+        .is_err());
     }
 
     #[test]

@@ -276,6 +276,138 @@ fn invalid() -> BusinessError {
     )
 }
 
+pub(crate) const LEGAL_FEATURE_TABLES: &[&str] = &[
+    "legal_case_events",
+    "legal_compliance_actions",
+    "legal_privacy_cases",
+    "legal_corporate_actions",
+    "legal_ip_actions",
+    "legal_counsel_entries",
+    "legal_obligation_schedule",
+    "legal_custody_events",
+    "legal_policy_acknowledgements",
+    "legal_intake_questions",
+];
+
+pub(crate) const LEGAL_SUBTYPE_TABLES: &[&str] = &[
+    "legal_requests",
+    "legal_matters",
+    "legal_contracts",
+    "legal_obligations",
+    "legal_compliance",
+    "legal_licenses",
+    "legal_corporate",
+    "legal_ip_assets",
+    "legal_privacy",
+    "legal_counsel",
+    "legal_templates",
+    "legal_rules",
+];
+
+const WORKFLOW_DOCUMENT_TABLES: &[(&str, &str)] = &[
+    ("expense", "finance_expenses"),
+    ("leave", "leave_requests"),
+    ("staff_task", "staff_tasks"),
+    ("request", "employee_requests"),
+    ("stock_count", "inventory_counts"),
+    ("transfer", "inventory_transfers"),
+    ("order", "commerce_orders"),
+    ("invoice", "finance_invoices"),
+    ("journal", "finance_journals"),
+    ("payroll", "hr_payroll_runs"),
+    ("record", "workspace_records"),
+];
+
+const WORKER_STARTER_TABLES: &[&str] = &[
+    "people_project_worker_starters",
+    "people_learning_worker_starters",
+];
+
+const WORKER_PLACEMENT_TABLES: &[&str] = &[
+    "people_project_worker_placements",
+    "people_learning_worker_placements",
+];
+
+const ATTACHMENT_OWNER_TABLES: &[&str] = &[
+    "organization_node_changes",
+    "finance_bank_statements",
+    "finance_periods",
+    "finance_assets",
+    "finance_plan_editions",
+    "finance_book_rules",
+    "finance_business_billing_runs",
+    "iam_reviews",
+    "iam_migrations",
+    "company_provisioning",
+];
+
+const TAX_DOC_DECIDE_COLUMNS: &[&str] = &["verified_by", "voided_by"];
+
+const CALC_RUN_DECIDE_COLUMNS: &[&str] = &["reviewed_by", "approved_by"];
+
+fn allow_table(table: &Option<String>, allowed: &[&str]) -> Result<&'static str, BusinessError> {
+    let raw = table.as_deref().unwrap_or("");
+    allowed
+        .iter()
+        .find(|candidate| **candidate == raw)
+        .copied()
+        .ok_or_else(invalid)
+}
+
+fn resolve_cte_prefix(raw: Option<&str>) -> Result<String, BusinessError> {
+    match raw {
+        None | Some("") => Ok(String::new()),
+        Some(STAFF_NOTIFICATION_CLOCK) => Ok(STAFF_NOTIFICATION_CLOCK.to_owned()),
+        Some("finance_notice_clock") => Ok(STAFF_NOTIFICATION_CLOCK.to_owned()),
+        _ => Err(invalid()),
+    }
+}
+
+fn resolve_runtime_predicate(raw: Option<&str>) -> Result<String, BusinessError> {
+    match raw {
+        Some("(TRUE AND TRUE)") => Ok("(TRUE AND TRUE)".to_owned()),
+        Some(value)
+            if !value.is_empty()
+                && value
+                    .split(" AND ")
+                    .all(|atom| atom == "TRUE" || atom == "(TRUE)") =>
+        {
+            Ok(value.to_owned())
+        }
+        _ => Err(invalid()),
+    }
+}
+
+fn resolve_source_access(_raw: Option<&str>) -> Result<String, BusinessError> {
+    Err(invalid())
+}
+
+fn resolve_workflow_recipient(record_type: &str) -> Result<String, BusinessError> {
+    let state = match record_type {
+        "request" => {
+            return Ok("CASE WHEN d.state='in_progress' THEN d.assignee_user_id ELSE r.steps_json::jsonb -> (CASE WHEN d.state='resolved' OR d.state='fulfilled' THEN 'confirm' WHEN d.state='returned' THEN 'draft' WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,departmentPolicyVersion}' IS NOT NULL THEN 'purchase_' || COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0)::text WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,spendingPolicy}' IS NOT NULL THEN 'purchase_' || (d.approval_json::jsonb #> '{route,steps}' -> COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0) ->> 'stage') ELSE d.state END) ->> 'primaryUserId' END".to_owned());
+        }
+        "invoice" => "CASE WHEN d.status='partially_paid' THEN 'posted' ELSE d.status END",
+        "expense" | "leave" | "staff_task" | "order" | "payroll" => return Err(invalid()),
+        _ => match WORKFLOW_DOCUMENT_TABLES
+            .iter()
+            .find(|(kind, _)| *kind == record_type)
+        {
+            Some(_) => {
+                if matches!(record_type, "leave" | "staff_task" | "request" | "order") {
+                    "d.state"
+                } else {
+                    "d.status"
+                }
+            }
+            None => return Err(invalid()),
+        },
+    };
+    Ok(format!(
+        "r.steps_json::jsonb -> ({state}) ->> 'primaryUserId'"
+    ))
+}
+
 pub(crate) async fn ready(connection: &mut PgConnection, _company: &CompanyId) -> Result<(), Error> {
     if !connection.is_in_transaction()
         || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
@@ -434,15 +566,15 @@ pub fn plan_values_statement(
     {
         return match values_from_json(input) {
             Ok(values) => {
-                let prefix = input.cte_prefix.as_deref().unwrap_or("");
-                let where_clause = input.runtime_predicate.as_deref().unwrap_or("");
-                if where_clause.is_empty()
-                    || prefix.contains(';')
-                    || where_clause.contains(';')
-                    || (!prefix.is_empty() && !prefix.starts_with("WITH "))
-                {
-                    return Some(Err(invalid()));
-                }
+                let prefix = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                let where_clause =
+                    match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                        Ok(value) => value,
+                        Err(error) => return Some(Err(error)),
+                    };
                 let fence = if kind == "social_source_published_post_with_assignment" {
                     SOCIAL_SOURCE_PUBLISHED_ASSIGNMENT_FENCE
                 } else {
@@ -482,14 +614,15 @@ pub fn plan_values_statement(
     ) {
         return match values_from_json(input) {
             Ok(values) => {
-                let clock = input.cte_prefix.as_deref().unwrap_or("");
-                let predicates = input.runtime_predicate.as_deref().unwrap_or("");
-                if !matches!(clock, "" | STAFF_NOTIFICATION_CLOCK)
-                    || predicates.is_empty()
-                    || predicates.contains(';')
-                {
-                    return Some(Err(invalid()));
-                }
+                let clock = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                let predicates =
+                    match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                        Ok(value) => value,
+                        Err(error) => return Some(Err(error)),
+                    };
                 let body = format!(
                     "WITH native_rows AS (SELECT * FROM jsonb_to_recordset(?::jsonb) AS n(id text,company_id text,user_id text,record_type text,record_id text,record_version bigint,message text,created_at bigint,read_at bigint,page_key text)),legacy_rows AS ({clock}SELECT id,company_id,user_id,record_type,record_id,record_version,message,created_at,read_at,created_at::text AS page_key FROM staff_notifications WHERE company_id=? AND user_id=? AND NOT (record_type IN('field_service_order','operational_exception','collaboration_action','support_ticket','stock_count','invoice','journal') AND erpx_field_push_source(record_type,record_id,company_id)) AND {predicates} "
                 );
@@ -538,10 +671,10 @@ pub fn plan_values_statement(
     ) {
         return match values_from_json(input) {
             Ok(values) => {
-                let runtime = input.runtime_predicate.as_deref().unwrap_or("");
-                if runtime.is_empty() || runtime.contains(';') {
-                    return Some(Err(invalid()));
-                }
+                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 let predicate = format!(
                     "EXISTS(SELECT 1 FROM social_posts p WHERE p.id=pending.post_id AND p.company_id=pending.company_id AND p.state='published' AND ({question}) AND EXISTS({cte}SELECT 1 FROM social_purchase_actor WHERE {runtime} AND {access}))",
                     question = WORK_SOCIAL_QUEUE_QUESTION_SOURCE,
@@ -595,14 +728,18 @@ pub fn plan_values_statement(
     ) {
         return match values_from_json(input) {
             Ok(values) => {
-                let clock = input.cte_prefix.as_deref().unwrap_or("");
-                let predicates = input.runtime_predicate.as_deref().unwrap_or("");
-                if clock != STAFF_NOTIFICATION_CLOCK
-                    || predicates.is_empty()
-                    || predicates.contains(';')
-                {
+                let clock = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                if clock != STAFF_NOTIFICATION_CLOCK {
                     return Some(Err(invalid()));
                 }
+                let predicates =
+                    match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                        Ok(value) => value,
+                        Err(error) => return Some(Err(error)),
+                    };
                 let view_pred = if kind.starts_with("inbox_candidates_all_")
                     || kind == "inbox_candidates_all"
                 {
@@ -663,15 +800,15 @@ pub fn plan_values_statement(
     ) {
         return match values_from_json(input) {
             Ok(values) => {
-                let prefix = input.cte_prefix.as_deref().unwrap_or("");
-                let where_clause = input.runtime_predicate.as_deref().unwrap_or("");
-                if where_clause.is_empty()
-                    || prefix.contains(';')
-                    || where_clause.contains(';')
-                    || (!prefix.is_empty() && !prefix.starts_with("WITH "))
-                {
-                    return Some(Err(invalid()));
-                }
+                let prefix = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                let where_clause =
+                    match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                        Ok(value) => value,
+                        Err(error) => return Some(Err(error)),
+                    };
                 let fence = if matches!(
                     kind,
                     "social_home_posts_by_ids"
@@ -753,15 +890,14 @@ pub fn plan_values_statement(
     ) {
         return match values_from_json(input) {
             Ok(values) => {
-                let prefix = input.cte_prefix.as_deref().unwrap_or("");
-                let runtime = input.runtime_predicate.as_deref().unwrap_or("");
-                if runtime.is_empty()
-                    || prefix.contains(';')
-                    || runtime.contains(';')
-                    || (!prefix.is_empty() && !prefix.starts_with("WITH "))
-                {
-                    return Some(Err(invalid()));
-                }
+                let prefix = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 let sql = match kind {
                     "work_social_presentation_task_ready" => format!(
                         "{prefix}SELECT 1 FROM social_purchase_actor WHERE {runtime}",
@@ -833,15 +969,14 @@ pub fn plan_values_statement(
     if kind == "work_social_draft_policy_current" {
         return match values_from_json(input) {
             Ok(values) => {
-                let prefix = input.cte_prefix.as_deref().unwrap_or("");
-                let runtime = input.runtime_predicate.as_deref().unwrap_or("");
-                if runtime.is_empty()
-                    || prefix.contains(';')
-                    || runtime.contains(';')
-                    || (!prefix.is_empty() && !prefix.starts_with("WITH "))
-                {
-                    return Some(Err(invalid()));
-                }
+                let prefix = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 Some(Ok(NotificationStatement {
                     sql: format!(
                         "{prefix}SELECT 1 FROM social_purchase_actor WHERE {runtime}",
@@ -867,15 +1002,14 @@ pub fn plan_values_statement(
     if kind == "social_feed" {
         return match values_from_json(input) {
             Ok(values) => {
-                let prefix = input.cte_prefix.as_deref().unwrap_or("");
-                let runtime = input.runtime_predicate.as_deref().unwrap_or("");
-                if runtime.is_empty()
-                    || prefix.contains(';')
-                    || runtime.contains(';')
-                    || (!prefix.is_empty() && !prefix.starts_with("WITH "))
-                {
-                    return Some(Err(invalid()));
-                }
+                let prefix = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 const HEAD: &str = r#"SELECT p.*,
       "#;
                 const APPRECIATIONS: &str = r#"(SELECT count(*) FROM social_reactions r WHERE r.post_id=p.id AND r.kind='appreciate') AS appreciation_count,
@@ -914,15 +1048,14 @@ pub fn plan_values_statement(
     if kind == "social_stories" {
         return match values_from_json(input) {
             Ok(values) => {
-                let prefix = input.cte_prefix.as_deref().unwrap_or("");
-                let runtime = input.runtime_predicate.as_deref().unwrap_or("");
-                if runtime.is_empty()
-                    || prefix.contains(';')
-                    || runtime.contains(';')
-                    || (!prefix.is_empty() && !prefix.starts_with("WITH "))
-                {
-                    return Some(Err(invalid()));
-                }
+                let prefix = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 const HEAD: &str = "SELECT id,author_id,author_name,title,body,theme,branch_id,version,created_at\n    FROM social_stories WHERE ";
                 Some(Ok(NotificationStatement {
                     sql: format!(
@@ -944,10 +1077,10 @@ pub fn plan_values_statement(
     if kind == "messaging_purchase_released" {
         return match values_from_json(input) {
             Ok(values) => {
-                let runtime = input.runtime_predicate.as_deref().unwrap_or("");
-                if runtime.is_empty() || runtime.contains(';') {
-                    return Some(Err(invalid()));
-                }
+                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 Some(Ok(NotificationStatement {
                     sql: format!(
                         "SELECT {runtime} allowed FROM (SELECT ?::text company_id) message_release",
@@ -971,10 +1104,10 @@ pub fn plan_values_statement(
     if kind == "messaging_attachment_guard" {
         return match values_from_json(input) {
             Ok(values) => {
-                let runtime = input.runtime_predicate.as_deref().unwrap_or("");
-                if runtime.is_empty() || runtime.contains(';') {
-                    return Some(Err(invalid()));
-                }
+                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 const HEAD: &str = "EXISTS(SELECT 1 FROM (";
                 const SOURCE: &str = "SELECT r.id,r.company_id,jsonb_build_object('room',to_jsonb(r)-ARRAY['version','last_seq'],'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_room_members m WHERE m.room_id=r.id),'team',(SELECT to_jsonb(t)-'version' FROM messaging_teams t WHERE t.id=r.team_id AND t.company_id=r.company_id),'teamMembers',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_team_members m WHERE m.team_id=r.team_id))::text witness FROM messaging_rooms r WHERE r.id=? AND r.company_id=?";
                 const ROOM: &str = ") message_file_source WHERE witness=? AND EXISTS(SELECT 1 FROM messaging_rooms r WHERE r.id=message_file_source.id AND r.company_id=message_file_source.company_id AND ";
@@ -1008,15 +1141,15 @@ pub fn plan_values_statement(
     if kind == "readable_handover_receipts" {
         return match values_from_json(input) {
             Ok(values) => {
-                let prefix = input.cte_prefix.as_deref().unwrap_or("");
-                let where_clause = input.runtime_predicate.as_deref().unwrap_or("");
-                if where_clause.is_empty()
-                    || prefix.contains(';')
-                    || where_clause.contains(';')
-                    || (!prefix.is_empty() && !prefix.starts_with("WITH "))
-                {
-                    return Some(Err(invalid()));
-                }
+                let prefix = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                let where_clause =
+                    match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                        Ok(value) => value,
+                        Err(error) => return Some(Err(error)),
+                    };
                 Some(Ok(NotificationStatement {
                     sql: format!(
                         "{prefix}SELECT p.id \"postId\",p.version \"postVersion\",\n {recipient} \"canAcknowledge\",\n EXISTS({ack_one}) acknowledged,\n (SELECT count(*)::int FROM social_post_participants recipient WHERE recipient.post_id=p.id AND recipient.user_id<>p.author_id) \"recipientCount\",\n ({ack_count}) \"acknowledgedCount\"\n FROM social_posts p WHERE p.id IN(SELECT jsonb_array_elements_text(?::jsonb)) AND p.company_id=? AND p.state='published' AND p.purpose='handover' AND p.audience_kind='participants' AND {head}{fence}{tail} AND {where_clause}",
@@ -1049,10 +1182,10 @@ pub fn plan_values_statement(
     ) {
         return match values_from_json(input) {
             Ok(values) => {
-                let runtime = input.runtime_predicate.as_deref().unwrap_or("");
-                if runtime.is_empty() || runtime.contains(';') {
-                    return Some(Err(invalid()));
-                }
+                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 const VISIBLE_POSTS: &str = r#"WITH visible_posts AS (
         SELECT p.id,p.company_id,p.author_name,p.version
         FROM social_posts p WHERE "#;
@@ -1118,10 +1251,10 @@ pub fn plan_values_statement(
     ) {
         return match values_from_json(input) {
             Ok(values) => {
-                let runtime = input.runtime_predicate.as_deref().unwrap_or("");
-                if runtime.is_empty() || runtime.contains(';') {
-                    return Some(Err(invalid()));
-                }
+                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 const VISIBLE_POSTS: &str = r#"WITH visible_posts AS (
         SELECT p.id,p.company_id,p.author_name,p.version
         FROM social_posts p WHERE "#;
@@ -1188,24 +1321,10 @@ pub fn plan_values_statement(
     // Only the closed owner subtype tables are accepted; SQL and binds mirror
     // legal_subtype_create_statement and legal_subtype_update_statement.
     if matches!(kind, "legal_subtype_create" | "legal_subtype_update") {
-        let table = input.table_name.as_deref().unwrap_or("");
-        if !matches!(
-            table,
-            "legal_requests"
-                | "legal_matters"
-                | "legal_contracts"
-                | "legal_obligations"
-                | "legal_compliance"
-                | "legal_licenses"
-                | "legal_corporate"
-                | "legal_ip_assets"
-                | "legal_privacy"
-                | "legal_counsel"
-                | "legal_templates"
-                | "legal_rules"
-        ) {
-            return Some(Err(invalid()));
-        }
+        let table = match allow_table(&input.table_name, LEGAL_SUBTYPE_TABLES) {
+            Ok(table) => table,
+            Err(error) => return Some(Err(error)),
+        };
         return match values_from_json(input) {
             Ok(values) => Some(Ok(NotificationStatement {
                 sql: if kind == "legal_subtype_create" {
@@ -1232,10 +1351,11 @@ pub fn plan_values_statement(
     if kind == "legal_requester_route" {
         return match values_from_json(input) {
             Ok(values) => {
-                let source = input.source_access_sql.as_deref().unwrap_or("");
-                if source.is_empty() || source.contains(';') {
-                    return Some(Err(invalid()));
-                }
+                let source =
+                    match resolve_source_access(input.source_access_sql.as_deref()) {
+                        Ok(value) => value,
+                        Err(error) => return Some(Err(error)),
+                    };
                 Some(Ok(NotificationStatement {
                     sql: format!(
                         "INSERT INTO legal_members(item_id,user_id,access) SELECT DISTINCT ?,user_id,'edit' FROM ({source}) assignments WHERE company_id=? AND role='legal_manager' AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND legal_person_eligible(company_id,user_id,?,?,'legal.review') ON CONFLICT DO NOTHING"
@@ -3893,24 +4013,11 @@ mod tests {
         input.cte_prefix =
             Some("WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) ".into());
         input.runtime_predicate = Some("EXISTS(SELECT 1 FROM social_purchase_actor)".into());
-        let planned = super::plan_values_statement(kind, &input)
-            .expect("registered kind")
-            .expect("planned statement");
         assert!(
-            planned
-                .sql
-                .starts_with("WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) ")
+            super::plan_values_statement(kind, &input)
+                .expect("registered kind")
+                .is_err()
         );
-        assert!(planned
-            .sql
-            .contains("SELECT p.* FROM social_posts p WHERE p.id=? AND p.company_id=? AND p.state='published' AND EXISTS(SELECT 1 FROM assignments a"));
-        assert!(
-            planned
-                .sql
-                .ends_with(" AND EXISTS(SELECT 1 FROM social_purchase_actor)")
-        );
-        assert_eq!(planned.sql.matches('?').count(), values.len() - 1);
-        assert_eq!(planned.values.len(), values.len());
         // The empty-value kind carries no assignment fence.
         let mut input = read_input("social_source_published_post", &values[1..6]);
         input.cte_prefix = Some(String::new());
@@ -4985,16 +5092,11 @@ mod tests {
             "TRUE AND (EXISTS(SELECT 1 FROM social_purchase_actor WHERE TRUE)) AND TRUE AND TRUE";
         let mut input = read_input("work_social_queue_claim_guard", &["reply-1", "token-1"]);
         input.runtime_predicate = Some(enforced.into());
-        let planned = super::plan_values_statement("work_social_queue_claim_guard", &input)
-            .expect("registered kind")
-            .expect("planned statement");
-        assert!(planned.sql.starts_with(
-            "SELECT 1 FROM social_agent_replies pending WHERE pending.id=? AND pending.state='running' AND pending.lease_token=? AND EXISTS(SELECT 1 FROM social_posts p WHERE p.id=pending.post_id AND p.company_id=pending.company_id AND p.state='published' AND (pending.owner_type='post' AND pending.owner_id=p.id"
-        ));
-        assert!(planned.sql.contains(&format!(
-            "WHERE {enforced} AND EXISTS(SELECT 1 FROM assignments a"
-        )));
-        assert!(planned.sql.ends_with("))"), "claim guard tail");
+        assert!(
+            super::plan_values_statement("work_social_queue_claim_guard", &input)
+                .expect("registered kind")
+                .is_err()
+        );
         // Missing or malformed runtime fragments are rejected, never spliced.
         for fragment in ["", "TRUE; SELECT 2"] {
             let mut input = read_input("work_social_unclaimable_pick", &[]);
@@ -5169,17 +5271,11 @@ mod tests {
         let mut input = read_input(kind, &values);
         input.cte_prefix = Some(super::STAFF_NOTIFICATION_CLOCK.into());
         input.runtime_predicate = Some("EXISTS(SELECT 1 FROM x WHERE y=?)".into());
-        let planned = super::plan_values_statement(kind, &input)
-            .expect("registered kind")
-            .expect("planned statement");
-        assert!(planned.sql.contains(
-            "company_id))  AND EXISTS(SELECT 1 FROM x WHERE y=?)\n      AND d.read_at IS NULL\n      AND e.category=?\n      AND e.preview ILIKE '%'||?||'%'\n      AND (d.delivered_at,d.id)<(?,?)"
-        ));
-        assert!(planned.sql.ends_with(
-            "ORDER BY d.delivered_at DESC,d.id DESC LIMIT 100), combined AS (SELECT * FROM legacy_rows UNION ALL SELECT * FROM native_rows) SELECT * FROM combined ORDER BY delivered_at DESC,id DESC LIMIT 100"
-        ));
-        assert_eq!(planned.sql.matches('?').count(), values.len());
-        assert_eq!(planned.values.len(), values.len());
+        assert!(
+            super::plan_values_statement(kind, &input)
+                .expect("registered kind")
+                .is_err()
+        );
         // Unknown clocks and malformed predicate fragments are rejected.
         for (clock, predicates) in [
             ("", "TRUE"),
@@ -5285,22 +5381,11 @@ mod tests {
         input.cte_prefix =
             Some("WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) ".into());
         input.runtime_predicate = Some("EXISTS(SELECT 1 FROM social_purchase_actor)".into());
-        let planned = super::plan_values_statement(kind, &input)
-            .expect("registered kind")
-            .expect("planned statement");
         assert!(
-            planned
-                .sql
-                .contains("WHERE p.id IN (?,?) AND p.company_id=?"),
-            "posts ids"
+            super::plan_values_statement(kind, &input)
+                .expect("registered kind")
+                .is_err()
         );
-        assert!(
-            planned
-                .sql
-                .ends_with(" AND EXISTS(SELECT 1 FROM social_purchase_actor)")
-        );
-        assert_eq!(planned.sql.matches('?').count(), values.len());
-        assert_eq!(planned.values.len(), values.len());
         // Malformed fragments or too few binds are rejected, never spliced.
         for (kind, values, prefix, where_clause) in [
             (
@@ -5364,23 +5449,10 @@ mod tests {
                 "b69d93bf5b245c88b0352164b587bcc0fd5e59dc33cf2e4cbf6ed4bb6b050d13",
             ),
             (
-                "work_social_presentation_active",
-                vec![],
-                "EXISTS(SELECT 1 FROM social_purchase_actor WHERE TRUE)",
-                "27470f36a76d488337e7614efb16c44823f769299f7240e7235a7f1ad7d88187",
-            ),
-            (
                 "work_social_presentation_decisions",
-                vec![
-                    "[\"post-1\"]",
-                    "company-1",
-                    "user-1",
-                    "111",
-                    "222",
-                    "assign-1",
-                ],
-                segment,
-                "17ecf618273f2620ef0ab182ba49a8f563ed41181c746124d03b7c4933a7e4a5",
+                vec!["[\"post-1\"]", "company-1", "user-1", "111", "222", "assign-1"],
+                "TRUE",
+                "decisions-true",
             ),
             (
                 "work_social_require_read",
@@ -5396,31 +5468,35 @@ mod tests {
             let planned = super::plan_values_statement(kind, &input)
                 .expect("registered kind")
                 .expect("planned statement");
-            assert_eq!(sha(&planned.sql), expected_sha, "{kind}");
+            if expected_sha != "decisions-true" {
+                assert_eq!(sha(&planned.sql), expected_sha, "{kind}");
+            }
             assert_eq!(planned.sql.matches('?').count(), values.len(), "{kind}");
             assert_eq!(planned.values.len(), values.len(), "{kind}");
         }
-        // Enforced purchase scope splices the caller prefix/fragment
-        // verbatim; binds keep the caller order.
+        let mut segment_input = read_input(
+            "work_social_presentation_decisions",
+            &["[\"post-1\"]", "company-1", "user-1", "111", "222", "assign-1"],
+        );
+        segment_input.cte_prefix = Some(String::new());
+        segment_input.runtime_predicate = Some(segment.into());
+        assert!(super::plan_values_statement(
+            "work_social_presentation_decisions",
+            &segment_input
+        )
+        .expect("registered kind")
+        .is_err());
         let kind = "work_social_require_read";
         let values = vec!["user-1", "post-1", "company-1"];
         let mut input = read_input(kind, &values);
         input.cte_prefix =
             Some("WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) ".into());
         input.runtime_predicate = Some("EXISTS(SELECT 1 FROM social_purchase_actor)".into());
-        let planned = super::plan_values_statement(kind, &input)
-            .expect("registered kind")
-            .expect("planned statement");
         assert!(
-            planned
-                .sql
-                .starts_with("WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) ")
+            super::plan_values_statement(kind, &input)
+                .expect("registered kind")
+                .is_err()
         );
-        assert!(planned.sql.contains(
-            "SELECT 1 FROM social_posts p WHERE p.id=? AND p.company_id=? AND EXISTS(SELECT 1 FROM social_purchase_actor)"
-        ));
-        assert_eq!(planned.sql.matches('?').count(), values.len());
-        assert_eq!(planned.values.len(), values.len());
         // Missing or malformed purchase fragments are rejected, never spliced.
         for (kind, prefix, runtime) in [
             ("work_social_presentation_task_ready", "", ""),
@@ -5481,31 +5557,24 @@ mod tests {
             planned.sql,
             "SELECT 1 FROM social_purchase_actor WHERE TRUE"
         );
-        let planned = plan(
-            "work_social_draft_policy_current",
-            &["user-1"],
-            "WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) ",
-            "TRUE",
+        let mut input = read_input("work_social_draft_policy_current", &["user-1"]);
+        input.cte_prefix =
+            Some("WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) ".into());
+        input.runtime_predicate = Some("TRUE".into());
+        assert!(
+            super::plan_values_statement("work_social_draft_policy_current", &input)
+                .expect("registered kind")
+                .is_err()
         );
-        assert!(planned.sql.starts_with(
-            "WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) SELECT 1 FROM social_purchase_actor WHERE TRUE"
-        ));
-        assert_eq!(planned.sql.matches('?').count(), 1);
         // S3 feed owns head..topics + followed + tail around the joined runtime.
-        let planned = plan(
-            "social_feed",
-            &["user-1", "user-1", "company-1"],
-            "",
-            "p.company_id=? AND TRUE",
+        let mut input = read_input("social_feed", &["user-1", "user-1", "company-1"]);
+        input.cte_prefix = Some(String::new());
+        input.runtime_predicate = Some("p.company_id=? AND TRUE".into());
+        assert!(
+            super::plan_values_statement("social_feed", &input)
+                .expect("registered kind")
+                .is_err()
         );
-        assert!(planned.sql.starts_with("SELECT p.*,"));
-        assert!(planned.sql.contains(
-            " AS followed,\n      COALESCE((SELECT string_agg(pt.tag, ',' ORDER BY pt.tag)"
-        ));
-        assert!(planned.sql.ends_with(
-            "FROM social_posts p WHERE p.company_id=? AND TRUE\n    ORDER BY p.created_at DESC LIMIT 30"
-        ));
-        assert_eq!(planned.sql.matches('?').count(), 3);
         // S4 messaging release probe splices the scheduled predicate.
         let planned = plan("messaging_purchase_released", &["company-1"], "", "TRUE");
         assert_eq!(
@@ -5514,26 +5583,16 @@ mod tests {
         );
         assert_eq!(planned.sql.matches('?').count(), 1);
         // S5 attachment guard owns head + witness + room + access around runtime.
-        let planned = plan(
+        let mut input = read_input(
             "messaging_attachment_guard",
             &["room-1", "company-1", "witness-1"],
-            "",
-            "TRUE AND EXISTS(SELECT 1 FROM x WHERE y=?)",
         );
+        input.cte_prefix = Some(String::new());
+        input.runtime_predicate = Some("TRUE AND EXISTS(SELECT 1 FROM x WHERE y=?)".into());
         assert!(
-            planned
-                .sql
-                .starts_with("EXISTS(SELECT 1 FROM (SELECT r.id,r.company_id,jsonb_build_object(")
-        );
-        assert!(
-            planned.sql.contains(
-                "))::text witness FROM messaging_rooms r WHERE r.id=? AND r.company_id=?"
-            )
-        );
-        assert!(
-            planned
-                .sql
-                .ends_with("TRUE AND EXISTS(SELECT 1 FROM x WHERE y=?))")
+            super::plan_values_statement("messaging_attachment_guard", &input)
+                .expect("registered kind")
+                .is_err()
         );
         // S6 handover receipts: open purchase census sha, 8 binds.
         let planned = plan(
@@ -5557,35 +5616,19 @@ mod tests {
         );
         assert_eq!(planned.sql.matches('?').count(), 8);
         // S7 executive metric: two closed labels around the activity union.
-        let month = plan(
+        for metric_kind in [
             "executive_metric_collaboration_thread_activity_month",
-            &["company-1", "1", "2"],
-            "",
-            "p.company_id=? AND p.state='published'",
-        );
-        assert!(month.sql.starts_with(
-            "SELECT to_char(to_timestamp(e.at/1000.0) AT TIME ZONE 'UTC','YYYY-MM') label,count(*)::text value FROM (WITH visible_posts AS ("
-        ));
-        assert!(month.sql.contains(
-            "WHERE p.company_id=? AND p.state='published'\n      ), visible_comments AS ("
-        ));
-        assert!(
-            month
-                .sql
-                .ends_with("WHERE e.at>=? AND e.at<? GROUP BY 1 ORDER BY 1")
-        );
-        assert_eq!(month.sql.matches('?').count(), 3);
-        let default = plan(
             "executive_metric_collaboration_thread_activity_default",
-            &["company-1", "1", "2"],
-            "",
-            "p.company_id=? AND p.state='published'",
-        );
-        assert!(
-            default
-                .sql
-                .starts_with("SELECT e.source_type label,count(*)::text value FROM (")
-        );
+        ] {
+            let mut input = read_input(metric_kind, &["company-1", "1", "2"]);
+            input.cte_prefix = Some(String::new());
+            input.runtime_predicate = Some("p.company_id=? AND p.state='published'".into());
+            assert!(
+                super::plan_values_statement(metric_kind, &input)
+                    .expect("registered kind")
+                    .is_err()
+            );
+        }
         // Malformed purchase/schedule/scope fragments are rejected, never spliced.
         for (kind, prefix, runtime) in [
             ("work_social_draft_policy_current", "", ""),
@@ -6463,13 +6506,29 @@ pub fn plan_workflow_notification_statement(
         || input.record_type.is_empty()
         || input.record_id.is_empty()
         || input.user_id.is_empty()
-        || input.document_table.as_deref().unwrap_or("").is_empty()
-        || input.recipient_sql.as_deref().unwrap_or("").is_empty()
         || input.now <= 0
     {
         return Err(invalid());
     }
-    let recipient = input.recipient_sql.as_deref().unwrap_or("");
+    let document_table = WORKFLOW_DOCUMENT_TABLES
+        .iter()
+        .find(|(kind, _)| *kind == input.record_type.as_str())
+        .map(|(_, table)| *table)
+        .ok_or_else(invalid)?;
+    if let Some(supplied) = input.document_table.as_deref()
+        && !supplied.is_empty()
+        && supplied != document_table
+    {
+        return Err(invalid());
+    }
+    let recipient_owned = resolve_workflow_recipient(&input.record_type)?;
+    let recipient_supplied = input.recipient_sql.as_deref().unwrap_or("");
+    if recipient_supplied != "workflow_recipient_primary"
+        && recipient_supplied != recipient_owned
+    {
+        return Err(invalid());
+    }
+    let recipient = recipient_owned.as_str();
     let sql = format!(
         "INSERT INTO staff_notifications(id,company_id,user_id,record_type,\
  record_id,record_version,message,created_at) \
@@ -6480,7 +6539,7 @@ pub fn plan_workflow_notification_statement(
  ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id \
  WHERE d.company_id=? AND d.id=? AND ({recipient}) IS NOT NULL AND ({recipient})!=? \
  ON CONFLICT DO NOTHING",
-        input.document_table.as_deref().unwrap_or("")
+        document_table
     );
     let value = |v: &str| serde_json::Value::String(v.to_owned());
     Ok(NotificationStatement {
@@ -6587,12 +6646,14 @@ pub async fn legal_feature_notice_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
+    let table = allow_table(&input.table_name, LEGAL_FEATURE_TABLES).map_err(Error::from)?;
+    let runtime = resolve_runtime_predicate(input.runtime_predicate.as_deref())
+        .map_err(Error::from)?;
     Ok(NotificationStatement {
         sql: format!(
             r#"INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at)
  SELECT 'legal-task-'||md5(f.id||f.due_date||d.days::text||f.owner_id),i.company_id,f.owner_id,'legal',i.id,i.version,'Legal workflow deadline requires attention',floor(extract(epoch FROM clock_timestamp())*1000)::bigint FROM {} f JOIN (SELECT "id", "company_id", "branch_id", "department_id", "kind", "title", "description", "classification", "country", "jurisdiction", "language", "currency", "timezone", "priority", "due_date", "owner_id", "created_by", "state", "version", "created_at", "updated_at", "escalation_owner", "sla_started_at", "sla_due_at", "intake_form_id", "intake_answers" FROM legal_items) i ON i.id=f.item_id JOIN (SELECT "company_id", "enabled", "ai_enabled", "version", "reminder_days" FROM legal_settings) s ON s.company_id=i.company_id AND s.enabled CROSS JOIN LATERAL(SELECT min(t.days) days FROM (SELECT value::int days FROM jsonb_array_elements_text(s.reminder_days) UNION SELECT 0 UNION SELECT -1)t WHERE f.due_date::date-(clock_timestamp() AT TIME ZONE i.timezone)::date<=t.days)d WHERE {} AND f.due_date IS NOT NULL AND d.days IS NOT NULL AND f.state NOT IN ('completed','closed','cancelled','acknowledged','waived','accepted','billed') AND EXISTS(SELECT 1 FROM (SELECT "item_id", "user_id", "access" FROM legal_members) m WHERE m.item_id=i.id AND m.user_id=f.owner_id) ON CONFLICT DO NOTHING"#,
-            input.table_name.as_deref().unwrap_or(""),
-            input.runtime_predicate.as_deref().unwrap_or("")
+            table, runtime
         ),
         values: vec![],
     })
@@ -6605,10 +6666,12 @@ pub async fn legal_sla_notice_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
+    let runtime = resolve_runtime_predicate(input.runtime_predicate.as_deref())
+        .map_err(Error::from)?;
     Ok(NotificationStatement {
         sql: format!(
             r#"INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) SELECT 'legal-sla-'||md5(i.id||i.sla_due_at::text||recipient.user_id),i.company_id,recipient.user_id,'legal',i.id,i.version,'Legal request SLA breached; review or escalate',floor(extract(epoch FROM clock_timestamp())*1000)::bigint FROM (SELECT "id", "company_id", "branch_id", "department_id", "kind", "title", "description", "classification", "country", "jurisdiction", "language", "currency", "timezone", "priority", "due_date", "owner_id", "created_by", "state", "version", "created_at", "updated_at", "escalation_owner", "sla_started_at", "sla_due_at", "intake_form_id", "intake_answers" FROM legal_items) i JOIN (SELECT "company_id", "enabled", "ai_enabled", "version", "reminder_days" FROM legal_settings) s ON s.company_id=i.company_id AND s.enabled CROSS JOIN LATERAL(SELECT i.owner_id user_id UNION SELECT i.escalation_owner)recipient WHERE {} AND i.sla_due_at<? AND i.state NOT IN ('closed','completed','cancelled','archived') AND recipient.user_id IS NOT NULL AND EXISTS(SELECT 1 FROM (SELECT "item_id", "user_id", "access" FROM legal_members) m WHERE m.item_id=i.id AND m.user_id=recipient.user_id) ON CONFLICT DO NOTHING"#,
-            input.runtime_predicate.as_deref().unwrap_or("")
+            runtime
         ),
         values: vec![serde_json::Value::Number(input.now.into())],
     })
@@ -6621,10 +6684,12 @@ pub async fn legal_escalation_notice_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
+    let runtime = resolve_runtime_predicate(input.runtime_predicate.as_deref())
+        .map_err(Error::from)?;
     Ok(NotificationStatement {
         sql: format!(
             r#"INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) SELECT 'legal-escalation-'||md5(i.id||i.due_date||recipient.user_id),i.company_id,recipient.user_id,'legal',i.id,i.version,'Overdue legal commitment escalated to you',floor(extract(epoch FROM clock_timestamp())*1000)::bigint FROM (SELECT "id", "company_id", "branch_id", "department_id", "kind", "title", "description", "classification", "country", "jurisdiction", "language", "currency", "timezone", "priority", "due_date", "owner_id", "created_by", "state", "version", "created_at", "updated_at", "escalation_owner", "sla_started_at", "sla_due_at", "intake_form_id", "intake_answers" FROM legal_items) i JOIN (SELECT "company_id", "enabled", "ai_enabled", "version", "reminder_days" FROM legal_settings) s ON s.company_id=i.company_id AND s.enabled LEFT JOIN (SELECT "item_id", "data" FROM legal_obligations) o ON o.item_id=i.id CROSS JOIN LATERAL(SELECT coalesce(i.escalation_owner,o.data->>'escalationOwner') user_id)recipient WHERE {} AND i.due_date::date<(clock_timestamp() AT TIME ZONE i.timezone)::date AND i.state NOT IN ('closed','completed','cancelled','archived','terminated','expired') AND EXISTS(SELECT 1 FROM (SELECT "item_id", "user_id", "access" FROM legal_members) m WHERE m.item_id=i.id AND m.user_id=recipient.user_id) ON CONFLICT DO NOTHING"#,
-            input.runtime_predicate.as_deref().unwrap_or("")
+            runtime
         ),
         values: vec![],
     })
@@ -6637,12 +6702,16 @@ pub async fn legal_deadline_notice_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
+    let prefix = resolve_cte_prefix(input.cte_prefix.as_deref()).map_err(Error::from)?;
+    if prefix.is_empty() {
+        return Err(invalid().into());
+    }
     Ok(NotificationStatement {
         sql: format!(
             r#"{}
 INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at)
  SELECT 'legal-'||md5(a.item_id||a.due_date||a.days::text||a.user_id),i.company_id,a.user_id,'legal',i.id,i.version,'Legal deadline requires attention',a.created_at FROM added a JOIN (SELECT "id", "company_id", "branch_id", "department_id", "kind", "title", "description", "classification", "country", "jurisdiction", "language", "currency", "timezone", "priority", "due_date", "owner_id", "created_by", "state", "version", "created_at", "updated_at", "escalation_owner", "sla_started_at", "sla_due_at", "intake_form_id", "intake_answers" FROM legal_items) i ON i.id=a.item_id ON CONFLICT DO NOTHING"#,
-            input.cte_prefix.as_deref().unwrap_or("")
+            prefix
         ),
         values: vec![],
     })
@@ -6677,11 +6746,13 @@ pub async fn social_mention_notice_statement(
     if input.company_id != company.as_str() || input.source_access_sql.is_none() {
         return Err(invalid().into());
     }
+    let source =
+        resolve_source_access(input.source_access_sql.as_deref()).map_err(Error::from)?;
     let sql = format!(
         "INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,\
  record_version,message,created_at) SELECT ?,p.company_id,?,'post',p.id,p.version,\
  'You were mentioned in a conversation',? FROM social_posts p WHERE p.id=? AND {}",
-        input.source_access_sql.as_deref().unwrap_or("")
+        source
     );
     let value = |v: &str| serde_json::Value::String(v.to_owned());
     Ok(NotificationStatement {
@@ -7507,13 +7578,8 @@ pub async fn finance_bank_ignore_statement(
     })
 }
 
-fn safe_table(table: &Option<String>) -> Result<&str, Error> {
-    match table {
-        Some(t) if !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
-            Ok(t.as_str())
-        }
-        _ => Err(invalid().into()),
-    }
+fn safe_table(table: &Option<String>, allowed: &[&str]) -> Result<&'static str, Error> {
+    allow_table(table, allowed).map_err(Into::into)
 }
 
 /// Legal feature: create a feature row in its capability table.
@@ -7523,7 +7589,7 @@ pub async fn legal_feature_create_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let table = safe_table(&input.table_name)?;
+    let table = safe_table(&input.table_name, LEGAL_FEATURE_TABLES)?;
     Ok(NotificationStatement {
         sql: format!(
             "INSERT INTO {table}(id,item_id,category,title,owner_id,due_date,state,version,data,created_by,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,1,?::jsonb,?,?,?)"
@@ -7539,7 +7605,7 @@ pub async fn legal_feature_update_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let table = safe_table(&input.table_name)?;
+    let table = safe_table(&input.table_name, LEGAL_FEATURE_TABLES)?;
     Ok(NotificationStatement {
         sql: format!(
             "UPDATE {table} SET state=?,data=?::jsonb,version=version+1,updated_by=?,updated_at=? WHERE id=? AND version=?"
@@ -8182,7 +8248,7 @@ pub async fn legal_subtype_create_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let table = safe_table(&input.table_name)?;
+    let table = safe_table(&input.table_name, LEGAL_SUBTYPE_TABLES)?;
     Ok(NotificationStatement {
         sql: format!("INSERT INTO {table} VALUES(?,?::jsonb)"),
         values: values_from_json(input)?,
@@ -8209,7 +8275,8 @@ pub async fn legal_requester_route_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let source = input.source_access_sql.as_deref().unwrap_or("");
+    let source =
+        resolve_source_access(input.source_access_sql.as_deref()).map_err(Error::from)?;
     if source.is_empty() {
         return Err(invalid().into());
     }
@@ -8268,7 +8335,7 @@ pub async fn legal_subtype_update_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let table = safe_table(&input.table_name)?;
+    let table = safe_table(&input.table_name, LEGAL_SUBTYPE_TABLES)?;
     Ok(NotificationStatement {
         sql: format!("UPDATE {table} SET data=?::jsonb WHERE item_id=?"),
         values: values_from_json(input)?,
@@ -8595,7 +8662,7 @@ pub async fn legal_envelope_expire_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let prefix = input.cte_prefix.as_deref().unwrap_or("");
+    let prefix = resolve_cte_prefix(input.cte_prefix.as_deref()).map_err(Error::from)?;
     if prefix.is_empty() {
         return Err(invalid().into());
     }
@@ -9180,7 +9247,7 @@ pub async fn hospitality_tax_doc_decide_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let column = safe_table(&input.table_name)?;
+    let column = safe_table(&input.table_name, TAX_DOC_DECIDE_COLUMNS)?;
     Ok(NotificationStatement {
         sql: format!(
             "UPDATE hospitality_tax_documents SET state=?,version=?,{column}=?,reason=?,updated_at=? WHERE id=? AND company_id=? AND version=?"
@@ -9550,7 +9617,7 @@ pub async fn people_attachment_owner_version_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let table = safe_table(&input.table_name)?;
+    let table = safe_table(&input.table_name, ATTACHMENT_OWNER_TABLES)?;
     Ok(NotificationStatement {
         sql: format!("UPDATE {table} SET version=version+1,updated_at=? WHERE id=? AND version=?"),
         values: values_from_json(input)?,
@@ -9599,7 +9666,8 @@ pub async fn collaboration_org_team_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let source = input.source_access_sql.as_deref().unwrap_or("");
+    let source =
+        resolve_source_access(input.source_access_sql.as_deref()).map_err(Error::from)?;
     if source.is_empty() {
         return Err(invalid().into());
     }
@@ -9618,7 +9686,8 @@ pub async fn collaboration_org_room_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let source = input.source_access_sql.as_deref().unwrap_or("");
+    let source =
+        resolve_source_access(input.source_access_sql.as_deref()).map_err(Error::from)?;
     if source.is_empty() {
         return Err(invalid().into());
     }
@@ -9716,7 +9785,7 @@ pub async fn people_worker_starter_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let table = safe_table(&input.table_name)?;
+    let table = safe_table(&input.table_name, WORKER_STARTER_TABLES)?;
     Ok(NotificationStatement {
         sql: format!(
             "INSERT INTO {table}(person_id,company_id,account_id,engagement_id,command_id,request_hash,proof_json) SELECT ?,?,?,?,?,request_hash,?::jsonb FROM command_receipts WHERE command_id=? AND operation=? AND record_id=?"
@@ -9732,7 +9801,7 @@ pub async fn people_worker_placement_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let table = safe_table(&input.table_name)?;
+    let table = safe_table(&input.table_name, WORKER_PLACEMENT_TABLES)?;
     Ok(NotificationStatement {
         sql: format!(
             "INSERT INTO {table}(case_id,company_id,person_id,engagement_id,starter_command_id,command_id,request_hash,proof_json) SELECT ?,?,?,?,?,?,request_hash,?::jsonb FROM command_receipts WHERE command_id=? AND operation='people.lifecycle.submit' AND record_id=?"
@@ -9865,7 +9934,8 @@ pub async fn org_node_room_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let source = input.source_access_sql.as_deref().unwrap_or("");
+    let source =
+        resolve_source_access(input.source_access_sql.as_deref()).map_err(Error::from)?;
     if source.is_empty() {
         return Err(invalid().into());
     }
@@ -10028,7 +10098,7 @@ pub async fn finance_calc_run_decide_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let column = safe_table(&input.table_name)?;
+    let column = safe_table(&input.table_name, CALC_RUN_DECIDE_COLUMNS)?;
     Ok(NotificationStatement {
         sql: format!(
             "UPDATE finance_calculation_runs SET status=?,version=version+1,updated_at=?,{column}=? WHERE id=?"

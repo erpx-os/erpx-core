@@ -220,6 +220,7 @@ impl HandbookUnit for PgHandbookUnit<'_> {
             actor.user_id.as_str(),
             &record,
             &request,
+            actor.company_id.as_str(),
         )
         .await?;
         self.operation = Some(operation);
@@ -304,6 +305,7 @@ impl HandbookUnit for PgHandbookUnit<'_> {
                 key: key.as_str(),
                 operation,
                 actor: actor.user_id.as_str(),
+                company: actor.company_id.as_str(),
                 assignment: self.scope.assignment_id.as_str(),
                 record_id: &receipt.id,
                 record_version: receipt.version,
@@ -342,6 +344,7 @@ impl HandbookUnit for PgHandbookUnit<'_> {
             actor.user_id.as_str(),
             &record,
             &request,
+            actor.company_id.as_str(),
         )
         .await?;
         if value.is_none() {

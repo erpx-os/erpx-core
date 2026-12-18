@@ -177,6 +177,7 @@ pub async fn discard_file<P: MessagingFileDiscardPort + ?Sized>(
         actor.user_id.as_str(),
         &before.room_id,
         &request,
+        actor.company_id.as_str(),
     )
     .await?
     {
@@ -234,6 +235,7 @@ pub async fn discard_file<P: MessagingFileDiscardPort + ?Sized>(
             key: command_key,
             operation: DISCARD_OPERATION,
             actor: actor.user_id.as_str(),
+            company: actor.company_id.as_str(),
             assignment: assignment_id,
             record_id: &before.room_id,
             record_version: before.room_version,

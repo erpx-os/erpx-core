@@ -20,7 +20,7 @@ use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
 use serde_json::{Value, json};
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
-use sqlx::{AssertSqlSafe, Connection, PgConnection};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::sync::Arc;
 
 pub(crate) type Error = PgTransactionError<BusinessError>;
@@ -83,30 +83,50 @@ fn render(sql: &str) -> String {
 
 type BoundQuery<'q> = Query<'q, sqlx::Postgres, PgArguments>;
 
-fn bind(query: BoundQuery<'_>, value: Value) -> BoundQuery<'_> {
+fn bind(query: BoundQuery<'_>, value: Value) -> Result<BoundQuery<'_>, BusinessError> {
     match value {
-        Value::Null => query.bind(Option::<&str>::None),
-        Value::Bool(flag) => query.bind(flag),
-        Value::Number(number) => match number.as_i64() {
-            Some(integer) => query.bind(integer),
-            None => query.bind(number.as_f64().unwrap_or(0.0)),
-        },
-        Value::String(text) => query.bind(text),
-        Value::Array(items) => {
-            if items.iter().all(|item| matches!(item, Value::String(_))) {
-                let values: Vec<String> = items
-                    .into_iter()
-                    .map(|item| item.as_str().unwrap_or_default().to_owned())
-                    .collect();
-                query.bind(values)
-            } else if items.iter().all(|item| matches!(item, Value::Number(_))) {
-                let values: Vec<i64> = items.into_iter().filter_map(|item| item.as_i64()).collect();
-                query.bind(values)
+        Value::Null => Ok(query.bind(Option::<&str>::None)),
+        Value::Bool(flag) => Ok(query.bind(flag)),
+        Value::Number(number) => {
+            if let Some(integer) = number.as_i64() {
+                Ok(query.bind(integer))
+            } else if number.is_u64() {
+                Err(native_command::invalid())
             } else {
-                query.bind(Value::Array(items).to_string())
+                match number.as_f64() {
+                    Some(float) if float.is_finite() => Ok(query.bind(float)),
+                    _ => Err(native_command::invalid()),
+                }
             }
         }
-        Value::Object(_) => query.bind(value.to_string()),
+        Value::String(text) => Ok(query.bind(text)),
+        Value::Array(items) => {
+            if items.is_empty() {
+                return Err(native_command::invalid());
+            }
+            if items.iter().all(|item| matches!(item, Value::String(_))) {
+                let mut values = Vec::with_capacity(items.len());
+                for item in &items {
+                    match item.as_str() {
+                        Some(text) => values.push(text.to_owned()),
+                        None => return Err(native_command::invalid()),
+                    }
+                }
+                Ok(query.bind(values))
+            } else if items.iter().all(|item| matches!(item, Value::Number(_))) {
+                let mut values = Vec::with_capacity(items.len());
+                for item in &items {
+                    match item.as_i64() {
+                        Some(integer) => values.push(integer),
+                        None => return Err(native_command::invalid()),
+                    }
+                }
+                Ok(query.bind(values))
+            } else {
+                Ok(query.bind(Value::Array(items).to_string()))
+            }
+        }
+        Value::Object(_) => Ok(query.bind(value.to_string())),
     }
 }
 
@@ -128,7 +148,7 @@ impl NativeCommandRepository for PgNativeCommandRepository<'_> {
             let rendered = render(sql);
             let mut query = sqlx::query(AssertSqlSafe(rendered.as_str()));
             for value in values {
-                query = bind(query, value.clone());
+                query = bind(query, value.clone())?;
             }
             let result = query
                 .execute(&mut *self.connection)
@@ -153,7 +173,13 @@ struct Receipt {
 }
 
 impl Receipt {
-    fn from_command(command: &NativeCommand, key: &str, rows: u64, company: &str) -> Result<Self, Error> {
+    fn from_command(
+        command: &NativeCommand,
+        _key: &str,
+        rows: u64,
+        company: &str,
+        actor: &str,
+    ) -> Result<Self, Error> {
         let operation = command
             .operation
             .clone()
@@ -162,18 +188,40 @@ impl Receipt {
             .record_id
             .clone()
             .unwrap_or_else(|| command.kind.clone());
-        let request_hash = command
-            .request_hash
-            .clone()
-            .unwrap_or_else(|| key.to_owned());
+        if let Some(body_company) = command
+            .authority
+            .as_ref()
+            .and_then(|value| value.get("companyId"))
+            .and_then(Value::as_str)
+            && body_company != company
+        {
+            return Err(native_command::context_invalid().into());
+        }
+        let canonical = json!({
+            "kind": command.kind,
+            "operation": operation,
+            "recordId": record_id,
+            "target": command.target,
+            "predicate": command.predicate,
+            "values": command.values,
+            "followups": command
+                .followups
+                .iter()
+                .map(|followup| json!({
+                    "kind": followup.kind,
+                    "values": followup.values,
+                    "target": followup.target,
+                    "predicate": followup.predicate,
+                }))
+                .collect::<Vec<_>>(),
+        });
+        let request_hash =
+            crate::adapters::command_ledger::fingerprint_value(&operation, &canonical);
         let result = command
             .result
             .clone()
             .unwrap_or_else(|| json!({"kind": command.kind, "rows": rows}));
-        let authority = command
-            .authority
-            .clone()
-            .unwrap_or_else(|| json!({"companyId": company}));
+        let authority = json!({"companyId": company, "userId": actor});
         let record_version = result
             .get("version")
             .and_then(Value::as_i64)
@@ -226,6 +274,49 @@ pub(crate) struct LedgerWrite<'a> {
     pub(crate) rows: u64,
 }
 
+async fn replay_receipt(
+    connection: &mut PgConnection,
+    key: &str,
+    identity: &Receipt,
+    company: &str,
+    actor: &str,
+) -> Result<Option<Value>, Error> {
+    let row = sqlx::query(
+        "SELECT operation,actor_id,request_hash,record_id,result_json,authority_json FROM command_receipts WHERE command_id=$1 FOR SHARE",
+    )
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let stored_operation: String = row.try_get(0)?;
+    let stored_actor: String = row.try_get(1)?;
+    let stored_hash: String = row.try_get(2)?;
+    let stored_record: String = row.try_get(3)?;
+    let raw: Option<String> = row.try_get(4)?;
+    let authority: Option<String> = row.try_get(5)?;
+    let stored_company = authority
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|value| value.get("companyId").and_then(Value::as_str).map(str::to_owned));
+    if stored_operation != identity.operation
+        || stored_actor != actor
+        || stored_hash != identity.request_hash
+        || stored_record != identity.record_id
+        || stored_company.as_deref() != Some(company)
+    {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "IDEMPOTENCY_CONFLICT",
+            "This command key belongs to a different request.",
+        )
+        .into());
+    }
+    let raw = raw.ok_or_else(|| invalid())?;
+    serde_json::from_str(&raw).map(Some).map_err(|_| invalid())
+}
+
 pub(crate) async fn write_ledger(
     connection: &mut PgConnection,
     write: LedgerWrite<'_>,
@@ -244,7 +335,7 @@ pub(crate) async fn write_ledger(
         "COLLABORATION_NATIVE_UNIT_REQUIRED",
     )
     .await?;
-    let receipt = Receipt::from_command(command, key, rows, company)?;
+    let receipt = Receipt::from_command(command, key, rows, company, actor)?;
     let stored = sqlx::query_scalar::<_, String>(
         RECEIPT_SQL,
     )
@@ -333,19 +424,22 @@ impl<C: Clock + Send + Sync + 'static> PgCollaborationNativeBackend<C> {
         request: &NativeCommandHttpRequest<'_>,
     ) -> Result<(String, String, String, NativeCommand, String, i64), BusinessError> {
         let company = header(request.headers, "x-erpx-context-company")
-            .or_else(|| {
-                request
-                    .command
-                    .authority
-                    .as_ref()
-                    .and_then(|value| value.get("companyId"))
-                    .and_then(Value::as_str)
-            })
             .ok_or_else(native_command::context_invalid)?
             .to_owned();
         require_company(&company)?;
+        if let Some(body_company) = request
+            .command
+            .authority
+            .as_ref()
+            .and_then(|value| value.get("companyId"))
+            .and_then(Value::as_str)
+            && body_company != company
+        {
+            return Err(native_command::context_invalid());
+        }
         let actor = header(request.headers, "x-erpx-context-user")
-            .unwrap_or("system")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(native_command::context_invalid)?
             .to_owned();
         let assignment = header(request.headers, "x-erpx-context-assignment")
             .unwrap_or("")
@@ -383,26 +477,33 @@ impl<C: Clock + Send + Sync + 'static> PgCollaborationNativeBackend<C> {
                 let actor = actor_owned.clone();
                 let assignment = assignment_owned.clone();
                 Box::pin(async move {
-                    let rows = {
-                        let mut repository = PgNativeCommandRepository::new(connection);
-                        execute_native_command(&command, &key, &mut repository)
-                            .await?
-                            .rows
-                    };
-                    let result = write_ledger(
-                        connection,
-                        LedgerWrite {
-                            key: &key,
-                            actor: &actor,
-                            assignment: &assignment,
-                            company: &company,
-                            now,
-                            command: &command,
-                            rows,
-                        },
-                    )
-                    .await?;
-                    Ok((result, rows))
+                    let identity = Receipt::from_command(&command, &key, 0, &company, &actor)?;
+                    match replay_receipt(connection, &key, &identity, &company, &actor).await? {
+                        Some(stored) => Ok((stored, 0)),
+                        None => {
+                            let rows = {
+                                let mut repository =
+                                    PgNativeCommandRepository::new(connection);
+                                execute_native_command(&command, &key, &mut repository)
+                                    .await?
+                                    .rows
+                            };
+                            let result = write_ledger(
+                                connection,
+                                LedgerWrite {
+                                    key: &key,
+                                    actor: &actor,
+                                    assignment: &assignment,
+                                    company: &company,
+                                    now,
+                                    command: &command,
+                                    rows,
+                                },
+                            )
+                            .await?;
+                            Ok((result, rows))
+                        }
+                    }
                 })
             })
             .await
@@ -419,7 +520,8 @@ impl<C: Clock + Send + Sync + 'static> PgCollaborationNativeBackend<C> {
         now: i64,
     ) -> Result<Value, BusinessError> {
         let family = admit(command)?;
-        let receipt = Receipt::from_command(command, key, 0, company).map_err(business)?;
+        let receipt =
+            Receipt::from_command(command, key, 0, company, actor).map_err(business)?;
         let receipt_index = family.len();
         let mut statements: Vec<Value> = family
             .iter()
@@ -552,5 +654,104 @@ mod tests {
             render("INSERT INTO t(a,b,c) VALUES(?,?,?::jsonb)"),
             "INSERT INTO t(a,b,c) VALUES($1,$2,$3::jsonb)"
         );
+    }
+
+    #[test]
+    fn receipt_hash_is_derived_and_authority_is_server_built() {
+        let command = NativeCommand::parse(&json!({
+            "kind":"msg_room_insert",
+            "values":["r-1"],
+            "authority":{"companyId":"company-1","userId":"mallory"}
+        }))
+        .unwrap();
+        let receipt =
+            Receipt::from_command(&command, "key-0001", 1, "company-1", "user-1").unwrap();
+        assert_eq!(receipt.request_hash.len(), 64);
+        assert!(receipt.request_hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(receipt.request_hash, "key-0001");
+        let authority: Value = serde_json::from_str(&receipt.authority_json).unwrap();
+        assert_eq!(authority["companyId"], json!("company-1"));
+        assert_eq!(authority["userId"], json!("user-1"));
+        let other = NativeCommand::parse(&json!({
+            "kind":"msg_room_insert",
+            "values":["r-2"],
+            "authority":{"companyId":"company-1"}
+        }))
+        .unwrap();
+        assert_ne!(
+            Receipt::from_command(&other, "key-0001", 1, "company-1", "user-1")
+                .unwrap()
+                .request_hash,
+            receipt.request_hash
+        );
+        let foreign = NativeCommand::parse(&json!({
+            "kind":"msg_room_insert",
+            "values":["r-1"],
+            "authority":{"companyId":"company-2"}
+        }))
+        .unwrap();
+        assert!(Receipt::from_command(&foreign, "key-0001", 1, "company-1", "user-1").is_err());
+    }
+
+    #[test]
+    fn resolve_rejects_body_company_and_missing_actor() {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        use erpx_platform_shared_server::public::CommandKey;
+        let pool = connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:1/postgres")
+                .unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap();
+        let backend = PgCollaborationNativeBackend::new(
+            pool,
+            Arc::new(crate::adapters::push_session_backend::SystemPushClock),
+        );
+        let key = CommandKey::new("key-0001").unwrap();
+        let mut headers = erpx_platform_runtime_server::public::http_support::HeaderMap::new();
+        let body_only = NativeCommand::parse(&json!({
+            "kind":"msg_room_insert",
+            "values":["r-1"],
+            "authority":{"companyId":"company-1"}
+        }))
+        .unwrap();
+        let request = NativeCommandHttpRequest {
+            host: "",
+            holding_slug: "",
+            headers: &headers,
+            command: &body_only,
+            key: &key,
+        };
+        assert!(backend.resolve(&request).is_err());
+        headers.insert(
+            "x-erpx-context-company",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_str(
+                "company-1",
+            )
+            .unwrap(),
+        );
+        assert!(backend.resolve(&request).is_err());
+        headers.insert(
+            "x-erpx-context-user",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_str("user-1")
+                .unwrap(),
+        );
+        assert!(backend.resolve(&request).is_ok());
+        let mismatched = NativeCommand::parse(&json!({
+            "kind":"msg_room_insert",
+            "values":["r-1"],
+            "authority":{"companyId":"company-2"}
+        }))
+        .unwrap();
+        let request = NativeCommandHttpRequest {
+            host: "",
+            holding_slug: "",
+            headers: &headers,
+            command: &mismatched,
+            key: &key,
+        };
+        assert!(backend.resolve(&request).is_err());
     }
 }
