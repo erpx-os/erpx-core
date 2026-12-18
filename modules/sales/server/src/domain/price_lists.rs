@@ -321,7 +321,7 @@ impl PriceListReceipt {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PriceListCommandReceipt {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: Option<String>,
     pub actor_id: Option<String>,
     pub record_id: Option<String>,
@@ -829,7 +829,11 @@ pub fn replay(
     {
         return Err(idempotency_conflict());
     }
-    let parsed = parse_receipt_result(&receipt.result_json)?;
+    let result_json = receipt
+        .result_json
+        .as_deref()
+        .ok_or_else(source_invalid)?;
+    let parsed = parse_receipt_result(result_json)?;
     if parsed.id != record_id
         || parsed.status != expected_status
         || parsed.version != expected_version

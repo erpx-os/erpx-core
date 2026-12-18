@@ -25,7 +25,7 @@ struct ReceiptImage {
     record_id: String,
     request_hash: String,
     authority_json: String,
-    result_json: String,
+    result_json: Option<String>,
     created_at: i64,
 }
 
@@ -61,7 +61,7 @@ impl PgRecordOrigin {
             self.image.record_id.as_str(),
             self.image.request_hash.as_str(),
             self.image.authority_json.as_str(),
-            self.image.result_json.as_str(),
+            self.image.result_json.as_deref().unwrap_or_default(),
             self.result.as_str(),
             self.transaction_id.as_str(),
             self.database_identity.as_str(),
@@ -161,7 +161,10 @@ async fn read_record_origin_impl(
     {
         return Ok(None);
     }
-    let result = CommandJson::parse(&image.result_json).map_err(|_| invalid_origin())?;
+    let result = CommandJson::parse(
+        image.result_json.as_deref().ok_or_else(invalid_origin)?,
+    )
+    .map_err(|_| invalid_origin())?;
     Ok(Some(PgRecordOrigin {
         request,
         image,

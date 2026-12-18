@@ -1160,7 +1160,9 @@ pub async fn assign_flow_primary<V: FlowAssignViewPort, P: FlowAssignPorts>(
         if stored_hash != assign_request_hash(actor, kind, id, input)? {
             return Err(idempotency_conflict().into());
         }
-        let result_text: String = row.try_get("result_json")?;
+        let result_text: Option<String> = row.try_get("result_json")?;
+        let result_text = result_text
+            .ok_or_else(|| PersistenceError::new("FLOW_ASSIGN_RECEIPT_INVALID"))?;
         return Ok(serde_json::from_str(&result_text)
             .map_err(|_| PersistenceError::new("FLOW_ASSIGN_RECEIPT_INVALID"))?);
     }

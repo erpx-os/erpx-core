@@ -28,7 +28,7 @@ pub type GpoFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send 
 #[derive(Clone, Debug)]
 pub struct GpoReceiptSnapshot {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: String,
     pub actor_id: String,
     pub record_id: String,
@@ -377,8 +377,10 @@ fn receipt_result(
     {
         return Err(idempotency_conflict());
     }
-    let result: Value =
-        serde_json::from_str(&receipt.result_json).map_err(|_| readback_invalid())?;
+    let result: Value = serde_json::from_str(
+        receipt.result_json.as_deref().ok_or_else(readback_invalid)?,
+    )
+    .map_err(|_| readback_invalid())?;
     let _ = key;
     Ok(Some(result))
 }

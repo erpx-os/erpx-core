@@ -139,8 +139,10 @@ fn replay(
     if receipt.record_id.as_deref() != Some(order_id) {
         return Err(source_invalid());
     }
-    let parsed: SalesCancellationReceipt =
-        serde_json::from_str(&receipt.result_json).map_err(|_| source_invalid())?;
+    let parsed: SalesCancellationReceipt = serde_json::from_str(
+        receipt.result_json.as_deref().ok_or_else(source_invalid)?,
+    )
+    .map_err(|_| source_invalid())?;
     parsed.validate(order_id, expected_version)?;
     Ok(Some(parsed))
 }

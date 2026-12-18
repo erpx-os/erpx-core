@@ -467,9 +467,15 @@ impl<'c, A: PgCommandAuthority, C: Clock + Sync, Ids: IdentifierSource>
                 .verify_command(self.connection, actor, command, CommandDisposition::Replay)
                 .await?;
             self.require_same(command, actor).await?;
-            let result = canonical_guest_account_json(&CommandJson::parse(
-                &row.try_get::<String, _>("result_json")?,
-            )?)?;
+            let result_text: Option<String> = row.try_get("result_json")?;
+            let result_text = result_text.ok_or_else(|| {
+                BusinessError::new(
+                    FailureKind::Unavailable,
+                    "COMMAND_RECEIPT_TOO_LARGE",
+                    "The retained command exceeds the bounded receipt reader.",
+                )
+            })?;
+            let result = canonical_guest_account_json(&CommandJson::parse(&result_text)?)?;
             return Ok(Some(CommandOutcome {
                 result,
                 replayed: true,

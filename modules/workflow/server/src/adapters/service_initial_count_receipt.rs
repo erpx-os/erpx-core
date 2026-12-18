@@ -36,7 +36,7 @@ pub struct ServiceInitialCountReceiptFacts {
     pub company_id: String,
     pub request_hash: String,
     pub proof_json: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Image {

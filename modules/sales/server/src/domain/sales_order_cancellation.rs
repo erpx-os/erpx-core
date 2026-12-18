@@ -402,6 +402,6 @@ pub fn validate_readback(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CancellationReceiptRecord {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub record_id: Option<String>,
 }

@@ -21,7 +21,7 @@ pub type ReconcileFuture<'a, T, E> =
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReconcileReceiptSnapshot {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: String,
     pub actor_id: String,
     pub record_id: String,
@@ -118,8 +118,12 @@ fn valid_hash(hash: &str) -> bool {
 }
 
 fn replay_result(snapshot: &ReconcileReceiptSnapshot) -> Result<ReconcileReceipt, BusinessError> {
+    let result_json = snapshot
+        .result_json
+        .as_deref()
+        .ok_or_else(readback_invalid)?;
     let value: Value =
-        serde_json::from_str(&snapshot.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(result_json).map_err(|_| readback_invalid())?;
     let object = value.as_object().ok_or_else(readback_invalid)?;
     let id = object.get("id").and_then(Value::as_str);
     let order_id = object.get("orderId").and_then(Value::as_str);
