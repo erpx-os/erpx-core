@@ -137,6 +137,7 @@ export async function nativeMarketingCommandCommit<Result>(
     iam: actor.iam,
     ...actor.authority,
     companyId: actor.companyId,
+    userId: actor.userId,
     branchId: actor.branchId,
     departmentId: actor.departmentId,
   };
@@ -148,7 +149,6 @@ export async function nativeMarketingCommandCommit<Result>(
       ...effects,
     ]);
     if (effectResults.some((entry) => entry && entry.success === false)) unavailable();
-    await clearWorkflowCommandAssertions(db, key).run();
   } catch (error) {
     throw financialConstraintError(error) ?? error;
   }
@@ -200,5 +200,10 @@ export async function nativeMarketingCommandCommit<Result>(
     return unavailable();
   }
   void (await response.json().catch((): unknown => null));
+  try {
+    await clearWorkflowCommandAssertions(db, key).run();
+  } catch (error) {
+    throw financialConstraintError(error) ?? error;
+  }
   return result;
 }

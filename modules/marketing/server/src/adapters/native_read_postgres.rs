@@ -97,7 +97,10 @@ fn bind_query<'q>(
     let integers = declared_integer_binds(kind, fields);
     for (value, integer) in binds.iter().zip(integers.iter()) {
         if *integer {
-            let parsed = value.as_deref().and_then(|raw| raw.parse::<i64>().ok());
+            let parsed = match value.as_deref() {
+                None => None,
+                Some(raw) => Some(raw.parse::<i64>().map_err(|_| invalid())?),
+            };
             query = query.bind(parsed);
         } else {
             if value
@@ -399,6 +402,35 @@ mod tests {
     }
 
     #[test]
+    fn unparseable_declared_integer_binds_are_invalid() {
+        let entry = registry_plan(RD_FORM_CONTENT_ROW).unwrap();
+        let bad_binds = [
+            Some("asset-1".to_owned()),
+            Some("company-1".to_owned()),
+            Some("not-a-version".to_owned()),
+        ];
+        let bad = bind_query(
+            sqlx::query(AssertSqlSafe("SELECT $1,$2,$3")),
+            entry.kind,
+            entry.binds,
+            &bad_binds,
+        );
+        assert_eq!(bad.err().unwrap().code, "MARKETING_READ_PLAN_INVALID");
+        let absent_binds = [
+            Some("asset-1".to_owned()),
+            Some("company-1".to_owned()),
+            None,
+        ];
+        let absent = bind_query(
+            sqlx::query(AssertSqlSafe("SELECT $1,$2,$3")),
+            entry.kind,
+            entry.binds,
+            &absent_binds,
+        );
+        assert!(absent.is_ok());
+    }
+
+    #[test]
     fn guard_sql_wraps_the_exact_condition() {
         assert_eq!(
             guard_sql("EXISTS(SELECT 1 FROM marketing_assets WHERE id=? AND version=?)"),
@@ -483,6 +515,10 @@ mod tests {
             insert(
                 "x-erpx-context-assignment",
                 scope.assignment_id.as_deref().unwrap_or("assignment-1"),
+            );
+            insert(
+                "x-erpx-context-role",
+                scope.role.as_deref().unwrap_or("owner"),
             );
             insert(
                 "x-erpx-context-permissions",

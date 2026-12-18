@@ -6,15 +6,15 @@ const USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 const ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
 const ROLE: HeaderName = HeaderName::from_static("x-erpx-context-role");
 const PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
-const BRANCH_HEADERS: &[HeaderName] = &[
-    HeaderName::from_static("x-erpx-workspace-branch"),
-    HeaderName::from_static("x-erpx-context-branch"),
-    HeaderName::from_static("x-erpx-context-branch-id"),
+const BRANCH_HEADERS: &[&str] = &[
+    "x-erpx-workspace-branch",
+    "x-erpx-context-branch",
+    "x-erpx-context-branch-id",
 ];
-const DEPARTMENT_HEADERS: &[HeaderName] = &[
-    HeaderName::from_static("x-erpx-workspace-department"),
-    HeaderName::from_static("x-erpx-context-department"),
-    HeaderName::from_static("x-erpx-context-department-id"),
+const DEPARTMENT_HEADERS: &[&str] = &[
+    "x-erpx-workspace-department",
+    "x-erpx-context-department",
+    "x-erpx-context-department-id",
 ];
 
 #[derive(Clone, Debug)]
@@ -66,10 +66,10 @@ fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<String>, Busin
     }
 }
 
-fn node(headers: &HeaderMap, names: &[HeaderName]) -> Result<Option<String>, BusinessError> {
+fn node(headers: &HeaderMap, names: &[&'static str]) -> Result<Option<String>, BusinessError> {
     let mut found: Option<String> = None;
     for &name in names {
-        if let Some(value) = unique(headers, name)? {
+        if let Some(value) = unique(headers, HeaderName::from_static(name))? {
             if !valid(&value) {
                 return Err(scope_forbidden());
             }
@@ -157,19 +157,34 @@ impl ActorContext {
         self.effective(&self.department_id, body)
     }
 
-    pub fn effective_user(&self, body: Option<&str>) -> Result<Option<String>, BusinessError> {
-        self.effective(&self.user_id, body)
+    pub fn identity_user(&self, body: Option<&str>) -> Result<Option<String>, BusinessError> {
+        self.identity(&self.user_id, body)
     }
 
-    pub fn effective_assignment(
+    pub fn identity_assignment(
         &self,
         body: Option<&str>,
     ) -> Result<Option<String>, BusinessError> {
-        self.effective(&self.assignment_id, body)
+        self.identity(&self.assignment_id, body)
     }
 
-    pub fn effective_role(&self, body: Option<&str>) -> Result<Option<String>, BusinessError> {
-        self.effective(&self.role, body)
+    pub fn identity_role(&self, body: Option<&str>) -> Result<Option<String>, BusinessError> {
+        self.identity(&self.role, body)
+    }
+
+    fn identity(
+        &self,
+        actor: &Option<String>,
+        body: Option<&str>,
+    ) -> Result<Option<String>, BusinessError> {
+        match (actor.as_deref(), body) {
+            (Some(actor_value), Some(body_value)) if actor_value != body_value => {
+                Err(scope_forbidden())
+            }
+            (Some(actor_value), _) => Ok(Some(actor_value.to_owned())),
+            (None, Some(_)) => Err(scope_forbidden()),
+            (None, None) => Ok(None),
+        }
     }
 
     fn effective(
@@ -219,7 +234,7 @@ mod tests {
     use super::*;
     use erpx_platform_runtime_server::public::http_support::{HeaderValue, header};
 
-    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
         let mut map = HeaderMap::new();
         for (name, value) in pairs {
             map.insert(
@@ -254,6 +269,54 @@ mod tests {
         assert_eq!(
             actor.require_permission("finance.read").unwrap_err().code,
             "MARKETING_PERMISSION_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn identity_rejects_body_values_without_headers() {
+        let actor = ActorContext::required(
+            &headers(&[("x-erpx-context-company", "company-1")]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            actor.identity_user(Some("user-1")).unwrap_err().code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
+        assert_eq!(
+            actor.identity_assignment(Some("assignment-1")).unwrap_err().code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
+        assert_eq!(
+            actor.identity_role(Some("owner")).unwrap_err().code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
+        assert_eq!(actor.identity_user(None).unwrap(), None);
+        let identified = ActorContext::required(
+            &headers(&[
+                ("x-erpx-context-company", "company-1"),
+                ("x-erpx-context-user", "user-1"),
+                ("x-erpx-context-assignment", "assignment-1"),
+                ("x-erpx-context-role", "owner"),
+            ]),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            identified.identity_user(Some("user-1")).unwrap().as_deref(),
+            Some("user-1")
+        );
+        assert_eq!(
+            identified.identity_user(Some("user-2")).unwrap_err().code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
+        assert_eq!(
+            identified.identity_assignment(None).unwrap().as_deref(),
+            Some("assignment-1")
+        );
+        assert_eq!(
+            identified.identity_role(Some("owner")).unwrap().as_deref(),
+            Some("owner")
         );
     }
 

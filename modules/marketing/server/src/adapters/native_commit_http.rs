@@ -162,15 +162,21 @@ pub fn check_actor_authority(
         Some(Some(assignment)) if Some(assignment) == actor.assignment_id.as_deref() => {}
         _ => return Err(actor_forbidden()),
     }
-    if let Some(Some(user)) = authority_node(&command.authority, "userId")
-        && Some(user) != actor.user_id.as_deref()
-    {
-        return Err(actor_forbidden());
+    match authority_node(&command.authority, "userId") {
+        Some(Some(user)) if Some(user) == actor.user_id.as_deref() => {}
+        _ => return Err(actor_forbidden()),
     }
     if let Some(index) = crate::adapters::native_command_sql::company_bind(&command.kind)
         && command.values.get(index).and_then(Value::as_str) != Some(&actor.company_id)
     {
         return Err(actor_forbidden());
+    }
+    for followup in &command.statements {
+        if let Some(index) = crate::adapters::native_command_sql::company_bind(&followup.kind)
+            && followup.values.get(index).and_then(Value::as_str) != Some(&actor.company_id)
+        {
+            return Err(actor_forbidden());
+        }
     }
     Ok(())
 }
@@ -323,8 +329,14 @@ mod tests {
         let actor =
             crate::adapters::actor_context::ActorContext::required(&headers, true).unwrap();
         let mut matching = command();
-        matching.authority = json!({"companyId":"c","assignmentId":"assignment-1","branchId":null,"departmentId":null});
+        matching.authority = json!({"companyId":"c","userId":"user-1","assignmentId":"assignment-1","branchId":null,"departmentId":null});
         assert!(check_actor_authority(&matching, &actor).is_ok());
+        let mut without_user = command();
+        without_user.authority = json!({"companyId":"c","assignmentId":"assignment-1","branchId":null,"departmentId":null});
+        assert_eq!(
+            check_actor_authority(&without_user, &actor).unwrap_err().code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
         matching.authority =
             json!({"companyId":"other","assignmentId":"assignment-1","branchId":null,"departmentId":null});
         assert_eq!(
@@ -333,9 +345,36 @@ mod tests {
         );
         let mut foreign_values = command();
         foreign_values.authority =
-            json!({"companyId":"c","assignmentId":"assignment-1","branchId":null,"departmentId":null});
+            json!({"companyId":"c","userId":"user-1","assignmentId":"assignment-1","branchId":null,"departmentId":null});
         foreign_values.values[1] = json!("other");
         assert!(check_actor_authority(&foreign_values, &actor).is_err());
+        let mut followup = command();
+        followup.authority =
+            json!({"companyId":"c","userId":"user-1","assignmentId":"assignment-1","branchId":null,"departmentId":null});
+        followup.statements = vec![NativeFollowup {
+            kind: "marketing_stmt_2".to_owned(),
+            values: vec![
+                json!("candidate-1"),
+                json!("other"),
+                json!(null),
+                json!(null),
+                json!("form-1"),
+                json!(1),
+                json!("name"),
+                json!("detail"),
+                json!("consent"),
+                json!(null),
+                json!(null),
+                json!(1),
+                json!(1),
+            ],
+        }];
+        assert_eq!(
+            check_actor_authority(&followup, &actor).unwrap_err().code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
+        followup.statements[0].values[1] = json!("c");
+        assert!(check_actor_authority(&followup, &actor).is_ok());
     }
 
     #[test]

@@ -64,7 +64,7 @@ pub fn candidate_history_sql() -> String {
         "SELECT (to_jsonb(e) || jsonb_build_object('company_id',c.company_id))::text AS value ",
         "FROM marketing_engagement_events e ",
         "JOIN marketing_lead_candidates c ON c.id=e.candidate_id AND c.company_id=$2 ",
-        "WHERE e.candidate_id=$1 ORDER BY e.version"
+        "WHERE e.candidate_id=$1 AND ($3::text IS NULL OR c.branch_id=$3) AND ($4::text IS NULL OR c.department_id=$4) ORDER BY e.version"
     )
     .to_owned()
 }
@@ -240,6 +240,8 @@ impl Lane40Reader for PgLane40Reader {
                                     vec![
                                         Bind::Text(request.record_id),
                                         Bind::Text(Some(company)),
+                                        Bind::Text(branch),
+                                        Bind::Text(department),
                                     ],
                                 )
                                 .await
@@ -352,11 +354,13 @@ mod tests {
         let history = candidate_history_sql();
         assert_eq!(
             history,
-            "SELECT (to_jsonb(e) || jsonb_build_object('company_id',c.company_id))::text AS value FROM marketing_engagement_events e JOIN marketing_lead_candidates c ON c.id=e.candidate_id AND c.company_id=$2 WHERE e.candidate_id=$1 ORDER BY e.version"
+            "SELECT (to_jsonb(e) || jsonb_build_object('company_id',c.company_id))::text AS value FROM marketing_engagement_events e JOIN marketing_lead_candidates c ON c.id=e.candidate_id AND c.company_id=$2 WHERE e.candidate_id=$1 AND ($3::text IS NULL OR c.branch_id=$3) AND ($4::text IS NULL OR c.department_id=$4) ORDER BY e.version"
         );
         assert!(history.contains("e.candidate_id=$1"));
         assert!(history.contains("c.company_id=$2"));
-        assert_eq!(bind_slots(&history), 2);
+        assert!(history.contains("($3::text IS NULL OR c.branch_id=$3)"));
+        assert!(history.contains("($4::text IS NULL OR c.department_id=$4)"));
+        assert_eq!(bind_slots(&history), 4);
         let summary = campaign_summary_sql(false);
         assert!(summary.contains("COUNT(*) FILTER (WHERE c.status='pending')"));
         assert!(summary.contains("'Unspecified'"));

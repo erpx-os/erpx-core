@@ -130,15 +130,28 @@ fn target<'a>(
     }
     Ok(t)
 }
-fn check_company_bind(command: &NativeCommand, company: &str) -> Result<(), BusinessError> {
+fn scope_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MARKETING_ACTOR_SCOPE_FORBIDDEN",
+        "The requested scope is outside the current actor context.",
+    )
+}
+
+fn check_company_bind(
+    command: &NativeCommand,
+    actor: &crate::adapters::actor_context::ActorContext,
+) -> Result<(), BusinessError> {
     if let Some(index) = crate::adapters::native_command_sql::company_bind(&command.kind) {
         let bound = command.values.get(index).and_then(Value::as_str);
-        if bound != Some(company) {
-            return Err(BusinessError::new(
-                FailureKind::Forbidden,
-                "MARKETING_ACTOR_SCOPE_FORBIDDEN",
-                "The requested scope is outside the current actor context.",
-            ));
+        if bound != Some(actor.company_id.as_str()) {
+            return Err(scope_forbidden());
+        }
+    }
+    if command.kind == "marketing_stmt_6" {
+        let user = actor.require_user()?;
+        if command.values.get(5).and_then(Value::as_str) != Some(user) {
+            return Err(scope_forbidden());
         }
     }
     Ok(())
@@ -179,7 +192,7 @@ async fn write(
             .map_err(|_| invalid())?;
         let raw: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
         let command = decode(raw)?;
-        check_company_bind(&command, &actor.company_id)?;
+        check_company_bind(&command, &actor)?;
         t.backend
             .execute(NativeCommandHttpRequest {
                 host: &t.host,
@@ -223,7 +236,7 @@ async fn company_write(
             .map_err(|_| invalid())?;
         let raw: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
         let command = decode(raw)?;
-        check_company_bind(&command, &actor.company_id)?;
+        check_company_bind(&command, &actor)?;
         backend
             .execute(NativeCommandHttpRequest {
                 host: "",
@@ -300,4 +313,70 @@ pub fn native_command_router(
             targets: cfg,
             companies: BTreeMap::new(),
         })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn actor(user: Option<&str>) -> crate::adapters::actor_context::ActorContext {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_str("company-1").unwrap(),
+        );
+        if let Some(user) = user {
+            headers.insert(
+                HeaderName::from_static("x-erpx-context-user"),
+                HeaderValue::from_str(user).unwrap(),
+            );
+        }
+        crate::adapters::actor_context::ActorContext::required(&headers, false).unwrap()
+    }
+
+    fn cost_link(reviewer: &str) -> NativeCommand {
+        NativeCommand {
+            kind: "marketing_stmt_6".to_owned(),
+            values: vec![
+                json!("id"),
+                json!("company-1"),
+                json!("campaign-1"),
+                json!("line-1"),
+                json!("evidence"),
+                json!(reviewer),
+                json!(1),
+            ],
+            now: 0,
+        }
+    }
+
+    #[test]
+    fn cost_link_requires_the_actor_as_reviewer() {
+        assert!(check_company_bind(&cost_link("user-1"), &actor(Some("user-1"))).is_ok());
+        assert_eq!(
+            check_company_bind(&cost_link("user-2"), &actor(Some("user-1")))
+                .unwrap_err()
+                .code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
+        assert_eq!(
+            check_company_bind(&cost_link("user-1"), &actor(None))
+                .unwrap_err()
+                .code,
+            "MARKETING_ACTOR_CONTEXT_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn company_bind_still_rejects_foreign_companies() {
+        let mut command = cost_link("user-1");
+        command.values[1] = json!("company-2");
+        assert_eq!(
+            check_company_bind(&command, &actor(Some("user-1")))
+                .unwrap_err()
+                .code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
+    }
 }

@@ -41,10 +41,32 @@ fn actor_required() -> BusinessError {
     )
 }
 
+fn scope_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MARKETING_ACTOR_SCOPE_FORBIDDEN",
+        "The requested scope is outside the current actor context.",
+    )
+}
+
+fn invalid() -> BusinessError {
+    BusinessError::invalid(
+        "MARKETING_NATIVE_COMMIT_INVALID",
+        "Use one bounded native Marketing commit.",
+    )
+}
+
+fn receipt_matches(stored_actor: &str, authority: &Value, user: &str, company: &str) -> bool {
+    stored_actor == user
+        && authority.get("companyId").and_then(Value::as_str) == Some(company)
+}
+
 async fn lock_and_receipt(
     connection: &mut PgConnection,
     command: &NativeCommitCommand,
     key: &str,
+    user: &str,
+    company: &str,
 ) -> Result<Option<Value>, BusinessError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("marketing-command:{key}"))
@@ -52,7 +74,7 @@ async fn lock_and_receipt(
         .await
         .map_err(|_| unavailable())?;
     let row = sqlx::query(
-        "SELECT request_hash,operation,record_id,result_json FROM command_receipts WHERE command_id=$1",
+        "SELECT request_hash,operation,record_id,actor_id,authority_json,result_json FROM command_receipts WHERE command_id=$1",
     )
     .bind(key)
     .fetch_optional(&mut *connection)
@@ -70,9 +92,15 @@ async fn lock_and_receipt(
     {
         return Err(conflict());
     }
+    let stored_actor: String = row.try_get("actor_id").map_err(|_| unavailable())?;
+    let authority_json: String = row.try_get("authority_json").map_err(|_| unavailable())?;
+    let stored_authority: Value =
+        serde_json::from_str(&authority_json).map_err(|_| unavailable())?;
+    if !receipt_matches(&stored_actor, &stored_authority, user, company) {
+        return Err(scope_forbidden());
+    }
     let result_json: String = row.try_get("result_json").map_err(|_| unavailable())?;
-    let stored = serde_json::from_str::<Value>(&result_json)
-        .unwrap_or_else(|_| json!({"kind": command.kind, "rows": 0, "replayed": true}));
+    let stored = serde_json::from_str::<Value>(&result_json).map_err(|_| unavailable())?;
     Ok(Some(stored))
 }
 
@@ -83,11 +111,14 @@ fn check_identity(command: &NativeCommitCommand, company: &str, user: &str, assi
     if let Some(index) = crate::adapters::native_command_sql::company_bind(&command.kind)
         && command.values.get(index).and_then(Value::as_str) != Some(company)
     {
-        return Err(BusinessError::new(
-            FailureKind::Forbidden,
-            "MARKETING_ACTOR_SCOPE_FORBIDDEN",
-            "The requested scope is outside the current actor context.",
-        ));
+        return Err(scope_forbidden());
+    }
+    for followup in &command.statements {
+        if let Some(index) = crate::adapters::native_command_sql::company_bind(&followup.kind)
+            && followup.values.get(index).and_then(Value::as_str) != Some(company)
+        {
+            return Err(scope_forbidden());
+        }
     }
     Ok(())
 }
@@ -166,15 +197,42 @@ fn row_json(row: &PgRow) -> Value {
     Value::Object(object)
 }
 
-fn bind_int(query: BoundQuery<'_>, value: Value) -> BoundQuery<'_> {
+fn bind_int(query: BoundQuery<'_>, value: Value) -> Result<BoundQuery<'_>, BusinessError> {
     let parsed = match &value {
         Value::Number(number) => number.as_i64(),
         Value::String(text) => text.trim().parse::<i64>().ok(),
         _ => None,
     };
     match parsed {
-        Some(integer) => query.bind(integer),
-        None => bind(query, value),
+        Some(integer) => Ok(query.bind(integer)),
+        None => Err(invalid()),
+    }
+}
+
+async fn verify_candidate_ownership(
+    connection: &mut PgConnection,
+    sql: &'static str,
+    values: &[Value],
+    company: &str,
+) -> Result<(), BusinessError> {
+    let Some(index) = crate::adapters::native_command_sql::candidate_bind_for_sql(sql) else {
+        return Ok(());
+    };
+    let Some(candidate) = values.get(index).and_then(Value::as_str) else {
+        return Err(scope_forbidden());
+    };
+    let owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM marketing_lead_candidates WHERE id=$1 AND company_id=$2)",
+    )
+    .bind(candidate)
+    .bind(company)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    if owned {
+        Ok(())
+    } else {
+        Err(scope_forbidden())
     }
 }
 
@@ -182,15 +240,17 @@ async fn execute_statement(
     connection: &mut PgConnection,
     sql: &'static str,
     values: Vec<Value>,
+    company: &str,
 ) -> Result<Vec<Value>, BusinessError> {
     if !connection.is_in_transaction() {
         return Err(unavailable());
     }
+    verify_candidate_ownership(connection, sql, &values, company).await?;
     let int_binds = crate::adapters::native_command_sql::int_binds_for_sql(sql);
     let mut query = sqlx::query(AssertSqlSafe(sql));
     for (index, value) in values.into_iter().enumerate() {
         query = if int_binds.contains(&index) {
-            bind_int(query, value)
+            bind_int(query, value)?
         } else {
             bind(query, value)
         };
@@ -307,17 +367,17 @@ pub(crate) async fn execute_commit_on_connection(
     now: i64,
 ) -> Result<Value, BusinessError> {
     check_identity(command, company, user, assignment)?;
-    if let Some(stored) = lock_and_receipt(connection, command, key).await? {
+    if let Some(stored) = lock_and_receipt(connection, command, key, user, company).await? {
         return Ok(stored);
     }
     let primary =
         crate::adapters::native_command_sql::statement(&command.kind).ok_or_else(unavailable)?;
-    execute_statement(connection, primary.sql, command.values.clone()).await?;
+    execute_statement(connection, primary.sql, command.values.clone(), company).await?;
     let mut rows = 1_u64;
     for followup in &command.statements {
         let statement = crate::adapters::native_command_sql::statement(&followup.kind)
             .ok_or_else(unavailable)?;
-        execute_statement(connection, statement.sql, followup.values.clone()).await?;
+        execute_statement(connection, statement.sql, followup.values.clone(), company).await?;
         rows += 1;
     }
     write_ledger(
@@ -405,15 +465,26 @@ impl<C: Clock + Send + Sync + 'static> NativeCommitBackend for PgMarketingCommit
                     let assignment = assignment.clone();
                     let company = company.clone();
                     Box::pin(async move {
-                        if let Some(stored) =
-                            lock_and_receipt(&mut *connection, &command, &key).await?
+                        if let Some(stored) = lock_and_receipt(
+                            &mut *connection,
+                            &command,
+                            &key,
+                            &user,
+                            &company,
+                        )
+                        .await?
                         {
                             return Ok(stored);
                         }
                         let primary = crate::adapters::native_command_sql::statement(&command.kind)
                             .ok_or_else(unavailable)?;
-                        execute_statement(&mut *connection, primary.sql, command.values.clone())
-                            .await?;
+                        execute_statement(
+                            &mut *connection,
+                            primary.sql,
+                            command.values.clone(),
+                            &company,
+                        )
+                        .await?;
                         let mut rows = 1_u64;
                         for followup in &command.statements {
                             let statement =
@@ -423,6 +494,7 @@ impl<C: Clock + Send + Sync + 'static> NativeCommitBackend for PgMarketingCommit
                                 &mut *connection,
                                 statement.sql,
                                 followup.values.clone(),
+                                &company,
                             )
                             .await?;
                             rows += 1;
@@ -450,5 +522,75 @@ impl<C: Clock + Send + Sync + 'static> NativeCommitBackend for PgMarketingCommit
                 context: json!({"companyId": company_context, "kind": kind}),
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::native_commit_http::NativeFollowup;
+
+    fn command() -> NativeCommitCommand {
+        NativeCommitCommand {
+            kind: "marketing_stmt_6".to_owned(),
+            values: vec![json!("id"), json!("c"), json!("camp"), json!("line"), json!("evidence"), json!("user-1"), json!(1)],
+            now: 1,
+            operation: "marketing.campaign.link-cost".to_owned(),
+            record_id: "campaign-cost-key".to_owned(),
+            request_hash: "a".repeat(64),
+            result: json!({"id": "campaign-cost-key"}),
+            authority: json!({"companyId": "c"}),
+            statements: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn identity_rejects_foreign_company_followups() {
+        let mut followup = command();
+        followup.statements = vec![NativeFollowup {
+            kind: "marketing_stmt_2".to_owned(),
+            values: vec![
+                json!("candidate-1"),
+                json!("other"),
+                json!(null),
+                json!(null),
+                json!("form-1"),
+                json!(1),
+                json!("name"),
+                json!("detail"),
+                json!("consent"),
+                json!(null),
+                json!(null),
+                json!(1),
+                json!(1),
+            ],
+        }];
+        assert_eq!(
+            check_identity(&followup, "c", "user-1", "assignment-1")
+                .unwrap_err()
+                .code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
+        followup.statements[0].values[1] = json!("c");
+        assert!(check_identity(&followup, "c", "user-1", "assignment-1").is_ok());
+    }
+
+    #[test]
+    fn receipt_match_requires_stored_actor_and_company() {
+        let authority = json!({"companyId": "c", "userId": "user-1"});
+        assert!(receipt_matches("user-1", &authority, "user-1", "c"));
+        assert!(!receipt_matches("user-2", &authority, "user-1", "c"));
+        assert!(!receipt_matches("user-1", &authority, "user-1", "other"));
+        assert!(!receipt_matches("user-1", &json!({}), "user-1", "c"));
+    }
+
+    #[test]
+    fn unparseable_declared_integer_is_invalid_input() {
+        let query = sqlx::query(AssertSqlSafe("SELECT $1"));
+        let error = bind_int(query, json!("not-a-number")).err().unwrap();
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "MARKETING_NATIVE_COMMIT_INVALID");
+        let query = sqlx::query(AssertSqlSafe("SELECT $1"));
+        assert!(bind_int(query, json!("42")).is_ok());
     }
 }

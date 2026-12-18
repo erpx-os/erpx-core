@@ -276,10 +276,12 @@ pub(crate) fn effective_read_scope(
     effective.branch_id = actor.effective_branch(scope.branch_id.as_deref())?;
     effective.department_id = actor.effective_department(scope.department_id.as_deref())?;
     if kind != "marketing-evidence-event" {
-        effective.user_id = actor.effective_user(scope.user_id.as_deref())?;
-        effective.assignment_id = actor.effective_assignment(scope.assignment_id.as_deref())?;
-        effective.role = actor.effective_role(scope.role.as_deref())?;
-        effective.actor_id = actor.effective_user(scope.actor_id.as_deref())?;
+        effective.user_id = actor.identity_user(scope.user_id.as_deref())?;
+        effective.assignment_id = actor.identity_assignment(scope.assignment_id.as_deref())?;
+        effective.role = actor.identity_role(scope.role.as_deref())?;
+        if !kind.starts_with("marketing-evidence-search-event") {
+            effective.actor_id = actor.identity_user(scope.actor_id.as_deref())?;
+        }
     }
     Ok(effective)
 }
@@ -479,6 +481,7 @@ async fn read_plan(
             }
         }
         if native_guard::is_statement(&envelope.kind) {
+            effective_read_scope(&headers, &envelope.kind, &envelope.scope)?;
             let stmt = native_guard::statement_plan(&envelope.kind)?;
             return Ok(serde_json::json!({
                 "kind": stmt.kind,
@@ -488,6 +491,7 @@ async fn read_plan(
             }));
         }
         if native_guard::is_guard(&envelope.kind) {
+            effective_read_scope(&headers, &envelope.kind, &envelope.scope)?;
             let guard = native_guard::plan(&envelope.kind)?;
             return Ok(serde_json::json!({
                 "kind": guard.kind,
@@ -760,6 +764,7 @@ mod tests {
             ("x-erpx-context-company", "company-1"),
             ("x-erpx-context-user", "user-1"),
             ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-role", "owner"),
             ("x-erpx-workspace-branch", "branch-1"),
             ("x-erpx-context-permissions", "records.read"),
         ] {
@@ -778,6 +783,7 @@ mod tests {
         );
         let mut widened = scope();
         widened.branch_id = None;
+        widened.actor_id = Some("user-1".into());
         let effective =
             effective_read_scope(&headers, kinds::RD_EVIDENCE_CANDIDATE, &widened).unwrap();
         assert_eq!(effective.branch_id.as_deref(), Some("branch-1"));
@@ -791,6 +797,55 @@ mod tests {
             .unwrap_err()
             .code,
             "MARKETING_ACTOR_CONTEXT_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn search_event_cursor_actor_id_survives_header_user() {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-role", "owner"),
+            ("x-erpx-context-permissions", "records.read"),
+        ] {
+            headers.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        let cursor_scope = NativeReadPlanScope {
+            company_id: Some("company-1".into()),
+            actor_id: Some("1700000000000".into()),
+            user_id: Some("user-1".into()),
+            assignment_id: Some("assignment-1".into()),
+            role: Some("owner".into()),
+            ..NativeReadPlanScope::default()
+        };
+        let effective = effective_read_scope(
+            &headers,
+            kinds::RD_EVIDENCE_SEARCH_EVENT_OPEN_CURSOR,
+            &cursor_scope,
+        )
+        .unwrap();
+        assert_eq!(effective.actor_id.as_deref(), Some("1700000000000"));
+        assert_eq!(effective.user_id.as_deref(), Some("user-1"));
+        assert_eq!(effective.assignment_id.as_deref(), Some("assignment-1"));
+    }
+
+    #[test]
+    fn body_identity_without_header_is_rejected() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_str("company-1").unwrap(),
+        );
+        assert_eq!(
+            effective_read_scope(&headers, kinds::RD_ASSET_POINT, &scope())
+                .unwrap_err()
+                .code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
         );
     }
 
@@ -970,7 +1025,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let _ = serve(listener, router).await;
         });
-        let full_scope = r#""assetId":"asset-1","companyId":"company-1","version":3,"campaignId":"campaign-1","commandId":"command-1","operation":"marketing.asset.activate","recordId":"record-1","actorId":"actor-1","submissionKey":"submission-1","assignmentId":"assignment-1","userId":"user-1","role":"owner","departmentId":"department-1","workIds":"[\"candidate-1\"]""#;
+        let full_scope = r#""assetId":"asset-1","companyId":"company-1","version":3,"campaignId":"campaign-1","commandId":"command-1","operation":"marketing.asset.activate","recordId":"record-1","actorId":"user-1","submissionKey":"submission-1","assignmentId":"assignment-1","userId":"user-1","role":"owner","departmentId":"department-1","workIds":"[\"candidate-1\"]""#;
         let body = format!(r#"{{"kind":"marketing-asset-point","scope":{{{full_scope}}}}}"#);
         let executed = http(
             addr,
@@ -1137,6 +1192,63 @@ mod tests {
         assert_eq!(denied.0, 403, "{}", denied.1);
         assert_eq!(denied.1["error"]["code"], serde_json::json!("PLAN_DENIED"));
         assert_eq!(plan_seen.lock().unwrap().len(), 1);
+        let _ = server.abort();
+    }
+
+    #[tokio::test]
+    async fn plan_only_guard_and_statement_require_actor_scope() {
+        let router = native_marketing_read_router(vec![NativeReadPlanTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(Probe {
+                seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }),
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let guard_body = r#"{"kind":"marketing_guard_form_content_exists","scope":{"assetId":"asset-1","companyId":"company-1","version":3}}"#;
+        let scoped = http(
+            addr,
+            read_request(
+                "/api/v1/holdings/acme/marketing/read-plan",
+                "https://acme.example.test",
+                guard_body,
+            ),
+        )
+        .await;
+        assert_eq!(scoped.0, 200, "{}", scoped.1);
+        assert_eq!(
+            scoped.1["data"]["condition"],
+            serde_json::json!("EXISTS(SELECT 1 FROM marketing_assets WHERE id=? AND company_id=? AND kind='content' AND status='active' AND version=?)")
+        );
+        let unscoped = format!(
+            "POST /api/v1/holdings/acme/marketing/read-plan HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nx-erpx-context-user: user-1\r\nx-erpx-context-assignment: assignment-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            guard_body.len(),
+            guard_body
+        );
+        let denied_guard = http(addr, unscoped).await;
+        assert_eq!(denied_guard.0, 403, "{}", denied_guard.1);
+        assert_eq!(
+            denied_guard.1["error"]["code"],
+            serde_json::json!("MARKETING_ACTOR_CONTEXT_REQUIRED")
+        );
+        let statement_body = r#"{"kind":"marketing_attachment_asset_version_step","scope":{"assetId":"asset-1","companyId":"company-1","version":3,"nowMs":1700000000000}}"#;
+        let unscoped_statement = format!(
+            "POST /api/v1/holdings/acme/marketing/read-plan HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nx-erpx-context-user: user-1\r\nx-erpx-context-assignment: assignment-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            statement_body.len(),
+            statement_body
+        );
+        let denied_statement = http(addr, unscoped_statement).await;
+        assert_eq!(denied_statement.0, 403, "{}", denied_statement.1);
+        assert_eq!(
+            denied_statement.1["error"]["code"],
+            serde_json::json!("MARKETING_ACTOR_CONTEXT_REQUIRED")
+        );
         let _ = server.abort();
     }
 }

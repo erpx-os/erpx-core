@@ -97,6 +97,16 @@ pub fn company_bind(kind: &str) -> Option<usize> {
     statement(kind).and_then(|entry| entry.company_bind)
 }
 
+pub fn candidate_bind_for_sql(sql: &str) -> Option<usize> {
+    STATEMENTS.iter().find(|entry| entry.sql == sql).and_then(|entry| {
+        match entry.kind {
+            "marketing_stmt_3" => Some(1),
+            "marketing_stmt_4" => Some(2),
+            _ => None,
+        }
+    })
+}
+
 /// Only admitted write statements may carry the workflow commit envelope.
 pub fn is_write(kind: &str) -> bool {
     statement(kind).is_some_and(|entry| {
@@ -149,6 +159,27 @@ mod tests {
         assert_eq!(company_bind("marketing_stmt_6"), Some(1));
         assert_eq!(company_bind("marketing_campaigns_read"), Some(0));
         assert_eq!(company_bind("marketing_stmt_1"), None);
+    }
+
+    #[test]
+    fn candidate_binds_cover_only_engagement_and_receipt_writes() {
+        assert_eq!(
+            candidate_bind_for_sql(statement("marketing_stmt_3").unwrap().sql),
+            Some(1)
+        );
+        assert_eq!(
+            candidate_bind_for_sql(statement("marketing_stmt_4").unwrap().sql),
+            Some(2)
+        );
+        assert_eq!(
+            candidate_bind_for_sql(statement("marketing_stmt_6").unwrap().sql),
+            None
+        );
+        assert_eq!(
+            candidate_bind_for_sql(statement("marketing_stmt_2").unwrap().sql),
+            None
+        );
+        assert_eq!(candidate_bind_for_sql("SELECT 1"), None);
     }
 
     #[test]
