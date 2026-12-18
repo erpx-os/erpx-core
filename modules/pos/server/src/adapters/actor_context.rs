@@ -110,8 +110,10 @@ impl PosActorContextPort for DenyPosActorContext {
     }
 }
 
+#[cfg(test)]
 pub struct StaticPosActorContext(pub PosActorContext);
 
+#[cfg(test)]
 impl PosActorContextPort for StaticPosActorContext {
     fn resolve<'a>(
         &'a self,

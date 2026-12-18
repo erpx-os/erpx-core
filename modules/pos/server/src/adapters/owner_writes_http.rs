@@ -248,9 +248,14 @@ async fn parse(request: Request) -> Result<Parsed, BusinessError> {
 
 async fn write(State(state): State<Arc<AppState>>, Path(slug): Path<String>, request: Request) -> Response {
     let result = async {
+        let headers = request.headers().clone();
+        let host = unique_header(&headers, "host")?
+            .filter(|value| !value.is_empty())
+            .map(|value| value.split(':').next().unwrap_or_default().to_owned())
+            .ok_or_else(missing)?;
+        let actor = resolve_actor(state.actor.as_ref(), &host, &slug, &headers).await?;
         let parsed = parse(request).await?;
         let target = target(&state, &parsed.headers, &slug)?;
-        let actor = resolve_actor(state.actor.as_ref(), &target.host, &target.holding_slug, &parsed.headers).await?;
         require_company_header(&actor, &parsed.headers)?;
         if parsed.command.company != actor.company_id {
             return Err(scope_mismatch());
@@ -282,6 +287,13 @@ async fn write(State(state): State<Arc<AppState>>, Path(slug): Path<String>, req
 
 async fn company_write(State(state): State<Arc<AppState>>, Path(company): Path<String>, request: Request) -> Response {
     let result = async {
+        let headers = request.headers().clone();
+        let host = unique_header(&headers, "host")?
+            .filter(|value| !value.is_empty())
+            .map(|value| value.split(':').next().unwrap_or_default().to_owned())
+            .ok_or_else(missing)?;
+        let actor =
+            resolve_actor(state.actor.as_ref(), &host, &company, &headers).await?;
         let parsed = parse(request).await?;
         let backend = state
             .company_backends
@@ -289,15 +301,14 @@ async fn company_write(State(state): State<Arc<AppState>>, Path(company): Path<S
             .or(state.default_company.as_ref())
             .ok_or_else(missing)?
             .clone();
-        let actor = resolve_actor(state.actor.as_ref(), "", "", &parsed.headers).await?;
         require_company_header(&actor, &parsed.headers)?;
         if company != actor.company_id || parsed.command.company != actor.company_id {
             return Err(scope_mismatch());
         }
         let executed = backend
             .execute_plan(PosOwnerWriteRequest {
-                host: "",
-                holding_slug: "",
+                host: &host,
+                holding_slug: &company,
                 company: &actor.company_id,
                 headers: &parsed.headers,
                 kind: &parsed.command.kind,

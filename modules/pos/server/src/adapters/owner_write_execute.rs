@@ -7,7 +7,7 @@ use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, CommandKey, CompanyId, FailureKind};
 use serde_json::Value;
 use sqlx::postgres::PgConnection;
 use sqlx::{AssertSqlSafe, Column, Connection, Row, TypeInfo};
@@ -318,25 +318,107 @@ impl PgPosOwnerWriteExecutor {
         company: &CompanyId,
         kind: &str,
         values: Vec<Value>,
+        key: &str,
     ) -> Result<Value, BusinessError> {
+        let _ = CommandKey::new(key)?;
         let company = company.clone();
         let kind = kind.to_owned();
+        let key = key.to_owned();
         PgUnitOfWork::new(self.pool.clone())
             .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let company = company.clone();
                 let kind = kind.clone();
                 let values = values.clone();
+                let key = key.clone();
                 Box::pin(async move {
+                    let receipt = receipt_id(company.as_str(), &key);
+                    let hash = request_hash(&kind, &values);
+                    let stored = sqlx::query(
+                        "SELECT company_id,request_hash,result_json FROM pos_receipts WHERE id=$1",
+                    )
+                    .bind(&receipt)
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                    if let Some(row) = stored {
+                        let stored_company: String = row
+                            .try_get("company_id")
+                            .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                        let stored_hash: String = row
+                            .try_get("request_hash")
+                            .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                        if stored_company != company.as_str() || stored_hash != hash {
+                            return Err(PgTransactionError::Business(idempotency_conflict()));
+                        }
+                        let result_text: String = row
+                            .try_get("result_json")
+                            .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                        let result: Value = serde_json::from_str(&result_text)
+                            .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                        if !shape_ok(&result) {
+                            return Err(PgTransactionError::Business(unavailable()));
+                        }
+                        return Ok(result);
+                    }
                     let statement =
                         owner_write_statement(connection, &company, &kind, values).await?;
-                    execute_owner_statement(connection, &kind, &statement)
+                    let result = execute_owner_statement(connection, &kind, &statement)
                         .await
-                        .map_err(PgTransactionError::Business)
+                        .map_err(PgTransactionError::Business)?;
+                    if !shape_ok(&result) {
+                        return Err(PgTransactionError::Business(unavailable()));
+                    }
+                    let inserted = sqlx::query(
+                        "INSERT INTO pos_receipts(id,company_id,request_hash,result_json,created_at) VALUES($1,$2,$3,$4,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) ON CONFLICT(id) DO NOTHING",
+                    )
+                    .bind(&receipt)
+                    .bind(company.as_str())
+                    .bind(&hash)
+                    .bind(result.to_string())
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                    if inserted.rows_affected() == 0 {
+                        return Err(PgTransactionError::Business(idempotency_conflict()));
+                    }
+                    Ok(result)
                 })
             })
             .await
             .map_err(persistence)
     }
+}
+
+pub fn idempotency_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "POS_OWNER_WRITE_IDEMPOTENCY_CONFLICT",
+        "The Idempotency-Key was already used for a different POS owner write.",
+    )
+}
+
+fn digest(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub fn receipt_id(company: &str, key: &str) -> String {
+    format!("pos-owner-write:{}", digest(&format!("{company}\n{key}")))
+}
+
+pub fn request_hash(kind: &str, values: &[Value]) -> String {
+    let body = serde_json::to_string(values).unwrap_or_default();
+    digest(&format!("{kind}\n{body}"))
+}
+
+pub fn shape_ok(value: &Value) -> bool {
+    value.is_object()
+        && !value
+            .as_object()
+            .is_some_and(|object| object.contains_key("sql") || object.contains_key("values"))
 }
 
 fn company_invalid() -> BusinessError {
@@ -348,14 +430,8 @@ fn company_invalid() -> BusinessError {
 }
 
 fn resolve_company(actor: &PosActorContext, headers: &HeaderMap) -> Result<CompanyId, BusinessError> {
-    require_company_header(actor, headers).map_err(|error| {
-        if matches!(error.kind, FailureKind::Forbidden) {
-            error
-        } else {
-            company_invalid()
-        }
-    })?;
-    actor.validate().map_err(|_| company_invalid())?;
+    require_company_header(actor, headers)?;
+    actor.validate()?;
     CompanyId::new(actor.company_id.clone()).map_err(|_| company_invalid())
 }
 
@@ -396,7 +472,12 @@ impl PosOwnerWriteBackend for PgPosOwnerWriteBackend {
         Box::pin(async move {
             let company = resolve_company(&request.actor, request.headers)?;
             let value = PgPosOwnerWriteExecutor::new(self.pool.clone())
-                .execute(&company, request.kind, request.values.to_vec())
+                .execute(
+                    &company,
+                    request.kind,
+                    request.values.to_vec(),
+                    request.key,
+                )
                 .await?;
             Ok(Some(value))
         })
@@ -494,15 +575,46 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-erpx-context-company", "a".repeat(200).parse().unwrap());
         assert!(resolve_company(&actor(&"a".repeat(200)), &headers).is_ok());
-        let mut headers = HeaderMap::new();
-        assert_eq!(
-            resolve_company(&actor(&"é".repeat(200)), &headers).unwrap_err().code,
-            "POS_OWNER_WRITE_INVALID"
-        );
+        let headers = HeaderMap::new();
+        let error = resolve_company(&actor(&"é".repeat(200)), &headers).unwrap_err();
+        assert_eq!(error.code, "POS_ACTOR_SESSION_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
         let bad = actor("bad/company");
+        let error = resolve_company(&bad, &headers).unwrap_err();
+        assert_eq!(error.code, "POS_ACTOR_SESSION_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+    }
+
+    #[test]
+    fn receipt_and_hash_bind_company_key_kind_and_values() {
+        assert_eq!(receipt_id("acme-co", "key-00000001"), receipt_id("acme-co", "key-00000001"));
+        assert_ne!(receipt_id("acme-co", "key-00000001"), receipt_id("other-co", "key-00000001"));
+        assert_ne!(receipt_id("acme-co", "key-00000001"), receipt_id("acme-co", "key-00000002"));
+        assert!(receipt_id("acme-co", "key-00000001").starts_with("pos-owner-write:"));
         assert_eq!(
-            resolve_company(&bad, &headers).unwrap_err().code,
-            "POS_OWNER_WRITE_INVALID"
+            request_hash("kind-a", &[json!("a"), json!(1)]),
+            request_hash("kind-a", &[json!("a"), json!(1)])
         );
+        assert_ne!(
+            request_hash("kind-a", &[json!("a")]),
+            request_hash("kind-a", &[json!("victim")])
+        );
+        assert_ne!(
+            request_hash("kind-a", &[json!("a")]),
+            request_hash("kind-b", &[json!("a")])
+        );
+        assert_eq!(idempotency_conflict().code, "POS_OWNER_WRITE_IDEMPOTENCY_CONFLICT");
+        assert_eq!(idempotency_conflict().kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn shape_ok_rejects_statement_leaks_and_non_objects() {
+        assert!(shape_ok(&json!({"rows": []})));
+        assert!(shape_ok(&json!({"affected": 1})));
+        assert!(!shape_ok(&json!({"sql": "SELECT 1", "values": []})));
+        assert!(!shape_ok(&json!({"values": []})));
+        assert!(!shape_ok(&json!([1, 2])));
+        assert!(!shape_ok(&json!("rows")));
+        assert!(!shape_ok(&Value::Null));
     }
 }

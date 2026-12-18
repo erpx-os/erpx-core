@@ -209,11 +209,11 @@ impl LaneState {
         let host = unique_header(headers, header::HOST.as_str())?
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?;
+        let actor = resolve_actor(self.actor.as_ref(), host, slug, headers).await?;
         let reader = self
             .targets
             .get(&(host.to_owned(), slug.to_owned()))
             .ok_or_else(missing)?;
-        let actor = resolve_actor(self.actor.as_ref(), host, slug, headers).await?;
         require_company_header(&actor, headers)?;
         require_branch_header(&actor, headers)?;
         Ok((reader, actor))

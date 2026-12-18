@@ -1,9 +1,9 @@
 use erpx_platform_runtime_server::public::http_support::{
-    Request, StatusCode, body::to_bytes, header, serde_json,
+    HeaderMap, Request, StatusCode, body::to_bytes, header, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_pos_server::public::actor_context::{
-    PosActorContext, PosActorContextPort, StaticPosActorContext,
+    PosActorContext, PosActorContextFuture, PosActorContextPort, session_required,
 };
 use erpx_pos_server::public::owner_writes_http::{
     PosOwnerWriteBackend, PosOwnerWriteExecuteFuture, PosOwnerWriteFuture, PosOwnerWriteRequest,
@@ -12,8 +12,8 @@ use erpx_pos_server::public::owner_writes_http::{
     pos_owner_write_router_with_actor,
 };
 
-fn actor_port() -> Arc<dyn PosActorContextPort> {
-    Arc::new(StaticPosActorContext(PosActorContext::new(
+fn acme_actor() -> PosActorContext {
+    PosActorContext::new(
         "user-1",
         "assignment-1",
         "acme-co",
@@ -24,7 +24,44 @@ fn actor_port() -> Arc<dyn PosActorContextPort> {
         false,
         false,
         false,
-    )))
+    )
+}
+
+struct StaticActor(PosActorContext);
+
+impl PosActorContextPort for StaticActor {
+    fn resolve<'a>(
+        &'a self,
+        _host: &'a str,
+        _holding_slug: &'a str,
+        _headers: &'a HeaderMap,
+    ) -> PosActorContextFuture<'a> {
+        let actor = self.0.clone();
+        Box::pin(async move { Ok(actor) })
+    }
+}
+
+struct HostSensitiveActor;
+
+impl PosActorContextPort for HostSensitiveActor {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        _headers: &'a HeaderMap,
+    ) -> PosActorContextFuture<'a> {
+        Box::pin(async move {
+            if host == "acme.example.test" && holding_slug == "acme-co" {
+                Ok(acme_actor())
+            } else {
+                Err(session_required())
+            }
+        })
+    }
+}
+
+fn actor_port() -> Arc<dyn PosActorContextPort> {
+    Arc::new(StaticActor(acme_actor()))
 }
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -74,6 +111,7 @@ impl PosOwnerWriteBackend for Fake {
         Box::pin(async move {
             match mode {
                 "execute" => Ok(Some(json!({"rows": [{"id": "image-1"}]}))),
+                "sqlshape" => Ok(Some(json!({"sql": "SELECT id FROM pos_sales", "values": []}))),
                 "deny" => Err(BusinessError::new(
                     FailureKind::Forbidden,
                     "PLAN_DENIED",
@@ -95,10 +133,19 @@ fn target(backend: Arc<dyn PosOwnerWriteBackend>) -> PosOwnerWriteTarget {
 }
 
 fn request(uri: &'static str, origin: &'static str, body: &'static str) -> Request {
+    request_with_host(uri, "acme.example.test", origin, body)
+}
+
+fn request_with_host(
+    uri: &'static str,
+    host: &'static str,
+    origin: &'static str,
+    body: &'static str,
+) -> Request {
     Request::builder()
         .method("POST")
         .uri(uri)
-        .header(header::HOST, "acme.example.test")
+        .header(header::HOST, host)
         .header(header::ORIGIN, origin)
         .header(header::CONTENT_TYPE, "application/json")
         .header("idempotency-key", "pos-owner-write-1")
@@ -234,7 +281,7 @@ async fn company_owner_write_executes_and_unknown_company_is_not_found() {
     assert_eq!(payload["data"]["rows"][0]["id"], json!("image-1"));
     assert_eq!(
         fake.seen.lock().unwrap().as_slice(),
-        ["||acme-co|pos_read_product_image|pos-owner-write-1|[\"image-1\",\"acme-co\"]"]
+        ["acme.example.test|acme-co|acme-co|pos_read_product_image|pos-owner-write-1|[\"image-1\",\"acme-co\"]"]
     );
 
     let missing = router
@@ -270,6 +317,71 @@ async fn owner_write_without_actor_port_denies_before_backend() {
     assert_eq!(payload["error"]["code"], json!("POS_ACTOR_SESSION_REQUIRED"));
     assert!(fake.seen.lock().unwrap().is_empty());
     assert_eq!(*fake.statements.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn company_owner_write_resolves_actor_from_host_and_path_company() {
+    let fake = Arc::new(Fake::new("execute"));
+    let router = pos_owner_write_company_router_with_actor(
+        vec![(
+            "acme-co".into(),
+            fake.clone() as Arc<dyn PosOwnerWriteBackend>,
+        )],
+        Arc::new(HostSensitiveActor),
+    )
+    .unwrap();
+    let response = router
+        .clone()
+        .oneshot(request_with_host(
+            "/api/v1/companies/acme-co/pos/owner-write",
+            "acme.example.test:8443",
+            "https://acme.example.test",
+            BODY,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        fake.seen.lock().unwrap().as_slice(),
+        ["acme.example.test|acme-co|acme-co|pos_read_product_image|pos-owner-write-1|[\"image-1\",\"acme-co\"]"]
+    );
+
+    let denied = router
+        .oneshot(request_with_host(
+            "/api/v1/companies/acme-co/pos/owner-write",
+            "other.example.test",
+            "https://acme.example.test",
+            BODY,
+        ))
+        .await
+        .unwrap();
+    let (status, payload) = reply(denied).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(payload["error"]["code"], json!("POS_ACTOR_SESSION_REQUIRED"));
+    assert_eq!(fake.seen.lock().unwrap().len(), 1);
+    assert_eq!(*fake.statements.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn owner_write_sql_shape_result_is_unavailable() {
+    let fake = Arc::new(Fake::new("sqlshape"));
+    let router = pos_owner_write_router_with_actor(
+        vec![target(fake.clone() as Arc<dyn PosOwnerWriteBackend>)],
+        actor_port(),
+    )
+    .unwrap();
+    let response = router
+        .oneshot(request(
+            "/api/v1/holdings/acme/pos/owner-write",
+            "https://acme.example.test",
+            BODY,
+        ))
+        .await
+        .unwrap();
+    let (status, payload) = reply(response).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(payload["error"]["code"], json!("POS_OWNER_WRITE_EXECUTE_UNAVAILABLE"));
+    assert!(payload.get("data").is_none(), "sql-keyed results must never leak");
 }
 
 #[test]
