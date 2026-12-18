@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_recruit_product_ui::{
     ApplicationList, ApplicationRecord, CandidatePipeline, CandidatePrivacyRecord,
-    HttpRecruitPort, RecruitHome, RecruitPort, RequisitionList, RequisitionRecord,
+    CandidateRecord, HttpRecruitPort, RecruitHome, RecruitPort, RequisitionList, RequisitionRecord,
 };
 
 #[derive(Clone)]
@@ -23,11 +23,12 @@ enum Screen {
     Pipeline,
     Applications,
     Application,
+    Candidate,
     Privacy,
 }
 
 impl Screen {
-    fn all() -> [Screen; 7] {
+    fn all() -> [Screen; 8] {
         [
             Screen::Home,
             Screen::Requisitions,
@@ -35,6 +36,7 @@ impl Screen {
             Screen::Pipeline,
             Screen::Applications,
             Screen::Application,
+            Screen::Candidate,
             Screen::Privacy,
         ]
     }
@@ -47,6 +49,7 @@ impl Screen {
             Screen::Pipeline => "rec-pipeline",
             Screen::Applications => "rec-applications",
             Screen::Application => "rec-application",
+            Screen::Candidate => "rec-candidate",
             Screen::Privacy => "rec-privacy",
         }
     }
@@ -59,14 +62,116 @@ impl Screen {
             Screen::Pipeline => "Candidate pipeline",
             Screen::Applications => "Applications",
             Screen::Application => "Application",
+            Screen::Candidate => "Candidate",
             Screen::Privacy => "Candidate privacy",
         }
     }
 }
 
-fn ready(text: &str) -> bool {
+fn id_ok(text: &str) -> bool {
     let text = text.trim();
-    !text.is_empty() && text.chars().count() <= 200 && !text.chars().any(char::is_control)
+    !text.is_empty()
+        && text.len() <= 180
+        && text.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'-'
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b':'
+        })
+}
+
+fn clean_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    id_ok(text).then(|| text.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Requisition(String),
+    Application(String),
+    Candidate(String),
+    Privacy(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/recruit/") {
+        return Entry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "recruit" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "recruit" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || !id_ok(id) {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "requisition" => Entry::Link(Link::Requisition(id.to_owned())),
+        "application" => Entry::Link(Link::Application(id.to_owned())),
+        "candidate" => Entry::Link(Link::Candidate(id.to_owned())),
+        "privacy" => Entry::Link(Link::Privacy(id.to_owned())),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        let raw = format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        );
+        Some(raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_RECRUIT_ROUTE") {
+            return Some(route);
+        }
+        synthesized_route(slug)
+    }
+}
+
+fn synthesized_route(slug: &str) -> Option<String> {
+    if slug.is_empty() {
+        return None;
+    }
+    if let Some(id) = crate::select::setting("ERPX_RECRUIT_REQUISITION_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/recruit/{slug}/requisition/{id}"));
+    }
+    if let Some(id) = crate::select::setting("ERPX_RECRUIT_APPLICATION_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/recruit/{slug}/application/{id}"));
+    }
+    if let Some(id) = crate::select::setting("ERPX_RECRUIT_CANDIDATE_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/recruit/{slug}/candidate/{id}"));
+    }
+    crate::select::setting("ERPX_RECRUIT_PRIVACY_ID")
+        .and_then(|value| clean_id(&value))
+        .map(|id| format!("/recruit/{slug}/privacy/{id}"))
 }
 
 fn lookup(
@@ -89,8 +194,7 @@ fn lookup(
                     oninput: move |evt| text.set(evt.value()),
                     onkeydown: move |event| {
                         if event.key() == Key::Named(NamedKey::Enter) {
-                            let query = text.read().trim().to_owned();
-                            if ready(&query) {
+                            if let Some(query) = clean_id(&text.read()) {
                                 picked.set(Some(query));
                             }
                         }
@@ -99,10 +203,9 @@ fn lookup(
                 button {
                     class: "rec-btn rec-btn-ghost",
                     type: "button",
-                    disabled: !ready(&value),
+                    disabled: !id_ok(&value),
                     onclick: move |_| {
-                        let query = text.read().trim().to_owned();
-                        if ready(&query) {
+                        if let Some(query) = clean_id(&text.read()) {
                             picked.set(Some(query));
                         }
                     },
@@ -144,6 +247,11 @@ fn AppView(port: Port, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn CandidateView(port: Port, slug: String, id: String) -> Element {
+    CandidateRecord(port.0, slug, id)
+}
+
+#[component]
 fn PrivacyView(port: Port, slug: String, candidate_id: String) -> Element {
     CandidatePrivacyRecord(port.0, slug, candidate_id)
 }
@@ -161,19 +269,56 @@ pub fn RecruitStandalone() -> Element {
         http = http.with_context(context);
     }
     let port: Arc<dyn RecruitPort> = Arc::new(http);
+    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let mut screen = use_signal(|| Screen::Home);
-    let req_text = use_signal(String::new);
-    let req_id = use_signal(|| None::<String>);
-    let app_text = use_signal(String::new);
-    let app_id = use_signal(|| None::<String>);
-    let cand_text = use_signal(String::new);
-    let cand_id = use_signal(|| None::<String>);
+    let linked_screen = match &entry {
+        Entry::Link(Link::Requisition(_)) => Screen::Requisition,
+        Entry::Link(Link::Application(_)) => Screen::Application,
+        Entry::Link(Link::Candidate(_)) => Screen::Candidate,
+        Entry::Link(Link::Privacy(_)) => Screen::Privacy,
+        Entry::Nav | Entry::Unavailable => Screen::Home,
+    };
+    let linked_req = match &entry {
+        Entry::Link(Link::Requisition(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_app = match &entry {
+        Entry::Link(Link::Application(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_cand = match &entry {
+        Entry::Link(Link::Candidate(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_priv = match &entry {
+        Entry::Link(Link::Privacy(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let mut screen = use_signal(|| linked_screen);
+    let req_text = use_signal(|| linked_req.clone().unwrap_or_default());
+    let req_id = use_signal(|| linked_req.clone());
+    let app_text = use_signal(|| linked_app.clone().unwrap_or_default());
+    let app_id = use_signal(|| linked_app.clone());
+    let cand_text = use_signal(|| linked_cand.clone().unwrap_or_default());
+    let cand_id = use_signal(|| linked_cand.clone());
+    let priv_text = use_signal(|| linked_priv.clone().unwrap_or_default());
+    let priv_id = use_signal(|| linked_priv.clone());
     let active = *screen.read();
     let open_req = req_id.read().clone();
     let open_app = app_id.read().clone();
     let open_cand = cand_id.read().clone();
+    let open_priv = priv_id.read().clone();
     let view = Port(port.clone());
+    if entry == Entry::Unavailable {
+        return rsx! {
+            div { class: "rec-root",
+                section { class: "rec-card", aria_label: "Recruit record link unavailable",
+                    h2 { class: "rec-h2", "Record link unavailable" }
+                    p { class: "rec-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                }
+            }
+        };
+    }
     let body = match active {
         Screen::Home => rsx! {
             div {
@@ -211,9 +356,17 @@ pub fn RecruitStandalone() -> Element {
                 }
             }
         },
-        Screen::Privacy => rsx! {
-            { lookup("Candidate", "Open candidate privacy", cand_text, cand_id) }
+        Screen::Candidate => rsx! {
+            { lookup("Candidate", "Open candidate", cand_text, cand_id) }
             if let Some(id) = &open_cand {
+                div { key: "rec-candidate-{id}",
+                    CandidateView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::Privacy => rsx! {
+            { lookup("Candidate", "Open candidate privacy", priv_text, priv_id) }
+            if let Some(id) = &open_priv {
                 div { key: "rec-privacy-{id}",
                     PrivacyView { port: view.clone(), slug: slug.clone(), candidate_id: id.clone() }
                 }
@@ -222,54 +375,15 @@ pub fn RecruitStandalone() -> Element {
     };
     rsx! {
         nav { aria_label: "Recruit screens",
-            button {
-                class: if active == Screen::Home { "rec-btn" } else { "rec-btn rec-btn-ghost" },
-                type: "button",
-                aria_pressed: if active == Screen::Home { "true" } else { "false" },
-                onclick: move |_| screen.set(Screen::Home),
-                "{Screen::Home.label()}"
-            }
-            button {
-                class: if active == Screen::Requisitions { "rec-btn" } else { "rec-btn rec-btn-ghost" },
-                type: "button",
-                aria_pressed: if active == Screen::Requisitions { "true" } else { "false" },
-                onclick: move |_| screen.set(Screen::Requisitions),
-                "{Screen::Requisitions.label()}"
-            }
-            button {
-                class: if active == Screen::Requisition { "rec-btn" } else { "rec-btn rec-btn-ghost" },
-                type: "button",
-                aria_pressed: if active == Screen::Requisition { "true" } else { "false" },
-                onclick: move |_| screen.set(Screen::Requisition),
-                "{Screen::Requisition.label()}"
-            }
-            button {
-                class: if active == Screen::Pipeline { "rec-btn" } else { "rec-btn rec-btn-ghost" },
-                type: "button",
-                aria_pressed: if active == Screen::Pipeline { "true" } else { "false" },
-                onclick: move |_| screen.set(Screen::Pipeline),
-                "{Screen::Pipeline.label()}"
-            }
-            button {
-                class: if active == Screen::Applications { "rec-btn" } else { "rec-btn rec-btn-ghost" },
-                type: "button",
-                aria_pressed: if active == Screen::Applications { "true" } else { "false" },
-                onclick: move |_| screen.set(Screen::Applications),
-                "{Screen::Applications.label()}"
-            }
-            button {
-                class: if active == Screen::Application { "rec-btn" } else { "rec-btn rec-btn-ghost" },
-                type: "button",
-                aria_pressed: if active == Screen::Application { "true" } else { "false" },
-                onclick: move |_| screen.set(Screen::Application),
-                "{Screen::Application.label()}"
-            }
-            button {
-                class: if active == Screen::Privacy { "rec-btn" } else { "rec-btn rec-btn-ghost" },
-                type: "button",
-                aria_pressed: if active == Screen::Privacy { "true" } else { "false" },
-                onclick: move |_| screen.set(Screen::Privacy),
-                "{Screen::Privacy.label()}"
+            for tab in Screen::all() {
+                button {
+                    key: "{tab.key()}",
+                    class: if tab == active { "rec-btn" } else { "rec-btn rec-btn-ghost" },
+                    type: "button",
+                    aria_pressed: if tab == active { "true" } else { "false" },
+                    onclick: move |_| screen.set(tab),
+                    "{tab.label()}"
+                }
             }
         }
         { body }
@@ -278,12 +392,12 @@ pub fn RecruitStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Screen, ready};
+    use super::{Entry, Link, Screen, clean_id, entry_for, id_ok};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 8);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -292,13 +406,96 @@ mod tests {
     }
 
     #[test]
-    fn ready_needs_bounded_nonblank_id() {
-        assert!(ready("req-1"));
-        assert!(ready("  req-1  "));
-        assert!(!ready(""));
-        assert!(!ready("   "));
-        assert!(!ready("req\n1"));
-        assert!(!ready(&"x".repeat(201)));
-        assert!(ready(&"x".repeat(200)));
+    fn lookup_open_requires_a_bounded_valid_id() {
+        assert!(id_ok("req-1"));
+        assert!(id_ok("  req-1  "));
+        assert!(id_ok("cand:2026.01_1"));
+        assert!(id_ok(&"x".repeat(180)));
+        assert!(!id_ok(""));
+        assert!(!id_ok("   "));
+        assert!(!id_ok("req\n1"));
+        assert!(!id_ok("req 1"));
+        assert!(!id_ok("req/1"));
+        assert!(!id_ok(&"x".repeat(181)));
+        assert_eq!(clean_id("  req-1  ").as_deref(), Some("req-1"));
+        assert_eq!(clean_id(""), None);
+        assert_eq!(clean_id("   "), None);
+        assert_eq!(clean_id("req 1"), None);
+        assert_eq!(clean_id(&"x".repeat(181)), None);
+    }
+
+    #[test]
+    fn entry_links_open_typed_records_in_the_matching_workspace() {
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/recruit/acme/requisition/req-1".to_owned())),
+            Entry::Link(Link::Requisition("req-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/recruit/acme/application/app-1".to_owned())),
+            Entry::Link(Link::Application("app-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/recruit/acme/candidate/cand-1".to_owned())),
+            Entry::Link(Link::Candidate("cand-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/recruit/acme/privacy/cand-1".to_owned())),
+            Entry::Link(Link::Privacy("cand-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/recruit/acme/application/app-1?tab=offer".to_owned())
+            ),
+            Entry::Link(Link::Application("app-1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/recruit/acme".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/nowhere".to_owned())),
+            Entry::Nav
+        );
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
+        assert_eq!(
+            entry_for("acme", Some("/recruit/other/requisition/req-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/recruit/acme/requisition/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/recruit/acme/requisition".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/recruit/acme/bogus/req-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/recruit//acme/requisition/req-1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/recruit/acme/candidate/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/recruit/acme/application/{}", "x".repeat(181)))
+            ),
+            Entry::Unavailable
+        );
     }
 }
