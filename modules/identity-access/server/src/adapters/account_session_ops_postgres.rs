@@ -266,10 +266,11 @@ impl SessionOpsRepository for PostgresSessionOpsRepository {
                             .await?
                             .ok_or_else(unauthorized)?;
                             let stored: Option<String> =
-                                sqlx::query_scalar(SQL_CREDENTIAL_PASSWORD)
+                                sqlx::query_scalar::<_, Option<String>>(SQL_CREDENTIAL_PASSWORD)
                                     .bind(&session.user.id)
                                     .fetch_optional(&mut *connection)
-                                    .await?;
+                                    .await?
+                                    .flatten();
                             match stored {
                                 None => Ok(None),
                                 Some(value) => Ok(Some(PasswordHash::new(value)?)),

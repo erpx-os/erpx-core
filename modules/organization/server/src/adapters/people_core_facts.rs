@@ -114,6 +114,8 @@ fn position_value(row: &PgRow) -> Result<Value, BusinessError> {
         row.try_get("reports_to_position_id").map_err(|_| unavailable())?;
     let requirements: Option<String> =
         row.try_get("requirements").map_err(|_| unavailable())?;
+    let level_number: Option<i64> =
+        row.try_get("level_number").map_err(|_| unavailable())?;
     Ok(json!({
         "id": row.try_get::<String, _>("id").map_err(|_| unavailable())?,
         "company_id": row.try_get::<String, _>("company_id").map_err(|_| unavailable())?,
@@ -121,7 +123,7 @@ fn position_value(row: &PgRow) -> Result<Value, BusinessError> {
         "department_id": department_id,
         "title": row.try_get::<String, _>("title").map_err(|_| unavailable())?,
         "level_id": row.try_get::<String, _>("level_id").map_err(|_| unavailable())?,
-        "level_number": row.try_get::<i64, _>("level_number").map_err(|_| unavailable())?,
+        "level_number": level_number,
         "reports_to_position_id": reports_to,
         "requirements": requirements,
         "is_ceo": row.try_get::<i64, _>("is_ceo").map_err(|_| unavailable())?,
