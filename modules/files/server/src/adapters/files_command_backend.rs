@@ -3,7 +3,9 @@ use super::files_wave1b_http::{
     unique_header, valid_slug,
 };
 use crate::adapters::files_wave1b_postgres::{PostgresFilesCommandPort, plan};
-use crate::application::files_wave1b::{unit_error, validate};
+use crate::application::files_wave1b::{
+    ActorContext, context_mismatch, unauthenticated, unit_error, validate,
+};
 use crate::domain::files_wave1b::{guard_statement, invalid, is_read};
 use erpx_platform_runtime_server::public::http_support::HeaderName;
 use erpx_platform_runtime_server::public::postgres::{
@@ -27,16 +29,24 @@ fn configuration_invalid() -> BusinessError {
     )
 }
 
-fn context_mismatch() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Forbidden,
-        "FILES_COMMAND_CONTEXT_MISMATCH",
-        "The command context does not match the selected Company.",
-    )
-}
-
-fn company(input: &crate::application::files_wave1b::FilesCommandInput) -> Result<CompanyId, BusinessError> {
-    CompanyId::new(input.company_id.as_str()).map_err(|_| invalid())
+fn actor(
+    headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+    input: &crate::application::files_wave1b::FilesCommandInput,
+) -> Result<ActorContext, BusinessError> {
+    let company = unique_header(headers, HeaderName::from_static(CONTEXT_COMPANY))?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(unauthenticated)?;
+    let user = unique_header(headers, HeaderName::from_static(CONTEXT_USER))?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(unauthenticated)?;
+    let assignment = unique_header(headers, HeaderName::from_static(CONTEXT_ASSIGNMENT))?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(unauthenticated)?;
+    let company = CompanyId::new(company).map_err(|_| invalid())?;
+    if company.as_str() != input.company_id {
+        return Err(context_mismatch());
+    }
+    ActorContext::new(company, user, assignment)
 }
 
 pub struct PgFilesCommandBackend {
@@ -78,14 +88,13 @@ impl FilesCommandBackend for PgFilesCommandBackend {
         Box::pin(async move {
             let pool = self.pool(request.host, request.holding_slug)?;
             validate(request.input)?;
-            let company = company(request.input)?;
+            let actor = actor(request.headers, request.input)?;
             if request.input.has_envelope()
                 || is_read(&request.input.kind)
                 || guard_statement(&request.input.kind).is_some()
             {
                 return Err(invalid());
             }
-            let company_id = company.as_str().to_owned();
             let key = request.key.as_str().to_owned();
             let operation = format!("files.command.{}", request.input.kind);
             let kind = request.input.kind.clone();
@@ -94,10 +103,8 @@ impl FilesCommandBackend for PgFilesCommandBackend {
             PgUnitOfWork::new(pool)
                 .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
                     Box::pin(async move {
-                        let company =
-                            CompanyId::new(company_id.as_str()).map_err(|_| invalid())?;
                         PostgresFilesCommandPort::execute(
-                            c, &company, &key, &operation, &kind, &values, now,
+                            c, &actor, &key, &operation, &kind, &values, now,
                         )
                         .await
                     })
@@ -113,29 +120,11 @@ impl FilesCommandBackend for PgFilesCommandBackend {
     ) -> FilesCommandPlanFuture<'a> {
         Box::pin(async move {
             self.pool(request.host, request.holding_slug)?;
-            let company = company(request.input)?;
-            if let Some(context) =
-                unique_header(request.headers, HeaderName::from_static(CONTEXT_COMPANY))?
-                && context != request.input.company_id
-            {
-                return Err(context_mismatch());
-            }
-            if !request.input.has_envelope() {
-                return plan(&company, "", "", request.key.as_str(), request.input);
-            }
-            let user = unique_header(request.headers, HeaderName::from_static(CONTEXT_USER))?
-                .filter(|value| !value.is_empty())
-                .ok_or_else(invalid)?
-                .to_owned();
-            let assignment =
-                unique_header(request.headers, HeaderName::from_static(CONTEXT_ASSIGNMENT))?
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(invalid)?
-                    .to_owned();
+            let actor = actor(request.headers, request.input)?;
             plan(
-                &company,
-                &user,
-                &assignment,
+                &actor.company,
+                &actor.user_id,
+                &actor.assignment_id,
                 request.key.as_str(),
                 request.input,
             )
@@ -310,7 +299,7 @@ mod tests {
     #[tokio::test]
     async fn execute_refuses_read_envelope_and_guard_before_the_pool() {
         let backend = backend();
-        let headers = HeaderMap::new();
+        let headers = context_headers(Some("company-1"), true, true);
         let command_key = key();
         let mut guard = input(FILES_GUARD_SOCIAL_PUBLISH_IMAGE, vec![]);
         guard.operation = Some("files.guard.test".to_owned());
@@ -340,13 +329,13 @@ mod tests {
             })
             .await
             .unwrap_err();
-        assert_eq!(error.code, "FILES_COMMAND_INVALID");
+        assert_eq!(error.code, "FILES_COMMAND_CONTEXT_MISMATCH");
     }
 
     #[tokio::test]
     async fn plan_delegates_the_owner_read_without_a_ledger() {
         let backend = backend();
-        let headers = HeaderMap::new();
+        let headers = context_headers(Some("company-1"), true, true);
         let command_key = key();
         let command_input = set_read();
         let statements = backend
@@ -360,7 +349,9 @@ mod tests {
             .await
             .unwrap();
         let company = CompanyId::new("company-1").unwrap();
-        let direct = plan(&company, "", "", "files-backend-test-1", &command_input).unwrap();
+        let direct =
+            plan(&company, "user-1", "assignment-1", "files-backend-test-1", &command_input)
+                .unwrap();
         assert_eq!(statements.len(), 1);
         assert_eq!(statements.len(), direct.len());
         assert_eq!(statements[0].sql, direct[0].sql);
@@ -384,7 +375,8 @@ mod tests {
             })
             .await
             .unwrap_err();
-        assert_eq!(error.code, "FILES_COMMAND_INVALID");
+        assert_eq!(error.code, "SIGN_IN_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
 
         let matched = context_headers(Some("company-1"), true, true);
         let statements = backend
@@ -397,9 +389,10 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(statements.len(), 4);
-        assert!(statements[1].sql.contains("INSERT INTO command_receipts"));
-        assert!(statements[1].sql.contains("files-backend-test-1"));
+        assert_eq!(statements.len(), 5);
+        assert!(statements[0].sql.contains("INSERT INTO command_assertions"));
+        assert!(statements[2].sql.contains("INSERT INTO command_receipts"));
+        assert!(statements[2].sql.contains("files-backend-test-1"));
 
         let foreign = context_headers(Some("company-2"), true, true);
         let error = backend

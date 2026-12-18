@@ -99,6 +99,7 @@ pub trait DocumentDerivativePorts<C>: Send + Sync {
     fn replay<'a>(
         &'a self,
         c: &'a mut C,
+        actor: &'a CommandActor,
         key: &'a str,
         fingerprint: &'a str,
     ) -> PgWorkFuture<'a, Option<DocumentDerivativeResult>, BusinessError>;
@@ -107,6 +108,7 @@ pub trait DocumentDerivativePorts<C>: Send + Sync {
     fn existing<'a>(
         &'a self,
         c: &'a mut C,
+        company_id: &'a str,
         attachment_id: &'a str,
         page: u32,
         original_checksum: &'a str,
@@ -233,12 +235,16 @@ where
         &authority.expense_id,
         &input_json,
     )?;
-    if let Some(prior) = ports.replay(c, command.key, &fingerprint).await? {
+    if let Some(prior) = ports
+        .replay(c, command.actor, command.key, &fingerprint)
+        .await?
+    {
         return Ok(prior);
     }
     if let Some(existing) = ports
         .existing(
             c,
+            command.actor.company_id.as_str(),
             command.attachment_id,
             command.page,
             command.original_checksum,
@@ -427,6 +433,7 @@ mod tests {
         fn replay<'a>(
             &'a self,
             _: &'a mut (),
+            _: &'a CommandActor,
             _: &'a str,
             _: &'a str,
         ) -> PgWorkFuture<'a, Option<DocumentDerivativeResult>, BusinessError> {
@@ -436,6 +443,7 @@ mod tests {
         fn existing<'a>(
             &'a self,
             _: &'a mut (),
+            _: &'a str,
             _: &'a str,
             _: u32,
             _: &'a str,

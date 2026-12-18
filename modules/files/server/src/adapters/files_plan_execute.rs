@@ -106,43 +106,57 @@ pub fn pg_sql(sql: &str, binds: usize) -> Result<String, BusinessError> {
 
 type BoundQuery<'q> = Query<'q, sqlx::Postgres, PgArguments>;
 
-fn bind(query: BoundQuery<'_>, value: Value) -> BoundQuery<'_> {
+fn bind(query: BoundQuery<'_>, value: Value) -> Result<BoundQuery<'_>, BusinessError> {
     match value {
-        Value::Null => query.bind(Option::<&str>::None),
-        Value::Bool(flag) => query.bind(flag),
-        Value::Number(number) => match number.as_i64() {
-            Some(integer) => query.bind(integer),
-            None => query.bind(number.as_f64().unwrap_or(0.0)),
-        },
-        Value::String(text) => query.bind(text),
-        Value::Array(items) => {
-            if items.iter().all(|item| matches!(item, Value::String(_))) {
-                query.bind(
-                    items
-                        .into_iter()
-                        .map(|item| item.as_str().unwrap_or_default().to_owned())
-                        .collect::<Vec<_>>(),
-                )
-            } else if items.iter().all(|item| matches!(item, Value::Number(_))) {
-                query.bind(
-                    items
-                        .into_iter()
-                        .filter_map(|item| item.as_i64())
-                        .collect::<Vec<_>>(),
-                )
+        Value::Null => Ok(query.bind(Option::<&str>::None)),
+        Value::Bool(flag) => Ok(query.bind(flag)),
+        Value::Number(number) => {
+            if let Some(integer) = number.as_i64() {
+                Ok(query.bind(integer))
+            } else if let Some(integer) = number.as_u64().filter(|v| *v <= i64::MAX as u64) {
+                Ok(query.bind(integer as i64))
+            } else if let Some(number) = number.as_f64().filter(|v| v.is_finite()) {
+                Ok(query.bind(number))
             } else {
-                query.bind(Value::Array(items).to_string())
+                Err(invalid())
             }
         }
-        Value::Object(_) => query.bind(value.to_string()),
+        Value::String(text) => Ok(query.bind(text)),
+        Value::Array(items) => {
+            if items.is_empty() {
+                return Err(invalid());
+            }
+            if items.iter().all(|item| matches!(item, Value::String(_))) {
+                let texts: Vec<String> = items
+                    .iter()
+                    .map(|item| item.as_str().unwrap_or_default().to_owned())
+                    .collect();
+                Ok(query.bind(texts))
+            } else if items.iter().all(|item| matches!(item, Value::Number(_))) {
+                let mut integers = Vec::with_capacity(items.len());
+                for item in items {
+                    match item.as_i64() {
+                        Some(integer) => integers.push(integer),
+                        None => return Err(invalid()),
+                    }
+                }
+                Ok(query.bind(integers))
+            } else {
+                Err(invalid())
+            }
+        }
+        Value::Object(_) => Ok(query.bind(value.to_string())),
     }
 }
 
-fn bind_batch(mut query: BoundQuery<'_>, values: Vec<Value>) -> BoundQuery<'_> {
+fn bind_batch(
+    mut query: BoundQuery<'_>,
+    values: Vec<Value>,
+) -> Result<BoundQuery<'_>, BusinessError> {
     for value in values {
-        query = bind(query, value);
+        query = bind(query, value)?;
     }
-    query
+    Ok(query)
 }
 
 fn cell(
@@ -240,7 +254,7 @@ pub async fn execute_plan_statement(
         return Err(invalid());
     }
     let sql = pg_sql(sql, values.len())?;
-    let query = bind_batch(sqlx::query(AssertSqlSafe(sql)), values.to_vec());
+    let query = bind_batch(sqlx::query(AssertSqlSafe(sql)), values.to_vec())?;
     let rows = query
         .fetch_all(&mut *connection)
         .await
@@ -253,6 +267,41 @@ pub async fn execute_plan_statement(
         .map(row_to_json)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(serde_json::json!({"rows": rows}))
+}
+
+fn question_form(statement: &str) -> String {
+    let mut out = String::with_capacity(statement.len());
+    let mut chars = statement.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '$' {
+            out.push(ch);
+            continue;
+        }
+        while matches!(chars.peek(), Some(next) if next.is_ascii_digit()) {
+            chars.next();
+        }
+        out.push('?');
+    }
+    out
+}
+
+fn registered_sql_matches(kind: &str, sql: &str, company: &str) -> bool {
+    if kind == crate::domain::files_wave1b::RD_FILES_ORPHAN_REFERENCE {
+        return crate::domain::files_wave1b::ORPHAN_REFERENCE_PAIRS
+            .iter()
+            .flat_map(|(table, columns)| {
+                columns
+                    .iter()
+                    .filter_map(move |column| {
+                        crate::domain::files_wave1b::orphan_reference_sql(table, column, company)
+                    })
+            })
+            .any(|registered| question_form(&registered) == sql);
+    }
+    match crate::domain::files_wave1b::sql(kind) {
+        Some(registered) => question_form(registered) == sql,
+        None => false,
+    }
 }
 
 pub struct PgFilesPlanExecutor {
@@ -282,6 +331,25 @@ impl FilesPlanExecutePort for PgFilesPlanExecutor {
                 return Err(invalid());
             }
             pg_sql(request.sql, request.values.len())?;
+            let company = super::files_wave1b_http::unique_header(
+                request.headers,
+                erpx_platform_runtime_server::public::http_support::HeaderName::from_static(
+                    "x-erpx-context-company",
+                ),
+            )?
+            .filter(|value| !value.is_empty())
+            .ok_or_else(invalid)?;
+            if !registered_sql_matches(request.kind, request.sql, company) {
+                return Err(invalid());
+            }
+            let indexes = crate::domain::files_wave1b::company_bind_indexes(request.sql);
+            if !crate::application::files_wave1b::company_binds_match(
+                request.values,
+                &indexes,
+                company,
+            ) {
+                return Err(invalid());
+            }
             let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
             let value =
                 execute_plan_statement(&mut connection, request.sql, request.values).await?;
@@ -390,9 +458,15 @@ mod tests {
         use crate::adapters::files_wave1b_http::{
             FilesPlanExecutePort, FilesPlanExecuteRequest,
         };
-        use erpx_platform_runtime_server::public::http_support::HeaderMap;
+        use erpx_platform_runtime_server::public::http_support::{
+            HeaderMap, HeaderName, HeaderValue,
+        };
         let executor = lazy_executor();
-        let headers = HeaderMap::new();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-1"),
+        );
         let cases: [(&str, &str, Vec<Value>); 5] = [
             (
                 "SR_001",
@@ -441,9 +515,15 @@ mod tests {
         use crate::adapters::files_wave1b_http::{
             FilesPlanExecutePort, FilesPlanExecuteRequest,
         };
-        use erpx_platform_runtime_server::public::http_support::HeaderMap;
+        use erpx_platform_runtime_server::public::http_support::{
+            HeaderMap, HeaderName, HeaderValue,
+        };
         let executor = lazy_executor();
-        let headers = HeaderMap::new();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-1"),
+        );
         let values = vec![
             Value::String("set-1".into()),
             Value::String("company-1".into()),

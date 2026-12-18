@@ -3,9 +3,13 @@
 //! A typed kind is validated against the owner allow-list, then executed by the
 //! owner Postgres adapter inside the caller-owned serializable unit. The
 //! adapter also writes command receipt, audit and outbox rows in that same unit.
-use crate::domain::files_wave1b::{invalid, sql, supported};
+use crate::domain::files_wave1b::{
+    COMMAND_RECEIPT_KIND, RD_FILES_ORPHAN_REFERENCE, company_bind_indexes, guard_statement, invalid,
+    sql, supported,
+};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, CompanyId};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
+use sha2::{Digest, Sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -110,6 +114,85 @@ pub fn envelope(input: &FilesCommandInput) -> Result<CommandEnvelope, BusinessEr
     })
 }
 
+pub fn actor_id_valid(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && !value
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte == b' ')
+}
+
+#[derive(Clone, Debug)]
+pub struct ActorContext {
+    pub company: CompanyId,
+    pub user_id: String,
+    pub assignment_id: String,
+}
+
+impl ActorContext {
+    pub fn new(
+        company: CompanyId,
+        user_id: &str,
+        assignment_id: &str,
+    ) -> Result<Self, BusinessError> {
+        if !actor_id_valid(user_id) || !actor_id_valid(assignment_id) {
+            return Err(unauthenticated());
+        }
+        Ok(Self {
+            company,
+            user_id: user_id.to_owned(),
+            assignment_id: assignment_id.to_owned(),
+        })
+    }
+}
+
+pub fn unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "SIGN_IN_REQUIRED",
+        "Sign in to use Files commands.",
+    )
+}
+
+pub fn context_mismatch() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "FILES_COMMAND_CONTEXT_MISMATCH",
+        "The command context does not match the selected Company.",
+    )
+}
+
+pub fn idempotency_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "IDEMPOTENCY_CONFLICT",
+        "This command key belongs to a different request.",
+    )
+}
+
+pub fn command_fingerprint(kind: &str, values: &[Value], company: &str, actor: &str) -> String {
+    let payload = serde_json::json!({"kind": kind, "values": values, "company": company, "actor": actor});
+    let text = serde_json::to_string(&payload).unwrap_or_default();
+    hex::encode(Sha256::digest(text.as_bytes()))
+}
+
+pub fn company_binds_match(values: &[Value], indexes: &[usize], company: &str) -> bool {
+    indexes.iter().all(|index| {
+        values
+            .get(index - 1)
+            .and_then(Value::as_str)
+            .is_some_and(|value| value == company)
+    })
+}
+
+pub fn resolve_company_binds(values: &mut [Value], indexes: &[usize], company: &str) {
+    for index in indexes {
+        if let Some(slot) = values.get_mut(index - 1) {
+            *slot = Value::String(company.to_owned());
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandResult {
@@ -135,7 +218,7 @@ pub trait FilesCommandPort: Send {
     fn execute<'a>(
         &'a mut self,
         unit: Option<&'a mut PgConnection>,
-        company: &'a CompanyId,
+        actor: &'a ActorContext,
         call: ExecuteCall<'a>,
     ) -> FilesCommandFuture<'a, CommandResult>;
 }
@@ -146,7 +229,7 @@ impl FilesCommandPort for NoFilesCommandPort {
     fn execute<'a>(
         &'a mut self,
         _unit: Option<&'a mut PgConnection>,
-        _company: &'a CompanyId,
+        _actor: &'a ActorContext,
         _call: ExecuteCall<'a>,
     ) -> FilesCommandFuture<'a, CommandResult> {
         Box::pin(async {
@@ -185,18 +268,50 @@ pub fn validate(input: &FilesCommandInput) -> Result<&'static str, BusinessError
     Ok(statement)
 }
 
+pub fn validate_for_actor<'a>(
+    input: &'a FilesCommandInput,
+    actor: &ActorContext,
+) -> Result<&'static str, BusinessError> {
+    let statement = validate(input)?;
+    if input.company_id != actor.company.as_str() {
+        return Err(context_mismatch());
+    }
+    if input.kind == RD_FILES_ORPHAN_REFERENCE {
+        return Ok(statement);
+    }
+    let indexes = if let Some(guard) = guard_statement(&input.kind) {
+        if input.values.len() != guard.bind_count {
+            return Err(invalid());
+        }
+        company_bind_indexes(guard.condition)
+    } else {
+        company_bind_indexes(statement)
+    };
+    if !company_binds_match(&input.values, &indexes, actor.company.as_str()) {
+        return Err(context_mismatch());
+    }
+    if input.kind == COMMAND_RECEIPT_KIND
+        && let Some(actor_bind) = input.values.get(6).and_then(Value::as_str)
+        && !actor_bind.is_empty()
+        && actor_bind != actor.user_id
+    {
+        return Err(context_mismatch());
+    }
+    Ok(statement)
+}
+
 /// Execute one validated owner command on the supplied unit.
 pub async fn execute<P: FilesCommandPort>(
     unit: Option<&mut PgConnection>,
-    company: &CompanyId,
+    actor: &ActorContext,
     key: &str,
     input: &FilesCommandInput,
     port: &mut P,
 ) -> Result<CommandResult, BusinessError> {
-    validate(input)?;
+    validate_for_actor(input, actor)?;
     port.execute(
         unit,
-        company,
+        actor,
         ExecuteCall {
             key,
             operation: &format!("files.command.{}", input.kind),
@@ -291,6 +406,31 @@ mod tests {
         assert!(envelope(&input).is_ok());
         input.authority = Some(serde_json::json!({"k": "é".repeat(16 * 1024 - 7)}));
         assert!(envelope(&input).is_err());
+    }
+
+    #[test]
+    fn actor_context_requires_real_actor_and_matching_company() {
+        let company = CompanyId::new("company").unwrap();
+        assert!(ActorContext::new(company.clone(), "", "assignment-1").is_err());
+        assert!(ActorContext::new(company.clone(), "user-1", "").is_err());
+        assert!(ActorContext::new(company.clone(), "user 1", "assignment-1").is_err());
+        let actor = ActorContext::new(company, "user-1", "assignment-1").unwrap();
+        let mut input = envelope_input();
+        input.values = vec![serde_json::json!("set-1"), serde_json::json!("company")];
+        input.kind = crate::domain::files_wave1b::RD_FILES_SET_BY_ID.to_owned();
+        input.operation = None;
+        input.record_id = None;
+        input.request_hash = None;
+        input.result = None;
+        input.authority = None;
+        assert!(validate_for_actor(&input, &actor).is_ok());
+        input.company_id = "other-company".to_owned();
+        let error = validate_for_actor(&input, &actor).unwrap_err();
+        assert_eq!(error.code, "FILES_COMMAND_CONTEXT_MISMATCH");
+        input.company_id = "company".to_owned();
+        input.values[1] = serde_json::json!("other-company");
+        let error = validate_for_actor(&input, &actor).unwrap_err();
+        assert_eq!(error.code, "FILES_COMMAND_CONTEXT_MISMATCH");
     }
 
     #[test]

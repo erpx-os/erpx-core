@@ -3,7 +3,9 @@
 //! Transport facts only: typed kind allow-list, exact registered Host/Holding,
 //! exact browser Origin, one Idempotency-Key, bounded JSON and error mapping.
 //! The backend executes the write in a caller-owned serializable unit.
-use crate::application::files_wave1b::{CommandResult, FilesCommandInput, validate};
+use crate::application::files_wave1b::{
+    ActorContext, CommandResult, FilesCommandInput, actor_id_valid, context_mismatch, validate,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
@@ -14,6 +16,9 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 const BODY_LIMIT: usize = 256 * 1024;
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
+const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
 
 pub type FilesCommandFuture<'a> =
     Pin<Box<dyn Future<Output = Result<CommandResult, BusinessError>> + Send + 'a>>;
@@ -177,6 +182,39 @@ fn target<'a>(
         .get(&(host.to_owned(), slug.to_owned()))
         .ok_or_else(missing)
 }
+pub(crate) fn actor_context(
+    headers: &HeaderMap,
+) -> Result<ActorContext, BusinessError> {
+    use crate::application::files_wave1b::unauthenticated;
+    use erpx_platform_shared_server::public::CompanyId;
+    let company = unique_header(headers, CONTEXT_COMPANY)?
+        .filter(|value| actor_id_valid(value))
+        .ok_or_else(unauthenticated)?;
+    let user = unique_header(headers, CONTEXT_USER)?
+        .filter(|value| actor_id_valid(value))
+        .ok_or_else(unauthenticated)?;
+    let assignment = unique_header(headers, CONTEXT_ASSIGNMENT)?
+        .filter(|value| actor_id_valid(value))
+        .ok_or_else(unauthenticated)?;
+    let company = CompanyId::new(company).map_err(|_| unauthenticated())?;
+    ActorContext::new(company, user, assignment)
+}
+
+fn check_body_company(actor: &ActorContext, input: &FilesCommandInput) -> Result<(), BusinessError> {
+    if input.company_id != actor.company.as_str() {
+        return Err(context_mismatch());
+    }
+    Ok(())
+}
+
+fn plan_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FILES_COMMAND_PLAN_UNAVAILABLE",
+        "The native Files command plan is unavailable.",
+    )
+}
+
 fn mutation_key(headers: &HeaderMap) -> Result<CommandKey, BusinessError> {
     unique_header(headers, KEY_HEADER)?
         .ok_or_else(|| {
@@ -241,6 +279,7 @@ async fn command(
             return Err(forbidden());
         }
         let key = mutation_key(&headers)?;
+        let actor = actor_context(&headers)?;
         if request.uri().query().is_some() {
             return Err(malformed());
         }
@@ -248,7 +287,7 @@ async fn command(
             .await
             .map_err(|_| malformed())?;
         let input: FilesCommandInput = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
-        // Bound the optional receipt envelope before any backend I/O.
+        check_body_company(&actor, &input)?;
         validate(&input)?;
         target
             .backend
@@ -281,6 +320,7 @@ async fn plan_command(
             return Err(forbidden());
         }
         let key = mutation_key(&headers)?;
+        let actor = actor_context(&headers)?;
         if request.uri().query().is_some() {
             return Err(malformed());
         }
@@ -288,6 +328,7 @@ async fn plan_command(
             .await
             .map_err(|_| malformed())?;
         let input: FilesCommandInput = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
+        check_body_company(&actor, &input)?;
         let kind = input.kind.clone();
         let statements = target
             .backend
@@ -299,31 +340,23 @@ async fn plan_command(
                 key: &key,
             })
             .await?;
-        let mut rows = None;
         if let Some(executor) = &state.plan_executor
             && statements.len() == 1
             && crate::adapters::files_plan_execute::executable_read(&kind, &statements[0].sql)
         {
-            rows = Some(
-                executor
-                    .execute_plan(FilesPlanExecuteRequest {
-                        host: &target.host,
-                        holding_slug: &target.holding_slug,
-                        headers: &headers,
-                        kind: &kind,
-                        sql: &statements[0].sql,
-                        values: &statements[0].values,
-                    })
-                    .await?,
-            );
+            let rows = executor
+                .execute_plan(FilesPlanExecuteRequest {
+                    host: &target.host,
+                    holding_slug: &target.holding_slug,
+                    headers: &headers,
+                    kind: &kind,
+                    sql: &statements[0].sql,
+                    values: &statements[0].values,
+                })
+                .await?;
+            return Ok(serde_json::json!({"rows": rows}));
         }
-        let mut data = serde_json::json!({"statements": statements});
-        if let Some(rows) = rows
-            && let serde_json::Value::Object(object) = &mut data
-        {
-            object.insert("rows".to_owned(), rows);
-        }
-        Ok(data)
+        Err(plan_unavailable())
     }
     .await;
     match result {
@@ -451,6 +484,9 @@ mod tests {
             .header("host", "acme.example.test")
             .header("origin", "https://acme.example.test")
             .header("idempotency-key", "files-plan-test-1")
+            .header("x-erpx-context-company", "company-1")
+            .header("x-erpx-context-user", "user-1")
+            .header("x-erpx-context-assignment", "assignment-1")
             .header("content-type", "application/json")
             .body(
                 erpx_platform_runtime_server::public::http_support::body::Body::from(
@@ -467,7 +503,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_plan_executes_owner_read_and_keeps_full_payload() {
+    async fn command_plan_executes_owner_read_without_returning_sql() {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let executor: Arc<dyn FilesPlanExecutePort> = Arc::new(ProbeExecutor {
             seen: seen.clone(),
@@ -488,16 +524,8 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["data"]["rows"][0]["id"], serde_json::json!("set-1"));
-        assert!(
-            body["data"]["statements"][0]["sql"]
-                .as_str()
-                .unwrap()
-                .starts_with("SELECT")
-        );
-        assert_eq!(
-            body["data"]["statements"][0]["values"],
-            serde_json::json!(["set-1", "company-1"])
-        );
+        assert!(body["data"].get("statements").is_none());
+        assert!(!body.to_string().contains("SELECT"));
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert!(seen[0].contains("acme.example.test|acme|RD_FILES_SET_BY_ID"));
@@ -505,7 +533,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_plan_keeps_lock_and_write_kinds_planned() {
+    async fn command_plan_refuses_lock_and_write_kinds_without_sql() {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let executor: Arc<dyn FilesPlanExecutePort> = Arc::new(ProbeExecutor {
             seen: seen.clone(),
@@ -522,14 +550,19 @@ mod tests {
                 .await,
             )
             .await;
-            assert_eq!(status, StatusCode::OK, "{kind}");
-            assert!(body["data"].get("rows").is_none(), "{kind}");
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{kind}");
+            assert_eq!(
+                body["error"]["code"],
+                serde_json::json!("FILES_COMMAND_PLAN_UNAVAILABLE"),
+                "{kind}"
+            );
+            assert!(!body.to_string().contains("SELECT"), "{kind}");
         }
         assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn command_plan_without_executor_keeps_plan_only_payload() {
+    async fn command_plan_without_executor_fails_closed_without_sql() {
         let state = plan_state(None);
         let (status, body) = plan_response(
             plan_command(
@@ -543,9 +576,12 @@ mod tests {
             .await,
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(body["data"].get("rows").is_none());
-        assert_eq!(body["data"]["statements"].as_array().unwrap().len(), 1);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body["error"]["code"],
+            serde_json::json!("FILES_COMMAND_PLAN_UNAVAILABLE")
+        );
+        assert!(!body.to_string().contains("SELECT"));
     }
 
     #[tokio::test]
@@ -571,6 +607,22 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["error"]["code"], serde_json::json!("NOT_FOUND"));
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn command_plan_without_actor_context_is_unauthenticated() {
+        let state = plan_state(None);
+        let mut request = plan_post(
+            "RD_FILES_SET_BY_ID",
+            serde_json::json!(["set-1", "company-1"]),
+        );
+        request.headers_mut().remove(CONTEXT_USER);
+        let (status, body) = plan_response(
+            plan_command(State(state), Path("acme".into()), request).await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], serde_json::json!("SIGN_IN_REQUIRED"));
     }
 
     #[tokio::test]
