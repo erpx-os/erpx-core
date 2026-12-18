@@ -3,7 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_legal_product_ui::{
     ContractList, ContractRecord, DeadlineList, HttpLegalPort, KINDS, KindList, KindRecord,
-    LegalHome, LegalPort, MatterList, MatterRecord, RequestList, RequestRecord, kind_title,
+    LegalHome, LegalPort, MatterList, MatterRecord, RequestList, RequestRecord, checked_target,
+    kind_title, valid_kind,
 };
 
 #[derive(Clone)]
@@ -65,7 +66,101 @@ impl Screen {
 }
 
 fn lookup_ready(text: &str) -> bool {
-    !text.trim().is_empty()
+    checked_target(text).is_some()
+}
+
+fn clean_id(text: &str) -> Option<String> {
+    checked_target(text)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Request(String),
+    Matter(String),
+    Contract(String),
+    Kind(&'static str, String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/legal/") {
+        return Entry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "legal" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "legal" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let id = parts[4];
+    if checked_target(id).as_deref() != Some(id) || id.chars().any(char::is_whitespace) {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "request" => Entry::Link(Link::Request(id.to_owned())),
+        "matter" => Entry::Link(Link::Matter(id.to_owned())),
+        "contract" => Entry::Link(Link::Contract(id.to_owned())),
+        kind if valid_kind(kind) => Entry::Link(Link::Kind(
+            KINDS
+                .iter()
+                .copied()
+                .find(|known| *known == kind)
+                .unwrap_or("request"),
+            id.to_owned(),
+        )),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        let raw = format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        );
+        Some(raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_LEGAL_ROUTE") {
+            return Some(route);
+        }
+        synthesized_route(slug)
+    }
+}
+
+fn synthesized_route(slug: &str) -> Option<String> {
+    if slug.is_empty() {
+        return None;
+    }
+    if let Some(id) = crate::select::setting("ERPX_LEGAL_REQUEST_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/legal/{slug}/request/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_LEGAL_MATTER_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/legal/{slug}/matter/{id}"));
+    }
+    crate::select::setting("ERPX_LEGAL_CONTRACT_ID")
+        .and_then(|value| clean_id(&value))
+        .map(|id| format!("/legal/{slug}/contract/{id}"))
 }
 
 #[component]
@@ -131,18 +226,46 @@ pub fn LegalStandalone() -> Element {
         http = http.with_context(context);
     }
     let port: Arc<dyn LegalPort> = Arc::new(http);
+    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let mut screen = use_signal(|| Screen::Home);
+    let linked_kind = match &entry {
+        Entry::Link(Link::Request(_)) => "request",
+        Entry::Link(Link::Matter(_)) => "matter",
+        Entry::Link(Link::Contract(_)) => "contract",
+        Entry::Link(Link::Kind(kind, _)) => *kind,
+        Entry::Nav | Entry::Unavailable => "request",
+    };
+    let linked_id = match &entry {
+        Entry::Link(Link::Request(id) | Link::Matter(id) | Link::Contract(id)) => Some(id.clone()),
+        Entry::Link(Link::Kind(_, id)) => Some(id.clone()),
+        Entry::Nav | Entry::Unavailable => None,
+    };
+    let linked_screen = if matches!(entry, Entry::Link(_)) {
+        Screen::Record
+    } else {
+        Screen::Home
+    };
+    let mut screen = use_signal(|| linked_screen);
     let mut kind_pick = use_signal(|| "request");
-    let mut record_kind = use_signal(|| "request");
-    let mut record_text = use_signal(String::new);
-    let mut record_id = use_signal(|| None::<String>);
+    let mut record_kind = use_signal(|| linked_kind);
+    let mut record_text = use_signal(|| linked_id.clone().unwrap_or_default());
+    let mut record_id = use_signal(|| linked_id.clone());
     let active = *screen.read();
     let kind_now = *kind_pick.read();
     let record_kind_now = *record_kind.read();
     let record_value = record_text.read().clone();
     let open_record = record_id.read().clone();
     let view = Port(port.clone());
+    if entry == Entry::Unavailable {
+        return rsx! {
+            div { class: "leg-root",
+                section { class: "leg-card", aria_label: "Legal record link unavailable",
+                    h2 { class: "leg-h2", "Record link unavailable" }
+                    p { class: "leg-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                }
+            }
+        };
+    }
     let body = match active {
         Screen::Home => rsx! {
             div { key: "{active.key()}",
@@ -215,8 +338,7 @@ pub fn LegalStandalone() -> Element {
                             oninput: move |evt| record_text.set(evt.value()),
                             onkeydown: move |event| {
                                 if event.key() == Key::Named(NamedKey::Enter) {
-                                    let query = record_text.read().trim().to_owned();
-                                    if lookup_ready(&query) {
+                                    if let Some(query) = clean_id(&record_text.read()) {
                                         record_id.set(Some(query));
                                     }
                                 }
@@ -227,8 +349,7 @@ pub fn LegalStandalone() -> Element {
                             type: "button",
                             disabled: !lookup_ready(&record_value),
                             onclick: move |_| {
-                                let query = record_text.read().trim().to_owned();
-                                if lookup_ready(&query) {
+                                if let Some(query) = clean_id(&record_text.read()) {
                                     record_id.set(Some(query));
                                 }
                             },
@@ -282,7 +403,7 @@ pub fn LegalStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Screen, lookup_ready};
+    use super::{Entry, Link, Screen, clean_id, entry_for, lookup_ready};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -296,9 +417,86 @@ mod tests {
     }
 
     #[test]
-    fn lookup_ready_needs_a_trimmed_id() {
+    fn lookup_ready_needs_a_product_valid_id() {
         assert!(!lookup_ready(""));
         assert!(!lookup_ready("   "));
         assert!(lookup_ready(" r1 "));
+        assert!(lookup_ready(&"x".repeat(200)));
+        assert!(!lookup_ready(&"x".repeat(201)));
+        assert!(!lookup_ready("r\n1"));
+        assert_eq!(clean_id("  r1  ").as_deref(), Some("r1"));
+        assert_eq!(clean_id(""), None);
+        assert_eq!(clean_id("   "), None);
+        assert_eq!(clean_id(&"x".repeat(201)), None);
+    }
+
+    #[test]
+    fn entry_links_open_typed_records_in_the_matching_workspace() {
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/request/r1".to_owned())),
+            Entry::Link(Link::Request("r1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/matter/m1".to_owned())),
+            Entry::Link(Link::Matter("m1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/contract/c1".to_owned())),
+            Entry::Link(Link::Contract("c1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/obligation/o1".to_owned())),
+            Entry::Link(Link::Kind("obligation", "o1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/request/r1?tab=docs".to_owned())),
+            Entry::Link(Link::Request("r1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(entry_for("acme", Some("/nowhere".to_owned())), Entry::Nav);
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
+        assert_eq!(
+            entry_for("acme", Some("/legal/other/request/r1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/request/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/request".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/bogus/r1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal//acme/request/r1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/request/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/request/ r1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/legal/acme/matter/{}", "x".repeat(201)))
+            ),
+            Entry::Unavailable
+        );
     }
 }

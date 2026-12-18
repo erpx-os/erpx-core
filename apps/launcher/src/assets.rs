@@ -72,9 +72,110 @@ impl Screen {
     }
 }
 
-fn ready(text: &str) -> bool {
+fn id_ok(text: &str) -> bool {
     let text = text.trim();
-    !text.is_empty() && text.chars().count() <= 100
+    !text.is_empty()
+        && text.len() <= 180
+        && text.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'-'
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b':'
+        })
+}
+
+fn clean_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    id_ok(text).then(|| text.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Asset(String),
+    Work(String),
+    Plan(String),
+    FinancialAsset(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/assets/") {
+        return Entry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "assets" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "assets" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || !id_ok(id) {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "asset" => Entry::Link(Link::Asset(id.to_owned())),
+        "work" => Entry::Link(Link::Work(id.to_owned())),
+        "plan" => Entry::Link(Link::Plan(id.to_owned())),
+        "financial-asset" => Entry::Link(Link::FinancialAsset(id.to_owned())),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        let raw = format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        );
+        Some(raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_ASSETS_ROUTE") {
+            return Some(route);
+        }
+        synthesized_route(slug)
+    }
+}
+
+fn synthesized_route(slug: &str) -> Option<String> {
+    if slug.is_empty() {
+        return None;
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_ASSETS_ASSET_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/assets/{slug}/asset/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_ASSETS_WORK_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/assets/{slug}/work/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_ASSETS_PLAN_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/assets/{slug}/plan/{id}"));
+    }
+    crate::select::setting("ERPX_ASSETS_FINANCIAL_ASSET_ID")
+        .and_then(|value| clean_id(&value))
+        .map(|id| format!("/assets/{slug}/financial-asset/{id}"))
 }
 
 fn lookup(
@@ -97,8 +198,7 @@ fn lookup(
                     oninput: move |evt| text.set(evt.value()),
                     onkeydown: move |event| {
                         if event.key() == Key::Named(NamedKey::Enter) {
-                            let query = text.read().trim().to_owned();
-                            if ready(&query) {
+                            if let Some(query) = clean_id(&text.read()) {
                                 picked.set(Some(query));
                             }
                         }
@@ -107,10 +207,9 @@ fn lookup(
                 button {
                     class: "ast-btn ast-btn-ghost",
                     type: "button",
-                    disabled: !ready(&value),
+                    disabled: !id_ok(&value),
                     onclick: move |_| {
-                        let query = text.read().trim().to_owned();
-                        if ready(&query) {
+                        if let Some(query) = clean_id(&text.read()) {
                             picked.set(Some(query));
                         }
                     },
@@ -181,22 +280,56 @@ pub fn AssetsStandalone() -> Element {
         http = http.with_context(context);
     }
     let port: Arc<dyn AssetsPort> = Arc::new(http);
+    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let mut screen = use_signal(|| Screen::Home);
-    let asset_text = use_signal(String::new);
-    let asset_id = use_signal(|| None::<String>);
-    let work_text = use_signal(String::new);
-    let work_id = use_signal(|| None::<String>);
-    let plan_text = use_signal(String::new);
-    let plan_id = use_signal(|| None::<String>);
-    let financial_text = use_signal(String::new);
-    let financial_id = use_signal(|| None::<String>);
+    let linked_screen = match &entry {
+        Entry::Link(Link::Asset(_)) => Screen::Asset,
+        Entry::Link(Link::Work(_)) => Screen::WorkItem,
+        Entry::Link(Link::Plan(_)) => Screen::Plan,
+        Entry::Link(Link::FinancialAsset(_)) => Screen::FinancialAsset,
+        Entry::Nav | Entry::Unavailable => Screen::Home,
+    };
+    let linked_asset = match &entry {
+        Entry::Link(Link::Asset(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_work = match &entry {
+        Entry::Link(Link::Work(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_plan = match &entry {
+        Entry::Link(Link::Plan(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_financial = match &entry {
+        Entry::Link(Link::FinancialAsset(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let mut screen = use_signal(|| linked_screen);
+    let asset_text = use_signal(|| linked_asset.clone().unwrap_or_default());
+    let asset_id = use_signal(|| linked_asset.clone());
+    let work_text = use_signal(|| linked_work.clone().unwrap_or_default());
+    let work_id = use_signal(|| linked_work.clone());
+    let plan_text = use_signal(|| linked_plan.clone().unwrap_or_default());
+    let plan_id = use_signal(|| linked_plan.clone());
+    let financial_text = use_signal(|| linked_financial.clone().unwrap_or_default());
+    let financial_id = use_signal(|| linked_financial.clone());
     let active = *screen.read();
     let open_asset = asset_id.read().clone();
     let open_work = work_id.read().clone();
     let open_plan = plan_id.read().clone();
     let open_financial = financial_id.read().clone();
     let view = Port(port.clone());
+    if entry == Entry::Unavailable {
+        return rsx! {
+            div { class: "ast-root",
+                section { class: "ast-card", aria_label: "Asset record link unavailable",
+                    h2 { class: "ast-h2", "Record link unavailable" }
+                    p { class: "ast-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                }
+            }
+        };
+    }
     let body = match active {
         Screen::Home => rsx! {
             div { key: "{Screen::Home.key()}",
@@ -275,7 +408,7 @@ pub fn AssetsStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Screen, ready};
+    use super::{Entry, Link, Screen, clean_id, entry_for, id_ok};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -289,11 +422,93 @@ mod tests {
     }
 
     #[test]
-    fn lookup_ready_needs_short_nonblank_text() {
-        assert!(ready("asset-1"));
-        assert!(ready("  asset-1  "));
-        assert!(!ready(""));
-        assert!(!ready("   "));
-        assert!(!ready(&"x".repeat(101)));
+    fn lookup_open_requires_a_bounded_valid_id() {
+        assert!(id_ok("asset-1"));
+        assert!(id_ok("  asset-1  "));
+        assert!(id_ok("work:2026.01_1"));
+        assert!(id_ok(&"x".repeat(180)));
+        assert!(!id_ok(""));
+        assert!(!id_ok("   "));
+        assert!(!id_ok("asset\n1"));
+        assert!(!id_ok("asset 1"));
+        assert!(!id_ok("asset/1"));
+        assert!(!id_ok(&"x".repeat(181)));
+        assert_eq!(clean_id("  asset-1  ").as_deref(), Some("asset-1"));
+        assert_eq!(clean_id(""), None);
+        assert_eq!(clean_id("   "), None);
+        assert_eq!(clean_id("asset 1"), None);
+        assert_eq!(clean_id(&"x".repeat(181)), None);
+    }
+
+    #[test]
+    fn entry_links_open_typed_records_in_the_matching_workspace() {
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/assets/acme/asset/asset-1".to_owned())),
+            Entry::Link(Link::Asset("asset-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/assets/acme/work/work-1".to_owned())),
+            Entry::Link(Link::Work("work-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/assets/acme/plan/plan-1".to_owned())),
+            Entry::Link(Link::Plan("plan-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/assets/acme/financial-asset/financial-1".to_owned())
+            ),
+            Entry::Link(Link::FinancialAsset("financial-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/assets/acme/asset/asset-1?tab=parts".to_owned())
+            ),
+            Entry::Link(Link::Asset("asset-1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/assets/acme".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(entry_for("acme", Some("/nowhere".to_owned())), Entry::Nav);
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
+        assert_eq!(
+            entry_for("acme", Some("/assets/other/asset/asset-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/assets/acme/asset/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/assets/acme/asset".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/assets/acme/bogus/record-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/assets//acme/asset/asset-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/assets/acme/asset/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/assets/acme/work/{}", "x".repeat(181)))
+            ),
+            Entry::Unavailable
+        );
     }
 }
