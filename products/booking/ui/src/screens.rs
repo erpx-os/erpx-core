@@ -298,6 +298,60 @@ pub fn pending_attempt(booking: &ManagedBooking) -> Option<&str> {
         .filter(|token| !token.is_empty())
 }
 
+pub fn checkout_continuation<'a>(
+    receipt: &'a ChangeReceipt,
+    booking: &'a ManagedBooking,
+) -> Option<&'a str> {
+    if receipt.id != booking.id || receipt.number != booking.number {
+        return None;
+    }
+    match (
+        receipt
+            .attempt_token
+            .as_deref()
+            .filter(|token| !token.is_empty()),
+        pending_attempt(booking),
+    ) {
+        (Some(attempt), Some(pending)) if attempt == pending => receipt.checkout_url.as_deref(),
+        _ => None,
+    }
+}
+
+pub fn pending_status<'a>(
+    booking: &'a ManagedBooking,
+    status: &'a PaymentStatus,
+) -> Option<&'a PaymentStatus> {
+    if status.number != booking.number || status.hotel_id != booking.hotel_id {
+        return None;
+    }
+    (pending_attempt(booking) == Some(status.attempt_token.as_str())).then_some(status)
+}
+
+pub fn pending_checkout<'a>(
+    status: &'a PaymentStatus,
+    booking: &'a ManagedBooking,
+) -> Option<&'a str> {
+    pending_status(booking, status).and_then(|pinned| pinned.checkout_url.as_deref())
+}
+
+pub fn pending_key(booking: &ManagedBooking, status: &PaymentStatus) -> Option<String> {
+    pending_status(booking, status)?;
+    Some(format!(
+        "{}:{}:{}:{}:{}",
+        status.attempt_token, status.number, status.hotel_id, status.state, status.payment_state
+    ))
+}
+
+pub fn receipt_key(receipt: &ChangeReceipt) -> String {
+    format!(
+        "{}:{}:{}:{}",
+        receipt.id,
+        receipt.number,
+        receipt.attempt_token.as_deref().unwrap_or_default(),
+        receipt.state
+    )
+}
+
 pub fn hotel_line(booking: &ManagedBooking) -> String {
     join_bits(&[&booking.hotel_address, &booking.hotel_phone])
 }
@@ -952,6 +1006,9 @@ fn ManageDetail(
     });
     let mut confirm_intent = use_signal(|| None::<ConfirmCall>);
     let mut confirm_pending = use_signal(|| None::<ConfirmCall>);
+    let mut history_for = use_signal(|| None::<String>);
+    let mut cancel_for = use_signal(|| None::<String>);
+    let mut pending_for = use_signal(|| None::<String>);
     let confirm_port = port.clone();
     let confirm_token = token.clone();
     let confirm_res = use_resource(move || {
@@ -1036,10 +1093,15 @@ fn ManageDetail(
     let pending_got = pending_res.read();
     let pending_state: Option<Option<Result<Option<PaymentStatus>, BookingError>>> =
         (*pending_got).clone();
-    let pending_status: Option<PaymentStatus> = match &pending_state {
+    let pending_raw: Option<PaymentStatus> = match &pending_state {
         Some(Some(Ok(Some(status)))) => Some(status.clone()),
         _ => None,
     };
+    let pending_pinned: Option<PaymentStatus> = pending_raw
+        .as_ref()
+        .and_then(|status| pending_status(&booking, status))
+        .cloned();
+    let pending_mismatch = pending_raw.is_some() && pending_pinned.is_none();
     let pending_missing = matches!(&pending_state, Some(Some(Ok(None))));
     let pending_error: Option<BookingError> = match &pending_state {
         Some(Some(Err(error))) => Some(error.clone()),
@@ -1060,6 +1122,45 @@ fn ManageDetail(
     };
     let cancel_waiting = cancel_intent.read().is_some() && cancel_state.is_none();
     let cancel_armed_now = cancel_armed.read().clone();
+    use_effect(move || {
+        let got = confirm_res.read();
+        let Some(Some(Ok(done))) = (*got).as_ref() else {
+            return;
+        };
+        let key = receipt_key(done);
+        if history_for.read().as_deref() == Some(key.as_str()) {
+            return;
+        }
+        history_for.set(Some(key));
+        refresh.call(());
+    });
+    use_effect(move || {
+        let got = cancel_res.read();
+        let Some(Some(Ok(done))) = (*got).as_ref() else {
+            return;
+        };
+        let key = receipt_key(done);
+        if cancel_for.read().as_deref() == Some(key.as_str()) {
+            return;
+        }
+        cancel_for.set(Some(key));
+        refresh.call(());
+    });
+    let booking_for_pending_key = booking.clone();
+    use_effect(move || {
+        let got = pending_res.read();
+        let Some(Some(Ok(Some(status)))) = (*got).as_ref() else {
+            return;
+        };
+        let Some(key) = pending_key(&booking_for_pending_key, status) else {
+            return;
+        };
+        if pending_for.read().as_deref() == Some(key.as_str()) {
+            return;
+        }
+        pending_for.set(Some(key));
+        refresh.call(());
+    });
     let busy = quote_waiting || confirm_waiting || pending_waiting || cancel_waiting;
     let confirm_conflict = matches!(confirm_error, Some(BookingError::Conflict(_)));
     let cancel_conflict = matches!(cancel_error, Some(BookingError::Conflict(_)));
@@ -1376,14 +1477,14 @@ fn ManageDetail(
             if pending_attempt(&booking).is_some() {
                 div { class: "bk-notice",
                     p { "Your original booking remains confirmed while the change awaits payment." }
-                    if let Some(status) = &pending_status {
+                    if let Some(status) = &pending_pinned {
                         dl { class: "bk-fields",
                             div { class: "bk-field", dt { "Booking" } dd { "{status.number}" } }
                             div { class: "bk-field", dt { "Payment" } dd { "{status.state} · {status.payment_state}" } }
                             if let Some(refund) = &status.refund_state {
                                 div { class: "bk-field", dt { "Refund" } dd { "{refund}" } }
                             }
-                            if let Some(url) = &status.checkout_url {
+                            if let Some(url) = pending_checkout(status, &booking) {
                                 div { class: "bk-field", dt { "Checkout" } dd { a { href: "{url}", "Continue to payment" } } }
                             }
                         }
@@ -1391,6 +1492,9 @@ fn ManageDetail(
                     }
                     if pending_missing {
                         p { "That payment attempt was not found." }
+                    }
+                    if pending_mismatch {
+                        p { class: "bk-error", role: "alert", "Payment status unavailable" }
                     }
                     if let Some(error) = &pending_error {
                         p { class: "bk-error", role: "alert", "{error_line(error)}" }
@@ -1418,9 +1522,11 @@ fn ManageDetail(
             }
             if let Some(done) = &receipt {
                 div { class: "bk-notice", role: "status",
-                    if let Some(url) = &done.checkout_url {
+                    if let Some(url) = checkout_continuation(done, &booking) {
                         p { "Complete the additional payment to apply your change. Your original booking remains confirmed." }
                         a { class: "bk-btn", href: "{url}", "Continue to additional payment" }
+                    } else if done.attempt_token.is_some() {
+                        p { "Your booking has been updated. Refresh the booking to continue payment there if it is still pending." }
                     } else if pending_call.as_ref().is_some_and(|call| call.refund > 0) {
                         p { "Your booking has been updated. The refund request is awaiting independent approval." }
                     } else {
@@ -4064,5 +4170,222 @@ mod tests {
             }
         ]));
         assert!(!quote_fits(&[], &cart));
+    }
+
+    fn booking_with_pending(attempt: Option<&str>) -> ManagedBooking {
+        ManagedBooking {
+            id: "res-1".to_owned(),
+            number: "BKG-1".to_owned(),
+            state: "confirmed".to_owned(),
+            version: 2,
+            hotel_id: "hotel-1".to_owned(),
+            hotel_name: "Hotel".to_owned(),
+            hotel_address: String::new(),
+            hotel_email: String::new(),
+            hotel_phone: String::new(),
+            guest_name: "Ada".to_owned(),
+            guest_email: "ada@example.com".to_owned(),
+            currency: "THB".to_owned(),
+            total: 0,
+            payment_state: "received".to_owned(),
+            history: Vec::new(),
+            rooms: Vec::new(),
+            purchases: Purchases {
+                new_work: true,
+                settle_existing: true,
+                history: true,
+            },
+            editable_rates: Vec::new(),
+            refund_state: None,
+            refunds: Vec::new(),
+            documents: Vec::new(),
+            due_at_hotel: 0,
+            pending_change: attempt.map(|token| crate::port::PendingChange {
+                attempt_token: token.to_owned(),
+                expires_at: 1793200000000,
+            }),
+        }
+    }
+
+    fn receipt(attempt: Option<&str>, url: Option<&str>) -> ChangeReceipt {
+        ChangeReceipt {
+            id: "res-1".to_owned(),
+            number: "BKG-1".to_owned(),
+            state: "payment_pending".to_owned(),
+            checkout_url: url.map(|seen| seen.to_owned()),
+            attempt_token: attempt.map(|seen| seen.to_owned()),
+            expires_at: Some(1793200000000),
+        }
+    }
+
+    #[test]
+    fn checkout_continuation_only_for_still_pending_attempt() {
+        let url = "https://checkout.stripe.com/pay/cs-1";
+        let pending = booking_with_pending(Some("attempt-1"));
+        assert_eq!(
+            checkout_continuation(&receipt(Some("attempt-1"), Some(url)), &pending),
+            Some(url)
+        );
+        assert_eq!(
+            checkout_continuation(&receipt(Some("other"), Some(url)), &pending),
+            None
+        );
+        assert_eq!(
+            checkout_continuation(&receipt(Some(""), Some(url)), &pending),
+            None
+        );
+        assert_eq!(
+            checkout_continuation(&receipt(None, Some(url)), &pending),
+            None
+        );
+        assert_eq!(
+            checkout_continuation(&receipt(Some("attempt-1"), None), &pending),
+            None
+        );
+        let settled = booking_with_pending(None);
+        assert_eq!(
+            checkout_continuation(&receipt(Some("attempt-1"), Some(url)), &settled),
+            None
+        );
+    }
+
+    #[test]
+    fn pending_checkout_only_for_pending_attempt() {
+        let url = "https://checkout.stripe.com/pay/cs-1";
+        let status = |attempt: &str, checkout: Option<&str>| PaymentStatus {
+            number: "BKG-1".to_owned(),
+            state: "payment_pending".to_owned(),
+            payment_state: "pay_at_hotel".to_owned(),
+            hotel_id: "hotel-1".to_owned(),
+            hotel_name: "Hotel".to_owned(),
+            checkout_url: checkout.map(|seen| seen.to_owned()),
+            management_token: None,
+            refund_state: None,
+            attempt_token: attempt.to_owned(),
+            expires_at: 1793200000000,
+        };
+        let pending = booking_with_pending(Some("attempt-1"));
+        assert_eq!(
+            pending_checkout(&status("attempt-1", Some(url)), &pending),
+            Some(url)
+        );
+        assert_eq!(pending_checkout(&status("other", Some(url)), &pending), None);
+        assert_eq!(pending_checkout(&status("", Some(url)), &pending), None);
+        assert_eq!(pending_checkout(&status("attempt-1", None), &pending), None);
+        let settled = booking_with_pending(None);
+        assert_eq!(
+            pending_checkout(&status("attempt-1", Some(url)), &settled),
+            None
+        );
+    }
+
+    fn pay_status(attempt: &str, number: &str, hotel: &str, state: &str) -> PaymentStatus {
+        PaymentStatus {
+            number: number.to_owned(),
+            state: state.to_owned(),
+            payment_state: "pay_at_hotel".to_owned(),
+            hotel_id: hotel.to_owned(),
+            hotel_name: "Hotel".to_owned(),
+            checkout_url: Some("https://checkout.stripe.com/pay/cs-1".to_owned()),
+            management_token: None,
+            refund_state: None,
+            attempt_token: attempt.to_owned(),
+            expires_at: 1793200000000,
+        }
+    }
+
+    #[test]
+    fn pending_status_pins_attempt_number_and_hotel() {
+        let pending = booking_with_pending(Some("attempt-1"));
+        let pinned = pay_status("attempt-1", "BKG-1", "hotel-1", "payment_pending");
+        assert_eq!(pending_status(&pending, &pinned), Some(&pinned));
+        assert_eq!(
+            pending_status(&pending, &pay_status("attempt-1", "BKG-2", "hotel-1", "payment_pending")),
+            None
+        );
+        assert_eq!(
+            pending_status(&pending, &pay_status("attempt-1", "BKG-1", "hotel-2", "payment_pending")),
+            None
+        );
+        assert_eq!(
+            pending_status(&pending, &pay_status("other", "BKG-1", "hotel-1", "payment_pending")),
+            None
+        );
+        assert_eq!(
+            pending_status(&pending, &pay_status("", "BKG-1", "hotel-1", "payment_pending")),
+            None
+        );
+        let settled = booking_with_pending(None);
+        assert_eq!(pending_status(&settled, &pinned), None);
+    }
+
+    #[test]
+    fn pending_key_only_for_pinned_status_and_tracks_state() {
+        let pending = booking_with_pending(Some("attempt-1"));
+        let waiting = pay_status("attempt-1", "BKG-1", "hotel-1", "payment_pending");
+        let settled = pay_status("attempt-1", "BKG-1", "hotel-1", "confirmed");
+        assert_eq!(
+            pending_key(&pending, &waiting),
+            pending_key(&pending, &pay_status("attempt-1", "BKG-1", "hotel-1", "payment_pending"))
+        );
+        assert_ne!(
+            pending_key(&pending, &waiting),
+            pending_key(&pending, &settled)
+        );
+        assert_eq!(
+            pending_key(&pending, &pay_status("attempt-1", "BKG-2", "hotel-1", "confirmed")),
+            None
+        );
+        assert_eq!(
+            pending_key(&pending, &pay_status("attempt-1", "BKG-1", "hotel-2", "confirmed")),
+            None
+        );
+        let done = booking_with_pending(None);
+        assert_eq!(pending_key(&done, &settled), None);
+    }
+
+    #[test]
+    fn pending_checkout_requires_pinned_number_and_hotel() {
+        let url = "https://checkout.stripe.com/pay/cs-1";
+        let pending = booking_with_pending(Some("attempt-1"));
+        assert_eq!(
+            pending_checkout(&pay_status("attempt-1", "BKG-1", "hotel-1", "confirmed"), &pending),
+            Some(url)
+        );
+        assert_eq!(
+            pending_checkout(&pay_status("attempt-1", "BKG-2", "hotel-1", "confirmed"), &pending),
+            None
+        );
+        assert_eq!(
+            pending_checkout(&pay_status("attempt-1", "BKG-1", "hotel-2", "confirmed"), &pending),
+            None
+        );
+    }
+
+    #[test]
+    fn checkout_continuation_pins_receipt_identity() {
+        let url = "https://checkout.stripe.com/pay/cs-1";
+        let pending = booking_with_pending(Some("attempt-1"));
+        let mut wrong_id = receipt(Some("attempt-1"), Some(url));
+        wrong_id.id = "res-2".to_owned();
+        assert_eq!(checkout_continuation(&wrong_id, &pending), None);
+        let mut wrong_number = receipt(Some("attempt-1"), Some(url));
+        wrong_number.number = "BKG-2".to_owned();
+        assert_eq!(checkout_continuation(&wrong_number, &pending), None);
+    }
+
+    #[test]
+    fn receipt_key_tracks_identity_attempt_and_state() {
+        let base = receipt(Some("attempt-1"), Some("https://checkout.stripe.com/pay/cs-1"));
+        assert_eq!(receipt_key(&base), receipt_key(&receipt(Some("attempt-1"), None)));
+        let mut other_state = base.clone();
+        other_state.state = "confirmed".to_owned();
+        assert_ne!(receipt_key(&base), receipt_key(&other_state));
+        let mut other_attempt = base.clone();
+        other_attempt.attempt_token = Some("attempt-2".to_owned());
+        assert_ne!(receipt_key(&base), receipt_key(&other_attempt));
+        let mut other_id = base.clone();
+        other_id.id = "res-2".to_owned();
+        assert_ne!(receipt_key(&base), receipt_key(&other_id));
     }
 }
