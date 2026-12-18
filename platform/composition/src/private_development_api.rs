@@ -17703,9 +17703,13 @@ if !finance_payment_export_stub_targets.is_empty() {
                     },
                 );
                 // Returns: real session port (Holding work authorizer);
-                // journal/invoice ports deny by default until real
-                // Finance implementations land, so approve/complete
-                // fail closed 503 while request is fully served.
+                // one shared Finance journal serves both journal and
+                // invoice ports.
+                let returns_journal = Arc::new(
+                    erpx_finance_server::public::commerce_returns_journal::FinanceCommerceReturnsJournal::with_actor_projection(
+                        Arc::new(SharedClock(clock.clone())),
+                    ),
+                );
                 commerce_returns_targets.push(
                     erpx_commerce_server::public::commerce_returns_http::CommerceReturnsHttpTarget {
                         host: holding.host.clone(),
@@ -17718,12 +17722,8 @@ if !finance_payment_export_stub_targets.is_empty() {
                                     authorizer.clone(),
                                     config.policy.clone(),
                                 ),
-                                Arc::new(
-                                    erpx_commerce_server::public::commerce_returns_backend::DenyCommerceReturnsJournals,
-                                ),
-                                Arc::new(
-                                    erpx_commerce_server::public::commerce_returns_backend::DenyCommerceReturnsInvoice,
-                                ),
+                                returns_journal.clone(),
+                                returns_journal,
                             ),
                         ),
                     },
