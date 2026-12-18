@@ -9,8 +9,9 @@ use crate::port::{
     MfaVerified, PasswordChangeInput, PasswordResetInput, PasswordResetRequest, Profile,
     ProfileSave, ProviderChoice, ProviderContext, QuickAccess, QuickArea, QuickSave, RevokeInput,
     RevokeScope, Revoked, RoleSelected, RoleSelection, RoleVersion, Security, SessionReceipt,
-    SessionInfo, SessionRevoke, SignUpInput, SwitcherRole, SwitcherWorkspace, TimePreference,
-    TimePreferenceSave, VerificationRequestInput, quick_from_ok, reason_chars,
+    SessionInfo, SessionRevoke, SignInInput, SignUpInput, SignedUser, SwitcherRole,
+    SwitcherWorkspace, TimePreference, TimePreferenceSave, VerificationRequestInput,
+    VerifyEmailTokenInput, VerifyPasswordInput, quick_from_ok, reason_chars,
 };
 
 const CSS: &str = include_str!("account.css");
@@ -253,6 +254,20 @@ pub fn device_selection(account: &DeviceAccount, revision: i64) -> DeviceSelecti
 
 pub fn device_selected_line(_devices: &DeviceAccounts) -> String {
     "This device now uses the selected saved account.".to_owned()
+}
+
+pub fn device_sign_in_issue(email: &str, password: &str) -> Option<String> {
+    sign_in_issue(email, password)
+}
+
+pub fn device_signed_in_line(devices: &DeviceAccounts) -> String {
+    match devices.accounts.iter().find(|account| account.current) {
+        Some(account) => format!(
+            "This device now uses {} ({}).",
+            account.name, account.email
+        ),
+        None => "Signed in on this device.".to_owned(),
+    }
 }
 
 pub fn session_row(session: &ListedSession) -> Row {
@@ -759,6 +774,62 @@ pub fn change_password_issue(current: &str, new_password: &str, confirm: &str) -
 pub fn password_change_error_line(error: &AccountError) -> String {
     match error {
         AccountError::Unauthorized => "Check your current password, or sign in again.".to_owned(),
+        other => error_line(other),
+    }
+}
+
+pub fn verify_password_issue(password: &str) -> Option<String> {
+    if password.encode_utf16().count() > 128 {
+        return Some("Use a password of at most 128 characters.".to_owned());
+    }
+    if password.is_empty() || password.len() > 4096 {
+        return Some("Enter your password.".to_owned());
+    }
+    None
+}
+
+pub fn password_verified_line(_receipt: &SessionReceipt) -> String {
+    "Password confirmed.".to_owned()
+}
+
+pub fn verify_password_error_line(error: &AccountError) -> String {
+    match error {
+        AccountError::Unauthorized => "Check your password, or sign in again.".to_owned(),
+        other => error_line(other),
+    }
+}
+
+pub fn sign_in_issue(email: &str, password: &str) -> Option<String> {
+    if let Some(message) = email_issue(email) {
+        return Some(message);
+    }
+    if password.encode_utf16().count() > 128 {
+        return Some("Use a password of at most 128 characters.".to_owned());
+    }
+    if password.is_empty() || password.len() > 4096 {
+        return Some("Enter your password.".to_owned());
+    }
+    None
+}
+
+pub fn sign_in_error_line(error: &AccountError) -> String {
+    match error {
+        AccountError::Unauthorized => {
+            "Check your email, password or approved Directory sign-in.".to_owned()
+        }
+        other => error_line(other),
+    }
+}
+
+pub fn signed_in_line(user: &SignedUser) -> String {
+    format!("Signed in as {}.", user.name)
+}
+
+pub fn verify_link_error_line(error: &AccountError) -> String {
+    match error {
+        AccountError::Unauthorized => {
+            "This link expired, was replaced or was already used. Request a new link.".to_owned()
+        }
         other => error_line(other),
     }
 }
@@ -3069,6 +3140,11 @@ struct DeviceSelectAttempt {
     input: DeviceSelection,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DeviceSignInAttempt {
+    input: SignInInput,
+}
+
 fn device_select_cb(
     attempt: Signal<Option<DeviceSelectAttempt>>,
     failed: Signal<Option<AccountError>>,
@@ -3226,6 +3302,67 @@ pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
             }
         }
     });
+    let sign_email = use_signal(String::new);
+    let sign_password = use_signal(String::new);
+    let sign_attempt = use_signal(|| None::<DeviceSignInAttempt>);
+    let sign_failed = use_signal(|| None::<AccountError>);
+    let sign_port = port.clone();
+    let sign_write = use_resource(move || {
+        let p = sign_port.clone();
+        async move {
+            let current = sign_attempt.read().clone();
+            match current {
+                Some(current) => Some((
+                    current.input.key.clone(),
+                    p.sign_in_device_account(&current.input).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = sign_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*sign_write.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.input.key {
+            return;
+        }
+        match result {
+            Ok(done) => {
+                let mut a = sign_attempt;
+                a.set(None);
+                let mut s = snapshot;
+                s.set(Some(done.clone()));
+                let mut n = notice;
+                n.set(Some(device_signed_in_line(&done)));
+                let mut f = sign_failed;
+                f.set(None);
+                let mut pw = sign_password;
+                pw.set(String::new());
+                let mut d = devices;
+                d.restart();
+            }
+            Err(error) => {
+                let conflict = matches!(error, AccountError::Conflict(_));
+                if clears_attempt(&error) || matches!(error, AccountError::Unauthorized) {
+                    let mut a = sign_attempt;
+                    a.set(None);
+                }
+                if conflict {
+                    let mut s = snapshot;
+                    s.set(None);
+                    let mut d = devices;
+                    d.restart();
+                }
+                let mut f = sign_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let got = devices.read();
     let ready_list = match view((*got).as_ref()) {
         View::Ready(data) => Some(data.clone()),
@@ -3239,8 +3376,49 @@ pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
     let failed_now = failed.read().clone();
     let busy = attempt.read().is_some() && failed_now.is_none();
     let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let sign_failed_now = sign_failed.read().clone();
+    let sign_busy = sign_attempt.read().is_some() && sign_failed_now.is_none();
+    let sign_held =
+        sign_attempt.read().is_some() && sign_failed_now.as_ref().is_some_and(retryable);
     let notice_now = notice.read().clone();
-    let locked = busy || held;
+    let locked = busy || held || sign_busy || sign_held;
+    let sign_email_now = sign_email.read().clone();
+    let sign_password_now = sign_password.read().clone();
+    let sign_revision = effective.as_ref().map(|current| current.revision);
+    let sign_submit = Callback::new(move |_: ()| {
+        if sign_attempt.read().is_some() {
+            return;
+        }
+        let current_email = sign_email.read().clone();
+        let current_password = sign_password.read().clone();
+        if let Some(message) = device_sign_in_issue(&current_email, &current_password) {
+            let mut f = sign_failed;
+            f.set(Some(AccountError::Invalid(message)));
+            return;
+        }
+        let Some(key) = mint_key("account-device-sign-in", &[&current_email]) else {
+            let mut f = sign_failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = sign_attempt;
+        a.set(Some(DeviceSignInAttempt {
+            input: SignInInput {
+                email: current_email,
+                password: current_password,
+                revision: sign_revision,
+                callback_url: None,
+                remember_me: Some(true),
+                key,
+            },
+        }));
+        let mut f = sign_failed;
+        f.set(None);
+    });
+    let retry_sign = Callback::new(move |_: ()| {
+        let mut w = sign_write;
+        w.restart();
+    });
     let retry = Callback::new(move |_: ()| {
         let mut s = snapshot;
         s.set(None);
@@ -3317,6 +3495,79 @@ pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
                                         }
                                     }
                                 }
+                            }
+                            p { class: "acc-h2", "Add an account on this device" }
+                            p { class: "acc-muted",
+                                "Sign in with another account to save it on this device."
+                            }
+                            label { class: "acc-label", r#for: "acc-device-signin-email", "Email" }
+                            input {
+                                id: "acc-device-signin-email",
+                                class: "acc-input",
+                                r#type: "email",
+                                autocomplete: "email",
+                                maxlength: "320",
+                                required: true,
+                                disabled: locked,
+                                value: "{sign_email_now}",
+                                aria_label: "Email",
+                                oninput: move |e| {
+                                    let mut m = sign_email;
+                                    m.set(e.value());
+                                    let mut f = sign_failed;
+                                    f.set(None);
+                                },
+                                onkeydown: move |e| {
+                                    if e.key() == Key::Named(NamedKey::Enter) {
+                                        e.prevent_default();
+                                        sign_submit.call(());
+                                    }
+                                },
+                            }
+                            label { class: "acc-label", r#for: "acc-device-signin-password", "Password" }
+                            input {
+                                id: "acc-device-signin-password",
+                                class: "acc-input",
+                                r#type: "password",
+                                autocomplete: "current-password",
+                                maxlength: "128",
+                                required: true,
+                                disabled: locked,
+                                value: "{sign_password_now}",
+                                aria_label: "Password",
+                                oninput: move |e| {
+                                    let mut p = sign_password;
+                                    p.set(e.value());
+                                    let mut f = sign_failed;
+                                    f.set(None);
+                                },
+                                onkeydown: move |e| {
+                                    if e.key() == Key::Named(NamedKey::Enter) {
+                                        e.prevent_default();
+                                        sign_submit.call(());
+                                    }
+                                },
+                            }
+                            div { class: "acc-tools",
+                                button {
+                                    class: "acc-btn",
+                                    disabled: locked,
+                                    onclick: move |_| sign_submit.call(()),
+                                    "Sign in on this device"
+                                }
+                                if sign_held {
+                                    button {
+                                        class: "acc-btn acc-btn-ghost",
+                                        onclick: move |_| retry_sign.call(()),
+                                        "Retry device sign-in"
+                                    }
+                                }
+                            }
+                            if sign_busy {
+                                p { class: "acc-muted", role: "status", "Working…" }
+                            }
+                            if let Some(error) = &sign_failed_now {
+                                p { class: "acc-error", role: "alert", "{sign_in_error_line(error)}" }
                             }
                             if let Some(error) = &init_failed_now {
                                 p { class: "acc-error", role: "alert", "{error_line(error)}" }
@@ -4878,6 +5129,533 @@ pub fn ChangePasswordRecord(port: Arc<dyn AccountPort>) -> Element {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifyPasswordAttempt {
+    input: VerifyPasswordInput,
+}
+
+#[allow(non_snake_case)]
+pub fn VerifyPasswordRecord(port: Arc<dyn AccountPort>) -> Element {
+    let attempt = use_signal(|| None::<VerifyPasswordAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let done = use_signal(|| None::<SessionReceipt>);
+    let password = use_signal(String::new);
+    let write_port = port.clone();
+    let write = use_resource(move || {
+        let p = write_port.clone();
+        async move {
+            let cur = attempt.read().clone();
+            match cur {
+                Some(cur) => Some((cur.input.key.clone(), p.verify_password(&cur.input).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(cur) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*write.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != cur.input.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut d = done;
+                d.set(Some(receipt));
+                let mut f = failed;
+                f.set(None);
+                let mut pw = password;
+                pw.set(String::new());
+            }
+            Err(error) => {
+                if !retryable(&error) || matches!(error, AccountError::Unauthorized) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let done_now = done.read().clone();
+    let password_now = password.read().clone();
+    let submit = Callback::new(move |_: ()| {
+        if done.read().is_some() || attempt.read().is_some() {
+            return;
+        }
+        let cur_password = password.read().clone();
+        if let Some(message) = verify_password_issue(&cur_password) {
+            let mut f = failed;
+            f.set(Some(AccountError::Invalid(message)));
+            return;
+        }
+        let Some(key) = mint_key("account-password-confirm", &["credentials"]) else {
+            let mut f = failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = attempt;
+        a.set(Some(VerifyPasswordAttempt {
+            input: VerifyPasswordInput {
+                password: cur_password,
+                key,
+            },
+        }));
+        let mut f = failed;
+        f.set(None);
+    });
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = write;
+        w.restart();
+    });
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Confirm password")}
+            section { class: "acc-card", aria_label: "Confirm password",
+                if let Some(receipt) = &done_now {
+                    p { class: "acc-muted", role: "status", "{password_verified_line(receipt)}" }
+                } else {
+                    p { class: "acc-muted",
+                        "Enter your current Account password to continue."
+                    }
+                    label { class: "acc-label", r#for: "acc-verify-password", "Current password" }
+                    input {
+                        id: "acc-verify-password",
+                        class: "acc-input",
+                        r#type: "password",
+                        autocomplete: "current-password",
+                        maxlength: "128",
+                        required: true,
+                        disabled: busy || held,
+                        value: "{password_now}",
+                        aria_label: "Current password",
+                        oninput: move |e| {
+                            let mut pw = password;
+                            pw.set(e.value());
+                            let mut f = failed;
+                            f.set(None);
+                        },
+                        onkeydown: move |e| {
+                            if e.key() == Key::Named(NamedKey::Enter) {
+                                e.prevent_default();
+                                submit.call(());
+                            }
+                        },
+                    }
+                    div { class: "acc-tools",
+                        button {
+                            class: "acc-btn",
+                            disabled: busy || held,
+                            onclick: move |_| submit.call(()),
+                            "Confirm password"
+                        }
+                        if held {
+                            button {
+                                class: "acc-btn acc-btn-ghost",
+                                onclick: move |_| retry_write.call(()),
+                                "Retry confirmation"
+                            }
+                        }
+                    }
+                    if busy {
+                        p { class: "acc-muted", role: "status", "Working…" }
+                    }
+                    if let Some(error) = &failed_now {
+                        p { class: "acc-error", role: "alert", "{verify_password_error_line(error)}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SignInAttempt {
+    input: SignInInput,
+}
+
+#[allow(non_snake_case)]
+pub fn SignInRecord(
+    port: Arc<dyn AccountPort>,
+    callback_url: Option<String>,
+    revision: Option<i64>,
+) -> Element {
+    let attempt = use_signal(|| None::<SignInAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let user = use_signal(|| None::<SignedUser>);
+    let email = use_signal(String::new);
+    let password = use_signal(String::new);
+    let remember = use_signal(|| true);
+    let write_port = port.clone();
+    let write = use_resource(move || {
+        let p = write_port.clone();
+        async move {
+            let current = attempt.read().clone();
+            match current {
+                Some(current) => Some((
+                    current.input.key.clone(),
+                    p.sign_in_email(&current.input).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*write.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.input.key {
+            return;
+        }
+        match result {
+            Ok(signed) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut u = user;
+                u.set(Some(signed));
+                let mut f = failed;
+                f.set(None);
+            }
+            Err(error) => {
+                if clears_attempt(&error) || matches!(error, AccountError::Unauthorized) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let user_now = user.read().clone();
+    let email_now = email.read().clone();
+    let password_now = password.read().clone();
+    let remember_now = remember.read().clone();
+    let submit_callback = callback_url.clone();
+    let submit = Callback::new(move |_: ()| {
+        if user.read().clone().is_some() || attempt.read().is_some() {
+            return;
+        }
+        let current_email = email.read().clone();
+        let current_password = password.read().clone();
+        if let Some(message) = sign_in_issue(&current_email, &current_password) {
+            let mut f = failed;
+            f.set(Some(AccountError::Invalid(message)));
+            return;
+        }
+        if revision.is_some_and(|value| !(0..=9_007_199_254_740_991).contains(&value)) {
+            let mut f = failed;
+            f.set(Some(AccountError::Invalid(
+                "Review your current saved accounts.".to_owned(),
+            )));
+            return;
+        }
+        let Some(key) = mint_key("account-sign-in", &[&current_email]) else {
+            let mut f = failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = attempt;
+        a.set(Some(SignInAttempt {
+            input: SignInInput {
+                email: current_email,
+                password: current_password,
+                revision,
+                callback_url: submit_callback.clone(),
+                remember_me: Some(remember.read().clone()),
+                key,
+            },
+        }));
+        let mut f = failed;
+        f.set(None);
+    });
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = write;
+        w.restart();
+    });
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Sign in")}
+            section { class: "acc-card", aria_label: "Sign in",
+                if let Some(signed) = &user_now {
+                    p { class: "acc-muted", role: "status", "{signed_in_line(signed)}" }
+                    div { class: "acc-tools",
+                        a { class: "acc-btn acc-btn-ghost", href: "/", "Open workspace" }
+                    }
+                } else {
+                    p { class: "acc-muted",
+                        "Enter your email and password to continue."
+                    }
+                    label { class: "acc-label", r#for: "acc-signin-email", "Email" }
+                    input {
+                        id: "acc-signin-email",
+                        class: "acc-input",
+                        r#type: "email",
+                        autocomplete: "email",
+                        maxlength: "320",
+                        required: true,
+                        disabled: busy || held,
+                        value: "{email_now}",
+                        aria_label: "Email",
+                        oninput: move |e| {
+                            let mut m = email;
+                            m.set(e.value());
+                            let mut f = failed;
+                            f.set(None);
+                        },
+                        onkeydown: move |e| {
+                            if e.key() == Key::Named(NamedKey::Enter) {
+                                e.prevent_default();
+                                submit.call(());
+                            }
+                        },
+                    }
+                    label { class: "acc-label", r#for: "acc-signin-password", "Password" }
+                    input {
+                        id: "acc-signin-password",
+                        class: "acc-input",
+                        r#type: "password",
+                        autocomplete: "current-password",
+                        maxlength: "128",
+                        required: true,
+                        disabled: busy || held,
+                        value: "{password_now}",
+                        aria_label: "Password",
+                        oninput: move |e| {
+                            let mut p = password;
+                            p.set(e.value());
+                            let mut f = failed;
+                            f.set(None);
+                        },
+                        onkeydown: move |e| {
+                            if e.key() == Key::Named(NamedKey::Enter) {
+                                e.prevent_default();
+                                submit.call(());
+                            }
+                        },
+                    }
+                    label { class: "acc-label", r#for: "acc-signin-remember", "Remember me" }
+                    input {
+                        id: "acc-signin-remember",
+                        class: "acc-check",
+                        r#type: "checkbox",
+                        checked: remember_now,
+                        disabled: busy || held,
+                        aria_label: "Remember me",
+                        onchange: move |_| {
+                            let next = !remember.read().clone();
+                            let mut r = remember;
+                            r.set(next);
+                            let mut f = failed;
+                            f.set(None);
+                        },
+                    }
+                    div { class: "acc-tools",
+                        button {
+                            class: "acc-btn",
+                            disabled: busy || held,
+                            onclick: move |_| submit.call(()),
+                            "Sign in"
+                        }
+                        if held {
+                            button {
+                                class: "acc-btn acc-btn-ghost",
+                                onclick: move |_| retry_write.call(()),
+                                "Retry sign-in"
+                            }
+                        }
+                    }
+                    if busy {
+                        p { class: "acc-muted", role: "status", "Working…" }
+                    }
+                    if let Some(error) = &failed_now {
+                        p { class: "acc-error", role: "alert", "{sign_in_error_line(error)}" }
+                    }
+                    div { class: "acc-tools",
+                        a { class: "acc-btn acc-btn-ghost", href: "/forgot-password", "Forgot password" }
+                        a { class: "acc-btn acc-btn-ghost", href: "/signup", "Create account" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifyTokenAttempt {
+    input: VerifyEmailTokenInput,
+}
+
+#[allow(non_snake_case)]
+pub fn VerifyEmailTokenRecord(
+    port: Arc<dyn AccountPort>,
+    token: String,
+    callback_url: Option<String>,
+    revision: Option<i64>,
+) -> Element {
+    let token_ok = reset_token_ok(&token);
+    let attempt = use_signal(|| None::<VerifyTokenAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let user = use_signal(|| None::<SignedUser>);
+    let write_port = port.clone();
+    let write = use_resource(move || {
+        let p = write_port.clone();
+        async move {
+            let current = attempt.read().clone();
+            match current {
+                Some(current) => Some((
+                    current.input.key.clone(),
+                    p.verify_email_token(&current.input).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*write.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.input.key {
+            return;
+        }
+        match result {
+            Ok(signed) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut u = user;
+                u.set(Some(signed));
+                let mut f = failed;
+                f.set(None);
+            }
+            Err(error) => {
+                if clears_attempt(&error) || matches!(error, AccountError::Unauthorized) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let user_now = user.read().clone();
+    let submit_token = token.clone();
+    let submit_callback = callback_url.clone();
+    let submit = Callback::new(move |_: ()| {
+        if user.read().clone().is_some() || attempt.read().is_some() || !reset_token_ok(&submit_token)
+        {
+            return;
+        }
+        if revision.is_some_and(|value| !(0..=9_007_199_254_740_991).contains(&value)) {
+            let mut f = failed;
+            f.set(Some(AccountError::Invalid(
+                "Review your current saved accounts.".to_owned(),
+            )));
+            return;
+        }
+        let Some(key) = mint_key("account-verify-email", &[&submit_token]) else {
+            let mut f = failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = attempt;
+        a.set(Some(VerifyTokenAttempt {
+            input: VerifyEmailTokenInput {
+                token: submit_token.clone(),
+                callback_url: submit_callback.clone(),
+                revision,
+                key,
+            },
+        }));
+        let mut f = failed;
+        f.set(None);
+    });
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = write;
+        w.restart();
+    });
+    let dead_link = matches!(failed_now, Some(AccountError::Unauthorized));
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Verify your email")}
+            section { class: "acc-card", aria_label: "Email verification",
+                if !token_ok {
+                    p { class: "acc-error", role: "alert",
+                        "Verification link unavailable. This link is invalid, expired, or has been replaced by a newer request."
+                    }
+                    div { class: "acc-tools",
+                        a { class: "acc-btn acc-btn-ghost", href: "/verify-email",
+                            "Request a new verification link"
+                        }
+                        a { class: "acc-btn acc-btn-ghost", href: "/login", "Sign in" }
+                    }
+                } else if let Some(signed) = &user_now {
+                    p { class: "acc-muted", role: "status", "{signed_in_line(signed)}" }
+                    div { class: "acc-tools",
+                        a { class: "acc-btn acc-btn-ghost", href: "/", "Open workspace" }
+                    }
+                } else {
+                    p { class: "acc-muted",
+                        "Confirm this email address to finish verifying your account."
+                    }
+                    div { class: "acc-tools",
+                        button {
+                            class: "acc-btn",
+                            disabled: busy || held,
+                            onclick: move |_| submit.call(()),
+                            "Verify email"
+                        }
+                        if held {
+                            button {
+                                class: "acc-btn acc-btn-ghost",
+                                onclick: move |_| retry_write.call(()),
+                                "Retry verification"
+                            }
+                        }
+                    }
+                    if busy {
+                        p { class: "acc-muted", role: "status", "Working…" }
+                    }
+                    if let Some(error) = &failed_now {
+                        p { class: "acc-error", role: "alert", "{verify_link_error_line(error)}" }
+                    }
+                    if dead_link {
+                        div { class: "acc-tools",
+                            a { class: "acc-btn acc-btn-ghost", href: "/verify-email",
+                                "Request a new verification link"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4903,6 +5681,69 @@ mod tests {
 
         fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
             Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+    }
+
+    struct DeviceStub {
+        devices: DeviceAccounts,
+    }
+
+    impl AccountPort for DeviceStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn list_device_accounts<'a>(&'a self) -> Fut<'a, DeviceAccounts> {
+            let devices = self.devices.clone();
+            Box::pin(async move { Ok(devices) })
+        }
+
+        fn sign_in_device_account<'a>(
+            &'a self,
+            _input: &'a SignInInput,
+        ) -> Fut<'a, DeviceAccounts> {
+            let devices = self.devices.clone();
+            Box::pin(async move { Ok(devices) })
+        }
+    }
+
+    fn device_port(devices: DeviceAccounts) -> Arc<dyn AccountPort> {
+        Arc::new(DeviceStub { devices })
+    }
+
+    fn sample_devices() -> DeviceAccounts {
+        DeviceAccounts {
+            initialized: true,
+            revision: 7,
+            maximum: 5,
+            accounts: vec![
+                DeviceAccount {
+                    handle: "11111111-1111-4111-8111-111111111111".to_owned(),
+                    name: "Ada Lovelace".to_owned(),
+                    email: "ada@example.test".to_owned(),
+                    image: None,
+                    current: true,
+                },
+                DeviceAccount {
+                    handle: "22222222-2222-4222-a222-222222222222".to_owned(),
+                    name: "Grace Hopper".to_owned(),
+                    email: "grace@example.test".to_owned(),
+                    image: None,
+                    current: false,
+                },
+            ],
         }
     }
 
@@ -4954,8 +5795,16 @@ mod tests {
         ChangePasswordRecord(p.port)
     }
 
+    fn verify_password(p: P) -> Element {
+        VerifyPasswordRecord(p.port)
+    }
+
     fn current_session(p: P) -> Element {
         CurrentSessionRecord(p.port)
+    }
+
+    fn devices(p: P) -> Element {
+        DeviceAccountsRecord(p.port)
     }
 
     fn stub_port() -> Arc<dyn AccountPort> {
@@ -5308,5 +6157,268 @@ mod tests {
             held_attempt = false;
         }
         assert!(!held_attempt);
+    }
+
+    #[derive(Clone)]
+    struct SignInP {
+        port: Arc<dyn AccountPort>,
+        callback_url: Option<String>,
+        revision: Option<i64>,
+    }
+
+    fn signin(p: SignInP) -> Element {
+        SignInRecord(p.port, p.callback_url, p.revision)
+    }
+
+    #[derive(Clone)]
+    struct VerifyTokenP {
+        port: Arc<dyn AccountPort>,
+        token: String,
+        callback_url: Option<String>,
+        revision: Option<i64>,
+    }
+
+    fn verify_token(p: VerifyTokenP) -> Element {
+        VerifyEmailTokenRecord(p.port, p.token, p.callback_url, p.revision)
+    }
+
+    #[test]
+    fn sign_in_helpers_mirror_server_rules() {
+        assert_eq!(sign_in_issue("ada@example.test", "legacy"), None);
+        assert_eq!(
+            sign_in_issue("ada@example.test", "correct horse battery"),
+            None
+        );
+        assert_eq!(
+            sign_in_issue("not-an-email", "correct horse"),
+            Some("Enter a valid email address.".to_owned())
+        );
+        assert_eq!(
+            sign_in_issue("ada@example.test", ""),
+            Some("Enter your password.".to_owned())
+        );
+        assert_eq!(
+            sign_in_issue("ada@example.test", &"x".repeat(129)),
+            Some("Use a password of at most 128 characters.".to_owned())
+        );
+        assert_eq!(
+            sign_in_issue("ada@example.test", &"\u{1f511}".repeat(65)),
+            Some("Use a password of at most 128 characters.".to_owned())
+        );
+        assert_eq!(
+            sign_in_error_line(&AccountError::Unauthorized),
+            "Check your email, password or approved Directory sign-in."
+        );
+        assert_eq!(
+            sign_in_error_line(&AccountError::Conflict("changed".to_owned())),
+            "changed"
+        );
+        assert_eq!(
+            verify_link_error_line(&AccountError::Unauthorized),
+            "This link expired, was replaced or was already used. Request a new link."
+        );
+        assert_eq!(
+            verify_link_error_line(&AccountError::NotFound),
+            error_line(&AccountError::NotFound)
+        );
+        let user = SignedUser {
+            id: "user-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            email: "ada@example.test".to_owned(),
+            email_verified: true,
+            image: None,
+        };
+        assert_eq!(signed_in_line(&user), "Signed in as Ada Lovelace.");
+    }
+
+    #[test]
+    fn signin_shows_fields_remember_and_links() {
+        let rendered = render(
+            signin,
+            SignInP {
+                port: stub_port(),
+                callback_url: Some("/my-profile".to_owned()),
+                revision: Some(3),
+            },
+        );
+        assert_has(&rendered, "Sign in");
+        assert_has(&rendered, "Email");
+        assert_has(&rendered, "Password");
+        assert_has(&rendered, "Remember me");
+        assert_has(&rendered, "Forgot password");
+        assert_has(&rendered, "Create account");
+    }
+
+    #[test]
+    fn verify_token_with_unusable_token_shows_unavailable_without_button() {
+        let rendered = render(
+            verify_token,
+            VerifyTokenP {
+                port: stub_port(),
+                token: "bad".to_owned(),
+                callback_url: None,
+                revision: None,
+            },
+        );
+        assert_has(&rendered, "Verification link unavailable");
+        assert_has(&rendered, "Request a new verification link");
+        assert_lacks(&rendered, "Verify email");
+    }
+
+    #[test]
+    fn verify_token_with_token_shows_verify_button() {
+        let rendered = render(
+            verify_token,
+            VerifyTokenP {
+                port: stub_port(),
+                token: "c".repeat(64),
+                callback_url: Some("/onboarding".to_owned()),
+                revision: Some(0),
+            },
+        );
+        assert_has(&rendered, "Verify your email");
+        assert_has(&rendered, "Verify email");
+        assert_lacks(&rendered, "Verification link unavailable");
+    }
+
+    #[test]
+    fn device_sign_in_helpers_follow_server_rules() {
+        assert_eq!(device_sign_in_issue("ada@example.test", "legacy"), None);
+        assert_eq!(
+            device_sign_in_issue("ada@example.test", "correct horse battery"),
+            None
+        );
+        assert_eq!(
+            device_sign_in_issue("not-an-email", "legacy"),
+            Some("Enter a valid email address.".to_owned())
+        );
+        assert_eq!(
+            device_sign_in_issue("ada@example.test", ""),
+            Some("Enter your password.".to_owned())
+        );
+        assert_eq!(
+            device_sign_in_issue("ada@example.test", &"x".repeat(129)),
+            Some("Use a password of at most 128 characters.".to_owned())
+        );
+        let devices = sample_devices();
+        assert_eq!(
+            device_signed_in_line(&devices),
+            "This device now uses Ada Lovelace (ada@example.test)."
+        );
+        let empty = DeviceAccounts {
+            initialized: true,
+            revision: 0,
+            maximum: 5,
+            accounts: Vec::new(),
+        };
+        assert_eq!(device_signed_in_line(&empty), "Signed in on this device.");
+        assert_eq!(
+            sign_in_error_line(&AccountError::Unauthorized),
+            "Check your email, password or approved Directory sign-in."
+        );
+        assert_eq!(
+            sign_in_error_line(&AccountError::Conflict(
+                "Remove a saved account before adding another.".to_owned()
+            )),
+            "Remove a saved account before adding another."
+        );
+    }
+
+    #[test]
+    fn devices_empty_shows_add_account_sign_in_form() {
+        let rendered = render(
+            devices,
+            P {
+                port: device_port(DeviceAccounts {
+                    initialized: true,
+                    revision: 0,
+                    maximum: 5,
+                    accounts: Vec::new(),
+                }),
+            },
+        );
+        assert_has(&rendered, "No saved accounts yet");
+        assert_has(
+            &rendered,
+            "Sign in with an account to save it on this device.",
+        );
+        assert_has(&rendered, "Add an account on this device");
+        assert_has(&rendered, "Email");
+        assert_has(&rendered, "Password");
+        assert_has(&rendered, "Sign in on this device");
+        assert_lacks(&rendered, "Use this account");
+    }
+
+    #[test]
+    fn devices_populated_shows_saved_accounts_and_sign_in_form() {
+        let rendered = render(
+            devices,
+            P {
+                port: device_port(sample_devices()),
+            },
+        );
+        assert_has(&rendered, "Ada Lovelace");
+        assert_has(&rendered, "Current account");
+        assert_has(&rendered, "Use this account");
+        assert_has(&rendered, "Add an account on this device");
+        assert_has(&rendered, "Sign in on this device");
+        assert_lacks(&rendered, "No saved accounts yet");
+    }
+
+    #[test]
+    fn devices_read_error_hides_sign_in_form() {
+        let rendered = render(devices, P { port: stub_port() });
+        assert_has(
+            &rendered,
+            "Account saved accounts read is unavailable in this port.",
+        );
+        assert_lacks(&rendered, "Sign in on this device");
+        assert_lacks(&rendered, "Use this account");
+    }
+
+    #[test]
+    fn verify_password_helpers_mirror_server_rules() {
+        assert_eq!(
+            verify_password_issue(""),
+            Some("Enter your password.".to_owned())
+        );
+        assert_eq!(
+            verify_password_issue(&"a".repeat(129)),
+            Some("Use a password of at most 128 characters.".to_owned())
+        );
+        assert_eq!(verify_password_issue("\u{1f511}".repeat(64).as_str()), None);
+        assert_eq!(verify_password_issue("old-password-1"), None);
+        assert_eq!(
+            password_verified_line(&SessionReceipt { status: true }),
+            "Password confirmed."
+        );
+        assert_eq!(
+            verify_password_error_line(&AccountError::Unauthorized),
+            "Check your password, or sign in again."
+        );
+        assert_eq!(
+            verify_password_error_line(&AccountError::Invalid(
+                "Invalid password".to_owned()
+            )),
+            "Invalid password"
+        );
+        assert_eq!(
+            verify_password_error_line(&AccountError::Unavailable(
+                "connection refused".to_owned()
+            )),
+            "connection refused"
+        );
+    }
+
+    #[test]
+    fn verify_password_shows_password_field_and_submit() {
+        let rendered = render(verify_password, P { port: stub_port() });
+        assert_has(&rendered, "Confirm password");
+        assert_has(&rendered, "Current password");
+        assert_has(
+            &rendered,
+            "Enter your current Account password to continue.",
+        );
+        assert_lacks(&rendered, "Password confirmed.");
     }
 }
