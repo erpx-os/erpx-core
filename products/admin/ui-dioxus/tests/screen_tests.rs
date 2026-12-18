@@ -3,14 +3,21 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_admin_product_ui::port::{
-    Access, AdminError, AdminPort, Agent, AgentAction, AgentChange, AgentVersion, Assignment,
-    AssignmentChange, BillingAccount, BillingAudit, BillingCost, BillingCostDraft,
+    Access, AccountInvitation, AdminError, AdminPort, Agent, AgentAction, AgentChange,
+    AgentVersion, Assignment, AssignmentChange, BillingAccount, BillingAudit, BillingCost,
+    BillingCostDraft,
     BillingEnrollment, BillingInvoice, BillingJob, BillingPeriod, BillingPlan, BillingWorkspace,
     BrandActive, BrandCategory, BrandDraft, BrandEvent, BrandIdentity, BrandLock, BrandMedia,
     BrandVersion, BrandWorkspace, EvidenceWorkspace, Fut, GovernanceWorkspace, HttpAdminPort,
-    IamAssignment, IamChange, IamRole, IamWorkspace, Invocation, KINDS, Pool, PoolAction,
-    PoolChange, RecordDetail, RecordKind, Session, SessionAction, SessionChange, VersionAction,
-    VersionChange,
+    IamAssignment, IamChange, IamReviewDecision, IamReviewDraft, IamReviewReceipt, IamRole,
+    IamRoleDraft, IamRoleSaveReceipt, IamUserAction, IamUserChange, IamWorkspace, Invocation,
+    InviteDraft, InviteReceipt, InvitationReceipt, KINDS, Pool, PoolAction,
+    PoolChange, PreviewEmployee, ProvisioningChange, ProvisioningDraft, ProvisioningPreview,
+    ReadinessEvidenceEntry, ReadinessEvidenceFile, ReadinessGate, ReadinessInputs,
+    ReadinessRelease, ReadinessReviewDraft, ReadinessReviewState, ReadinessRevokeDraft,
+    ReadinessScope, ReadinessSubmitDraft, ReadinessWorkspace,
+    RecordDetail, RecordKind, Session, SessionAction, SessionChange, TechnologyApplication,
+    TechnologyOperation, TechnologyWorkspace, VersionAction, VersionChange,
 };
 use erpx_admin_product_ui::screens::{
     agent_action_key, agent_action_note, agent_create_key, agent_create_ready, agent_row,
@@ -22,9 +29,23 @@ use erpx_admin_product_ui::screens::{
     brand_lock_row, brand_media_row, brand_publish_key, brand_publish_note, brand_reason_ready,
     brand_rollback_key, brand_rollback_note, brand_save_key, brand_save_note, brand_version_row,
     error_line, governance_rows, iam_assignment_row, iam_reason_ready, iam_revoke_key,
-    iam_revoke_note, iam_role_row, iam_rows, invocation_row, pool_action_key, pool_action_note,
-    pool_members, pool_row, replay_held, retryable, session_action_key, session_action_note,
-    session_reason_ready, session_row, version_action_key, version_action_note, workspace_rows,
+    iam_revoke_note, iam_review_key, iam_review_line, iam_review_note, iam_review_ready,
+    iam_role_list, iam_role_row, iam_role_save_draft, iam_role_save_key, iam_role_save_line,
+    iam_role_save_note, iam_role_save_ready, iam_rows, iam_user_change_line,
+    iam_user_id_ready,
+    invite_draft, invite_key, invite_line, invite_ready, invitation_change_line,
+    invitation_manage_note, invitation_note, invitation_retry_key, invitation_retry_note,
+    invitation_revoke_key, invitation_revoke_note, invitation_row, invitation_rows,
+    iam_user_note, iam_user_restore_key, iam_user_rows, iam_user_sessions_key,
+    iam_user_suspend_key, iam_user_version, invocation_row, pool_action_key, pool_action_note,
+    pool_create_key, pool_create_note, pool_create_ready, pool_members, pool_row, replay_held,
+    readiness_review_key, readiness_review_note, readiness_revoke_key, readiness_revoke_note,
+    readiness_submit_key, readiness_submit_note,
+    retryable, session_action_key, session_action_note, session_reason_ready, session_row,
+    tech_apply_key, tech_application_row, tech_draft, tech_draft_ready, tech_employee_row,
+    tech_id_list, tech_operation_row, tech_preview_key, tech_provision_note, tech_reason_ready,
+    tech_retry_key, tech_retry_note, tech_workspace_rows, version_action_key,
+    version_action_note, workspace_rows,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 
@@ -883,6 +904,10 @@ fn manage_access() -> Access {
         iam_read: true,
         ai_manage: true,
         iam_manage: true,
+        directory_apply: true,
+        directory_manage: true,
+        iam_roles_manage: true,
+        iam_review: true,
         role: Some("holding_owner".to_owned()),
     }
 }
@@ -894,6 +919,10 @@ fn access_manage_gates_split_ai_and_iam() {
         iam_read: true,
         ai_manage: false,
         iam_manage: true,
+        directory_apply: false,
+        directory_manage: false,
+        iam_roles_manage: false,
+        iam_review: false,
         role: Some("it_admin".to_owned()),
     };
     let ai_only = Access {
@@ -901,6 +930,10 @@ fn access_manage_gates_split_ai_and_iam() {
         iam_read: false,
         ai_manage: true,
         iam_manage: false,
+        directory_apply: false,
+        directory_manage: false,
+        iam_roles_manage: false,
+        iam_review: false,
         role: Some("holding_owner".to_owned()),
     };
     assert_eq!(
@@ -1252,6 +1285,10 @@ fn http_access_is_captured_from_the_context_envelope() {
             iam_read: false,
             ai_manage: true,
             iam_manage: false,
+            directory_apply: false,
+            directory_manage: false,
+            iam_roles_manage: false,
+            iam_review: false,
             role: Some("holding_owner".to_owned()),
         }
     );
@@ -1268,6 +1305,10 @@ fn http_access_is_captured_from_the_context_envelope() {
             iam_read: false,
             ai_manage: false,
             iam_manage: false,
+            directory_apply: false,
+            directory_manage: false,
+            iam_roles_manage: false,
+            iam_review: false,
             role: Some("viewer".to_owned()),
         }
     );
@@ -1317,6 +1358,10 @@ fn session_action_notes_gate_by_role_and_state() {
                     iam_read: false,
                     ai_manage: false,
                     iam_manage: false,
+                    directory_apply: false,
+                    directory_manage: false,
+                    iam_roles_manage: false,
+                    iam_review: false,
                     role: Some("viewer".to_owned()),
                 },
                 &active,
@@ -1396,6 +1441,8 @@ const VERSION_JSON: &str = r#"{"id":"ver-1","agent_id":"agent-1","agent_name":"D
 const AGENT_JSON: &str = r#"{"id":"agent-1","company_id":"co1","name":"Desk assistant","purpose":"Answer invoice questions","status":"draft","created_by":"u1","reviewed_by":null,"version":1,"created_at":1730000000000,"updated_at":1730001000000}"#;
 
 const AGENT_CREATE_BODY: &str = r#"{"data":{"id":"agent-1","status":"draft","version":1},"context":{}}"#;
+
+const POOL_CREATE_BODY: &str = r#"{"data":{"id":"pool-9","status":"active","version":1},"context":{}}"#;
 
 const AGENT_APPROVE_BODY: &str = r#"{"data":{"id":"agent-1","status":"approved","version":2},"context":{}}"#;
 
@@ -1730,6 +1777,16 @@ fn mock_governance_reads_and_changes_fail_closed() {
     assert_eq!(
         err,
         AdminError::Unavailable("pool change is not available in this workspace.".into())
+    );
+    let err = run(Mock.create_pool(
+        "Support agents",
+        &["u1".to_owned(), "u2".to_owned()],
+        "pool-key-1",
+    ))
+    .expect_err("mock pool create must fail closed");
+    assert_eq!(
+        err,
+        AdminError::Unavailable("pool create is not available in this workspace.".into())
     );
     let err = run(Mock.change_assignment("asg-1", 1, "no longer needed", "asg-key-1"))
         .expect_err("mock assignment change must fail closed");
@@ -2673,6 +2730,191 @@ fn http_create_agent_posts_entity_agent_and_parses_draft() {
 }
 
 #[test]
+fn http_create_pool_posts_entity_pool_and_parses_active() {
+    let rec = Rec::posting(200, POOL_CREATE_BODY);
+    let port = http(rec.clone()).with_context(ctx());
+    let members = vec!["  u1  ".to_owned(), "u2".to_owned()];
+    let got = run(port.create_pool("  Support agents  ", &members, "pool-key-1"))
+        .expect("pool create");
+    assert_eq!(
+        got,
+        PoolChange {
+            id: "pool-9".into(),
+            status: "active".into(),
+            version: 1,
+        }
+    );
+    let got_again =
+        run(port.create_pool("Support agents", &["u1".to_owned(), "u2".to_owned()], "pool-key-1"))
+            .expect("pool create replay");
+    assert_eq!(got_again, got);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""entity":"pool""#), "{sent}");
+    assert!(sent.contains(r#""name":"Support agents""#), "{sent}");
+    assert!(sent.contains(r#""userIds":["u1","u2"]"#), "{sent}");
+    assert!(!sent.contains(r#""id":""#), "{sent}");
+    assert!(!sent.contains("expectedVersion"), "{sent}");
+    assert!(
+        calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == "pool-key-1")
+    );
+    assert!(
+        calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "x-erpx-context-company" && value == "co1")
+    );
+}
+
+#[test]
+fn http_create_pool_validation_and_mismatches_fail_closed() {
+    let one = vec!["u1".to_owned()];
+    let many: Vec<String> = (1..=101).map(|n| format!("u{n}")).collect();
+    let long_name = "n".repeat(121);
+    let cases: Vec<(&str, Vec<String>, &str, AdminError)> = vec![
+        (
+            "x",
+            one.clone(),
+            "pool-key-1",
+            AdminError::Invalid("Use an Agent pool name of 2 to 120 characters.".into()),
+        ),
+        (
+            &long_name,
+            one.clone(),
+            "pool-key-1",
+            AdminError::Invalid("Use an Agent pool name of 2 to 120 characters.".into()),
+        ),
+        (
+            "Support agents",
+            Vec::new(),
+            "pool-key-1",
+            AdminError::Invalid("Choose 1 to 100 eligible pool members.".into()),
+        ),
+        (
+            "Support agents",
+            many,
+            "pool-key-1",
+            AdminError::Invalid("Choose 1 to 100 eligible pool members.".into()),
+        ),
+        (
+            "Support agents",
+            vec!["u1".to_owned(), " u1 ".to_owned()],
+            "pool-key-1",
+            AdminError::Invalid("Choose an eligible pool member.".into()),
+        ),
+        (
+            "Support agents",
+            vec!["  ".to_owned()],
+            "pool-key-1",
+            AdminError::Invalid("Choose an eligible pool member.".into()),
+        ),
+        (
+            "Support agents",
+            vec!["x".repeat(201)],
+            "pool-key-1",
+            AdminError::Invalid("Choose an eligible pool member.".into()),
+        ),
+        (
+            "Support agents",
+            one.clone(),
+            "bad key 1234",
+            AdminError::Invalid("valid command key is required".into()),
+        ),
+    ];
+    for (name, members, key, want) in cases {
+        let rec = Rec::posting(200, POOL_CREATE_BODY);
+        let port = http(rec.clone());
+        let err = run(port.create_pool(name, &members, key)).expect_err("invalid create must fail");
+        assert_eq!(err, want);
+        assert!(rec.calls().is_empty());
+    }
+    let rec = Rec::posting(200, POOL_CREATE_BODY);
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone());
+    assert_eq!(
+        run(port.create_pool("Support agents", &one, "pool-key-1"))
+            .expect_err("empty slug must fail"),
+        AdminError::Invalid("holding slug is required".into())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::posting(403, DENIED_BODY));
+    assert_eq!(
+        run(port.create_pool("Support agents", &one, "pool-key-1")).expect_err("denied must fail"),
+        AdminError::Forbidden
+    );
+    let port = http(Rec::posting(
+        409,
+        r#"{"error":{"code":"CONFLICT","message":"Pool name is taken."}}"#,
+    ));
+    assert_eq!(
+        run(port.create_pool("Support agents", &one, "pool-key-1")).expect_err("conflict must fail"),
+        AdminError::Conflict("Pool name is taken.".into())
+    );
+    for (body, want) in [
+        (
+            r#"{"data":{"id":"pool-9","status":"draft","version":1}}"#,
+            AdminError::Unavailable("pool change status mismatch".into()),
+        ),
+        (
+            r#"{"data":{"id":"pool-9","status":"active","version":2}}"#,
+            AdminError::Unavailable("pool change version mismatch".into()),
+        ),
+        (
+            r#"{"data":{"status":"active","version":1}}"#,
+            AdminError::Unavailable("malformed pool change row".into()),
+        ),
+    ] {
+        let port = http(Rec::posting(200, body));
+        assert_eq!(
+            run(port.create_pool("Support agents", &one, "pool-key-1"))
+                .expect_err("mismatch must fail"),
+            want
+        );
+    }
+}
+
+#[test]
+fn pool_create_ready_key_and_note() {
+    assert!(pool_create_ready("Support agents", "u1, u2"));
+    assert!(pool_create_ready("  Support agents  ", "  u1  "));
+    assert!(!pool_create_ready("x", "u1"));
+    assert!(!pool_create_ready("Support agents", ""));
+    assert!(!pool_create_ready("Support agents", "u1,u1"));
+    assert!(pool_create_ready(&"n".repeat(120), "u1"));
+    assert!(!pool_create_ready(&"n".repeat(121), "u1"));
+    assert!(pool_create_ready("😀", "u1"));
+    let members = vec!["u1".to_owned(), "u2".to_owned()];
+    let key = pool_create_key("Support agents", &members);
+    assert_eq!(key.len(), 72);
+    assert!(erpx_client::wire::valid_command_key(&key));
+    assert_eq!(key, pool_create_key("  Support agents  ", &members));
+    assert_ne!(
+        key,
+        pool_create_key("Support agents", &["u1".to_owned()])
+    );
+    assert_ne!(
+        key,
+        pool_create_key("Other agents", &members)
+    );
+    assert_eq!(pool_create_note(&manage_access()), None);
+    assert_eq!(
+        pool_create_note(&Access::none()),
+        Some(
+            "Your role can view agent pools but cannot create them. Pool creation needs the ai.manage permission."
+                .to_owned()
+        )
+    );
+}
+
+#[test]
 fn http_change_agent_approve_posts_and_parses() {
     let rec = Rec::posting(200, AGENT_APPROVE_BODY);
     let port = http(rec.clone()).with_context(ctx());
@@ -2965,7 +3207,7 @@ const IAM_ROLE_ROW: &str = r#"{"id":"employee","name":"Employee","companyId":"co
 
 fn iam_workspace_body() -> String {
     format!(
-        "{{\"data\":{{\"assignments\":[{IAM_ASSIGNMENT_ROW},{IAM_REVOKED_ROW}],\"roles\":[{IAM_ROLE_ROW}],\"evaluatedAt\":1730002000000,\"currentAssignmentId\":\"asg-admin\",\"currentUserId\":\"admin-1\",\"scopeKind\":\"holding\",\"scopeNodeId\":null}},\"context\":{{\"permissions\":[\"iam.read\",\"iam.manage\"],\"role\":\"it_admin\"}}}}"
+        "{{\"data\":{{\"assignments\":[{IAM_ASSIGNMENT_ROW},{IAM_REVOKED_ROW}],\"roles\":[{IAM_ROLE_ROW}],\"evaluatedAt\":1730002000000,\"currentAssignmentId\":\"asg-admin\",\"currentUserId\":\"admin-1\",\"scopeKind\":\"holding\",\"scopeNodeId\":null}},\"context\":{{\"permissions\":[\"iam.read\",\"iam.manage\",\"iam.roles.manage\",\"iam.review\"],\"role\":\"it_admin\"}}}}"
     )
 }
 
@@ -3033,6 +3275,10 @@ fn http_get_iam_workspace_reads_assignments_and_roles() {
             iam_read: true,
             ai_manage: false,
             iam_manage: true,
+            directory_apply: false,
+            directory_manage: false,
+            iam_roles_manage: true,
+            iam_review: true,
             role: Some("it_admin".to_owned()),
         }
     );
@@ -3348,6 +3594,10 @@ fn iam_helpers_gate_by_role_and_state_and_key_is_deterministic() {
                 iam_read: true,
                 ai_manage: false,
                 iam_manage: false,
+                directory_apply: false,
+                directory_manage: false,
+                iam_roles_manage: false,
+                iam_review: false,
                 role: Some("viewer".to_owned()),
             },
             &active,
@@ -4816,4 +5066,2464 @@ fn workspaces_reject_company_mismatch_and_mixed_rows() {
         run(port.get_brand_workspace()).expect_err("foreign brand company must fail"),
         brand_err
     );
+}
+
+const TECH_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+const TECH_APPLICATION_ROW: &str = r#"{"id":"app-1","company_id":"co1","person_id":"person-1","engagement_id":"eng-1","position_id":"pos-1","package_id":"pkg-standard","package_revision":2,"definition":{"name":"Standard access"},"source_kind":"position","scope":{"branchId":null},"case_id":null,"operation_id":"op-0","authorizing_assignment_id":"asg-admin","valid_from":1730000000000,"valid_until":1733000000000,"ended_at":null,"created_at":1730000000000,"active":true}"#;
+
+const TECH_OPERATION_ROW: &str = r#"{"id":"op-1","status":"retry","version":2,"last_error":"FRESH_MFA_REQUIRED","steps":[{"id":"step-1","status":"queued"}],"created_at":1730001000000,"reviewsPending":1}"#;
+
+const TECH_OPERATION_DONE_ROW: &str = r#"{"id":"op-2","status":"completed","version":3,"last_error":null,"steps":[],"created_at":1730000500000,"reviewsPending":0}"#;
+
+fn tech_workspace_body() -> String {
+    format!(
+        "{{\"data\":{{\"applications\":[{TECH_APPLICATION_ROW}],\"operations\":[{TECH_OPERATION_ROW},{TECH_OPERATION_DONE_ROW}]}},\"context\":{{\"permissions\":[\"iam.read\",\"iam.directory.apply\"],\"role\":\"it_admin\"}}}}"
+    )
+}
+
+fn sample_technology_application() -> TechnologyApplication {
+    TechnologyApplication {
+        id: "app-1".into(),
+        company_id: "co1".into(),
+        person_id: "person-1".into(),
+        engagement_id: "eng-1".into(),
+        position_id: Some("pos-1".into()),
+        package_id: "pkg-standard".into(),
+        package_revision: 2,
+        source_kind: "position".into(),
+        valid_from: 1730000000000,
+        valid_until: 1733000000000,
+        ended_at: None,
+        created_at: 1730000000000,
+        active: true,
+    }
+}
+
+fn sample_technology_operation() -> TechnologyOperation {
+    TechnologyOperation {
+        id: "op-1".into(),
+        status: "retry".into(),
+        version: 2,
+        last_error: Some("FRESH_MFA_REQUIRED".into()),
+        created_at: 1730001000000,
+        reviews_pending: 1,
+    }
+}
+
+fn sample_technology_done() -> TechnologyOperation {
+    TechnologyOperation {
+        id: "op-2".into(),
+        status: "completed".into(),
+        version: 3,
+        last_error: None,
+        created_at: 1730000500000,
+        reviews_pending: 0,
+    }
+}
+
+fn sample_technology_workspace() -> TechnologyWorkspace {
+    TechnologyWorkspace {
+        applications: vec![sample_technology_application()],
+        operations: vec![sample_technology_operation(), sample_technology_done()],
+    }
+}
+
+#[test]
+fn http_get_technology_workspace_reads_applications_and_operations() {
+    let body = tech_workspace_body();
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone()).with_context(ctx());
+    let got = run(port.get_technology_workspace()).expect("technology workspace read");
+    assert_eq!(got, sample_technology_workspace());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/technology"
+    );
+    assert_eq!(
+        run(port.access()).expect("access"),
+        Access {
+            ai_read: false,
+            iam_read: true,
+            ai_manage: false,
+            iam_manage: false,
+            directory_apply: true,
+            directory_manage: false,
+            iam_roles_manage: false,
+            iam_review: false,
+            role: Some("it_admin".to_owned()),
+        }
+    );
+}
+
+#[test]
+fn http_technology_workspace_empty_lists_are_ready() {
+    let body = r#"{"data":{"applications":[],"operations":[]},"context":{"permissions":["iam.read"],"role":"viewer"}}"#;
+    let port = http(Rec::new(200, body));
+    let got = run(port.get_technology_workspace()).expect("empty technology workspace");
+    assert!(got.applications.is_empty());
+    assert!(got.operations.is_empty());
+}
+
+#[test]
+fn http_technology_workspace_rejects_bad_shapes_without_fabricating_rows() {
+    let body = tech_workspace_body();
+    let app_err = AdminError::Unavailable("malformed technology application row".into());
+    let op_err = AdminError::Unavailable("malformed technology operation row".into());
+    let cases: Vec<(String, AdminError)> = vec![
+        (
+            body.replace(r#""source_kind":"position""#, r#""source_kind":"other""#),
+            app_err.clone(),
+        ),
+        (
+            body.replace(r#""valid_until":1733000000000"#, r#""valid_until":1730000000000"#),
+            app_err.clone(),
+        ),
+        (
+            body.replace(r#""status":"retry""#, r#""status":"mystery""#),
+            op_err.clone(),
+        ),
+        (
+            body.replace(r#""steps":[{"id":"step-1","status":"queued"}],"#, ""),
+            op_err.clone(),
+        ),
+        (
+            body.replace(r#""reviewsPending":1"#, r#""reviewsPending":-1"#),
+            op_err.clone(),
+        ),
+    ];
+    for (text, want) in cases {
+        let port = http(Rec::new(200, &text));
+        assert_eq!(
+            run(port.get_technology_workspace()).expect_err("bad technology workspace must fail"),
+            want
+        );
+    }
+    let foreign = body.replace(r#""company_id":"co1""#, r#""company_id":"co2""#);
+    let port = http(Rec::new(200, &foreign)).with_context(ctx());
+    assert_eq!(
+        run(port.get_technology_workspace()).expect_err("foreign technology company must fail"),
+        AdminError::Unavailable("company mismatch in technology workspace".into())
+    );
+    let dup = body.replace(
+        TECH_OPERATION_DONE_ROW,
+        TECH_OPERATION_ROW,
+    );
+    let port = http(Rec::new(200, &dup));
+    assert_eq!(
+        run(port.get_technology_workspace()).expect_err("duplicate operations must fail"),
+        AdminError::Unavailable("malformed technology workspace".into())
+    );
+}
+
+#[test]
+fn http_technology_workspace_errors_are_not_an_empty_workspace() {
+    let port = http(Rec::new(403, DENIED_BODY));
+    assert_eq!(
+        run(port.get_technology_workspace()).expect_err("forbidden technology must fail"),
+        AdminError::Forbidden
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_technology_workspace()).expect_err("down technology must fail"),
+        AdminError::Unavailable("connection refused".into())
+    );
+}
+
+fn sample_tech_draft() -> ProvisioningDraft {
+    ProvisioningDraft {
+        engagement_ids: vec!["eng-1".into(), "eng-2".into()],
+        source_kind: "position".into(),
+        package_id: None,
+        revision: None,
+        exclude: vec!["res-old".into()],
+        valid_until: 1733000000000,
+        restore_access: false,
+        revoke_only: false,
+        revoke_application_ids: Vec::new(),
+        reason: "Provision reviewed access".into(),
+    }
+}
+
+const TECH_PREVIEW_BODY: &str = r#"{"data":{"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","employees":[{"id":"eng-1","name":"Ada Lovelace","packageName":"Standard access","revision":2,"added":["ERPX role (independent review): role-1","ERPX group: group-1"],"removed":["Legacy access · applied revision 1"],"retained":["Other · supplemental"],"reviews":1},{"id":"eng-2","name":"Grace Hopper","packageName":"Standard access","revision":2,"added":[],"removed":[],"retained":[],"reviews":0}],"warnings":["Only the selected employees receive this revision. ERPX roles require an independent reviewer."]}}"#;
+
+const TECH_APPLY_BODY: &str =
+    r#"{"data":{"id":"op-9","status":"queued","reviews":["rev-1","rev-2"]}}"#;
+
+const TECH_RETRY_BODY: &str = r#"{"data":{"id":"op-1","status":"queued"}}"#;
+
+fn sample_tech_preview() -> ProvisioningPreview {
+    ProvisioningPreview {
+        token: TECH_TOKEN.into(),
+        employees: vec![
+            PreviewEmployee {
+                id: "eng-1".into(),
+                name: "Ada Lovelace".into(),
+                package_name: "Standard access".into(),
+                revision: 2,
+                added: vec![
+                    "ERPX role (independent review): role-1".into(),
+                    "ERPX group: group-1".into(),
+                ],
+                removed: vec!["Legacy access · applied revision 1".into()],
+                retained: vec!["Other · supplemental".into()],
+                reviews: 1,
+            },
+            PreviewEmployee {
+                id: "eng-2".into(),
+                name: "Grace Hopper".into(),
+                package_name: "Standard access".into(),
+                revision: 2,
+                added: Vec::new(),
+                removed: Vec::new(),
+                retained: Vec::new(),
+                reviews: 0,
+            },
+        ],
+        warnings: vec![
+            "Only the selected employees receive this revision. ERPX roles require an independent reviewer."
+                .into(),
+        ],
+    }
+}
+
+#[test]
+fn http_preview_provisioning_posts_and_parses() {
+    let rec = Rec::posting(200, TECH_PREVIEW_BODY);
+    let port = http(rec.clone()).with_context(ctx());
+    let mut draft = sample_tech_draft();
+    draft.reason = "  Provision reviewed access  ".into();
+    let got = run(port.preview_provisioning(&draft, "tech-preview-key-1"))
+        .expect("provisioning preview");
+    assert_eq!(got, sample_tech_preview());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/technology/provisioning/preview"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""engagementIds":["eng-1","eng-2"]"#), "{sent}");
+    assert!(sent.contains(r#""sourceKind":"position""#), "{sent}");
+    assert!(sent.contains(r#""packageId":null"#), "{sent}");
+    assert!(sent.contains(r#""revision":null"#), "{sent}");
+    assert!(sent.contains(r#""exclude":["res-old"]"#), "{sent}");
+    assert!(sent.contains(r#""validUntil":1733000000000"#), "{sent}");
+    assert!(sent.contains(r#""restoreAccess":false"#), "{sent}");
+    assert!(sent.contains(r#""revokeOnly":false"#), "{sent}");
+    assert!(sent.contains(r#""revokeApplicationIds":[]"#), "{sent}");
+    assert!(sent.contains(r#""reason":"Provision reviewed access""#), "{sent}");
+    assert!(!sent.contains("previewToken"), "{sent}");
+    let headers = &calls[0].2;
+    assert!(headers
+        .iter()
+        .any(|(name, value)| name == "idempotency-key" && value == "tech-preview-key-1"));
+    assert!(headers
+        .iter()
+        .any(|(name, value)| name == "content-type" && value == "application/json"));
+    assert!(headers
+        .iter()
+        .any(|(name, value)| name == "x-erpx-context-company" && value == "co1"));
+}
+
+#[test]
+fn http_apply_provisioning_posts_token_and_parses() {
+    let rec = Rec::posting(200, TECH_APPLY_BODY);
+    let port = http(rec.clone()).with_context(ctx());
+    let got = run(port.apply_provisioning(
+        &sample_tech_draft(),
+        TECH_TOKEN,
+        "tech-apply-key-1",
+    ))
+    .expect("provisioning apply");
+    assert_eq!(
+        got,
+        ProvisioningChange {
+            id: "op-9".into(),
+            status: "queued".into(),
+            reviews: vec!["rev-1".into(), "rev-2".into()],
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/technology/provisioning/apply"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(&format!(r#""previewToken":"{TECH_TOKEN}""#)), "{sent}");
+    assert!(sent.contains(r#""engagementIds":["eng-1","eng-2"]"#), "{sent}");
+}
+
+#[test]
+fn http_provisioning_replay_returns_same_receipt() {
+    let rec = Rec::posting(200, TECH_APPLY_BODY);
+    let port = http(rec.clone());
+    let first = run(port.apply_provisioning(
+        &sample_tech_draft(),
+        TECH_TOKEN,
+        "tech-apply-key-1",
+    ))
+    .expect("first apply");
+    let replay = run(port.apply_provisioning(
+        &sample_tech_draft(),
+        TECH_TOKEN,
+        "tech-apply-key-1",
+    ))
+    .expect("replayed apply");
+    assert_eq!(first, replay);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+}
+
+#[test]
+fn http_retry_provisioning_posts_and_parses() {
+    let rec = Rec::posting(200, TECH_RETRY_BODY);
+    let port = http(rec.clone()).with_context(ctx());
+    let got = run(port.retry_provisioning("op-1", 2, "tech-retry-key-1"))
+        .expect("provisioning retry");
+    assert_eq!(
+        got,
+        ProvisioningChange {
+            id: "op-1".into(),
+            status: "queued".into(),
+            reviews: Vec::new(),
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/technology/provisioning/retry"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""id":"op-1""#), "{sent}");
+    assert!(sent.contains(r#""expectedVersion":2"#), "{sent}");
+}
+
+#[test]
+fn http_provisioning_validation_fails_without_transport() {
+    let mut cases: Vec<(ProvisioningDraft, AdminError)> = Vec::new();
+    let mut draft = sample_tech_draft();
+    draft.engagement_ids = Vec::new();
+    cases.push((
+        draft.clone(),
+        AdminError::Invalid("choose between 1 and 100 engagement ids".into()),
+    ));
+    draft = sample_tech_draft();
+    draft.engagement_ids = vec!["eng-1".into(), "eng-1".into()];
+    cases.push((
+        draft.clone(),
+        AdminError::Invalid("engagement ids must be unique".into()),
+    ));
+    draft = sample_tech_draft();
+    draft.source_kind = "other".into();
+    cases.push((
+        draft.clone(),
+        AdminError::Invalid("source kind must be position or supplemental".into()),
+    ));
+    draft = sample_tech_draft();
+    draft.source_kind = "supplemental".into();
+    cases.push((
+        draft.clone(),
+        AdminError::Invalid("supplemental provisioning needs a package and revision".into()),
+    ));
+    draft = sample_tech_draft();
+    draft.source_kind = "supplemental".into();
+    draft.package_id = Some("pkg-standard".into());
+    cases.push((
+        draft.clone(),
+        AdminError::Invalid("supplemental provisioning needs a package and revision".into()),
+    ));
+    draft = sample_tech_draft();
+    draft.revision = Some(0);
+    cases.push((
+        draft.clone(),
+        AdminError::Invalid("package revision must be positive".into()),
+    ));
+    draft = sample_tech_draft();
+    draft.package_id = Some("p".repeat(181));
+    cases.push((
+        draft.clone(),
+        AdminError::Invalid("package id is invalid".into()),
+    ));
+    draft = sample_tech_draft();
+    draft.exclude = vec!["x".repeat(501)];
+    cases.push((
+        draft.clone(),
+        AdminError::Invalid("excluded resources are invalid".into()),
+    ));
+    draft = sample_tech_draft();
+    draft.valid_until = 0;
+    cases.push((
+        draft.clone(),
+        AdminError::Invalid("provisioning expiry must be positive".into()),
+    ));
+    draft = sample_tech_draft();
+    draft.revoke_only = true;
+    cases.push((
+        draft.clone(),
+        AdminError::Invalid("revoke-only provisioning needs at least one application".into()),
+    ));
+    draft = sample_tech_draft();
+    draft.reason = "ab".into();
+    cases.push((
+        draft.clone(),
+        AdminError::Invalid("Provide a provisioning reason.".into()),
+    ));
+    draft = sample_tech_draft();
+    draft.reason = "r".repeat(1001);
+    cases.push((
+        draft.clone(),
+        AdminError::Invalid("Provide a provisioning reason.".into()),
+    ));
+    for (draft, want) in cases {
+        let rec = Rec::posting(200, TECH_PREVIEW_BODY);
+        let port = http(rec.clone());
+        assert_eq!(
+            run(port.preview_provisioning(&draft, "tech-preview-key-1"))
+                .expect_err("invalid preview must fail"),
+            want
+        );
+        assert!(rec.calls().is_empty());
+    }
+    let rec = Rec::posting(200, TECH_PREVIEW_BODY);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.preview_provisioning(&sample_tech_draft(), "bad key 1234"))
+            .expect_err("bad preview key must fail"),
+        AdminError::Invalid("valid command key is required".into())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::posting(200, TECH_APPLY_BODY);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.apply_provisioning(&sample_tech_draft(), "short-token", "tech-apply-key-1"))
+            .expect_err("bad preview token must fail"),
+        AdminError::Invalid("valid preview token is required".into())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::posting(200, TECH_RETRY_BODY);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.retry_provisioning("", 2, "tech-retry-key-1"))
+            .expect_err("empty retry id must fail"),
+        AdminError::Invalid("provisioning operation id is required".into())
+    );
+    assert_eq!(
+        run(port.retry_provisioning("op-1", 0, "tech-retry-key-1"))
+            .expect_err("zero retry version must fail"),
+        AdminError::Invalid("provisioning operation version must be positive".into())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::posting(200, TECH_PREVIEW_BODY);
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone());
+    assert_eq!(
+        run(port.preview_provisioning(&sample_tech_draft(), "tech-preview-key-1"))
+            .expect_err("empty slug must fail"),
+        AdminError::Invalid("holding slug is required".into())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_provisioning_errors_and_mismatches_fail_closed() {
+    let port = http(Rec::posting(403, DENIED_BODY));
+    assert_eq!(
+        run(port.preview_provisioning(&sample_tech_draft(), "tech-preview-key-1"))
+            .expect_err("forbidden preview must fail"),
+        AdminError::Forbidden
+    );
+    let port = http(Rec::posting(409, CONFLICT_BODY));
+    assert_eq!(
+        run(port.apply_provisioning(&sample_tech_draft(), TECH_TOKEN, "tech-apply-key-1"))
+            .expect_err("stale apply must fail"),
+        AdminError::Conflict("Use the current session version.".into())
+    );
+    let bad_token = TECH_PREVIEW_BODY.replace(TECH_TOKEN, "not-a-sha256-token");
+    let port = http(Rec::posting(200, &bad_token));
+    assert_eq!(
+        run(port.preview_provisioning(&sample_tech_draft(), "tech-preview-key-1"))
+            .expect_err("bad preview token must fail"),
+        AdminError::Unavailable("malformed provisioning preview".into())
+    );
+    let missing_added =
+        TECH_PREVIEW_BODY.replace(r#""added":["ERPX role (independent review): role-1","ERPX group: group-1"],"#, "");
+    let port = http(Rec::posting(200, &missing_added));
+    assert_eq!(
+        run(port.preview_provisioning(&sample_tech_draft(), "tech-preview-key-1"))
+            .expect_err("employee without added must fail"),
+        AdminError::Unavailable("malformed provisioning employee".into())
+    );
+    let wrong_status = r#"{"data":{"id":"op-9","status":"completed","reviews":[]}}"#;
+    let port = http(Rec::posting(200, wrong_status));
+    assert_eq!(
+        run(port.apply_provisioning(&sample_tech_draft(), TECH_TOKEN, "tech-apply-key-1"))
+            .expect_err("apply status mismatch must fail"),
+        AdminError::Unavailable("provisioning apply status mismatch".into())
+    );
+    let no_reviews = r#"{"data":{"id":"op-9","status":"queued"}}"#;
+    let port = http(Rec::posting(200, no_reviews));
+    assert_eq!(
+        run(port.apply_provisioning(&sample_tech_draft(), TECH_TOKEN, "tech-apply-key-1"))
+            .expect_err("apply without reviews must fail"),
+        AdminError::Unavailable("malformed provisioning apply row".into())
+    );
+    let retry_wrong_id = r#"{"data":{"id":"op-9","status":"queued"}}"#;
+    let port = http(Rec::posting(200, retry_wrong_id));
+    assert_eq!(
+        run(port.retry_provisioning("op-1", 2, "tech-retry-key-1"))
+            .expect_err("retry id mismatch must fail"),
+        AdminError::Unavailable("provisioning retry id mismatch".into())
+    );
+    let retry_wrong_status = r#"{"data":{"id":"op-1","status":"running"}}"#;
+    let port = http(Rec::posting(200, retry_wrong_status));
+    assert_eq!(
+        run(port.retry_provisioning("op-1", 2, "tech-retry-key-1"))
+            .expect_err("retry status mismatch must fail"),
+        AdminError::Unavailable("provisioning retry status mismatch".into())
+    );
+    let port = http(Rec::post_down("connection refused"));
+    assert_eq!(
+        run(port.retry_provisioning("op-1", 2, "tech-retry-key-1"))
+            .expect_err("down retry must fail"),
+        AdminError::Unavailable("connection refused".into())
+    );
+}
+
+#[test]
+fn mock_technology_reads_and_commands_fail_closed() {
+    let port = Mock;
+    assert_eq!(
+        run(port.get_technology_workspace()).expect_err("mock technology read must fail"),
+        AdminError::Unavailable(
+            "technology workspace read is not available in this workspace.".into()
+        )
+    );
+    assert_eq!(
+        run(port.preview_provisioning(&sample_tech_draft(), "tech-preview-key-1"))
+            .expect_err("mock preview must fail"),
+        AdminError::Unavailable(
+            "provisioning preview is not available in this workspace.".into()
+        )
+    );
+    assert_eq!(
+        run(port.apply_provisioning(&sample_tech_draft(), TECH_TOKEN, "tech-apply-key-1"))
+            .expect_err("mock apply must fail"),
+        AdminError::Unavailable(
+            "provisioning apply is not available in this workspace.".into()
+        )
+    );
+    assert_eq!(
+        run(port.retry_provisioning("op-1", 2, "tech-retry-key-1"))
+            .expect_err("mock retry must fail"),
+        AdminError::Unavailable(
+            "provisioning retry is not available in this workspace.".into()
+        )
+    );
+}
+
+#[test]
+fn tech_helpers_gate_by_role_and_state_and_key_is_deterministic() {
+    let provision_perm = "Your role can view Technology provisioning but cannot preview or apply changes. Provisioning needs the iam.directory.apply permission.";
+    let retry_perm = "Your role can view Technology provisioning but cannot resume operations. Resuming an operation needs the iam.directory.apply permission.";
+    let manage = manage_access();
+    let resumable = sample_technology_operation();
+    let done = sample_technology_done();
+    assert!(resumable.resumable());
+    assert!(!done.resumable());
+    assert_eq!(tech_provision_note(&manage), None);
+    assert_eq!(
+        tech_provision_note(&Access::none()).as_deref(),
+        Some(provision_perm)
+    );
+    assert_eq!(
+        tech_provision_note(&Access {
+            ai_read: false,
+            iam_read: true,
+            ai_manage: false,
+            iam_manage: true,
+            directory_apply: false,
+            directory_manage: true,
+            iam_roles_manage: false,
+            iam_review: false,
+            role: Some("it_admin".to_owned()),
+        })
+        .as_deref(),
+        Some(provision_perm)
+    );
+    assert_eq!(tech_retry_note(&manage, &resumable), None);
+    assert_eq!(
+        tech_retry_note(&manage, &done).as_deref(),
+        Some("This operation cannot be resumed.")
+    );
+    assert_eq!(
+        tech_retry_note(&Access::none(), &resumable).as_deref(),
+        Some(retry_perm)
+    );
+    assert_eq!(
+        tech_id_list(" eng-1 , eng-2 ", 1, 100, 180),
+        Some(vec!["eng-1".to_owned(), "eng-2".to_owned()])
+    );
+    assert_eq!(tech_id_list("eng-1,eng-1", 1, 100, 180), None);
+    assert_eq!(tech_id_list("", 1, 100, 180), None);
+    assert_eq!(tech_id_list("  ", 0, 100, 500), Some(Vec::new()));
+    assert_eq!(tech_id_list("a,,b", 0, 100, 500), None);
+    assert!(tech_reason_ready("abc"));
+    assert!(!tech_reason_ready("ab"));
+    assert!(tech_reason_ready(&"r".repeat(1000)));
+    assert!(!tech_reason_ready(&"r".repeat(1001)));
+    let draft = tech_draft(
+        "eng-1, eng-2",
+        "position",
+        "",
+        "",
+        "res-old",
+        "1733000000000",
+        false,
+        false,
+        "",
+        "  Provision reviewed access  ",
+    )
+    .expect("position draft");
+    assert_eq!(draft, sample_tech_draft());
+    assert!(tech_draft_ready(
+        "eng-1",
+        "position",
+        "",
+        "",
+        "",
+        "1733000000000",
+        false,
+        false,
+        "",
+        "Provision reviewed access",
+    ));
+    assert!(tech_draft_ready(
+        "eng-1",
+        "supplemental",
+        "pkg-standard",
+        "2",
+        "",
+        "1733000000000",
+        true,
+        false,
+        "",
+        "Provision reviewed access",
+    ));
+    assert!(!tech_draft_ready(
+        "eng-1",
+        "supplemental",
+        "pkg-standard",
+        "",
+        "",
+        "1733000000000",
+        false,
+        false,
+        "",
+        "Provision reviewed access",
+    ));
+    assert!(!tech_draft_ready(
+        "eng-1",
+        "position",
+        "",
+        "",
+        "",
+        "1733000000000",
+        false,
+        true,
+        "",
+        "Provision reviewed access",
+    ));
+    assert!(!tech_draft_ready(
+        "eng-1",
+        "position",
+        "",
+        "",
+        "",
+        "0",
+        false,
+        false,
+        "",
+        "Provision reviewed access",
+    ));
+    assert!(!tech_draft_ready(
+        "",
+        "position",
+        "",
+        "",
+        "",
+        "1733000000000",
+        false,
+        false,
+        "",
+        "Provision reviewed access",
+    ));
+    let preview_key = tech_preview_key(&draft);
+    assert!(erpx_client::wire::valid_command_key(&preview_key));
+    assert_eq!(preview_key, tech_preview_key(&draft));
+    let apply_key = tech_apply_key(&draft, TECH_TOKEN);
+    assert!(erpx_client::wire::valid_command_key(&apply_key));
+    assert_ne!(preview_key, apply_key);
+    assert_ne!(apply_key, tech_apply_key(&draft, "another-token-value-123456789"));
+    let mut changed = draft.clone();
+    changed.reason = "Different provisioning reason".into();
+    assert_ne!(preview_key, tech_preview_key(&changed));
+    assert_ne!(apply_key, tech_apply_key(&changed, TECH_TOKEN));
+    let retry_key = tech_retry_key("op-1", 2);
+    assert!(erpx_client::wire::valid_command_key(&retry_key));
+    assert_eq!(retry_key, tech_retry_key("op-1", 2));
+    assert_ne!(retry_key, tech_retry_key("op-1", 3));
+    assert_ne!(retry_key, tech_retry_key("op-2", 2));
+    let app_row = tech_application_row(&sample_technology_application());
+    assert_eq!(app_row.title, "pkg-standard");
+    assert_eq!(app_row.sub, "active · position · rev 2 · person-1");
+    let op_row = tech_operation_row(&resumable);
+    assert_eq!(op_row.title, "retry");
+    assert_eq!(op_row.sub, "v2 · FRESH_MFA_REQUIRED · op-1");
+    let (applications, operations) = tech_workspace_rows(&sample_technology_workspace());
+    assert_eq!(applications.len(), 1);
+    assert_eq!(operations.len(), 2);
+    assert_eq!(operations[1].sub, "v3 · op-2");
+    let empty = TechnologyWorkspace {
+        applications: Vec::new(),
+        operations: Vec::new(),
+    };
+    let (applications, operations) = tech_workspace_rows(&empty);
+    assert!(applications.is_empty());
+    assert!(operations.is_empty());
+    let employee = tech_employee_row(&sample_tech_preview().employees[0]);
+    assert_eq!(employee.title, "Ada Lovelace");
+    assert_eq!(employee.sub, "Standard access · rev 2 · 1 reviews");
+    let unnamed = PreviewEmployee {
+        id: "eng-9".into(),
+        name: String::new(),
+        package_name: String::new(),
+        revision: 0,
+        added: Vec::new(),
+        removed: Vec::new(),
+        retained: Vec::new(),
+        reviews: 0,
+    };
+    let employee = tech_employee_row(&unnamed);
+    assert_eq!(employee.title, "eng-9");
+}
+
+const IAM_USER_SUSPEND_BODY: &str = r#"{"data":{"suspended":true}}"#;
+const IAM_USER_RESTORE_KEY: &str = "iam-user-restore-key-1";
+const IAM_USER_RESTORE_BODY: &str = r#"{"data":{"id":"iam-review-iam-user-restore-key-1","status":"pending","message":"Submitted for independent review."}}"#;
+const IAM_USER_SESSIONS_BODY: &str = r#"{"data":{"revoked":3,"message":"Company sessions revoked. The user must sign in again."}}"#;
+
+#[test]
+fn http_suspend_iam_user_posts_platform_route_and_parses() {
+    let rec = Rec::posting(200, IAM_USER_SUSPEND_BODY);
+    let port = http(rec.clone()).with_context(ctx());
+    let got = run(port.suspend_iam_user(
+        "u-target",
+        4,
+        "  Suspend this account  ",
+        "iam-user-suspend-key-1",
+    ))
+    .expect("iam user suspend");
+    assert_eq!(
+        got,
+        IamUserChange::Suspended {
+            user_id: "u-target".into()
+        }
+    );
+    assert_eq!(got.action(), IamUserAction::Suspend);
+    assert_eq!(got.user_id(), "u-target");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/platform/iam/users/u-target/suspend"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""expectedVersion":4"#), "{sent}");
+    assert!(sent.contains(r#""reason":"Suspend this account""#), "{sent}");
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(name, value)| name == "idempotency-key" && value == "iam-user-suspend-key-1"));
+    let replay = run(port.suspend_iam_user(
+        "u-target",
+        4,
+        "Suspend this account",
+        "iam-user-suspend-key-1",
+    ))
+    .expect("replayed suspend");
+    assert_eq!(replay, got);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+}
+
+#[test]
+fn http_restore_iam_user_posts_and_parses_review() {
+    let rec = Rec::posting(200, IAM_USER_RESTORE_BODY);
+    let port = http(rec.clone());
+    let got = run(port.restore_iam_user(
+        "u-target",
+        7,
+        "Restore this account",
+        IAM_USER_RESTORE_KEY,
+    ))
+    .expect("iam user restore");
+    assert_eq!(
+        got,
+        IamUserChange::RestoreProposed {
+            user_id: "u-target".into(),
+            review_id: "iam-review-iam-user-restore-key-1".into(),
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/platform/iam/users/u-target/restore"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""expectedVersion":7"#), "{sent}");
+    assert!(sent.contains(r#""reason":"Restore this account""#), "{sent}");
+}
+
+#[test]
+fn http_revoke_iam_user_sessions_posts_empty_object_and_parses() {
+    let rec = Rec::posting(200, IAM_USER_SESSIONS_BODY);
+    let port = http(rec.clone());
+    let got = run(port.revoke_iam_user_sessions("u-target", "iam-user-sessions-key-1"))
+        .expect("iam user sessions");
+    assert_eq!(
+        got,
+        IamUserChange::SessionsRevoked {
+            user_id: "u-target".into(),
+            revoked: 3,
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/platform/iam/users/u-target/sessions"
+    );
+    assert_eq!(calls[0].0, "POST {}");
+}
+
+const IAM_ROLE_SAVE_BODY: &str = r#"{"data":{"id":"iam-review-role-1","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":1,"affected":["u-1","u-2"]}}"#;
+const IAM_REVIEW_APPROVE_BODY: &str = r#"{"data":{"id":"iam-review-role-1","status":"approved"}}"#;
+const IAM_REVIEW_REJECT_BODY: &str = r#"{"data":{"id":"iam-review-role-1","status":"rejected"}}"#;
+
+fn sample_iam_role_draft() -> IamRoleDraft {
+    IamRoleDraft {
+        id: None,
+        name: " Field coordinators ".into(),
+        expected_version: 0,
+        permissions: vec![" people.read ".into(), "people.read".into()],
+        grantable_permissions: vec!["people.read".into()],
+        scopes: vec!["holding".into()],
+        reason: "  Field coordinators need people reads  ".into(),
+    }
+}
+
+#[test]
+fn http_save_iam_role_posts_and_parses() {
+    let rec = Rec::posting(200, IAM_ROLE_SAVE_BODY);
+    let port = http(rec.clone());
+    let got = run(port.save_iam_role(&sample_iam_role_draft(), "iam-role-save-key-1"))
+        .expect("iam role save");
+    assert_eq!(
+        got,
+        IamRoleSaveReceipt {
+            review_id: "iam-review-role-1".into(),
+            role_id: "custom_fields".into(),
+            revision: 1,
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/roles"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""name":"Field coordinators""#), "{sent}");
+    assert!(sent.contains(r#""expectedVersion":0"#), "{sent}");
+    assert!(sent.contains(r#""permissions":["people.read"]"#), "{sent}");
+    assert!(sent.contains(r#""grantablePermissions":["people.read"]"#), "{sent}");
+    assert!(sent.contains(r#""scopes":["holding"]"#), "{sent}");
+    assert!(sent.contains(r#""reason":"Field coordinators need people reads""#), "{sent}");
+    assert!(!sent.contains(r#""id":"#), "{sent}");
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(name, value)| name == "idempotency-key" && value == "iam-role-save-key-1"));
+    let replay = run(port.save_iam_role(&sample_iam_role_draft(), "iam-role-save-key-1"))
+        .expect("replayed role save");
+    assert_eq!(replay, got);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+}
+
+#[test]
+fn http_save_iam_role_edit_posts_id_and_expected_version() {
+    let draft = IamRoleDraft {
+        id: Some("custom_fields".into()),
+        expected_version: 2,
+        permissions: vec!["people.read".into(), "people.write".into()],
+        ..sample_iam_role_draft()
+    };
+    let body = r#"{"data":{"id":"iam-review-role-2","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":3,"affected":[]}}"#;
+    let rec = Rec::posting(200, body);
+    let port = http(rec.clone());
+    let got = run(port.save_iam_role(&draft, "iam-role-save-key-2")).expect("iam role edit");
+    assert_eq!(got.role_id, "custom_fields");
+    assert_eq!(got.revision, 3);
+    assert_eq!(got.review_id, "iam-review-role-2");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""id":"custom_fields""#), "{sent}");
+    assert!(sent.contains(r#""expectedVersion":2"#), "{sent}");
+}
+
+#[test]
+fn http_decide_iam_review_posts_and_parses() {
+    let rec = Rec::posting(200, IAM_REVIEW_APPROVE_BODY);
+    let port = http(rec.clone());
+    let draft = IamReviewDraft {
+        expected_version: 1,
+        decision: IamReviewDecision::Approve,
+        reason: "  Independently reviewed and approved  ".into(),
+    };
+    let got = run(port.decide_iam_review("iam-review-role-1", &draft, "iam-review-key-1"))
+        .expect("iam review approve");
+    assert_eq!(
+        got,
+        IamReviewReceipt {
+            id: "iam-review-role-1".into(),
+            status: "approved".into(),
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/reviews/iam-review-role-1/decide"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""expectedVersion":1"#), "{sent}");
+    assert!(sent.contains(r#""decision":"approve""#), "{sent}");
+    assert!(sent.contains(r#""reason":"Independently reviewed and approved""#), "{sent}");
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(name, value)| name == "idempotency-key" && value == "iam-review-key-1"));
+    let replay = run(port.decide_iam_review("iam-review-role-1", &draft, "iam-review-key-1"))
+        .expect("replayed approve");
+    assert_eq!(replay, got);
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn http_decide_iam_review_reject_serializes_decision() {
+    let rec = Rec::posting(200, IAM_REVIEW_REJECT_BODY);
+    let port = http(rec.clone());
+    let draft = IamReviewDraft {
+        expected_version: 1,
+        decision: IamReviewDecision::Reject,
+        reason: "Independently reviewed and rejected".into(),
+    };
+    let got = run(port.decide_iam_review("iam-review-role-1", &draft, "iam-review-key-2"))
+        .expect("iam review reject");
+    assert_eq!(got.status, "rejected");
+    let calls = rec.calls();
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""decision":"reject""#), "{sent}");
+}
+
+#[test]
+fn http_iam_role_validation_fails_without_transport() {
+    let save_cases: Vec<IamRoleDraft> = vec![
+        IamRoleDraft {
+            name: " x ".into(),
+            ..sample_iam_role_draft()
+        },
+        IamRoleDraft {
+            name: "n".repeat(101),
+            ..sample_iam_role_draft()
+        },
+        IamRoleDraft {
+            expected_version: 3,
+            ..sample_iam_role_draft()
+        },
+        IamRoleDraft {
+            expected_version: -1,
+            ..sample_iam_role_draft()
+        },
+        IamRoleDraft {
+            id: Some("employee".into()),
+            expected_version: 1,
+            ..sample_iam_role_draft()
+        },
+        IamRoleDraft {
+            id: Some("custom_fields".into()),
+            expected_version: 0,
+            permissions: Vec::new(),
+            ..sample_iam_role_draft()
+        },
+        IamRoleDraft {
+            scopes: vec!["platform".into()],
+            ..sample_iam_role_draft()
+        },
+        IamRoleDraft {
+            scopes: Vec::new(),
+            ..sample_iam_role_draft()
+        },
+        IamRoleDraft {
+            reason: "no".into(),
+            ..sample_iam_role_draft()
+        },
+        IamRoleDraft {
+            permissions: vec!["bad\u{0007}perm".into()],
+            ..sample_iam_role_draft()
+        },
+    ];
+    for draft in save_cases {
+        let rec = Rec::posting(200, IAM_ROLE_SAVE_BODY);
+        let port = http(rec.clone());
+        assert_eq!(
+            run(port.save_iam_role(&draft, "iam-role-save-key-1"))
+                .expect_err("invalid role save must fail"),
+            AdminError::Invalid("iam role save is invalid".into())
+        );
+        assert!(rec.calls().is_empty());
+    }
+    let rec = Rec::posting(200, IAM_ROLE_SAVE_BODY);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.save_iam_role(&sample_iam_role_draft(), "bad key 1234"))
+            .expect_err("invalid key must fail"),
+        AdminError::Invalid("valid command key is required".into())
+    );
+    assert!(rec.calls().is_empty());
+    let review_cases: Vec<(&str, IamReviewDraft, AdminError)> = vec![
+        (
+            "",
+            IamReviewDraft {
+                expected_version: 1,
+                decision: IamReviewDecision::Approve,
+                reason: "Independently reviewed and approved".into(),
+            },
+            AdminError::Invalid("user id is required".into()),
+        ),
+        (
+            "iam-review-role-1",
+            IamReviewDraft {
+                expected_version: 0,
+                decision: IamReviewDecision::Approve,
+                reason: "Independently reviewed and approved".into(),
+            },
+            AdminError::Invalid("review version must be positive".into()),
+        ),
+        (
+            "iam-review-role-1",
+            IamReviewDraft {
+                expected_version: 1,
+                decision: IamReviewDecision::Reject,
+                reason: "no".into(),
+            },
+            AdminError::Invalid("Provide an IAM review reason.".into()),
+        ),
+    ];
+    for (review_id, draft, want) in review_cases {
+        let rec = Rec::posting(200, IAM_REVIEW_APPROVE_BODY);
+        let port = http(rec.clone());
+        assert_eq!(
+            run(port.decide_iam_review(review_id, &draft, "iam-review-key-1"))
+                .expect_err("invalid review decide must fail"),
+            want
+        );
+        assert!(rec.calls().is_empty());
+    }
+}
+
+#[test]
+fn http_iam_role_receipt_mismatches_fail_closed() {
+    let draft = sample_iam_role_draft();
+    let save_bodies = [
+        r#"{"data":{"id":"iam-review-role-1","status":"approved","message":"Submitted for independent review.","roleId":"custom_fields","revision":1,"affected":[]}}"#,
+        r#"{"data":{"id":"iam-review-role-1","status":"pending","message":"Different message.","roleId":"custom_fields","revision":1,"affected":[]}}"#,
+        r#"{"data":{"id":"iam-review-role-1","status":"pending","message":"Submitted for independent review.","roleId":"employee","revision":1,"affected":[]}}"#,
+        r#"{"data":{"id":"iam-review-role-1","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":0,"affected":[]}}"#,
+        r#"{"data":{"id":"iam-review-role-1","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":1}}"#,
+    ];
+    for body in save_bodies {
+        let rec = Rec::posting(200, body);
+        let port = http(rec);
+        assert!(matches!(
+            run(port.save_iam_role(&draft, "iam-role-save-key-1"))
+                .expect_err("mismatched role save receipt must fail"),
+            AdminError::Unavailable(_)
+        ));
+    }
+    let review = IamReviewDraft {
+        expected_version: 1,
+        decision: IamReviewDecision::Approve,
+        reason: "Independently reviewed and approved".into(),
+    };
+    let review_bodies = [
+        r#"{"data":{"id":"iam-review-other","status":"approved"}}"#,
+        r#"{"data":{"id":"iam-review-role-1","status":"rejected"}}"#,
+        r#"{"data":{"id":"iam-review-role-1","status":"pending"}}"#,
+    ];
+    for body in review_bodies {
+        let rec = Rec::posting(200, body);
+        let port = http(rec);
+        assert!(matches!(
+            run(port.decide_iam_review("iam-review-role-1", &review, "iam-review-key-1"))
+                .expect_err("mismatched review receipt must fail"),
+            AdminError::Unavailable(_)
+        ));
+    }
+    let rec = Rec::posting(403, DENIED_BODY);
+    let port = http(rec);
+    assert_eq!(
+        run(port.save_iam_role(&draft, "iam-role-save-key-1"))
+            .expect_err("denied role save must fail"),
+        AdminError::Forbidden
+    );
+    let rec = Rec::posting(403, DENIED_BODY);
+    let port = http(rec);
+    assert_eq!(
+        run(port.decide_iam_review("iam-review-role-1", &review, "iam-review-key-1"))
+            .expect_err("denied review decide must fail"),
+        AdminError::Forbidden
+    );
+}
+
+#[test]
+fn iam_role_helpers_gate_by_permission_scope_and_state() {
+    let denied = Access {
+        iam_roles_manage: false,
+        iam_review: false,
+        ..Access::none()
+    };
+    let note = iam_role_save_note(&denied, "holding").expect("save permission note");
+    assert!(note.contains("iam.roles.manage"), "{note}");
+    let review_note = iam_review_note(&denied).expect("review permission note");
+    assert!(review_note.contains("iam.review"), "{review_note}");
+    let allowed = Access {
+        iam_roles_manage: true,
+        iam_review: true,
+        ..Access::none()
+    };
+    assert!(iam_role_save_note(&allowed, "branch").is_some());
+    assert_eq!(iam_role_save_note(&allowed, "holding"), None);
+    assert_eq!(iam_review_note(&allowed), None);
+    assert_eq!(
+        iam_role_list(" people.read, people.write , people.read ", false),
+        Some(vec![
+            "people.read".to_owned(),
+            "people.write".to_owned()
+        ])
+    );
+    assert_eq!(iam_role_list("", true), Some(Vec::new()));
+    assert_eq!(iam_role_list("", false), None);
+    assert_eq!(iam_role_list("people.read,,people.write", false), None);
+    assert!(iam_role_save_ready(
+        "",
+        "Field coordinators",
+        "0",
+        "people.read",
+        "",
+        "holding",
+        "Field coordinators need people reads",
+    ));
+    assert!(!iam_role_save_ready(
+        "",
+        "Field coordinators",
+        "2",
+        "people.read",
+        "",
+        "holding",
+        "Field coordinators need people reads",
+    ));
+    assert!(!iam_role_save_ready(
+        "employee",
+        "Field coordinators",
+        "1",
+        "people.read",
+        "",
+        "holding",
+        "Field coordinators need people reads",
+    ));
+    assert!(!iam_role_save_ready(
+        "",
+        "Field coordinators",
+        "0",
+        "people.read",
+        "",
+        "platform",
+        "Field coordinators need people reads",
+    ));
+    assert!(!iam_role_save_ready(
+        "",
+        "Field coordinators",
+        "0",
+        "people.read",
+        "",
+        "holding",
+        "no",
+    ));
+    let draft = iam_role_save_draft(
+        " custom_fields ",
+        " Field coordinators ",
+        " 2 ",
+        "people.read",
+        "people.read",
+        "holding",
+        "  Field coordinators need people reads  ",
+    )
+    .expect("role draft");
+    assert_eq!(draft.id.as_deref(), Some("custom_fields"));
+    assert_eq!(draft.name, "Field coordinators");
+    assert_eq!(draft.reason, "Field coordinators need people reads");
+    assert_eq!(iam_role_save_key(&draft), iam_role_save_key(&draft));
+    let other = IamRoleDraft {
+        reason: "A different reviewed reason".into(),
+        ..draft.clone()
+    };
+    assert_ne!(iam_role_save_key(&draft), iam_role_save_key(&other));
+    assert!(iam_review_ready(
+        "iam-review-role-1",
+        "1",
+        "Independently reviewed and approved",
+    ));
+    assert!(!iam_review_ready("iam-review-role-1", "0", "Independently reviewed"));
+    assert!(!iam_review_ready("", "1", "Independently reviewed and approved"));
+    assert!(!iam_review_ready("iam-review-role-1", "1", "no"));
+    let review = IamReviewDraft {
+        expected_version: 1,
+        decision: IamReviewDecision::Approve,
+        reason: "Independently reviewed and approved".into(),
+    };
+    assert_eq!(iam_review_key("iam-review-role-1", &review), iam_review_key("iam-review-role-1", &review));
+    let reject = IamReviewDraft {
+        decision: IamReviewDecision::Reject,
+        ..review.clone()
+    };
+    assert_ne!(
+        iam_review_key("iam-review-role-1", &review),
+        iam_review_key("iam-review-role-1", &reject)
+    );
+    assert_eq!(IamReviewDecision::parse(" approve "), Some(IamReviewDecision::Approve));
+    assert_eq!(IamReviewDecision::parse("sideways"), None);
+    let save_line = iam_role_save_line(&IamRoleSaveReceipt {
+        review_id: "iam-review-role-1".into(),
+        role_id: "custom_fields".into(),
+        revision: 1,
+    });
+    assert!(save_line.contains("custom_fields"), "{save_line}");
+    assert!(save_line.contains("iam-review-role-1"), "{save_line}");
+    assert!(save_line.contains("pending independent review"), "{save_line}");
+    assert_eq!(
+        iam_review_line(&IamReviewReceipt {
+            id: "iam-review-role-1".into(),
+            status: "approved".into(),
+        }),
+        "Review iam-review-role-1 approved."
+    );
+}
+
+#[test]
+fn mock_iam_role_commands_fail_closed() {
+    let draft = sample_iam_role_draft();
+    assert!(matches!(
+        run(Mock.save_iam_role(&draft, "iam-role-save-key-1"))
+            .expect_err("mock role save must fail closed"),
+        AdminError::Unavailable(_)
+    ));
+    let review = IamReviewDraft {
+        expected_version: 1,
+        decision: IamReviewDecision::Approve,
+        reason: "Independently reviewed and approved".into(),
+    };
+    assert!(matches!(
+        run(Mock.decide_iam_review("iam-review-role-1", &review, "iam-review-key-1"))
+            .expect_err("mock review decide must fail closed"),
+        AdminError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_iam_user_validation_fails_without_transport() {
+    let long_reason = "r".repeat(1001);
+    let version_cases: Vec<(&str, i64, &str, &str, AdminError)> = vec![
+        (
+            "",
+            4,
+            "Suspend this account",
+            "iam-user-suspend-key-1",
+            AdminError::Invalid("user id is required".into()),
+        ),
+        (
+            "bad user",
+            4,
+            "Suspend this account",
+            "iam-user-suspend-key-1",
+            AdminError::Invalid("user id is invalid".into()),
+        ),
+        (
+            "u-target",
+            0,
+            "Suspend this account",
+            "iam-user-suspend-key-1",
+            AdminError::Invalid("member version must be positive".into()),
+        ),
+        (
+            "u-target",
+            1_000_000_001,
+            "Suspend this account",
+            "iam-user-suspend-key-1",
+            AdminError::Invalid("member version must be positive".into()),
+        ),
+        (
+            "u-target",
+            4,
+            "ab",
+            "iam-user-suspend-key-1",
+            AdminError::Invalid("Provide an IAM user access reason.".into()),
+        ),
+        (
+            "u-target",
+            4,
+            &long_reason,
+            "iam-user-suspend-key-1",
+            AdminError::Invalid("Provide an IAM user access reason.".into()),
+        ),
+        (
+            "u-target",
+            4,
+            "bad\u{0007}reason",
+            "iam-user-suspend-key-1",
+            AdminError::Invalid("Provide an IAM user access reason.".into()),
+        ),
+        (
+            "u-target",
+            4,
+            "Suspend this account",
+            "bad key 1234",
+            AdminError::Invalid("valid command key is required".into()),
+        ),
+    ];
+    for (user, version, reason, key, want) in version_cases {
+        let rec = Rec::posting(200, IAM_USER_SUSPEND_BODY);
+        let port = http(rec.clone());
+        assert_eq!(
+            run(port.suspend_iam_user(user, version, reason, key))
+                .expect_err("invalid suspend must fail"),
+            want
+        );
+        assert_eq!(
+            run(port.restore_iam_user(user, version, reason, key))
+                .expect_err("invalid restore must fail"),
+            want
+        );
+        assert!(rec.calls().is_empty());
+    }
+    let rec = Rec::posting(200, IAM_USER_SESSIONS_BODY);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.revoke_iam_user_sessions("", "iam-user-sessions-key-1"))
+            .expect_err("empty user sessions must fail"),
+        AdminError::Invalid("user id is required".into())
+    );
+    assert_eq!(
+        run(port.revoke_iam_user_sessions("u-target", "bad key 1234"))
+            .expect_err("bad key sessions must fail"),
+        AdminError::Invalid("valid command key is required".into())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::posting(200, IAM_USER_SUSPEND_BODY);
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone());
+    assert_eq!(
+        run(port.suspend_iam_user(
+            "u-target",
+            4,
+            "Suspend this account",
+            "iam-user-suspend-key-1",
+        ))
+        .expect_err("empty slug must fail"),
+        AdminError::Invalid("holding slug is required".into())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_iam_user_errors_and_mismatches_fail_closed() {
+    let port = http(Rec::posting(403, DENIED_BODY));
+    assert_eq!(
+        run(port.suspend_iam_user(
+            "u-target",
+            4,
+            "Suspend this account",
+            "iam-user-suspend-key-1",
+        ))
+        .expect_err("forbidden suspend must fail"),
+        AdminError::Forbidden
+    );
+    let port = http(Rec::posting(409, CONFLICT_BODY));
+    assert_eq!(
+        run(port.restore_iam_user(
+            "u-target",
+            7,
+            "Restore this account",
+            IAM_USER_RESTORE_KEY,
+        ))
+        .expect_err("conflicting restore must fail"),
+        AdminError::Conflict("Use the current session version.".into())
+    );
+    let cases: Vec<(&str, AdminError)> = vec![
+        (
+            r#"{"data":{"suspended":false}}"#,
+            AdminError::Unavailable("iam user suspend receipt mismatch".into()),
+        ),
+        (
+            r#"{"data":{}}"#,
+            AdminError::Unavailable("iam user suspend receipt mismatch".into()),
+        ),
+    ];
+    for (body, want) in cases {
+        let port = http(Rec::posting(200, body));
+        assert_eq!(
+            run(port.suspend_iam_user(
+                "u-target",
+                4,
+                "Suspend this account",
+                "iam-user-suspend-key-1",
+            ))
+            .expect_err("bad suspend receipt must fail"),
+            want
+        );
+    }
+    let restore_cases: Vec<(&str, AdminError)> = vec![
+        (
+            r#"{"data":{"id":"iam-review-other-key","status":"pending","message":"Submitted for independent review."}}"#,
+            AdminError::Unavailable("iam user restore review mismatch".into()),
+        ),
+        (
+            r#"{"data":{"id":"iam-review-iam-user-restore-key-1","status":"approved","message":"Submitted for independent review."}}"#,
+            AdminError::Unavailable("iam user restore status mismatch".into()),
+        ),
+        (
+            r#"{"data":{"id":"iam-review-iam-user-restore-key-1","status":"pending","message":"Done."}}"#,
+            AdminError::Unavailable("iam user restore message mismatch".into()),
+        ),
+        (
+            r#"{"data":{"id":"iam-review-iam-user-restore-key-1"}}"#,
+            AdminError::Unavailable("malformed iam user access change row".into()),
+        ),
+    ];
+    for (body, want) in restore_cases {
+        let port = http(Rec::posting(200, body));
+        assert_eq!(
+            run(port.restore_iam_user(
+                "u-target",
+                7,
+                "Restore this account",
+                IAM_USER_RESTORE_KEY,
+            ))
+            .expect_err("bad restore receipt must fail"),
+            want
+        );
+    }
+    let sessions_cases: Vec<(&str, AdminError)> = vec![
+        (
+            r#"{"data":{"revoked":4097,"message":"Company sessions revoked. The user must sign in again."}}"#,
+            AdminError::Unavailable("iam user sessions receipt mismatch".into()),
+        ),
+        (
+            r#"{"data":{"revoked":3,"message":"Done."}}"#,
+            AdminError::Unavailable("iam user sessions message mismatch".into()),
+        ),
+        (
+            r#"{"data":{"revoked":3}}"#,
+            AdminError::Unavailable("malformed iam user access change row".into()),
+        ),
+    ];
+    for (body, want) in sessions_cases {
+        let port = http(Rec::posting(200, body));
+        assert_eq!(
+            run(port.revoke_iam_user_sessions("u-target", "iam-user-sessions-key-1"))
+                .expect_err("bad sessions receipt must fail"),
+            want
+        );
+    }
+}
+
+#[test]
+fn iam_user_helpers_gate_by_platform_admin_and_keys_are_deterministic() {
+    let note = "Your role can view IAM assignments but cannot change user access. Suspending a user, proposing a restore and revoking company sessions need the platform_admin role.";
+    for role in [None, Some("viewer"), Some("platform_auditor"), Some("holding_owner"), Some("admin")] {
+        let access = Access {
+            role: role.map(ToOwned::to_owned),
+            ..Access::none()
+        };
+        assert!(!access.can_platform_iam_manage(), "{role:?}");
+        assert_eq!(iam_user_note(&access).as_deref(), Some(note), "{role:?}");
+    }
+    let manage = Access {
+        role: Some("platform_admin".to_owned()),
+        ..Access::none()
+    };
+    assert!(manage.can_platform_iam_manage());
+    assert_eq!(iam_user_note(&manage), None);
+    assert!(iam_user_id_ready("u-target"));
+    assert!(iam_user_id_ready(" user-1:x.y_z "));
+    assert!(!iam_user_id_ready(""));
+    assert!(!iam_user_id_ready("bad user"));
+    assert_eq!(iam_user_version(" 4 "), Some(4));
+    assert_eq!(iam_user_version("0"), None);
+    assert_eq!(iam_user_version("1000000001"), None);
+    assert_eq!(iam_user_version("four"), None);
+    assert_eq!(iam_user_version(""), None);
+    let rows = iam_user_rows(&sample_iam_workspace());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, "u-target");
+    assert_eq!(rows[0].title, "u-target");
+    assert_eq!(rows[0].sub, "1 assignment");
+    assert_eq!(rows[1].id, "u-old");
+    let suspend_key = iam_user_suspend_key("u-target", 4, "Suspend this account");
+    assert!(erpx_client::wire::valid_command_key(&suspend_key));
+    assert_eq!(suspend_key, iam_user_suspend_key("u-target", 4, "  Suspend this account  "));
+    assert_ne!(suspend_key, iam_user_restore_key("u-target", 4, "Suspend this account"));
+    assert_ne!(suspend_key, iam_user_suspend_key("u-target", 5, "Suspend this account"));
+    assert_ne!(suspend_key, iam_user_suspend_key("u-other", 4, "Suspend this account"));
+    assert_ne!(suspend_key, iam_user_suspend_key("u-target", 4, "Different reason here"));
+    let restore_key = iam_user_restore_key("u-target", 7, "Restore this account");
+    assert!(erpx_client::wire::valid_command_key(&restore_key));
+    assert_ne!(restore_key, iam_user_restore_key("u-target", 8, "Restore this account"));
+    let sessions_key = iam_user_sessions_key("u-target");
+    assert!(erpx_client::wire::valid_command_key(&sessions_key));
+    assert_eq!(sessions_key, iam_user_sessions_key(" u-target "));
+    assert_ne!(sessions_key, iam_user_sessions_key("u-other"));
+    assert_ne!(sessions_key, suspend_key);
+    assert_eq!(
+        iam_user_change_line(&IamUserChange::Suspended {
+            user_id: "u-target".into()
+        }),
+        "User u-target suspended."
+    );
+    assert_eq!(
+        iam_user_change_line(&IamUserChange::RestoreProposed {
+            user_id: "u-target".into(),
+            review_id: "iam-review-k1".into(),
+        }),
+        "Restore proposed — review iam-review-k1 is pending independent review."
+    );
+    assert_eq!(
+        iam_user_change_line(&IamUserChange::SessionsRevoked {
+            user_id: "u-target".into(),
+            revoked: 3,
+        }),
+        "Revoked 3 company sessions. The user must sign in again."
+    );
+    assert_eq!(
+        run(Mock.suspend_iam_user(
+            "u-target",
+            4,
+            "Suspend this account",
+            "iam-user-suspend-key-1",
+        ))
+        .expect_err("mock suspend must fail closed"),
+        AdminError::Unavailable("iam user suspend is not available in this workspace.".into())
+    );
+    assert_eq!(
+        run(Mock.restore_iam_user(
+            "u-target",
+            7,
+            "Restore this account",
+            IAM_USER_RESTORE_KEY,
+        ))
+        .expect_err("mock restore must fail closed"),
+        AdminError::Unavailable("iam user restore is not available in this workspace.".into())
+    );
+    assert_eq!(
+        run(Mock.revoke_iam_user_sessions("u-target", "iam-user-sessions-key-1"))
+            .expect_err("mock sessions must fail closed"),
+        AdminError::Unavailable(
+            "iam user sessions revoke is not available in this workspace.".into()
+        )
+    );
+}
+
+const READINESS_KEY: &str = "readiness-cmd-key-0001";
+const READINESS_REASON: &str = "Submit the legal release for independent review";
+
+fn readiness_gates_json(all_passed: bool) -> String {
+    let mut parts = Vec::new();
+    for (id, permission) in ReadinessScope::Legal.criteria() {
+        if all_passed {
+            parts.push(format!(
+                r#"{{"id":"{id}","label":"{id} label","owner":"Legal owner","permission":"{permission}","state":"passed","reviewerId":"reviewer-1","reason":"Independently reviewed and passed","reviewedAt":1730001000000}}"#
+            ));
+        } else {
+            parts.push(format!(
+                r#"{{"id":"{id}","label":"{id} label","owner":"Legal owner","permission":"{permission}","state":"pending","reviewerId":null,"reason":null,"reviewedAt":null}}"#
+            ));
+        }
+    }
+    parts.join(",")
+}
+
+fn readiness_evidence_json() -> String {
+    let mut parts = Vec::new();
+    for (id, _) in ReadinessScope::Legal.criteria() {
+        parts.push(format!(
+            r#"{{"criterionId":"{id}","summary":"Reviewed evidence for this criterion","files":[{{"reference":"files/{id}.pdf","sha256":"{DIGEST}"}}]}}"#
+        ));
+    }
+    parts.join(",")
+}
+
+fn readiness_body(with_release: bool) -> String {
+    let release = if with_release {
+        format!(
+            r#"{{"id":"rel-1","version":2,"requestedBy":"requester-1","reason":"{READINESS_REASON}","scopeVersion":"legal-th-operations-v1","softwareVersion":"rel-1","configurationRevision":3,"setupVersion":2,"evidenceSha256":"{DIGEST}","evidence":[{}],"revokedAt":null,"createdAt":1730000000000}}"#,
+            readiness_evidence_json()
+        )
+    } else {
+        "null".to_owned()
+    };
+    format!(
+        r#"{{"data":{{"state":"pending","inputs":{{"scopeVersion":"legal-th-operations-v1","softwareVersion":"rel-1","configurationRevision":3,"setupVersion":2,"setupAccepted":true,"establishmentCount":1,"currencyCompatible":true}},"release":{release},"gates":[{}],"blockers":["No release has been submitted for independent review."]}},"context":{{"userId":"reviewer-1","role":"holding_owner","permissions":["organization.manage","legal.manage"]}}}}"#,
+        readiness_gates_json(false)
+    )
+}
+
+fn sample_readiness_workspace() -> ReadinessWorkspace {
+    ReadinessWorkspace {
+        state: "pending".into(),
+        inputs: ReadinessInputs {
+            scope_version: "legal-th-operations-v1".into(),
+            software_version: "rel-1".into(),
+            configuration_revision: 3,
+            setup_version: 2,
+            setup_accepted: true,
+            establishment_count: 1,
+            currency_compatible: true,
+        },
+        release: None,
+        gates: ReadinessScope::Legal
+            .criteria()
+            .iter()
+            .map(|(id, permission)| ReadinessGate {
+                id: (*id).to_owned(),
+                label: format!("{id} label"),
+                owner: "Legal owner".into(),
+                permission: (*permission).to_owned(),
+                state: "pending".into(),
+                reviewer_id: None,
+                reason: None,
+                reviewed_at: None,
+            })
+            .collect(),
+        blockers: vec!["No release has been submitted for independent review.".into()],
+        can_submit: true,
+        permissions: vec!["organization.manage".into(), "legal.manage".into()],
+        current_user_id: Some("reviewer-1".into()),
+    }
+}
+
+fn sample_readiness_submit() -> ReadinessSubmitDraft {
+    ReadinessSubmitDraft {
+        scope: ReadinessScope::Legal,
+        software_version: "rel-1".into(),
+        expected_configuration_revision: 3,
+        expected_setup_version: 2,
+        reason: READINESS_REASON.into(),
+        evidence: ReadinessScope::Legal
+            .criteria()
+            .iter()
+            .map(|(id, _)| ReadinessEvidenceEntry {
+                criterion_id: (*id).to_owned(),
+                summary: "Reviewed evidence for this criterion".into(),
+                files: vec![ReadinessEvidenceFile {
+                    reference: format!("files/{id}.pdf"),
+                    sha256: DIGEST.into(),
+                }],
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn http_get_readiness_workspace_reads_pending_without_release() {
+    let rec = Rec::new(200, &readiness_body(false));
+    let port = http(rec.clone());
+    let page = run(port.get_readiness_workspace()).expect("readiness workspace");
+    assert_eq!(page.state, "pending");
+    assert!(page.release.is_none());
+    assert_eq!(page.gates.len(), 7);
+    assert_eq!(page.gates[0].id, "legal_workflows");
+    assert_eq!(page.gates[0].permission, "legal.manage");
+    assert_eq!(page.blockers.len(), 1);
+    assert!(page.can_submit);
+    assert_eq!(page.current_user_id.as_deref(), Some("reviewer-1"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/business-readiness/releases"
+    );
+}
+
+#[test]
+fn http_get_readiness_workspace_reads_release_evidence_and_passed_gate() {
+    let mut body = readiness_body(true);
+    body = body.replace(
+        &readiness_gates_json(false),
+        &readiness_gates_json(true),
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec);
+    let page = run(port.get_readiness_workspace()).expect("readiness with release");
+    let release = page.release.expect("release row");
+    assert_eq!(release.id, "rel-1");
+    assert_eq!(release.version, 2);
+    assert_eq!(release.requested_by, "requester-1");
+    assert_eq!(release.evidence.len(), 7);
+    assert_eq!(release.evidence[0].criterion_id, "legal_workflows");
+    assert_eq!(release.evidence[0].files[0].sha256, DIGEST);
+    assert_eq!(page.gates[0].state, "passed");
+    assert_eq!(page.gates[0].reviewer_id.as_deref(), Some("reviewer-1"));
+    assert_eq!(page.gates[0].reviewed_at, Some(1730001000000));
+}
+
+#[test]
+fn http_readiness_workspace_rejects_bad_shapes_without_fabricating_rows() {
+    let unknown_scope = readiness_body(false).replace("legal-th-operations-v1", "other-scope");
+    let wrong_permission =
+        readiness_body(false).replace(r#""permission":"legal.manage""#, r#""permission":"pms.approve""#);
+    let missing_context = readiness_body(false).replace(
+        r#""context":{"userId":"reviewer-1","role":"holding_owner","permissions":["organization.manage","legal.manage"]}"#,
+        r#""context":{}"#,
+    );
+    let mut short_evidence = readiness_body(true);
+    short_evidence = short_evidence.replace(&readiness_evidence_json(), "[]");
+    for body in [unknown_scope, wrong_permission, missing_context, short_evidence] {
+        let rec = Rec::new(200, &body);
+        let port = http(rec);
+        let error = run(port.get_readiness_workspace()).expect_err("malformed readiness");
+        assert!(
+            matches!(error, AdminError::Unavailable(_)),
+            "expected unavailable, got {error:?} for {body}"
+        );
+    }
+    let denied = Rec::new(403, &DENIED_BODY.replace("PERMISSION_REQUIRED", "REVIEW_ASSIGNMENT_REQUIRED"));
+    let error = run(http(denied).get_readiness_workspace()).expect_err("denied readiness");
+    assert_eq!(error, AdminError::Forbidden);
+}
+
+#[test]
+fn http_submit_readiness_posts_and_parses() {
+    let rec = Rec::posting(200, r#"{"data":{"id":"rel-9","version":1,"state":"pending"}}"#);
+    let port = http(rec.clone());
+    let draft = sample_readiness_submit();
+    let receipt = run(port.submit_readiness_release(&draft, READINESS_KEY)).expect("submit");
+    assert_eq!(receipt.id, "rel-9");
+    assert_eq!(receipt.version, 1);
+    assert_eq!(receipt.state, "pending");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains("\"scopeVersion\":\"legal-th-operations-v1\""));
+    assert!(calls[0].0.contains("\"softwareVersion\":\"rel-1\""));
+    assert!(calls[0].0.contains("\"expectedConfigurationRevision\":3"));
+    assert!(calls[0].0.contains("\"expectedSetupVersion\":2"));
+    assert!(calls[0].0.contains("\"criterionId\":\"legal_ai\""));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/business-readiness/releases"
+    );
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(name, value)| name == "idempotency-key" && value == READINESS_KEY));
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(name, value)| name == "content-type" && value == "application/json"));
+}
+
+#[test]
+fn http_submit_readiness_replay_posts_identical_body_and_key() {
+    let rec = Rec::posting(200, r#"{"data":{"id":"rel-9","version":1,"state":"pending"}}"#);
+    let port = http(rec.clone());
+    let draft = sample_readiness_submit();
+    let first = run(port.submit_readiness_release(&draft, READINESS_KEY)).expect("first");
+    let second = run(port.submit_readiness_release(&draft, READINESS_KEY)).expect("replay");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(readiness_submit_key(&draft), readiness_submit_key(&draft));
+}
+
+#[test]
+fn http_review_readiness_posts_and_parses() {
+    let rec = Rec::posting(
+        200,
+        r#"{"data":{"id":"rel-1","version":3,"criterionId":"legal_ai","state":"passed"}}"#,
+    );
+    let port = http(rec.clone());
+    let draft = ReadinessReviewDraft {
+        expected_version: 2,
+        criterion_id: "legal_ai".into(),
+        state: ReadinessReviewState::Passed,
+        reason: "Independently reviewed and passed".into(),
+    };
+    let receipt = run(port.review_readiness_release("rel-1", &draft, READINESS_KEY)).expect("review");
+    assert_eq!(receipt.version, 3);
+    assert_eq!(receipt.criterion_id, "legal_ai");
+    assert_eq!(receipt.state, "passed");
+    assert_eq!(readiness_review_key("rel-1", &draft), readiness_review_key("rel-1", &draft));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains("\"expectedVersion\":2"));
+    assert!(calls[0].0.contains("\"criterionId\":\"legal_ai\""));
+    assert!(calls[0].0.contains("\"state\":\"passed\""));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/business-readiness/releases/rel-1/review"
+    );
+}
+
+#[test]
+fn http_revoke_readiness_posts_and_parses() {
+    let rec = Rec::posting(200, r#"{"data":{"id":"rel-1","version":3,"state":"pending"}}"#);
+    let port = http(rec.clone());
+    let draft = ReadinessRevokeDraft {
+        expected_version: 2,
+        reason: "Release withdrawn after a configuration change".into(),
+    };
+    let receipt = run(port.revoke_readiness_release("rel-1", &draft, READINESS_KEY)).expect("revoke");
+    assert_eq!(receipt.version, 3);
+    assert_eq!(receipt.state, "pending");
+    assert_eq!(readiness_revoke_key("rel-1", &draft), readiness_revoke_key("rel-1", &draft));
+    let calls = rec.calls();
+    assert!(calls[0].0.contains("\"expectedVersion\":2"));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/business-readiness/releases/rel-1/revoke"
+    );
+}
+
+#[test]
+fn http_readiness_validation_fails_without_transport() {
+    let rec = Rec::posting(200, r#"{"data":{"id":"rel-1","version":1,"state":"pending"}}"#);
+    let port = http(rec.clone());
+    let mut missing = sample_readiness_submit();
+    missing.evidence.pop();
+    let mut bad_sha = sample_readiness_submit();
+    bad_sha.evidence[0].files[0].sha256 = "not-a-sha".into();
+    let mut short_reason = sample_readiness_submit();
+    short_reason.reason = "no".into();
+    let bad_review = ReadinessReviewDraft {
+        expected_version: 2,
+        criterion_id: "unknown_criterion".into(),
+        state: ReadinessReviewState::Passed,
+        reason: "Independently reviewed and passed".into(),
+    };
+    let stale_review = ReadinessReviewDraft {
+        expected_version: 0,
+        criterion_id: "legal_ai".into(),
+        state: ReadinessReviewState::Passed,
+        reason: "Independently reviewed and passed".into(),
+    };
+    for error in [
+        run(port.submit_readiness_release(&missing, READINESS_KEY)).expect_err("missing evidence"),
+        run(port.submit_readiness_release(&bad_sha, READINESS_KEY)).expect_err("bad sha"),
+        run(port.submit_readiness_release(&short_reason, READINESS_KEY)).expect_err("short reason"),
+        run(port.review_readiness_release("rel-1", &bad_review, READINESS_KEY)).expect_err("bad criterion"),
+        run(port.review_readiness_release("rel-1", &stale_review, READINESS_KEY)).expect_err("stale"),
+        run(port.revoke_readiness_release("rel-1", &ReadinessRevokeDraft { expected_version: 2, reason: "no".into() }, READINESS_KEY)).expect_err("revoke reason"),
+        run(port.submit_readiness_release(&sample_readiness_submit(), "bad key")).expect_err("bad key"),
+    ] {
+        assert!(matches!(error, AdminError::Invalid(_)), "expected invalid, got {error:?}");
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_readiness_errors_and_mismatches_are_typed() {
+    let conflict = Rec::posting(409, r#"{"error":{"code":"IDEMPOTENCY_CONFLICT","message":"conflicting command"}}"#);
+    let draft = ReadinessRevokeDraft {
+        expected_version: 2,
+        reason: "Release withdrawn after a configuration change".into(),
+    };
+    let error = run(http(conflict).revoke_readiness_release("rel-1", &draft, READINESS_KEY))
+        .expect_err("conflict");
+    assert!(matches!(error, AdminError::Conflict(_)), "got {error:?}");
+    let mismatch = Rec::posting(200, r#"{"data":{"id":"rel-1","version":9,"state":"pending"}}"#);
+    let error = run(http(mismatch).revoke_readiness_release("rel-1", &draft, READINESS_KEY))
+        .expect_err("mismatch");
+    assert!(matches!(error, AdminError::Unavailable(_)), "got {error:?}");
+    let forbidden = Rec::posting(403, DENIED_BODY);
+    let error = run(http(forbidden).submit_readiness_release(&sample_readiness_submit(), READINESS_KEY))
+        .expect_err("forbidden");
+    assert_eq!(error, AdminError::Forbidden);
+}
+
+#[test]
+fn mock_readiness_reads_and_commands_fail_closed() {
+    assert_eq!(
+        run(Mock.get_readiness_workspace()).expect_err("mock readiness"),
+        AdminError::Unavailable("business readiness is not available in this workspace.".into())
+    );
+    assert!(matches!(
+        run(Mock.submit_readiness_release(&sample_readiness_submit(), READINESS_KEY)),
+        Err(AdminError::Unavailable(_))
+    ));
+    assert!(matches!(
+        run(Mock.review_readiness_release(
+            "rel-1",
+            &ReadinessReviewDraft {
+                expected_version: 1,
+                criterion_id: "legal_ai".into(),
+                state: ReadinessReviewState::Passed,
+                reason: READINESS_REASON.into(),
+            },
+            READINESS_KEY,
+        )),
+        Err(AdminError::Unavailable(_))
+    ));
+    assert!(matches!(
+        run(Mock.revoke_readiness_release(
+            "rel-1",
+            &ReadinessRevokeDraft {
+                expected_version: 1,
+                reason: READINESS_REASON.into(),
+            },
+            READINESS_KEY,
+        )),
+        Err(AdminError::Unavailable(_))
+    ));
+}
+
+#[test]
+fn readiness_helpers_gate_by_role_and_state() {
+    let mut workspace = sample_readiness_workspace();
+    workspace.release = Some(ReadinessRelease {
+        id: "rel-1".into(),
+        version: 2,
+        requested_by: "requester-1".into(),
+        reason: READINESS_REASON.into(),
+        scope_version: "legal-th-operations-v1".into(),
+        software_version: "rel-1".into(),
+        configuration_revision: 3,
+        setup_version: 2,
+        evidence_sha256: DIGEST.into(),
+        evidence: Vec::new(),
+        revoked_at: None,
+        created_at: 1730000000000,
+    });
+    assert_eq!(readiness_review_note(&workspace, &workspace.gates[4]), None);
+    workspace.permissions = vec!["organization.manage".into()];
+    let note = readiness_review_note(&workspace, &workspace.gates[4]).expect("gate permission");
+    assert!(note.contains("legal.manage"), "{note}");
+    workspace.permissions = vec!["legal.manage".into()];
+    workspace.current_user_id = Some("requester-1".into());
+    let note = readiness_review_note(&workspace, &workspace.gates[4]).expect("independent");
+    assert!(note.contains("independent"), "{note}");
+    assert_eq!(readiness_submit_note(true), None);
+    assert!(readiness_submit_note(false).is_some());
+    assert!(readiness_revoke_note(true, workspace.release.as_ref()).is_none());
+    assert!(readiness_revoke_note(true, None).is_some());
+}
+
+fn sample_invitation() -> AccountInvitation {
+    AccountInvitation {
+        id: "invite-1".into(),
+        person_id: "person-1".into(),
+        email: "person1@example.test".into(),
+        status: "pending".into(),
+        expires_at: 1730600000000,
+        delivery_state: Some("failed".into()),
+        attempts: Some(2),
+        error: Some("SMTP_DOWN".into()),
+        sent_at: Some(1730001000000),
+    }
+}
+
+const INVITATIONS_BODY: &str = r#"{"invitations":[{"id":"invite-1","person_id":"person-1","email":"person1@example.test","status":"pending","expires_at":1730600000000,"delivery_state":"failed","attempts":2,"error":"SMTP_DOWN","sent_at":1730001000000},{"id":"invite-2","person_id":"person-2","email":"person2@example.test","status":"accepted","expires_at":1730600000000,"delivery_state":null,"attempts":null,"error":null,"sent_at":null}]}"#;
+
+#[test]
+fn http_get_account_invitations_reads_list() {
+    let rec = Rec::new(200, INVITATIONS_BODY);
+    let port = http(rec.clone());
+    let got = run(port.get_account_invitations()).expect("account invitations");
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0], sample_invitation());
+    assert_eq!(got[1].status, "accepted");
+    assert_eq!(got[1].delivery_state, None);
+    assert_eq!(got[1].attempts, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/account/invitations"
+    );
+}
+
+#[test]
+fn http_account_invitations_empty_list_is_ready() {
+    let port = http(Rec::new(200, r#"{"invitations":[]}"#));
+    let got = run(port.get_account_invitations()).expect("empty invitations");
+    assert!(got.is_empty());
+}
+
+#[test]
+fn http_account_invitations_rejects_bad_shapes_without_fabricating_rows() {
+    for body in [
+        "{}",
+        r#"{"invitations":{}}"#,
+        r#"{"invitations":[{"id":"invite-1"}]}"#,
+        r#"{"invitations":[{"id":"invite-1","person_id":"person-1","email":"a@example.test","status":"pending","expires_at":"soon","delivery_state":null,"attempts":null,"error":null,"sent_at":null}]}"#,
+        r#"{"invitations":[{"id":"invite-1","person_id":"person-1","email":"a@example.test","status":"pending","expires_at":1730600000000,"delivery_state":null,"attempts":-1,"error":null,"sent_at":null}]}"#,
+        "not json",
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_account_invitations()).expect_err("bad invitation list must fail");
+        assert!(
+            matches!(err, AdminError::Unavailable(_)),
+            "{body}: {err:?}"
+        );
+    }
+    let row = r#"{"id":"invite-1","person_id":"person-1","email":"a@example.test","status":"pending","expires_at":1730600000000,"delivery_state":null,"attempts":null,"error":null,"sent_at":null}"#;
+    let mut many = String::from(r#"{"invitations":["#);
+    for index in 0..101 {
+        if index > 0 {
+            many.push(',');
+        }
+        many.push_str(row);
+    }
+    many.push_str("]}");
+    let port = http(Rec::new(200, &many));
+    let err = run(port.get_account_invitations()).expect_err("oversized list must fail");
+    assert!(matches!(err, AdminError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn http_account_invitations_errors_are_typed() {
+    let port = http(Rec::new(403, DENIED_BODY));
+    assert_eq!(
+        run(port.get_account_invitations()).expect_err("denied must fail"),
+        AdminError::Forbidden
+    );
+    let port = http(Rec::new(404, GENERIC_404_BODY));
+    assert_eq!(
+        run(port.get_account_invitations()).expect_err("missing must fail"),
+        AdminError::NotFound
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_account_invitations()).expect_err("down must fail"),
+        AdminError::Unavailable("connection refused".into())
+    );
+    let rec = Rec::new(200, INVITATIONS_BODY);
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone());
+    assert_eq!(
+        run(port.get_account_invitations()).expect_err("empty slug must fail"),
+        AdminError::Invalid("holding slug is required".into())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+fn sample_invite_draft() -> InviteDraft {
+    InviteDraft {
+        role: " employee ".into(),
+        scope: " branch ".into(),
+        expires_at: " 2027-01-31 ".into(),
+    }
+}
+
+const INVITE_BODY: &str = r#"{"data":{"id":"invite-9","token":"secret-token-value","reviewId":"review-9","deliveryState":"awaiting_approval","message":"Invitation prepared. Independent approval is required before email delivery.","expiresAt":1730600000000}}"#;
+
+#[test]
+fn http_invite_person_posts_grant_and_parses_receipt() {
+    let rec = Rec::posting(200, INVITE_BODY);
+    let port = http(rec.clone());
+    let got = run(port.invite_person("person-1", &sample_invite_draft(), "invite-key-1"))
+        .expect("invite person");
+    assert_eq!(
+        got,
+        InviteReceipt {
+            invitation_id: "invite-9".into(),
+            review_id: "review-9".into(),
+            expires_at: 1730600000000,
+        }
+    );
+    assert!(!format!("{got:?}").contains("secret-token-value"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/directory/person-1/invite"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""role":"employee""#), "{sent}");
+    assert!(sent.contains(r#""scope":"branch""#), "{sent}");
+    assert!(sent.contains(r#""expiresAt":"2027-01-31""#), "{sent}");
+    assert!(!sent.contains("token"), "{sent}");
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(name, value)| name == "idempotency-key" && value == "invite-key-1"));
+    let replay = run(port.invite_person(
+        " person-1 ",
+        &InviteDraft {
+            role: "employee".into(),
+            scope: "branch".into(),
+            expires_at: "2027-01-31".into(),
+        },
+        "invite-key-1",
+    ))
+    .expect("replayed invite");
+    assert_eq!(replay, got);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+}
+
+#[test]
+fn http_invite_person_validation_fails_without_transport() {
+    let rec = Rec::posting(200, INVITE_BODY);
+    let port = http(rec.clone());
+    let cases: Vec<(&str, InviteDraft, &str, AdminError)> = vec![
+        (
+            "",
+            sample_invite_draft(),
+            "invite-key-1",
+            AdminError::Invalid("id is required".into()),
+        ),
+        (
+            "bad person!",
+            sample_invite_draft(),
+            "invite-key-1",
+            AdminError::Invalid("id is invalid".into()),
+        ),
+        (
+            "person-1",
+            InviteDraft {
+                role: "superuser".into(),
+                scope: "branch".into(),
+                expires_at: "2027-01-31".into(),
+            },
+            "invite-key-1",
+            AdminError::Invalid("invite role is invalid".into()),
+        ),
+        (
+            "person-1",
+            InviteDraft {
+                role: "employee".into(),
+                scope: "company".into(),
+                expires_at: "2027-01-31".into(),
+            },
+            "invite-key-1",
+            AdminError::Invalid("invite scope is invalid".into()),
+        ),
+        (
+            "person-1",
+            InviteDraft {
+                role: "employee".into(),
+                scope: "branch".into(),
+                expires_at: "2027-02-29".into(),
+            },
+            "invite-key-1",
+            AdminError::Invalid("invite expiry must be a YYYY-MM-DD date".into()),
+        ),
+        (
+            "person-1",
+            InviteDraft {
+                role: "it_admin".into(),
+                scope: "branch".into(),
+                expires_at: "2027-01-31".into(),
+            },
+            "invite-key-1",
+            AdminError::Invalid("IT administrators require company scope.".into()),
+        ),
+        (
+            "person-1",
+            sample_invite_draft(),
+            "bad key 1234",
+            AdminError::Invalid("valid command key is required".into()),
+        ),
+    ];
+    for (person, draft, key, want) in cases {
+        let err = run(port.invite_person(person, &draft, key)).expect_err("invalid invite");
+        assert_eq!(err, want, "{person} {draft:?} {key}");
+    }
+    let empty_slug = HttpAdminPort::new(
+        "http://127.0.0.1:4100",
+        "",
+        Vec::new(),
+        Rec::posting(200, INVITE_BODY),
+    );
+    assert_eq!(
+        run(empty_slug.invite_person("person-1", &sample_invite_draft(), "invite-key-1"))
+            .expect_err("empty slug must fail"),
+        AdminError::Invalid("holding slug is required".into())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+const INVITATION_RETRY_BODY: &str = r#"{"data":{"id":"invite-1","status":"queued"}}"#;
+const INVITATION_REVOKE_BODY: &str = r#"{"data":{"id":"invite-1","status":"revoked"}}"#;
+
+#[test]
+fn http_retry_invitation_posts_empty_object_and_parses() {
+    let rec = Rec::posting(200, INVITATION_RETRY_BODY);
+    let port = http(rec.clone());
+    let got = run(port.retry_invitation("person-1", "invite-1", "invitation-retry-key-1"))
+        .expect("retry invitation");
+    assert_eq!(
+        got,
+        InvitationReceipt {
+            invitation_id: "invite-1".into(),
+            status: "queued".into(),
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/directory/person-1/invitations/invite-1/retry"
+    );
+    assert_eq!(calls[0].0, "POST {}");
+    assert!(calls[0].2.iter().any(|(name, value)| name == "idempotency-key"
+        && value == "invitation-retry-key-1"));
+    let replay = run(port.retry_invitation("person-1", "invite-1", "invitation-retry-key-1"))
+        .expect("replayed retry");
+    assert_eq!(replay, got);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+}
+
+#[test]
+fn http_revoke_invitation_posts_empty_object_and_parses() {
+    let rec = Rec::posting(200, INVITATION_REVOKE_BODY);
+    let port = http(rec.clone());
+    let got = run(port.revoke_invitation("person-1", "invite-1", "invitation-revoke-key-1"))
+        .expect("revoke invitation");
+    assert_eq!(
+        got,
+        InvitationReceipt {
+            invitation_id: "invite-1".into(),
+            status: "revoked".into(),
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/directory/person-1/invitations/invite-1/revoke"
+    );
+    assert_eq!(calls[0].0, "POST {}");
+    let replay = run(port.revoke_invitation("person-1", "invite-1", "invitation-revoke-key-1"))
+        .expect("replayed revoke");
+    assert_eq!(replay, got);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+}
+
+#[test]
+fn http_invitation_validation_and_mismatches_fail_closed() {
+    let rec = Rec::posting(200, INVITATION_RETRY_BODY);
+    let port = http(rec.clone());
+    for (person, invitation, key) in [
+        ("", "invite-1", "invitation-retry-key-1"),
+        ("person-1", "", "invitation-retry-key-1"),
+        ("person-1", "bad invite!", "invitation-retry-key-1"),
+        ("person-1", "invite-1", "bad key 1234"),
+    ] {
+        let err = run(port.retry_invitation(person, invitation, key))
+            .expect_err("invalid retry must fail");
+        assert!(matches!(err, AdminError::Invalid(_)), "{err:?}");
+        let err = run(port.revoke_invitation(person, invitation, key))
+            .expect_err("invalid revoke must fail");
+        assert!(matches!(err, AdminError::Invalid(_)), "{err:?}");
+    }
+    assert!(rec.calls().is_empty());
+    let wrong_id = http(Rec::posting(
+        200,
+        r#"{"data":{"id":"invite-2","status":"queued"}}"#,
+    ));
+    assert_eq!(
+        run(wrong_id.retry_invitation("person-1", "invite-1", "invitation-retry-key-1"))
+            .expect_err("id mismatch must fail"),
+        AdminError::Unavailable("invitation receipt id mismatch".into())
+    );
+    let wrong_status = http(Rec::posting(
+        200,
+        r#"{"data":{"id":"invite-1","status":"revoked"}}"#,
+    ));
+    assert_eq!(
+        run(wrong_status.retry_invitation("person-1", "invite-1", "invitation-retry-key-1"))
+            .expect_err("status mismatch must fail"),
+        AdminError::Unavailable("invitation receipt status mismatch".into())
+    );
+    let bad_delivery = http(Rec::posting(
+        200,
+        r#"{"data":{"id":"invite-9","token":"t","reviewId":"review-9","deliveryState":"sent","message":"m","expiresAt":1730600000000}}"#,
+    ));
+    assert_eq!(
+        run(bad_delivery.invite_person("person-1", &sample_invite_draft(), "invite-key-1"))
+            .expect_err("delivery mismatch must fail"),
+        AdminError::Unavailable("account invitation receipt mismatch".into())
+    );
+    let malformed = http(Rec::posting(
+        200,
+        r#"{"data":{"id":"invite-9","deliveryState":"awaiting_approval","expiresAt":1730600000000}}"#,
+    ));
+    assert_eq!(
+        run(malformed.invite_person("person-1", &sample_invite_draft(), "invite-key-1"))
+            .expect_err("malformed receipt must fail"),
+        AdminError::Unavailable("malformed account invitation receipt".into())
+    );
+    let denied = http(Rec::posting(403, DENIED_BODY));
+    assert_eq!(
+        run(denied.retry_invitation("person-1", "invite-1", "invitation-retry-key-1"))
+            .expect_err("denied retry must fail"),
+        AdminError::Forbidden
+    );
+    let conflict = http(Rec::posting(
+        409,
+        r#"{"error":{"code":"INVITATION_DELIVERY_NOT_RETRYABLE","message":"Only a failed, current invitation can be retried."}}"#,
+    ));
+    assert_eq!(
+        run(conflict.retry_invitation("person-1", "invite-1", "invitation-retry-key-1"))
+            .expect_err("conflict retry must fail"),
+        AdminError::Conflict(
+            "Only a failed, current invitation can be retried.".into()
+        )
+    );
+}
+
+#[test]
+fn mock_invitation_reads_and_commands_fail_closed() {
+    let list = run(Mock.get_account_invitations()).expect_err("mock list must fail closed");
+    assert!(matches!(list, AdminError::Unavailable(_)), "{list:?}");
+    let sent = run(Mock.invite_person("person-1", &sample_invite_draft(), "invite-key-1"))
+        .expect_err("mock invite must fail closed");
+    assert!(matches!(sent, AdminError::Unavailable(_)), "{sent:?}");
+    let retried = run(Mock.retry_invitation("person-1", "invite-1", "invitation-retry-key-1"))
+        .expect_err("mock retry must fail closed");
+    assert!(matches!(retried, AdminError::Unavailable(_)), "{retried:?}");
+    let revoked =
+        run(Mock.revoke_invitation("person-1", "invite-1", "invitation-revoke-key-1"))
+            .expect_err("mock revoke must fail closed");
+    assert!(matches!(revoked, AdminError::Unavailable(_)), "{revoked:?}");
+}
+
+#[test]
+fn invitation_helpers_gate_by_owner_manage_and_state() {
+    let viewer = Access {
+        iam_manage: true,
+        role: Some("viewer".into()),
+        ..Access::none()
+    };
+    let view_note = invitation_note(&viewer).expect("viewer must be gated");
+    assert!(view_note.contains("holding owner"), "{view_note}");
+    let owner = Access {
+        role: Some("holding_owner".into()),
+        ..Access::none()
+    };
+    assert_eq!(invitation_note(&owner), None);
+    let manage_note = invitation_manage_note(&owner).expect("owner without manage must be gated");
+    assert!(manage_note.contains("iam.manage"), "{manage_note}");
+    let mut failed_pending = sample_invitation();
+    assert_eq!(
+        invitation_retry_note(&owner, &failed_pending),
+        Some(manage_note.clone())
+    );
+    assert_eq!(
+        invitation_revoke_note(&owner, &failed_pending),
+        Some(manage_note)
+    );
+    let manager = Access {
+        iam_manage: true,
+        role: Some("holding_owner".into()),
+        ..Access::none()
+    };
+    assert_eq!(invitation_manage_note(&manager), None);
+    assert_eq!(invitation_retry_note(&manager, &failed_pending), None);
+    assert_eq!(invitation_revoke_note(&manager, &failed_pending), None);
+    failed_pending.delivery_state = Some("queued".into());
+    let retry_note = invitation_retry_note(&manager, &failed_pending).expect("queued delivery");
+    assert!(retry_note.contains("failed"), "{retry_note}");
+    assert_eq!(invitation_revoke_note(&manager, &failed_pending), None);
+    let accepted = AccountInvitation {
+        status: "accepted".into(),
+        delivery_state: None,
+        attempts: None,
+        ..sample_invitation()
+    };
+    let retry_note = invitation_retry_note(&manager, &accepted).expect("accepted retry");
+    assert!(retry_note.contains("pending"), "{retry_note}");
+    let revoke_note = invitation_revoke_note(&manager, &accepted).expect("accepted revoke");
+    assert!(revoke_note.contains("pending"), "{revoke_note}");
+    let row = invitation_row(&sample_invitation());
+    assert_eq!(row.title, "person1@example.test");
+    assert_eq!(row.sub, "pending · failed");
+    assert_eq!(row.amount, "2 attempts");
+    let rows = invitation_rows(&[sample_invitation(), accepted]);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].sub, "accepted");
+    assert!(invite_ready("person-1", "employee", "branch", "2027-01-31"));
+    assert!(invite_ready("person-1", "employee", "branch", "2028-02-29"));
+    assert!(!invite_ready("person-1", "employee", "branch", "2026-02-29"));
+    assert!(!invite_ready("person-1", "it_admin", "branch", "2027-01-31"));
+    assert!(invite_ready("person-1", "it_admin", "holding", "2027-01-31"));
+    assert!(!invite_ready("bad person!", "employee", "branch", "2027-01-31"));
+    let draft = invite_draft(" employee ", " branch ", " 2027-01-31 ").expect("invite draft");
+    assert_eq!(draft.role, "employee");
+    let key = invite_key("person-1", &draft);
+    assert_eq!(key, invite_key(" person-1 ", &draft));
+    assert_ne!(
+        key,
+        invite_key(
+            "person-1",
+            &invite_draft("employee", "department", "2027-01-31").expect("department draft")
+        )
+    );
+    assert_eq!(
+        invitation_retry_key("person-1", "invite-1"),
+        invitation_retry_key(" person-1 ", " invite-1 ")
+    );
+    assert_ne!(
+        invitation_retry_key("person-1", "invite-1"),
+        invitation_revoke_key("person-1", "invite-1")
+    );
+    let receipt = InviteReceipt {
+        invitation_id: "invite-9".into(),
+        review_id: "review-9".into(),
+        expires_at: 1730600000000,
+    };
+    assert_eq!(
+        invite_line(&receipt),
+        "Invitation invite-9 prepared — review review-9 is pending independent review."
+    );
+    let change = InvitationReceipt {
+        invitation_id: "invite-1".into(),
+        status: "queued".into(),
+    };
+    assert_eq!(invitation_change_line(&change), "Invitation invite-1 queued.");
 }

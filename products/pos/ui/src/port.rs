@@ -48,6 +48,17 @@ pub struct CashMovement {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeatTable {
+    pub id: String,
+    pub name: String,
+    pub register_id: String,
+    pub register_name: String,
+    pub seats: i64,
+    pub occupied_sale: Option<String>,
+    pub occupied_number: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SalePage {
     pub items: Vec<Sale>,
     pub next_cursor: Option<String>,
@@ -307,6 +318,13 @@ pub trait PosPort: Send + Sync {
     fn get_sale<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Sale>>;
     fn list_shifts<'a>(&'a self) -> Fut<'a, ShiftPage>;
     fn get_shift<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Shift>>;
+    fn list_tables<'a>(&'a self) -> Fut<'a, Vec<SeatTable>> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Table floor is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
     fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
         Box::pin(async move {
             Err(PosError::Unavailable(
@@ -326,6 +344,21 @@ pub trait PosPort: Send + Sync {
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "Creating a sale is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn create_sale_seated<'a>(
+        &'a self,
+        shift: &'a str,
+        table: &'a str,
+        guests: i64,
+        currency: Option<&'a str>,
+        nonce: &'a str,
+    ) -> Fut<'a, String> {
+        let _ = (shift, table, guests, currency, nonce);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Seated sale creation is not available on this connection.".to_owned(),
             ))
         })
     }
@@ -389,6 +422,22 @@ pub trait PosPort: Send + Sync {
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "Sale cancellation is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn set_sale_guests<'a>(&'a self, sale: &'a str, version: i64, guests: i64) -> Fut<'a, ()> {
+        let _ = (sale, version, guests);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Guest updates are not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn move_sale_table<'a>(&'a self, sale: &'a str, version: i64, table: &'a str) -> Fut<'a, ()> {
+        let _ = (sale, version, table);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Table moves are not available on this connection.".to_owned(),
             ))
         })
     }
@@ -1353,6 +1402,28 @@ fn create_receipt(
         }
     }
     Ok(id.to_owned())
+}
+
+fn seated_receipt(
+    body: &str,
+    shift: &str,
+    table: &str,
+    guests: i64,
+    currency: Option<&str>,
+    nonce: &str,
+) -> Result<String, PosError> {
+    let id = create_receipt(body, shift, guests, "dine_in", currency, nonce)?;
+    let data = data_of(body)?;
+    for key in ["tableId", "table_id"] {
+        if let Some(found) = data.get(key) {
+            if found.as_str() != Some(table) {
+                return Err(PosError::Unavailable(
+                    "seated sale receipt mismatch".to_owned(),
+                ));
+            }
+        }
+    }
+    Ok(id)
 }
 
 fn open_receipt(body: &str) -> Result<String, PosError> {
@@ -2513,6 +2584,65 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
         })
     }
 
+    fn list_tables<'a>(&'a self) -> Fut<'a, Vec<SeatTable>> {
+        Box::pin(async move {
+            let reply = self.get_front("")?;
+            let data = data_of(&reply.body)?;
+            let mut register_names: Vec<(String, String)> = Vec::new();
+            if let Some(rows) = data.get("registers").and_then(Value::as_array) {
+                for row in rows {
+                    let id = text_of(row, &["id"]);
+                    if !id.is_empty() {
+                        let name = text_of(row, &["name"]);
+                        register_names
+                            .push((id.clone(), if name.is_empty() { id } else { name }));
+                    }
+                }
+            }
+            let mut occupied: Vec<(String, String, String)> = Vec::new();
+            for row in rows_of(data.get("sales"), "sales")? {
+                let table_id = text_of(row, &["table_id", "tableId"]);
+                let state = text_of(row, &["state", "status"]);
+                if !table_id.is_empty() && matches!(state.as_str(), "open" | "held" | "payment_pending") {
+                    occupied.push((
+                        table_id,
+                        text_of(row, &["id"]),
+                        text_of(row, &["number"]),
+                    ));
+                }
+            }
+            let mut out = Vec::new();
+            for row in rows_of(data.get("tables"), "tables")? {
+                let id = text_of(row, &["id"]);
+                let name = text_of(row, &["name"]);
+                if id.is_empty() || name.is_empty() {
+                    return Err(PosError::Unavailable("malformed table".to_owned()));
+                }
+                let register_id = text_of(row, &["register_id", "registerId"]);
+                let register_name = register_names
+                    .iter()
+                    .find(|(found, _)| found == &register_id)
+                    .map(|(_, name)| name.clone())
+                    .unwrap_or_default();
+                let (occupied_sale, occupied_number) = occupied
+                    .iter()
+                    .find(|(table_id, _, _)| table_id == &id)
+                    .map(|(_, sale, number)| (Some(sale.clone()), number.clone()))
+                    .unwrap_or((None, String::new()));
+                out.push(SeatTable {
+                    id,
+                    name,
+                    register_id,
+                    register_name,
+                    seats: minor_of(row, &["seats"]),
+                    occupied_sale,
+                    occupied_number,
+                });
+            }
+            Ok(out)
+        })
+    }
+
     fn get_ticket<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Ticket>> {
         Box::pin(async move {
             if id.is_empty() {
@@ -2618,6 +2748,53 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             }
             let reply = self.post_cmd("sale.create", &body, nonce)?;
             create_receipt(&reply.body, shift, guests, service_mode, currency, nonce)
+        })
+    }
+
+    fn create_sale_seated<'a>(
+        &'a self,
+        shift: &'a str,
+        table: &'a str,
+        guests: i64,
+        currency: Option<&'a str>,
+        nonce: &'a str,
+    ) -> Fut<'a, String> {
+        Box::pin(async move {
+            if shift.is_empty() || shift.chars().count() > 200 {
+                return Err(PosError::Invalid("shift id is required".into()));
+            }
+            if table.is_empty() || table.chars().count() > 200 {
+                return Err(PosError::Invalid("table id is required".into()));
+            }
+            if !(1..=100).contains(&guests) {
+                return Err(PosError::Invalid(
+                    "Choose between 1 and 100 guests.".into(),
+                ));
+            }
+            let currency_ok = match currency {
+                None => true,
+                Some(code) => {
+                    code.chars().count() == 3
+                        && code.bytes().all(|byte| byte.is_ascii_uppercase())
+                }
+            };
+            if !currency_ok {
+                return Err(PosError::Invalid("Review the POS currency.".into()));
+            }
+            if nonce.is_empty() || nonce.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
+                return Err(PosError::Invalid("Review the sale reference.".into()));
+            }
+            let mut body = serde_json::json!({
+                "shiftId": shift,
+                "tableId": table,
+                "guests": guests,
+                "serviceMode": "dine_in"
+            });
+            if let Some(code) = currency {
+                body["currency"] = Value::String(code.to_owned());
+            }
+            let reply = self.post_cmd("sale.create", &body, nonce)?;
+            seated_receipt(&reply.body, shift, table, guests, currency, nonce)
         })
     }
 
@@ -2790,6 +2967,57 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             let version_text = version.to_string();
             let key = command_key("pos.sale.cancel", &[sale, &version_text]);
             let reply = self.post_cmd("sale.cancel", &body, &key)?;
+            sale_receipt(&reply.body, sale, version)?;
+            Ok(())
+        })
+    }
+
+    fn set_sale_guests<'a>(&'a self, sale: &'a str, version: i64, guests: i64) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if sale.is_empty() {
+                return Err(PosError::Invalid("sale id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("ticket version is required".into()));
+            }
+            if !(1..=100).contains(&guests) {
+                return Err(PosError::Invalid(
+                    "Choose between 1 and 100 guests.".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "id": sale,
+                "expectedVersion": version,
+                "guests": guests
+            });
+            let version_text = version.to_string();
+            let guests_text = guests.to_string();
+            let key = command_key("pos.sale.guests", &[sale, &version_text, &guests_text]);
+            let reply = self.post_cmd("sale.guests", &body, &key)?;
+            sale_receipt(&reply.body, sale, version)?;
+            Ok(())
+        })
+    }
+
+    fn move_sale_table<'a>(&'a self, sale: &'a str, version: i64, table: &'a str) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if sale.is_empty() {
+                return Err(PosError::Invalid("sale id is required".into()));
+            }
+            if table.is_empty() {
+                return Err(PosError::Invalid("table id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("ticket version is required".into()));
+            }
+            let body = serde_json::json!({
+                "id": sale,
+                "expectedVersion": version,
+                "tableId": table
+            });
+            let version_text = version.to_string();
+            let key = command_key("pos.sale.move_table", &[sale, table, &version_text]);
+            let reply = self.post_cmd("sale.move_table", &body, &key)?;
             sale_receipt(&reply.body, sale, version)?;
             Ok(())
         })
@@ -3642,5 +3870,202 @@ mod tests {
         assert!(refund_approve_receipt(ok, "r-1", 1).is_ok());
         let no_version = r#"{"data":{"id":"r-1"},"context":{}}"#;
         assert!(refund_approve_receipt(no_version, "r-1", 1).is_err());
+    }
+
+    use erpx_client::{Transport, TransportResponse};
+
+    struct SeatRec {
+        calls: std::sync::Mutex<Vec<(String, String, Vec<(String, String)>)>>,
+        get_body: String,
+        post_body: String,
+    }
+
+    impl SeatRec {
+        fn new(get_body: &str, post_body: &str) -> Self {
+            Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                get_body: get_body.to_owned(),
+                post_body: post_body.to_owned(),
+            }
+        }
+
+        fn posts(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .iter()
+                .filter(|(method, _, _)| method == "POST")
+                .cloned()
+                .collect()
+        }
+    }
+
+    impl Transport for SeatRec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            Ok(TransportResponse {
+                status: 200,
+                body: self.get_body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls lock").push((
+                "POST".to_owned(),
+                format!("{url} {body}"),
+                headers.to_vec(),
+            ));
+            Ok(TransportResponse {
+                status: 200,
+                body: self.post_body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch not used".to_owned())
+        }
+    }
+
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        use std::sync::Arc;
+        use std::task::{Context, Poll, Wake, Waker};
+        struct Nop;
+        impl Wake for Nop {
+            fn wake(self: Arc<Self>) {}
+        }
+        let waker = Waker::from(Arc::new(Nop));
+        let mut context = Context::from_waker(&waker);
+        let mut future = Box::pin(future);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    fn seat_port(get_body: &str, post_body: &str) -> HttpPosPort<SeatRec> {
+        HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            SeatRec::new(get_body, post_body),
+        )
+    }
+
+    #[test]
+    fn http_set_sale_guests_wire_and_receipt() {
+        let port = seat_port("", r#"{"data":{"id":"sale-1","version":4}}"#);
+        assert_eq!(run(port.set_sale_guests("sale-1", 3, 4)), Ok(()));
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].1.starts_with("http://pos.test/api/v1/holdings/acme/pos/commands/sale.guests "));
+        let body: serde_json::Value = serde_json::from_str(&posts[0].1[posts[0].1.find('{').expect("body")..])
+            .expect("json body");
+        assert_eq!(body, json!({"id": "sale-1", "expectedVersion": 3, "guests": 4}));
+        assert!(posts[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && !value.is_empty()));
+        let refused = seat_port("", "{}");
+        assert!(matches!(
+            run(refused.set_sale_guests("sale-1", 3, 0)),
+            Err(PosError::Invalid(_))
+        ));
+        assert!(refused.transport.posts().is_empty());
+    }
+
+    #[test]
+    fn http_move_sale_table_wire_and_receipt() {
+        let port = seat_port("", r#"{"data":{"id":"sale-1","version":4}}"#);
+        assert_eq!(run(port.move_sale_table("sale-1", 3, "table-1")), Ok(()));
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].1.starts_with("http://pos.test/api/v1/holdings/acme/pos/commands/sale.move_table "));
+        let body: serde_json::Value = serde_json::from_str(&posts[0].1[posts[0].1.find('{').expect("body")..])
+            .expect("json body");
+        assert_eq!(
+            body,
+            json!({"id": "sale-1", "expectedVersion": 3, "tableId": "table-1"})
+        );
+        let mismatched = seat_port("", r#"{"data":{"id":"sale-1","version":99}}"#);
+        assert!(matches!(
+            run(mismatched.move_sale_table("sale-1", 3, "table-1")),
+            Err(PosError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn http_create_sale_seated_wire_and_receipt() {
+        let reply = r#"{"data":{"id":"11111111-1111-1111-1111-111111111111","version":1,"state":"open","tableId":"table-1"}}"#;
+        let port = seat_port("", reply);
+        assert_eq!(
+            run(port.create_sale_seated("shift-1", "table-1", 2, Some("THB"), "nonce-abc")),
+            Ok("11111111-1111-1111-1111-111111111111".to_owned())
+        );
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].1.starts_with("http://pos.test/api/v1/holdings/acme/pos/commands/sale.create "));
+        let body: serde_json::Value = serde_json::from_str(&posts[0].1[posts[0].1.find('{').expect("body")..])
+            .expect("json body");
+        assert_eq!(
+            body,
+            json!({"shiftId": "shift-1", "tableId": "table-1", "guests": 2, "serviceMode": "dine_in", "currency": "THB"})
+        );
+        assert!(posts[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == "nonce-abc"));
+        let wrong_table = seat_port(
+            "",
+            r#"{"data":{"id":"11111111-1111-1111-1111-111111111111","version":1,"state":"open","tableId":"table-9"}}"#,
+        );
+        assert!(matches!(
+            run(wrong_table.create_sale_seated("shift-1", "table-1", 2, None, "nonce-abc")),
+            Err(PosError::Unavailable(_))
+        ));
+        let refused = seat_port("", "{}");
+        assert!(matches!(
+            run(refused.create_sale_seated("shift-1", "table-1", 0, None, "nonce-abc")),
+            Err(PosError::Invalid(_))
+        ));
+        assert!(refused.transport.posts().is_empty());
+    }
+
+    #[test]
+    fn http_list_tables_parses_floor_and_occupancy() {
+        let body = r#"{"data":{"registers":[{"id":"reg-1","name":"Bar","mode":"restaurant","active":true}],"tables":[{"id":"t-1","name":"T01","register_id":"reg-1","seats":4},{"id":"t-2","name":"T02","register_id":"reg-1","seats":2}],"sales":[{"id":"sale-9","number":"POS-9","table_id":"t-2","state":"open"},{"id":"sale-77","number":"POS-77","table_id":"t-1","state":"completed"}]}}"#;
+        let port = seat_port(body, "{}");
+        let tables = run(port.list_tables()).expect("tables parse");
+        assert_eq!(tables.len(), 2);
+        assert_eq!(tables[0].id, "t-1");
+        assert_eq!(tables[0].register_name, "Bar");
+        assert_eq!(tables[0].seats, 4);
+        assert_eq!(tables[0].occupied_sale, None);
+        assert_eq!(tables[1].occupied_sale.as_deref(), Some("sale-9"));
+        assert_eq!(tables[1].occupied_number, "POS-9");
+        let malformed = seat_port(r#"{"data":{"registers":[],"tables":[{}],"sales":[]}}"#, "{}");
+        assert!(matches!(
+            run(malformed.list_tables()),
+            Err(PosError::Unavailable(_))
+        ));
     }
 }

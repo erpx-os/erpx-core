@@ -380,6 +380,43 @@ pub fn join_older(current: ConversationPage, older: ConversationPage) -> Convers
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConvOpen {
+    Room(String),
+    Team(String),
+}
+
+impl ConvOpen {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Room(id) | Self::Team(id) => id,
+        }
+    }
+
+    pub fn noun(&self) -> &'static str {
+        match self {
+            Self::Room(_) => "conversation",
+            Self::Team(_) => "team",
+        }
+    }
+}
+
+pub fn conversation_hits(rooms: &[MsgRoom], query: &str) -> Vec<MsgRoom> {
+    rooms
+        .iter()
+        .filter(|room| finds(&room_row(room), query))
+        .cloned()
+        .collect()
+}
+
+pub fn team_hits(teams: &[MsgTeam], query: &str) -> Vec<MsgTeam> {
+    teams
+        .iter()
+        .filter(|team| finds(&team_row(team), query))
+        .cloned()
+        .collect()
+}
+
 static MSG_REVISIONS: GlobalSignal<BTreeMap<String, u64>> =
     GlobalSignal::new(|| BTreeMap::<String, u64>::new());
 
@@ -2142,10 +2179,12 @@ pub fn MessageCompose(
 #[allow(non_snake_case)]
 pub fn ConversationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let mut query = use_signal(String::new);
+    let mut picked = use_signal(|| None::<ConvOpen>);
     let mut shown = use_signal(|| None::<(String, ConversationOverview)>);
     let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
     let mut live_port = use_signal(|| port.clone());
     let mut key_stamp = use_signal(|| stamp_now.clone());
+    let mut applied_stamp = use_signal(|| stamp_now.clone());
     let mut seen_rev = use_signal(|| shared_msg_revision(&stamp_now));
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
@@ -2157,6 +2196,21 @@ pub fn ConversationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
     let overview = use_resource(move || async move {
         let p = live_port.read().clone();
         p.list_conversations().await
+    });
+    use_effect(move || {
+        let current = key_stamp.read().clone();
+        if *applied_stamp.read() == current {
+            return;
+        }
+        applied_stamp.set(current);
+        if picked.read().is_some() {
+            picked.set(None);
+        }
+        if !query.read().is_empty() {
+            query.set(String::new());
+        }
+        let mut next = overview;
+        next.restart();
     });
     use_effect(move || {
         let got = overview.read();
@@ -2179,8 +2233,16 @@ pub fn ConversationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
             Some(Err(error)) => Some(error.clone()),
             _ => None,
         };
-        if list_cleared(error.as_ref()) && shown.read().is_some() {
-            shown.set(None);
+        if list_cleared(error.as_ref()) {
+            if shown.read().is_some() {
+                shown.set(None);
+            }
+            if picked.read().is_some() {
+                picked.set(None);
+            }
+            if !query.read().is_empty() {
+                query.set(String::new());
+            }
         }
     });
     let got = overview.read();
@@ -2215,37 +2277,73 @@ pub fn ConversationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
         },
     };
     let query_now = query.read().clone();
-    let team_rows: Vec<Row> = teams
-        .iter()
-        .map(team_row)
-        .filter(|row| finds(row, &query_now))
-        .collect();
-    let room_rows: Vec<Row> = rooms
+    let team_rows: Vec<Row> = team_hits(&teams, &query_now).iter().map(team_row).collect();
+    let room_rows: Vec<Row> = conversation_hits(&rooms, &query_now)
         .iter()
         .map(room_row)
-        .filter(|row| finds(row, &query_now))
         .collect();
     let retry = Callback::new(move |_: ()| {
         let mut next = overview;
         next.restart();
     });
+    let clear_query = Callback::new(move |_: ()| {
+        query.set(String::new());
+    });
     let search_id = "app-msg-conversations-search";
     let busy = (*got).is_none() && shown_page.is_none();
+    let picked_now = picked.read().clone();
+    let status_text = if let Some(open) = &picked_now {
+        format!(
+            "Opened {} {}. {}",
+            open.noun(),
+            open.id(),
+            showing_line(room_rows.len(), Some(rooms.len()), "conversation", "conversations")
+        )
+    } else {
+        showing_line(
+            room_rows.len(),
+            Some(rooms.len()),
+            "conversation",
+            "conversations",
+        )
+    };
+    let no_matches = ready
+        && !query_now.trim().is_empty()
+        && room_rows.is_empty()
+        && team_rows.is_empty();
     rsx! {
         div { class: "app-root",
+            onkeydown: move |evt| {
+                if evt.key() == Key::Named(NamedKey::Escape) {
+                    if picked.read().is_some() {
+                        picked.set(None);
+                    } else if !query.read().is_empty() {
+                        query.set(String::new());
+                    }
+                }
+            },
             style { "{CSS}" }
             {head("Messages", &holding_slug)}
             section { class: "app-card", aria_label: "Conversations",
                 h2 { class: "app-h2", "Conversations" }
-                div { class: "app-form-field",
+                div { class: "app-search",
                     label { r#for: "{search_id}", "Search conversations" }
-                    input {
-                        id: "{search_id}",
-                        class: "app-input",
-                        r#type: "search",
-                        placeholder: "Search by name or message",
-                        value: "{query_now}",
-                        oninput: move |evt| query.set(evt.value()),
+                    div { class: "app-search-row",
+                        input {
+                            id: "{search_id}",
+                            class: "app-input",
+                            r#type: "search",
+                            placeholder: "Search by name or message",
+                            value: "{query_now}",
+                            oninput: move |evt| query.set(evt.value()),
+                        }
+                        if !query_now.trim().is_empty() {
+                            button {
+                                class: "app-btn app-btn-ghost",
+                                onclick: move |_| clear_query.call(()),
+                                "Clear search"
+                            }
+                        }
                     }
                 }
                 if busy {
@@ -2262,16 +2360,31 @@ pub fn ConversationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
                     p { class: "app-muted", "Message history is not included in your package." }
                 }
                 if ready {
-                    p { class: "app-muted", "{showing_line(room_rows.len(), Some(rooms.len()), \"conversation\", \"conversations\")}" }
-                    if room_rows.is_empty() {
+                    p { class: "app-muted", role: "status", "{status_text}" }
+                    if no_matches {
+                        div { class: "app-empty",
+                            p { class: "app-empty-title", "No matches" }
+                            p { class: "app-muted", "Try a different search." }
+                            button {
+                                class: "app-btn app-btn-ghost",
+                                onclick: move |_| clear_query.call(()),
+                                "View all conversations"
+                            }
+                        }
+                    }
+                    if room_rows.is_empty() && !no_matches {
                         div { class: "app-empty",
                             p { class: "app-empty-title", "No conversations" }
                             p { class: "app-muted", "Start a chat below, or search with different words." }
                         }
                     }
                     div { class: "app-rows",
-                        for row in room_rows.iter() {
-                            div { class: "app-row", key: "{row.id}",
+                        for row in room_rows.clone() {
+                            button {
+                                key: "{row.id}",
+                                class: if matches!(&picked_now, Some(ConvOpen::Room(id)) if id == &row.id) { "app-row app-row-active" } else { "app-row" },
+                                aria_pressed: if matches!(&picked_now, Some(ConvOpen::Room(id)) if id == &row.id) { "true" } else { "false" },
+                                onclick: move |_| picked.set(Some(ConvOpen::Room(row.id.clone()))),
                                 span {
                                     span { class: "app-row-title", "{row.title}" }
                                     span { class: "app-row-sub", "{row.sub}" }
@@ -2281,12 +2394,16 @@ pub fn ConversationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
                         }
                     }
                     p { class: "app-muted", "Teams" }
-                    if team_rows.is_empty() {
+                    if team_rows.is_empty() && !no_matches {
                         p { class: "app-muted", "No teams match." }
                     }
                     div { class: "app-rows",
-                        for row in team_rows.iter() {
-                            div { class: "app-row", key: "{row.id}",
+                        for row in team_rows.clone() {
+                            button {
+                                key: "{row.id}",
+                                class: if matches!(&picked_now, Some(ConvOpen::Team(id)) if id == &row.id) { "app-row app-row-active" } else { "app-row" },
+                                aria_pressed: if matches!(&picked_now, Some(ConvOpen::Team(id)) if id == &row.id) { "true" } else { "false" },
+                                onclick: move |_| picked.set(Some(ConvOpen::Team(row.id.clone()))),
                                 span {
                                     span { class: "app-row-title", "{row.title}" }
                                     span { class: "app-row-sub", "{row.sub}" }
@@ -2294,6 +2411,23 @@ pub fn ConversationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
                                 span { class: "app-row-amount", "{row.meta}" }
                             }
                         }
+                    }
+                }
+            }
+            if let Some(open) = &picked_now {
+                match open {
+                    ConvOpen::Room(id) => rsx! {
+                        {Conversation(port.clone(), holding_slug.clone(), id.clone())}
+                    },
+                    ConvOpen::Team(id) => rsx! {
+                        {TeamScreen(port.clone(), holding_slug.clone(), id.clone())}
+                    },
+                }
+                div { class: "app-compose-actions",
+                    button {
+                        class: "app-btn app-btn-ghost",
+                        onclick: move |_| picked.set(None),
+                        "Close {open.noun()}"
                     }
                 }
             }
@@ -2825,6 +2959,7 @@ pub fn TeamScreen(
     holding_slug: String,
     team_id: String,
 ) -> Element {
+    let mut picked = use_signal(|| None::<String>);
     let first_team = team_id.clone();
     let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
     let mut live_port = use_signal(|| port.clone());
@@ -2856,6 +2991,9 @@ pub fn TeamScreen(
             return;
         }
         applied_stamp.set(current.clone());
+        if picked.read().is_some() {
+            picked.set(None);
+        }
         seen_rev.set(shared_msg_revision(&current));
         let mut next = channels;
         next.restart();
@@ -2874,12 +3012,18 @@ pub fn TeamScreen(
         again.restart();
     });
     let got = channels.read();
+    let picked_now = picked.read().clone();
     let retry = Callback::new(move |_: ()| {
         let mut next = channels;
         next.restart();
     });
     rsx! {
         div { class: "app-root",
+            onkeydown: move |evt| {
+                if evt.key() == Key::Named(NamedKey::Escape) && picked.read().is_some() {
+                    picked.set(None);
+                }
+            },
             style { "{CSS}" }
             {head("Team", &holding_slug)}
             section { class: "app-card", aria_label: "Team",
@@ -2899,13 +3043,17 @@ pub fn TeamScreen(
                             p { class: "app-muted", "No channels yet." }
                         }
                         div { class: "app-rows",
-                            for channel in page.channels.iter() {
-                                div { class: "app-row", key: "{channel.id}",
+                            for channel in page.channels.clone() {
+                                button {
+                                    key: "{channel.id}",
+                                    class: if picked_now.as_ref() == Some(&channel.id) { "app-row app-row-active" } else { "app-row" },
+                                    aria_pressed: if picked_now.as_ref() == Some(&channel.id) { "true" } else { "false" },
+                                    onclick: move |_| picked.set(Some(channel.id.clone())),
                                     span {
                                         span { class: "app-row-title", "{channel.name}" }
-                                        span { class: "app-row-sub", "{channel_row(channel).sub}" }
+                                        span { class: "app-row-sub", "{channel_row(&channel).sub}" }
                                     }
-                                    span { class: "app-row-amount", "{channel_row(channel).meta}" }
+                                    span { class: "app-row-amount", "{channel_row(&channel).meta}" }
                                 }
                             }
                         }
@@ -2917,9 +3065,98 @@ pub fn TeamScreen(
                         }
                         {ChannelCompose(port.clone(), holding_slug.clone(), team_id.clone(), "record")}
                         {TeamManageForm(port.clone(), holding_slug.clone(), page.team.clone())}
+                        if let Some(channel_id) = &picked_now {
+                            {Conversation(port.clone(), holding_slug.clone(), channel_id.clone())}
+                            div { class: "app-compose-actions",
+                                button {
+                                    class: "app-btn app-btn-ghost",
+                                    onclick: move |_| picked.set(None),
+                                    "Close channel"
+                                }
+                            }
+                        }
                     },
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn room(id: &str, name: &str, preview: Option<&str>) -> MsgRoom {
+        MsgRoom {
+            id: id.to_owned(),
+            kind: MsgRoomKind::Group,
+            name: name.to_owned(),
+            owner_id: "owner-1".to_owned(),
+            team_id: None,
+            organization_node_id: None,
+            private: false,
+            version: 1,
+            last_seq: 3,
+            unread: 0,
+            preview: preview.map(str::to_owned),
+            members: vec!["owner-1".to_owned()],
+            last_message_at: None,
+            updated_at: None,
+        }
+    }
+
+    fn team(id: &str, name: &str, members: usize) -> MsgTeam {
+        MsgTeam {
+            id: id.to_owned(),
+            organization_managed: false,
+            name: name.to_owned(),
+            owner_id: "owner-1".to_owned(),
+            version: 1,
+            members: vec!["owner-1".to_owned(); members],
+            created_at: 1,
+        }
+    }
+
+    #[test]
+    fn conv_open_carries_id_and_noun() {
+        let room_open = ConvOpen::Room("room-1".to_owned());
+        assert_eq!(room_open.id(), "room-1");
+        assert_eq!(room_open.noun(), "conversation");
+        let team_open = ConvOpen::Team("team-1".to_owned());
+        assert_eq!(team_open.id(), "team-1");
+        assert_eq!(team_open.noun(), "team");
+        assert_ne!(room_open, ConvOpen::Team("room-1".to_owned()));
+    }
+
+    #[test]
+    fn conversation_hits_match_title_preview_and_id() {
+        let rooms = vec![
+            room("room-1", "Launch planning", Some("See you at nine")),
+            room("room-2", "Quiet corner", None),
+        ];
+        assert_eq!(conversation_hits(&rooms, "").len(), 2);
+        let by_title = conversation_hits(&rooms, "launch");
+        assert_eq!(by_title.len(), 1);
+        assert_eq!(by_title[0].id, "room-1");
+        let by_preview = conversation_hits(&rooms, "NINE");
+        assert_eq!(by_preview.len(), 1);
+        assert_eq!(by_preview[0].id, "room-1");
+        let by_id = conversation_hits(&rooms, "room-2");
+        assert_eq!(by_id.len(), 1);
+        assert_eq!(by_id[0].id, "room-2");
+        assert!(conversation_hits(&rooms, "absent").is_empty());
+    }
+
+    #[test]
+    fn team_hits_match_name_and_member_count() {
+        let teams = vec![team("team-1", "Product team", 4), team("team-2", "Ops", 1)];
+        assert_eq!(team_hits(&teams, "").len(), 2);
+        let by_name = team_hits(&teams, "product");
+        assert_eq!(by_name.len(), 1);
+        assert_eq!(by_name[0].id, "team-1");
+        let by_meta = team_hits(&teams, "4 members");
+        assert_eq!(by_meta.len(), 1);
+        assert_eq!(by_meta[0].id, "team-1");
+        assert!(team_hits(&teams, "absent").is_empty());
     }
 }

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
@@ -5,13 +6,29 @@ use dioxus::prelude::*;
 use erpx_client::wire::command_key as wire_command_key;
 
 use crate::port::{
-    Access, AdminError, AdminPort, Agent, AgentAction, AgentChange, AgentVersion, Assignment,
-    AssignmentChange, BILLING_REASON_LIMIT, BRAND_REASON_LIMIT, BillingChange, BillingCost,
-    BillingCostDraft, BillingInvoice, BillingPeriod, BillingWorkspace, BrandCategory,
-    BrandChange, BrandDraft, BrandIdentity, BrandLock, BrandLockChange, BrandRollbackChange,
-    BrandVersion, BrandWorkspace, EvidenceWorkspace, GovernanceWorkspace, IAM_REASON_LIMIT,
-    IamAssignment, IamChange, IamRole, IamWorkspace, Invocation, Pool, PoolAction, PoolChange,
-    RecordKind, Session, SessionAction, SessionChange, VersionAction, VersionChange,
+    Access, AccountInvitation, AdminError, AdminPort, Agent, AgentAction, AgentChange,
+    AgentVersion, Assignment, AssignmentChange, BILLING_REASON_LIMIT, BRAND_REASON_LIMIT,
+    BillingChange, BillingCost, BillingCostDraft, BillingInvoice, BillingPeriod,
+    BillingWorkspace, BrandCategory, BrandChange, BrandDraft, BrandIdentity, BrandLock,
+    BrandLockChange, BrandRollbackChange, BrandVersion, BrandWorkspace, EvidenceWorkspace,
+    ExecutiveUsage, FieldSyncChange, FieldSyncDirection, FieldSyncDraft, FieldSyncPreview,
+    FieldSyncReceipt, GovernanceWorkspace, IAM_REASON_LIMIT, IAM_ROLE_ID_LIMIT,
+    IAM_ROLE_NAME_LIMIT, IAM_ROLE_PERMISSION_LIMIT, IAM_VERSION_LIMIT, INVITE_ROLES,
+    IamAssignment, IamChange, IamReviewDecision, IamReviewDraft, IamReviewReceipt, IamRole,
+    IamRoleDraft, IamRoleSaveReceipt, IamUserAction, IamUserChange, IamWorkspace, Invocation,
+    InviteDraft, InviteReceipt, InvitationReceipt, Pool, PoolAction, PoolChange,
+    PreviewEmployee, ProvisioningChange, ProvisioningDraft, ProvisioningPreview, READINESS_FILES_LIMIT,
+    READINESS_REASON_LIMIT, ReadinessEvidenceEntry, ReadinessEvidenceFile, ReadinessGate,
+    ReadinessRelease, ReadinessReviewDraft, ReadinessReviewReceipt,
+    ReadinessReviewState,
+    ReadinessRevokeDraft, ReadinessRevokeReceipt, ReadinessScope, ReadinessSubmitDraft,
+    ReadinessSubmitReceipt, ReadinessWorkspace, RecordKind, Session, SessionAction, SessionChange,
+    MIGRATION_TRACK, OperationsWorkspace, PlatformDeadLetterRow, PlatformHoldingOp,
+    PlatformProvisionRow, PlatformSlot, ProvisionHoldingDraft, ProvisionHoldingResult,
+    RecoverDeadLetterDraft, RecoverDeadLetterResult, RunMigrationDraft, RunMigrationResult,
+    TECH_ID_LIMIT, TECH_REASON_LIMIT, TechnologyApplication, TechnologyOperation,
+    TechnologyWorkspace, VersionAction, VersionChange, invite_date_ok, ops_holding_id_ok,
+    ops_slug_ok, readiness_criterion_permission,
 };
 
 const CSS: &str = include_str!("admin.css");
@@ -81,6 +98,121 @@ pub fn invitation_note(access: &Access) -> Option<String> {
                 .to_owned(),
         )
     }
+}
+
+pub fn invitation_manage_note(access: &Access) -> Option<String> {
+    if access.can_iam_manage() {
+        None
+    } else {
+        Some(
+            "Your role can view account invitations but cannot send, retry or revoke them. Invitation changes need the iam.manage permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn invitation_retry_note(access: &Access, row: &AccountInvitation) -> Option<String> {
+    if let Some(note) = invitation_manage_note(access) {
+        return Some(note);
+    }
+    if row.status != "pending" {
+        return Some("Only a pending invitation can be retried.".to_owned());
+    }
+    if row.delivery_state.as_deref() != Some("failed") {
+        return Some("Only a failed delivery can be retried.".to_owned());
+    }
+    None
+}
+
+pub fn invitation_revoke_note(access: &Access, row: &AccountInvitation) -> Option<String> {
+    if let Some(note) = invitation_manage_note(access) {
+        return Some(note);
+    }
+    if row.status != "pending" {
+        return Some("Only a pending invitation can be revoked.".to_owned());
+    }
+    None
+}
+
+pub fn invitation_row(row: &AccountInvitation) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.email.clone(),
+        sub: join_bits(&[&row.status, row.delivery_state.as_deref().unwrap_or("")]),
+        amount: match row.attempts {
+            Some(1) => "1 attempt".to_owned(),
+            Some(count) => format!("{count} attempts"),
+            None => String::new(),
+        },
+    }
+}
+
+pub fn invitation_rows(invitations: &[AccountInvitation]) -> Vec<Row> {
+    invitations.iter().map(invitation_row).collect()
+}
+
+pub fn invite_draft(role: &str, scope: &str, expires_at: &str) -> Option<InviteDraft> {
+    let role = role.trim();
+    let scope = scope.trim();
+    let expires_at = expires_at.trim();
+    if !INVITE_ROLES.contains(&role) {
+        return None;
+    }
+    if !matches!(scope, "holding" | "branch" | "department") {
+        return None;
+    }
+    if !invite_date_ok(expires_at) {
+        return None;
+    }
+    if role == "it_admin" && scope != "holding" {
+        return None;
+    }
+    Some(InviteDraft {
+        role: role.to_owned(),
+        scope: scope.to_owned(),
+        expires_at: expires_at.to_owned(),
+    })
+}
+
+pub fn invite_ready(person_id: &str, role: &str, scope: &str, expires_at: &str) -> bool {
+    iam_user_id_ready(person_id) && invite_draft(role, scope, expires_at).is_some()
+}
+
+pub fn invite_key(person_id: &str, draft: &InviteDraft) -> String {
+    wire_command_key(
+        "admin-account-invite",
+        &[
+            person_id.trim(),
+            draft.role.trim(),
+            draft.scope.trim(),
+            draft.expires_at.trim(),
+        ],
+    )
+}
+
+pub fn invitation_retry_key(person_id: &str, invitation_id: &str) -> String {
+    wire_command_key(
+        "admin-invitation-retry",
+        &[person_id.trim(), invitation_id.trim()],
+    )
+}
+
+pub fn invitation_revoke_key(person_id: &str, invitation_id: &str) -> String {
+    wire_command_key(
+        "admin-invitation-revoke",
+        &[person_id.trim(), invitation_id.trim()],
+    )
+}
+
+pub fn invite_line(receipt: &InviteReceipt) -> String {
+    format!(
+        "Invitation {} prepared — review {} is pending independent review.",
+        receipt.invitation_id, receipt.review_id
+    )
+}
+
+pub fn invitation_change_line(receipt: &InvitationReceipt) -> String {
+    format!("Invitation {} {}.", receipt.invitation_id, receipt.status)
 }
 
 pub fn section_detail(
@@ -309,6 +441,28 @@ pub fn pool_members(text: &str) -> Option<Vec<String>> {
     Some(members)
 }
 
+pub fn pool_create_ready(name: &str, members: &str) -> bool {
+    (2..=120).contains(&name.trim().encode_utf16().count())
+        && pool_members(members).is_some()
+}
+
+pub fn pool_create_note(access: &Access) -> Option<String> {
+    if access.can_ai_manage() {
+        return None;
+    }
+    Some(
+        "Your role can view agent pools but cannot create them. Pool creation needs the ai.manage permission."
+            .to_owned(),
+    )
+}
+
+pub fn pool_create_key(name: &str, user_ids: &[String]) -> String {
+    wire_command_key(
+        "admin-agent-pool-create",
+        &[name.trim(), &user_ids.join(",")],
+    )
+}
+
 pub fn version_action_note(
     access: &Access,
     row: &AgentVersion,
@@ -471,6 +625,605 @@ pub fn iam_revoke_key(id: &str, expected_version: i64, reason: &str) -> String {
         "admin-iam-assignment-revoke",
         &[id, "revoke", &expected_version.to_string(), reason.trim()],
     )
+}
+
+pub fn iam_user_id_ready(user_id: &str) -> bool {
+    let user_id = user_id.trim();
+    !user_id.is_empty()
+        && user_id.chars().count() <= 200
+        && user_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
+pub fn iam_user_version(text: &str) -> Option<i64> {
+    let version = text.trim().parse::<i64>().ok()?;
+    (1..=IAM_VERSION_LIMIT).contains(&version).then_some(version)
+}
+
+pub fn iam_user_note(access: &Access) -> Option<String> {
+    if access.can_platform_iam_manage() {
+        None
+    } else {
+        Some(
+            "Your role can view IAM assignments but cannot change user access. Suspending a user, proposing a restore and revoking company sessions need the platform_admin role."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn iam_user_rows(workspace: &IamWorkspace) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    for assignment in &workspace.assignments {
+        if let Some(row) = rows.iter_mut().find(|row| row.id == assignment.user_id) {
+            let count: i64 = row.amount.parse().unwrap_or(0) + 1;
+            row.amount = count.to_string();
+            row.sub = if count == 1 {
+                "1 assignment".to_owned()
+            } else {
+                format!("{count} assignments")
+            };
+        } else {
+            rows.push(Row {
+                id: assignment.user_id.clone(),
+                title: assignment.user_id.clone(),
+                sub: "1 assignment".to_owned(),
+                amount: "1".to_owned(),
+            });
+        }
+    }
+    rows
+}
+
+pub fn iam_user_suspend_key(user_id: &str, expected_version: i64, reason: &str) -> String {
+    wire_command_key(
+        "admin-iam-user-suspend",
+        &[
+            user_id.trim(),
+            "suspend",
+            &expected_version.to_string(),
+            reason.trim(),
+        ],
+    )
+}
+
+pub fn iam_user_restore_key(user_id: &str, expected_version: i64, reason: &str) -> String {
+    wire_command_key(
+        "admin-iam-user-restore",
+        &[
+            user_id.trim(),
+            "restore",
+            &expected_version.to_string(),
+            reason.trim(),
+        ],
+    )
+}
+
+pub fn iam_user_sessions_key(user_id: &str) -> String {
+    wire_command_key(
+        "admin-iam-user-sessions",
+        &[user_id.trim(), "sessions"],
+    )
+}
+
+pub fn iam_user_change_line(change: &IamUserChange) -> String {
+    match change {
+        IamUserChange::Suspended { user_id } => format!("User {user_id} suspended."),
+        IamUserChange::RestoreProposed { review_id, .. } => {
+            format!("Restore proposed — review {review_id} is pending independent review.")
+        }
+        IamUserChange::SessionsRevoked { revoked, .. } => {
+            format!("Revoked {revoked} company sessions. The user must sign in again.")
+        }
+    }
+}
+
+pub fn iam_role_list(text: &str, allow_empty: bool) -> Option<Vec<String>> {
+    if text.trim().is_empty() {
+        return allow_empty.then(Vec::new);
+    }
+    let mut out: Vec<String> = Vec::new();
+    for value in text.split(',') {
+        let value = value.trim();
+        if value.is_empty()
+            || value.encode_utf16().count() > IAM_ROLE_ID_LIMIT
+            || value.chars().any(char::is_control)
+        {
+            return None;
+        }
+        out.push(value.to_owned());
+    }
+    if out.len() > IAM_ROLE_PERMISSION_LIMIT {
+        return None;
+    }
+    out.sort();
+    out.dedup();
+    Some(out)
+}
+
+pub fn iam_role_version(text: &str) -> Option<i64> {
+    let version: i64 = text.trim().parse().ok()?;
+    (0..=IAM_VERSION_LIMIT).contains(&version).then_some(version)
+}
+
+pub fn iam_role_save_draft(
+    id: &str,
+    name: &str,
+    version_text: &str,
+    permissions: &str,
+    grantable_permissions: &str,
+    scopes: &str,
+    reason: &str,
+) -> Option<IamRoleDraft> {
+    let name = name.trim();
+    if !(2..=IAM_ROLE_NAME_LIMIT).contains(&name.encode_utf16().count())
+        || name.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let expected_version = iam_role_version(version_text)?;
+    let id = id.trim();
+    let id = if id.is_empty() {
+        if expected_version != 0 {
+            return None;
+        }
+        None
+    } else {
+        if id.encode_utf16().count() > IAM_ROLE_ID_LIMIT
+            || id.chars().any(char::is_control)
+            || !id.starts_with("custom_")
+        {
+            return None;
+        }
+        Some(id.to_owned())
+    };
+    let permissions = iam_role_list(permissions, false)?;
+    let grantable_permissions = iam_role_list(grantable_permissions, true)?;
+    let scopes = iam_role_list(scopes, false)?;
+    if scopes
+        .iter()
+        .any(|scope| !matches!(scope.as_str(), "holding" | "branch" | "department"))
+    {
+        return None;
+    }
+    if !iam_reason_ready(reason) {
+        return None;
+    }
+    Some(IamRoleDraft {
+        id,
+        name: name.to_owned(),
+        expected_version,
+        permissions,
+        grantable_permissions,
+        scopes,
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn iam_role_save_ready(
+    id: &str,
+    name: &str,
+    version_text: &str,
+    permissions: &str,
+    grantable_permissions: &str,
+    scopes: &str,
+    reason: &str,
+) -> bool {
+    iam_role_save_draft(
+        id,
+        name,
+        version_text,
+        permissions,
+        grantable_permissions,
+        scopes,
+        reason,
+    )
+    .is_some()
+}
+
+pub fn iam_role_save_key(draft: &IamRoleDraft) -> String {
+    wire_command_key(
+        "admin-iam-role-save",
+        &[
+            draft.id.as_deref().unwrap_or(""),
+            &draft.name,
+            &draft.expected_version.to_string(),
+            &draft.permissions.join(","),
+            &draft.grantable_permissions.join(","),
+            &draft.scopes.join(","),
+            draft.reason.trim(),
+        ],
+    )
+}
+
+pub fn iam_role_save_note(access: &Access, scope_kind: &str) -> Option<String> {
+    if !access.can_iam_roles_manage() {
+        return Some(
+            "Your role can view IAM roles but cannot save them. Saving a role needs the iam.roles.manage permission."
+                .to_owned(),
+        );
+    }
+    if scope_kind != "holding" {
+        return Some(
+            "Role saving runs only from a holding workspace. Open this holding again, then try again."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+pub fn iam_review_note(access: &Access) -> Option<String> {
+    if access.can_iam_review() {
+        None
+    } else {
+        Some(
+            "Your role can view IAM roles but cannot decide reviews. Deciding a review needs the iam.review permission and an independent reviewer."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn iam_review_ready(review_id: &str, version_text: &str, reason: &str) -> bool {
+    iam_user_id_ready(review_id) && iam_user_version(version_text).is_some() && iam_reason_ready(reason)
+}
+
+pub fn iam_review_key(review_id: &str, draft: &IamReviewDraft) -> String {
+    wire_command_key(
+        "admin-iam-review-decide",
+        &[
+            review_id.trim(),
+            draft.decision.as_str(),
+            &draft.expected_version.to_string(),
+            draft.reason.trim(),
+        ],
+    )
+}
+
+pub fn iam_role_save_line(receipt: &IamRoleSaveReceipt) -> String {
+    format!(
+        "Role {} revision {} submitted — review {} is pending independent review.",
+        receipt.role_id, receipt.revision, receipt.review_id
+    )
+}
+
+pub fn iam_review_line(receipt: &IamReviewReceipt) -> String {
+    format!("Review {} {}.", receipt.id, receipt.status)
+}
+
+pub fn tech_id_list(
+    text: &str,
+    min: usize,
+    max: usize,
+    max_chars: usize,
+) -> Option<Vec<String>> {
+    if text.trim().is_empty() {
+        return if min == 0 { Some(Vec::new()) } else { None };
+    }
+    let parts: Vec<&str> = text.split(',').collect();
+    if parts.len() < min || parts.len() > max {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        let item = part.trim();
+        if item.is_empty()
+            || item.chars().count() > max_chars
+            || item
+                .chars()
+                .any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}'))
+            || !seen.insert(item.to_owned())
+        {
+            return None;
+        }
+        out.push(item.to_owned());
+    }
+    Some(out)
+}
+
+pub fn tech_reason_ready(reason: &str) -> bool {
+    (3..=TECH_REASON_LIMIT).contains(&reason.trim().chars().count())
+}
+
+pub fn tech_draft(
+    engagements: &str,
+    source_kind: &str,
+    package_id: &str,
+    revision: &str,
+    exclude: &str,
+    valid_until: &str,
+    restore_access: bool,
+    revoke_only: bool,
+    revoke_ids: &str,
+    reason: &str,
+) -> Option<ProvisioningDraft> {
+    let engagement_ids = tech_id_list(engagements, 1, 100, 180)?;
+    let source_kind = source_kind.trim();
+    if !matches!(source_kind, "position" | "supplemental") {
+        return None;
+    }
+    let package_id = package_id.trim();
+    let package_id = if package_id.is_empty() {
+        None
+    } else if package_id.chars().count() <= 180
+        && !package_id
+            .chars()
+            .any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}'))
+    {
+        Some(package_id.to_owned())
+    } else {
+        return None;
+    };
+    let revision_text = revision.trim();
+    let revision = if revision_text.is_empty() {
+        None
+    } else {
+        let parsed: i64 = revision_text.parse().ok()?;
+        if parsed < 1 {
+            return None;
+        }
+        Some(parsed)
+    };
+    if source_kind == "supplemental" && (package_id.is_none() || revision.is_none()) {
+        return None;
+    }
+    let exclude = tech_id_list(exclude, 0, 100, 500)?;
+    let valid_until: i64 = valid_until.trim().parse().ok()?;
+    if valid_until < 1 {
+        return None;
+    }
+    let revoke_application_ids = tech_id_list(revoke_ids, 0, 100, 180)?;
+    if revoke_only && revoke_application_ids.is_empty() {
+        return None;
+    }
+    if !tech_reason_ready(reason) {
+        return None;
+    }
+    Some(ProvisioningDraft {
+        engagement_ids,
+        source_kind: source_kind.to_owned(),
+        package_id,
+        revision,
+        exclude,
+        valid_until,
+        restore_access,
+        revoke_only,
+        revoke_application_ids,
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn tech_draft_ready(
+    engagements: &str,
+    source_kind: &str,
+    package_id: &str,
+    revision: &str,
+    exclude: &str,
+    valid_until: &str,
+    restore_access: bool,
+    revoke_only: bool,
+    revoke_ids: &str,
+    reason: &str,
+) -> bool {
+    tech_draft(
+        engagements,
+        source_kind,
+        package_id,
+        revision,
+        exclude,
+        valid_until,
+        restore_access,
+        revoke_only,
+        revoke_ids,
+        reason,
+    )
+    .is_some()
+}
+
+fn tech_draft_key_parts(draft: &ProvisioningDraft) -> Vec<String> {
+    vec![
+        draft.engagement_ids.join(","),
+        draft.source_kind.clone(),
+        draft.package_id.clone().unwrap_or_default(),
+        draft
+            .revision
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        draft.exclude.join(","),
+        draft.valid_until.to_string(),
+        draft.restore_access.to_string(),
+        draft.revoke_only.to_string(),
+        draft.revoke_application_ids.join(","),
+        draft.reason.trim().to_owned(),
+    ]
+}
+
+pub fn tech_preview_key(draft: &ProvisioningDraft) -> String {
+    let parts = tech_draft_key_parts(draft);
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    wire_command_key("admin-technology-provisioning-preview", &refs)
+}
+
+pub fn tech_apply_key(draft: &ProvisioningDraft, token: &str) -> String {
+    let mut parts = tech_draft_key_parts(draft);
+    parts.push(token.to_owned());
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    wire_command_key("admin-technology-provisioning-apply", &refs)
+}
+
+pub fn tech_retry_key(id: &str, expected_version: i64) -> String {
+    wire_command_key(
+        "admin-technology-provisioning-retry",
+        &[id, &expected_version.to_string()],
+    )
+}
+
+pub fn tech_provision_note(access: &Access) -> Option<String> {
+    if access.can_directory_apply() {
+        None
+    } else {
+        Some(
+            "Your role can view Technology provisioning but cannot preview or apply changes. Provisioning needs the iam.directory.apply permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn tech_retry_note(access: &Access, row: &TechnologyOperation) -> Option<String> {
+    if !access.can_directory_apply() {
+        return Some(
+            "Your role can view Technology provisioning but cannot resume operations. Resuming an operation needs the iam.directory.apply permission."
+                .to_owned(),
+        );
+    }
+    if !row.resumable() {
+        return Some("This operation cannot be resumed.".to_owned());
+    }
+    None
+}
+
+pub fn tech_application_row(row: &TechnologyApplication) -> Row {
+    let state = if row.active { "active" } else { "inactive" };
+    Row {
+        id: row.id.clone(),
+        title: row.package_id.clone(),
+        sub: join_bits(&[
+            state,
+            &row.source_kind,
+            &format!("rev {}", row.package_revision),
+            &row.person_id,
+        ]),
+        amount: String::new(),
+    }
+}
+
+pub fn tech_operation_row(row: &TechnologyOperation) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.status.clone(),
+        sub: join_bits(&[
+            &format!("v{}", row.version),
+            row.last_error.as_deref().unwrap_or(""),
+            &row.id,
+        ]),
+        amount: String::new(),
+    }
+}
+
+pub fn tech_workspace_rows(workspace: &TechnologyWorkspace) -> (Vec<Row>, Vec<Row>) {
+    (
+        workspace
+            .applications
+            .iter()
+            .map(tech_application_row)
+            .collect(),
+        workspace.operations.iter().map(tech_operation_row).collect(),
+    )
+}
+
+pub fn tech_employee_row(row: &PreviewEmployee) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: if row.name.is_empty() {
+            row.id.clone()
+        } else {
+            row.name.clone()
+        },
+        sub: join_bits(&[
+            &row.package_name,
+            &format!("rev {}", row.revision),
+            &format!("{} reviews", row.reviews),
+        ]),
+        amount: String::new(),
+    }
+}
+
+fn tech_single_id(value: &str) -> Option<String> {
+    let item = value.trim();
+    if item.is_empty()
+        || item.chars().count() > TECH_ID_LIMIT
+        || item
+            .chars()
+            .any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}'))
+    {
+        return None;
+    }
+    Some(item.to_owned())
+}
+
+pub fn tech_field_draft(
+    connection_id: &str,
+    person_id: &str,
+    direction: &str,
+    reason: &str,
+) -> Option<FieldSyncDraft> {
+    let direction = FieldSyncDirection::parse(direction.trim())?;
+    if !tech_reason_ready(reason) {
+        return None;
+    }
+    Some(FieldSyncDraft {
+        connection_id: tech_single_id(connection_id)?,
+        person_id: tech_single_id(person_id)?,
+        direction,
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn tech_field_draft_ready(
+    connection_id: &str,
+    person_id: &str,
+    direction: &str,
+    reason: &str,
+) -> bool {
+    tech_field_draft(connection_id, person_id, direction, reason).is_some()
+}
+
+fn tech_field_key_parts(draft: &FieldSyncDraft) -> Vec<String> {
+    vec![
+        draft.connection_id.clone(),
+        draft.person_id.clone(),
+        draft.direction.as_str().to_owned(),
+        draft.reason.trim().to_owned(),
+    ]
+}
+
+pub fn tech_field_preview_key(draft: &FieldSyncDraft) -> String {
+    let parts = tech_field_key_parts(draft);
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    wire_command_key("admin-technology-field-preview", &refs)
+}
+
+pub fn tech_field_sync_key(draft: &FieldSyncDraft, token: &str) -> String {
+    let mut parts = tech_field_key_parts(draft);
+    parts.push(token.to_owned());
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    wire_command_key("admin-technology-field-sync", &refs)
+}
+
+pub fn tech_field_note(access: &Access) -> Option<String> {
+    if access.directory_manage {
+        None
+    } else {
+        Some(
+            "Your role can view Technology provisioning but cannot preview or sync directory fields. Field sync needs the iam.directory.manage permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn tech_field_change_row(row: &FieldSyncChange) -> Row {
+    let from = if row.from.is_empty() { "—" } else { &row.from };
+    let to = if row.to.is_empty() { "—" } else { &row.to };
+    Row {
+        id: row.label.clone(),
+        title: row.label.clone(),
+        sub: format!("{from} → {to}"),
+        amount: String::new(),
+    }
+}
+
+pub fn tech_field_rows(preview: &FieldSyncPreview) -> Vec<Row> {
+    preview.changes.iter().map(tech_field_change_row).collect()
 }
 
 pub fn brand_reason_ready(reason: &str) -> bool {
@@ -907,6 +1660,570 @@ pub fn billing_complete_key(
     )
 }
 
+pub fn usage_ready(month: &str) -> bool {
+    crate::port::usage_month_ok(month.trim())
+}
+
+pub fn usage_note(access: &Access) -> Option<String> {
+    if access.can_usage_read() {
+        None
+    } else {
+        Some(
+            "Platform usage needs the platform_admin or platform_auditor role with the billing.usage.read permission."
+                .into(),
+        )
+    }
+}
+
+pub fn usage_row(row: &ExecutiveUsage) -> Row {
+    Row {
+        id: format!("{}:{}", row.company_id, row.month),
+        title: row.month.clone(),
+        sub: row.company_id.clone(),
+        amount: row.generation_jobs.to_string(),
+    }
+}
+
+pub fn ops_read_note(role: &str) -> Option<String> {
+    if matches!(role, "platform_admin" | "platform_auditor") {
+        None
+    } else {
+        Some(
+            "Platform operations need a current platform_admin or platform_auditor assignment."
+                .into(),
+        )
+    }
+}
+
+pub fn ops_manage_note(role: &str) -> Option<String> {
+    if role == "platform_admin" {
+        None
+    } else {
+        Some(
+            "Your role can view Platform operations but cannot change them. Provisioning, job recovery and migration runs need the platform_admin role.".into(),
+        )
+    }
+}
+
+pub fn ops_reason_ready(reason: &str, minimum: usize) -> bool {
+    let reason = reason.trim();
+    (minimum..=1000).contains(&reason.chars().count())
+        && reason.chars().count() <= 1000
+        && !reason.chars().any(char::is_control)
+}
+
+pub fn ops_provision_draft(
+    slots: &[PlatformSlot],
+    slot_id: &str,
+    slug: &str,
+    display_name: &str,
+    reason: &str,
+) -> Option<ProvisionHoldingDraft> {
+    let slot = slots.iter().find(|slot| slot.id == slot_id.trim())?;
+    if slot.internal || !ops_holding_id_ok(&slot.id) || !ops_slug_ok(slug.trim()) {
+        return None;
+    }
+    let display = display_name.trim();
+    if !(2..=120).contains(&display.chars().count()) || display.chars().any(char::is_control) {
+        return None;
+    }
+    if reason.chars().count() > 1000 || !ops_reason_ready(reason, 10) {
+        return None;
+    }
+    Some(ProvisionHoldingDraft {
+        holding_id: slot.id.clone(),
+        slug: slug.trim().to_owned(),
+        display_name: display.to_owned(),
+        write_binding: slot.write_binding.clone(),
+        read_binding: slot.read_binding.clone(),
+        files_binding: slot.files_binding.clone(),
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn ops_provision_ready(
+    slots: &[PlatformSlot],
+    slot_id: &str,
+    slug: &str,
+    display_name: &str,
+    reason: &str,
+) -> bool {
+    ops_provision_draft(slots, slot_id, slug, display_name, reason).is_some()
+}
+
+pub fn ops_recover_draft(
+    holding_id: &str,
+    event_id: &str,
+    attempts: &str,
+    last_error: &str,
+    reason: &str,
+) -> Option<RecoverDeadLetterDraft> {
+    let holding = holding_id.trim();
+    let event = event_id.trim();
+    if !ops_holding_id_ok(holding) {
+        return None;
+    }
+    let event_ok = (2..=181).contains(&event.chars().count())
+        && event
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && event.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || matches!(byte, b'.' | b'_' | b':' | b'-')
+        });
+    if !event_ok {
+        return None;
+    }
+    let attempts: i64 = attempts.trim().parse().ok()?;
+    if attempts < 1 {
+        return None;
+    }
+    let last_error = last_error.trim();
+    if last_error.chars().count() > 64 {
+        return None;
+    }
+    if reason.chars().count() > 1000 || !ops_reason_ready(reason, 3) {
+        return None;
+    }
+    Some(RecoverDeadLetterDraft {
+        holding_id: holding.to_owned(),
+        event_id: event.to_owned(),
+        expected_attempts: attempts,
+        expected_last_error: (!last_error.is_empty()).then(|| last_error.to_owned()),
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn ops_recover_ready(
+    holding_id: &str,
+    event_id: &str,
+    attempts: &str,
+    last_error: &str,
+    reason: &str,
+) -> bool {
+    ops_recover_draft(holding_id, event_id, attempts, last_error, reason).is_some()
+}
+
+pub fn ops_migration_draft(
+    holdings: &[PlatformHoldingOp],
+    holding_id: &str,
+    reason: &str,
+) -> Option<RunMigrationDraft> {
+    let holding = holding_id.trim();
+    if !ops_holding_id_ok(holding)
+        || !holdings.iter().any(|row| row.id == holding)
+        || reason.chars().count() > 1000
+        || !ops_reason_ready(reason, 3)
+    {
+        return None;
+    }
+    Some(RunMigrationDraft {
+        holding_id: holding.to_owned(),
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn ops_migration_ready(
+    holdings: &[PlatformHoldingOp],
+    holding_id: &str,
+    reason: &str,
+) -> bool {
+    ops_migration_draft(holdings, holding_id, reason).is_some()
+}
+
+pub fn ops_provision_key(draft: &ProvisionHoldingDraft) -> String {
+    wire_command_key(
+        "admin-platform-provision-holding",
+        &[
+            &draft.holding_id,
+            &draft.slug,
+            &draft.display_name,
+            &draft.write_binding,
+            &draft.read_binding,
+            &draft.files_binding,
+            &draft.reason,
+        ],
+    )
+}
+
+pub fn ops_recover_key(draft: &RecoverDeadLetterDraft) -> String {
+    wire_command_key(
+        "admin-platform-recover-dead-letter",
+        &[
+            &draft.holding_id,
+            &draft.event_id,
+            &draft.expected_attempts.to_string(),
+            draft.expected_last_error.as_deref().unwrap_or(""),
+            &draft.reason,
+        ],
+    )
+}
+
+pub fn ops_migration_key(draft: &RunMigrationDraft) -> String {
+    wire_command_key(
+        "admin-platform-run-holding-migration",
+        &[&draft.holding_id, MIGRATION_TRACK, &draft.reason],
+    )
+}
+
+pub fn ops_provision_row(row: &PlatformProvisionRow) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.display_name.clone(),
+        sub: join_bits(&[&row.slug, &row.status, &row.holding_id]),
+        amount: format!("v{}", row.version),
+    }
+}
+
+pub fn ops_slot_row(row: &PlatformSlot) -> Row {
+    let kind = if row.beta { "beta" } else { "standard" };
+    Row {
+        id: row.id.clone(),
+        title: row.id.clone(),
+        sub: join_bits(&[kind, &row.write_binding]),
+        amount: String::new(),
+    }
+}
+
+pub fn ops_holding_row(row: &PlatformHoldingOp) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.display_name.clone(),
+        sub: join_bits(&[&row.slug, &row.status, &row.id]),
+        amount: format!("{} pending", row.pending_events),
+    }
+}
+
+pub fn ops_dead_row(row: &PlatformDeadLetterRow) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.event_type.clone(),
+        sub: row.aggregate_id.clone(),
+        amount: format!("{} attempts", row.attempts),
+    }
+}
+
+pub fn ops_provision_rows(workspace: &OperationsWorkspace) -> Vec<Row> {
+    workspace.provision_rows.iter().map(ops_provision_row).collect()
+}
+
+pub fn ops_slot_rows(workspace: &OperationsWorkspace) -> Vec<Row> {
+    workspace.slots.iter().map(ops_slot_row).collect()
+}
+
+pub fn ops_holding_rows(workspace: &OperationsWorkspace) -> Vec<Row> {
+    workspace.holdings.iter().map(ops_holding_row).collect()
+}
+
+pub fn ops_dead_rows(holding: &PlatformHoldingOp) -> Vec<Row> {
+    holding.dead_letters.iter().map(ops_dead_row).collect()
+}
+
+pub fn ops_provision_line(result: &ProvisionHoldingResult) -> String {
+    format!(
+        "{} ({}) is now active.",
+        result.display_name, result.slug
+    )
+}
+
+pub fn ops_recover_line(result: &RecoverDeadLetterResult) -> String {
+    format!(
+        "Failed job {} in {} was queued again after {} attempts.",
+        result.event_id, result.holding_id, result.previous_attempts
+    )
+}
+
+pub fn ops_migration_line(result: &RunMigrationResult) -> String {
+    format!(
+        "Migration {} for {} {}: {} applied before, {} after, {} pending.",
+        result.run_id,
+        result.holding_id,
+        result.status,
+        result.applied_before,
+        result.applied_after,
+        result.pending.len()
+    )
+}
+
+pub fn readiness_reason_ready(reason: &str) -> bool {
+    let reason = reason.trim();
+    (3..=READINESS_REASON_LIMIT).contains(&reason.chars().count())
+        && !reason.chars().any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}'))
+}
+
+pub fn readiness_submit_note(can_submit: bool) -> Option<String> {
+    if can_submit {
+        None
+    } else {
+        Some(
+            "Release submission needs the organization.manage permission in this workspace."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn readiness_revoke_note(
+    can_submit: bool,
+    release: Option<&ReadinessRelease>,
+) -> Option<String> {
+    if !can_submit {
+        return readiness_submit_note(false);
+    }
+    if release.is_none() {
+        return Some("No release has been submitted for review yet.".to_owned());
+    }
+    None
+}
+
+pub fn readiness_review_note(
+    workspace: &ReadinessWorkspace,
+    gate: &ReadinessGate,
+) -> Option<String> {
+    let Some(release) = &workspace.release else {
+        return Some("No release has been submitted for review yet.".to_owned());
+    };
+    if !workspace.permissions.iter().any(|value| value == &gate.permission) {
+        return Some(format!(
+            "Reviewing {} needs the {} permission.",
+            gate.id, gate.permission
+        ));
+    }
+    if workspace.current_user_id.as_deref() == Some(release.requested_by.as_str()) {
+        return Some(
+            "The person who submitted this release cannot review it. An independent reviewer is required."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+pub fn readiness_gate_row(row: &ReadinessGate) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.label.clone(),
+        sub: join_bits(&[&row.owner, &row.permission, row.reviewer_id.as_deref().unwrap_or("")]),
+        amount: row.state.clone(),
+    }
+}
+
+pub fn readiness_evidence_row(row: &ReadinessEvidenceEntry) -> Row {
+    Row {
+        id: row.criterion_id.clone(),
+        title: row.criterion_id.clone(),
+        sub: row.summary.clone(),
+        amount: format!("{} files", row.files.len()),
+    }
+}
+
+pub fn readiness_files_text(text: &str) -> Option<Vec<ReadinessEvidenceFile>> {
+    let mut files = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (reference, sha256) = line.rsplit_once('|')?;
+        let reference = reference.trim();
+        let sha256 = sha256.trim();
+        if reference.is_empty()
+            || reference.chars().count() > 1_000
+            || sha256.chars().count() != 64
+            || !sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return None;
+        }
+        files.push(ReadinessEvidenceFile {
+            reference: reference.to_owned(),
+            sha256: sha256.to_owned(),
+        });
+    }
+    if files.is_empty() || files.len() > READINESS_FILES_LIMIT {
+        return None;
+    }
+    Some(files)
+}
+
+pub fn readiness_files_render(files: &[ReadinessEvidenceFile]) -> String {
+    files
+        .iter()
+        .map(|file| format!("{}|{}", file.reference, file.sha256))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn readiness_submit_draft(
+    scope_text: &str,
+    software_version: &str,
+    configuration_revision: &str,
+    setup_version: &str,
+    reason: &str,
+    summaries: &BTreeMap<String, String>,
+    files: &BTreeMap<String, String>,
+) -> Option<ReadinessSubmitDraft> {
+    let scope = ReadinessScope::parse(scope_text.trim())?;
+    let software_version = software_version.trim();
+    if software_version.is_empty() || software_version.chars().count() > 100 {
+        return None;
+    }
+    let expected_configuration_revision: i64 = configuration_revision.trim().parse().ok()?;
+    let expected_setup_version: i64 = setup_version.trim().parse().ok()?;
+    if expected_configuration_revision < 0 || expected_setup_version < 1 {
+        return None;
+    }
+    if !readiness_reason_ready(reason) {
+        return None;
+    }
+    let mut evidence = Vec::with_capacity(scope.criteria().len());
+    for (criterion_id, _) in scope.criteria() {
+        let summary = summaries.get(*criterion_id)?;
+        if !readiness_reason_ready(summary) {
+            return None;
+        }
+        let parsed_files = readiness_files_text(files.get(*criterion_id)?)?;
+        evidence.push(ReadinessEvidenceEntry {
+            criterion_id: (*criterion_id).to_owned(),
+            summary: summary.trim().to_owned(),
+            files: parsed_files,
+        });
+    }
+    Some(ReadinessSubmitDraft {
+        scope,
+        software_version: software_version.to_owned(),
+        expected_configuration_revision,
+        expected_setup_version,
+        reason: reason.trim().to_owned(),
+        evidence,
+    })
+}
+
+pub fn readiness_submit_ready(
+    scope_text: &str,
+    software_version: &str,
+    configuration_revision: &str,
+    setup_version: &str,
+    reason: &str,
+    summaries: &BTreeMap<String, String>,
+    files: &BTreeMap<String, String>,
+) -> bool {
+    readiness_submit_draft(
+        scope_text,
+        software_version,
+        configuration_revision,
+        setup_version,
+        reason,
+        summaries,
+        files,
+    )
+    .is_some()
+}
+
+pub fn readiness_review_draft(
+    expected_version: i64,
+    criterion_id: &str,
+    state_text: &str,
+    reason: &str,
+) -> Option<ReadinessReviewDraft> {
+    if expected_version < 1 || readiness_criterion_permission(criterion_id).is_none() {
+        return None;
+    }
+    let state = ReadinessReviewState::parse(state_text.trim())?;
+    if !readiness_reason_ready(reason) {
+        return None;
+    }
+    Some(ReadinessReviewDraft {
+        expected_version,
+        criterion_id: criterion_id.to_owned(),
+        state,
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn readiness_review_ready(
+    expected_version: i64,
+    criterion_id: &str,
+    state_text: &str,
+    reason: &str,
+) -> bool {
+    readiness_review_draft(expected_version, criterion_id, state_text, reason).is_some()
+}
+
+pub fn readiness_revoke_draft(
+    expected_version: i64,
+    reason: &str,
+) -> Option<ReadinessRevokeDraft> {
+    if expected_version < 1 || !readiness_reason_ready(reason) {
+        return None;
+    }
+    Some(ReadinessRevokeDraft {
+        expected_version,
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn readiness_revoke_ready(expected_version: i64, reason: &str) -> bool {
+    readiness_revoke_draft(expected_version, reason).is_some()
+}
+
+pub fn readiness_submit_key(draft: &ReadinessSubmitDraft) -> String {
+    let mut parts = vec![
+        draft.scope.version().to_owned(),
+        draft.software_version.trim().to_owned(),
+        draft.expected_configuration_revision.to_string(),
+        draft.expected_setup_version.to_string(),
+        draft.reason.trim().to_owned(),
+    ];
+    for entry in &draft.evidence {
+        let files = entry
+            .files
+            .iter()
+            .map(|file| format!("{}|{}", file.reference, file.sha256))
+            .collect::<Vec<_>>()
+            .join(",");
+        parts.push(format!("{}|{}|{}", entry.criterion_id, entry.summary.trim(), files));
+    }
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    wire_command_key("admin-readiness-submit", &refs)
+}
+
+pub fn readiness_review_key(id: &str, draft: &ReadinessReviewDraft) -> String {
+    wire_command_key(
+        "admin-readiness-review",
+        &[
+            id,
+            &draft.expected_version.to_string(),
+            &draft.criterion_id,
+            draft.state.as_str(),
+            draft.reason.trim(),
+        ],
+    )
+}
+
+pub fn readiness_revoke_key(id: &str, draft: &ReadinessRevokeDraft) -> String {
+    wire_command_key(
+        "admin-readiness-revoke",
+        &[id, &draft.expected_version.to_string(), draft.reason.trim()],
+    )
+}
+
+pub fn readiness_submit_line(receipt: &ReadinessSubmitReceipt) -> String {
+    format!("Release {} submitted — version {}.", receipt.id, receipt.version)
+}
+
+pub fn readiness_review_line(receipt: &ReadinessReviewReceipt) -> String {
+    format!(
+        "Criterion {} marked {} on release {} — version {}.",
+        receipt.criterion_id, receipt.state, receipt.id, receipt.version
+    )
+}
+
+pub fn readiness_revoke_line(receipt: &ReadinessRevokeReceipt) -> String {
+    format!("Release {} revoked — version {}.", receipt.id, receipt.version)
+}
+
 fn head(title: &str, slug: &str) -> Element {
     rsx! {
         header { class: "ad-head",
@@ -1130,6 +2447,71 @@ fn iam_workspace_view(workspace: &IamWorkspace) -> Element {
             } else {
                 {row_list(&roles)}
             }
+        }
+    }
+}
+
+fn tech_workspace_view(workspace: &TechnologyWorkspace) -> Element {
+    let (applications, operations) = tech_workspace_rows(workspace);
+    rsx! {
+        div {
+            h2 { class: "ad-h2", "Applied packages" }
+            if applications.is_empty() {
+                p { class: "ad-muted", "No applied packages in this workspace." }
+            } else {
+                {row_list(&applications)}
+            }
+            h2 { class: "ad-h2", "Provisioning operations" }
+            if operations.is_empty() {
+                p { class: "ad-muted", "No provisioning operations in this workspace." }
+            } else {
+                {row_list(&operations)}
+            }
+        }
+    }
+}
+
+fn tech_preview_view(preview: &ProvisioningPreview) -> Element {
+    let employees: Vec<Row> = preview.employees.iter().map(tech_employee_row).collect();
+    rsx! {
+        div {
+            h2 { class: "ad-h2", "Preview" }
+            for warning in &preview.warnings {
+                p { class: "ad-muted", "{warning}" }
+            }
+            if employees.is_empty() {
+                p { class: "ad-muted", "No employees in this preview." }
+            } else {
+                {row_list(&employees)}
+            }
+            for employee in &preview.employees {
+                div {
+                    if !employee.added.is_empty() {
+                        p { class: "ad-muted", "Adds · {employee.added.join(\", \")}" }
+                    }
+                    if !employee.removed.is_empty() {
+                        p { class: "ad-muted", "Removes · {employee.removed.join(\", \")}" }
+                    }
+                    if !employee.retained.is_empty() {
+                        p { class: "ad-muted", "Retained · {employee.retained.join(\", \")}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn tech_field_preview_view(preview: &FieldSyncPreview) -> Element {
+    let rows = tech_field_rows(preview);
+    let title = if preview.person_name.is_empty() {
+        "Field changes".to_owned()
+    } else {
+        format!("Field changes for {}", preview.person_name)
+    };
+    rsx! {
+        div {
+            h2 { class: "ad-h2", "{title}" }
+            {row_list(&rows)}
         }
     }
 }
@@ -2466,6 +3848,13 @@ struct AgentCreateDraft {
     key: String,
 }
 
+#[derive(Clone)]
+struct PoolCreateDraft {
+    name: String,
+    user_ids: Vec<String>,
+    key: String,
+}
+
 #[allow(non_snake_case)]
 pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -2491,6 +3880,26 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
             match current {
                 Some(want) => {
                     p.create_agent(&want.name, &want.purpose, &want.key)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let pool_name = use_signal(String::new);
+    let pool_members_text = use_signal(String::new);
+    let pool_draft = use_signal(|| None::<PoolCreateDraft>);
+    let pool_receipt = use_signal(|| None::<PoolChange>);
+    let pool_failed = use_signal(|| None::<AdminError>);
+    let pool_applied = use_signal(|| None::<String>);
+    let third = port.clone();
+    let pool_write = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match pool_draft.read().clone() {
+                Some(want) => {
+                    p.create_pool(&want.name, &want.user_ids, &want.key)
                         .await
                         .map(Some)
                 }
@@ -2542,6 +3951,88 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
             }
         }
     });
+    use_effect(move || {
+        let mut pool_draft = pool_draft;
+        let mut pool_receipt = pool_receipt;
+        let mut pool_failed = pool_failed;
+        let mut pool_applied = pool_applied;
+        if pool_draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = pool_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!(
+                    "{}:{}:{}",
+                    change.id,
+                    change.status,
+                    change.version
+                );
+                if pool_applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                pool_applied.set(Some(fingerprint));
+                pool_receipt.set(Some(change));
+                pool_failed.set(None);
+                pool_draft.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                pool_failed.set(Some(error));
+                pool_draft.set(None);
+            }
+        }
+    });
+    let on_pool_create = {
+        let pool_draft = pool_draft;
+        let pool_receipt = pool_receipt;
+        let pool_failed = pool_failed;
+        let pool_name = pool_name;
+        let pool_members_text = pool_members_text;
+        Callback::new(move |_: MouseEvent| {
+            let mut pool_draft = pool_draft;
+            let mut pool_receipt = pool_receipt;
+            let mut pool_failed = pool_failed;
+            let name_now = pool_name.read().clone();
+            let members_now = pool_members_text.read().clone();
+            if pool_draft.read().is_some() || !pool_create_ready(&name_now, &members_now) {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok((_, access))) if access.can_ai_manage() => Some(()),
+                    _ => None,
+                }
+            };
+            if held.is_none() {
+                return;
+            }
+            let Some(user_ids) = pool_members(&members_now) else {
+                return;
+            };
+            let key = pool_create_key(&name_now, &user_ids);
+            pool_receipt.set(None);
+            pool_failed.set(None);
+            pool_draft.set(Some(PoolCreateDraft {
+                name: name_now.trim().to_owned(),
+                user_ids,
+                key,
+            }));
+        })
+    };
     let on_create = {
         let draft = draft;
         let receipt = receipt;
@@ -2596,6 +4087,12 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
     let busy = draft.read().is_some();
     let receipt_now = receipt.read().clone();
     let failed_now = failed.read().clone();
+    let pool_name_now = pool_name.read().clone();
+    let pool_members_now = pool_members_text.read().clone();
+    let pool_busy = pool_draft.read().is_some();
+    let pool_receipt_now = pool_receipt.read().clone();
+    let pool_failed_now = pool_failed.read().clone();
+    let pool_ready = pool_create_ready(&pool_name_now, &pool_members_now);
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -2650,6 +4147,51 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
                                 if let Some(change) = &receipt_now {
                                     p { class: "ad-muted", role: "status",
                                         "Agent {change.id} created as {change.status} — version {change.version}."
+                                    }
+                                }
+                            }
+                            div { class: "ad-actions",
+                                h2 { class: "ad-h2", "New agent pool" }
+                                label { class: "ad-label", for: "ad-pool-name", "Pool name" }
+                                input {
+                                    id: "ad-pool-name",
+                                    class: "ad-input",
+                                    value: "{pool_name_now}",
+                                    disabled: pool_busy,
+                                    oninput: move |event| {
+                                        let mut value = pool_name;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-pool-members", "Member user ids" }
+                                input {
+                                    id: "ad-pool-members",
+                                    class: "ad-input",
+                                    value: "{pool_members_now}",
+                                    disabled: pool_busy,
+                                    oninput: move |event| {
+                                        let mut value = pool_members_text;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = pool_create_note(access) {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                button {
+                                    class: "ad-btn",
+                                    disabled: pool_busy || !pool_ready || !access.can_ai_manage(),
+                                    onclick: on_pool_create,
+                                    "Create pool"
+                                }
+                                if pool_busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(error) = &pool_failed_now {
+                                    {write_fail(error, refresh)}
+                                }
+                                if let Some(change) = &pool_receipt_now {
+                                    p { class: "ad-muted", role: "status",
+                                        "Pool {change.id} created as {change.status} — version {change.version}."
                                     }
                                 }
                             }
@@ -2867,18 +4409,873 @@ pub fn IamAssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: S
     }
 }
 
+#[derive(Clone)]
+struct IamUserDraft {
+    action: IamUserAction,
+    user_id: String,
+    expected_version: i64,
+    reason: String,
+    key: String,
+}
+
+#[derive(Clone)]
+struct IamRoleWant {
+    draft: IamRoleDraft,
+    key: String,
+}
+
+#[derive(Clone)]
+struct IamReviewWant {
+    review_id: String,
+    draft: IamReviewDraft,
+    key: String,
+}
+
+fn iam_role_want(
+    id: &str,
+    name: &str,
+    version_text: &str,
+    permissions: &str,
+    grantable_permissions: &str,
+    scopes: &str,
+    reason: &str,
+) -> Option<IamRoleWant> {
+    let draft = iam_role_save_draft(
+        id,
+        name,
+        version_text,
+        permissions,
+        grantable_permissions,
+        scopes,
+        reason,
+    )?;
+    let key = iam_role_save_key(&draft);
+    Some(IamRoleWant { draft, key })
+}
+
+fn iam_review_want(
+    review_id: &str,
+    version_text: &str,
+    decision: IamReviewDecision,
+    reason: &str,
+) -> Option<IamReviewWant> {
+    if !iam_user_id_ready(review_id) {
+        return None;
+    }
+    let expected_version = iam_user_version(version_text)?;
+    if !iam_reason_ready(reason) {
+        return None;
+    }
+    let draft = IamReviewDraft {
+        expected_version,
+        decision,
+        reason: reason.trim().to_owned(),
+    };
+    let key = iam_review_key(review_id, &draft);
+    Some(IamReviewWant {
+        review_id: review_id.trim().to_owned(),
+        draft,
+        key,
+    })
+}
+
+#[derive(Clone)]
+struct InviteWant {
+    person_id: String,
+    draft: InviteDraft,
+    key: String,
+}
+
+#[derive(Clone)]
+struct InvitationWant {
+    person_id: String,
+    invitation_id: String,
+    retry: bool,
+    key: String,
+}
+
+fn invite_send_want(
+    person_id: &str,
+    role: &str,
+    scope: &str,
+    expires_at: &str,
+) -> Option<InviteWant> {
+    if !invite_ready(person_id, role, scope, expires_at) {
+        return None;
+    }
+    let draft = invite_draft(role, scope, expires_at)?;
+    let person_id = person_id.trim().to_owned();
+    let key = invite_key(&person_id, &draft);
+    Some(InviteWant {
+        person_id,
+        draft,
+        key,
+    })
+}
+
+fn invitation_want(retry: bool, person_id: &str, invitation_id: &str) -> Option<InvitationWant> {
+    if !iam_user_id_ready(person_id) || !iam_user_id_ready(invitation_id) {
+        return None;
+    }
+    let person_id = person_id.trim().to_owned();
+    let invitation_id = invitation_id.trim().to_owned();
+    let key = if retry {
+        invitation_retry_key(&person_id, &invitation_id)
+    } else {
+        invitation_revoke_key(&person_id, &invitation_id)
+    };
+    Some(InvitationWant {
+        person_id,
+        invitation_id,
+        retry,
+        key,
+    })
+}
+
+fn iam_user_draft(
+    action: IamUserAction,
+    user_id: &str,
+    version_text: &str,
+    reason: &str,
+) -> Option<IamUserDraft> {
+    if !iam_user_id_ready(user_id) {
+        return None;
+    }
+    let user_id = user_id.trim().to_owned();
+    match action {
+        IamUserAction::RevokeSessions => Some(IamUserDraft {
+            action,
+            key: iam_user_sessions_key(&user_id),
+            user_id,
+            expected_version: 0,
+            reason: String::new(),
+        }),
+        IamUserAction::Suspend | IamUserAction::Restore => {
+            let expected_version = iam_user_version(version_text)?;
+            if !iam_reason_ready(reason) {
+                return None;
+            }
+            let reason = reason.trim().to_owned();
+            let key = match action {
+                IamUserAction::Suspend => {
+                    iam_user_suspend_key(&user_id, expected_version, &reason)
+                }
+                _ => iam_user_restore_key(&user_id, expected_version, &reason),
+            };
+            Some(IamUserDraft {
+                action,
+                user_id,
+                expected_version,
+                reason,
+                key,
+            })
+        }
+    }
+}
+
+fn invitation_row_actions(
+    access: &Access,
+    row: &AccountInvitation,
+    want: Signal<Option<InvitationWant>>,
+    receipt: Signal<Option<InvitationReceipt>>,
+    failed: Signal<Option<AdminError>>,
+    busy: bool,
+) -> Element {
+    let retry_note = invitation_retry_note(access, row);
+    let revoke_note = invitation_revoke_note(access, row);
+    let person_id = row.person_id.clone();
+    let invitation_id = row.id.clone();
+    let on_retry = {
+        let person_id = person_id.clone();
+        let invitation_id = invitation_id.clone();
+        Callback::new(move |_: MouseEvent| {
+            let mut want = want;
+            let mut receipt = receipt;
+            let mut failed = failed;
+            let Some(want_now) = invitation_want(true, &person_id, &invitation_id) else {
+                return;
+            };
+            receipt.set(None);
+            failed.set(None);
+            want.set(Some(want_now));
+        })
+    };
+    let on_revoke = {
+        let person_id = person_id.clone();
+        let invitation_id = invitation_id.clone();
+        Callback::new(move |_: MouseEvent| {
+            let mut want = want;
+            let mut receipt = receipt;
+            let mut failed = failed;
+            let Some(want_now) = invitation_want(false, &person_id, &invitation_id) else {
+                return;
+            };
+            receipt.set(None);
+            failed.set(None);
+            want.set(Some(want_now));
+        })
+    };
+    rsx! {
+        span { class: "ad-row-actions",
+            if retry_note.is_none() {
+                button {
+                    class: "ad-btn ad-btn-ghost",
+                    disabled: busy,
+                    onclick: on_retry,
+                    "Retry delivery"
+                }
+            }
+            if revoke_note.is_none() {
+                button {
+                    class: "ad-btn ad-btn-ghost",
+                    disabled: busy,
+                    onclick: on_revoke,
+                    "Revoke invitation"
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
-        async move { p.get_iam_workspace().await }
+        async move {
+            let page = p.get_iam_workspace().await?;
+            let access = p.access().await?;
+            Ok((page, access))
+        }
     });
+    let user_id = use_signal(String::new);
+    let member_version = use_signal(String::new);
+    let reason = use_signal(String::new);
+    let draft = use_signal(|| None::<IamUserDraft>);
+    let receipt = use_signal(|| None::<IamUserChange>);
+    let failed = use_signal(|| None::<AdminError>);
+    let applied = use_signal(|| None::<String>);
+    let role_id = use_signal(String::new);
+    let role_name = use_signal(String::new);
+    let role_version = use_signal(String::new);
+    let role_permissions = use_signal(String::new);
+    let role_grantable = use_signal(String::new);
+    let role_scopes = use_signal(String::new);
+    let role_reason = use_signal(String::new);
+    let role_want = use_signal(|| None::<IamRoleWant>);
+    let role_receipt = use_signal(|| None::<IamRoleSaveReceipt>);
+    let role_failed = use_signal(|| None::<AdminError>);
+    let role_applied = use_signal(|| None::<String>);
+    let review_id = use_signal(String::new);
+    let review_version = use_signal(String::new);
+    let review_reason = use_signal(String::new);
+    let review_want = use_signal(|| None::<IamReviewWant>);
+    let review_receipt = use_signal(|| None::<IamReviewReceipt>);
+    let review_failed = use_signal(|| None::<AdminError>);
+    let review_applied = use_signal(|| None::<String>);
+    let invite_person = use_signal(String::new);
+    let invite_role = use_signal(String::new);
+    let invite_scope = use_signal(String::new);
+    let invite_expires = use_signal(String::new);
+    let invite_want = use_signal(|| None::<InviteWant>);
+    let invite_receipt = use_signal(|| None::<InviteReceipt>);
+    let invite_failed = use_signal(|| None::<AdminError>);
+    let invite_applied = use_signal(|| None::<String>);
+    let invitation_want = use_signal(|| None::<InvitationWant>);
+    let invitation_receipt = use_signal(|| None::<InvitationReceipt>);
+    let invitation_failed = use_signal(|| None::<AdminError>);
+    let invitation_applied = use_signal(|| None::<String>);
+    let invitations_asked = use_signal(|| false);
+    let second = port.clone();
+    let write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => {
+                    let got = match want.action {
+                        IamUserAction::Suspend => {
+                            p.suspend_iam_user(
+                                &want.user_id,
+                                want.expected_version,
+                                &want.reason,
+                                &want.key,
+                            )
+                            .await
+                        }
+                        IamUserAction::Restore => {
+                            p.restore_iam_user(
+                                &want.user_id,
+                                want.expected_version,
+                                &want.reason,
+                                &want.key,
+                            )
+                            .await
+                        }
+                        IamUserAction::RevokeSessions => {
+                            p.revoke_iam_user_sessions(&want.user_id, &want.key).await
+                        }
+                    };
+                    got.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut draft = draft;
+        let mut receipt = receipt;
+        let mut failed = failed;
+        let mut applied = applied;
+        if draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!(
+                    "{}:{}:{}",
+                    change.action().as_str(),
+                    change.user_id(),
+                    iam_user_change_line(&change)
+                );
+                if applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied.set(Some(fingerprint));
+                receipt.set(Some(change));
+                failed.set(None);
+                draft.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed.set(Some(error));
+                draft.set(None);
+            }
+        }
+    });
+    let third = port.clone();
+    let role_write = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = role_want.read().clone();
+            match current {
+                Some(want) => p.save_iam_role(&want.draft, &want.key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut role_want = role_want;
+        let mut role_receipt = role_receipt;
+        let mut role_failed = role_failed;
+        let mut role_applied = role_applied;
+        if role_want.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = role_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = iam_role_save_line(&change);
+                if role_applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                role_applied.set(Some(fingerprint));
+                role_receipt.set(Some(change));
+                role_failed.set(None);
+                role_want.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                role_failed.set(Some(error));
+                role_want.set(None);
+            }
+        }
+    });
+    let fourth = port.clone();
+    let review_write = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let current = review_want.read().clone();
+            match current {
+                Some(want) => {
+                    p.decide_iam_review(&want.review_id, &want.draft, &want.key)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut review_want = review_want;
+        let mut review_receipt = review_receipt;
+        let mut review_failed = review_failed;
+        let mut review_applied = review_applied;
+        if review_want.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = review_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = iam_review_line(&change);
+                if review_applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                review_applied.set(Some(fingerprint));
+                review_receipt.set(Some(change));
+                review_failed.set(None);
+                review_want.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                review_failed.set(Some(error));
+                review_want.set(None);
+            }
+        }
+    });
+    let fifth = port.clone();
+    let invitations = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            if !*invitations_asked.read() {
+                return Ok(None);
+            }
+            p.get_account_invitations().await.map(Some)
+        }
+    });
+    use_effect(move || {
+        let mut invitations_asked = invitations_asked;
+        if *invitations_asked.read() {
+            return;
+        }
+        let got = workspace.read();
+        if let Some(Ok((_, access))) = (*got).as_ref() {
+            if invitation_note(access).is_none() {
+                invitations_asked.set(true);
+            }
+        }
+    });
+    let sixth = port.clone();
+    let invite_write = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            let current = invite_want.read().clone();
+            match current {
+                Some(want) => p
+                    .invite_person(&want.person_id, &want.draft, &want.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut invite_want = invite_want;
+        let mut invite_receipt = invite_receipt;
+        let mut invite_failed = invite_failed;
+        let mut invite_applied = invite_applied;
+        if invite_want.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = invite_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = invite_line(&change);
+                if invite_applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                invite_applied.set(Some(fingerprint));
+                invite_receipt.set(Some(change));
+                invite_failed.set(None);
+                invite_want.set(None);
+                let mut invitations = invitations;
+                invitations.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                invite_failed.set(Some(error));
+                invite_want.set(None);
+            }
+        }
+    });
+    let seventh = port.clone();
+    let invitation_write = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            let current = invitation_want.read().clone();
+            match current {
+                Some(want) => {
+                    let got = if want.retry {
+                        p.retry_invitation(&want.person_id, &want.invitation_id, &want.key)
+                            .await
+                    } else {
+                        p.revoke_invitation(&want.person_id, &want.invitation_id, &want.key)
+                            .await
+                    };
+                    got.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut invitation_want = invitation_want;
+        let mut invitation_receipt = invitation_receipt;
+        let mut invitation_failed = invitation_failed;
+        let mut invitation_applied = invitation_applied;
+        if invitation_want.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = invitation_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = invitation_change_line(&change);
+                if invitation_applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                invitation_applied.set(Some(fingerprint));
+                invitation_receipt.set(Some(change));
+                invitation_failed.set(None);
+                invitation_want.set(None);
+                let mut invitations = invitations;
+                invitations.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                invitation_failed.set(Some(error));
+                invitation_want.set(None);
+            }
+        }
+    });
+    let on_role_save = {
+        let role_id = role_id;
+        let role_name = role_name;
+        let role_version = role_version;
+        let role_permissions = role_permissions;
+        let role_grantable = role_grantable;
+        let role_scopes = role_scopes;
+        let role_reason = role_reason;
+        let role_want = role_want;
+        let role_receipt = role_receipt;
+        let role_failed = role_failed;
+        Callback::new(move |_: MouseEvent| {
+            let mut role_want = role_want;
+            let mut role_receipt = role_receipt;
+            let mut role_failed = role_failed;
+            let Some(want) = iam_role_want(
+                &role_id.read().clone(),
+                &role_name.read().clone(),
+                &role_version.read().clone(),
+                &role_permissions.read().clone(),
+                &role_grantable.read().clone(),
+                &role_scopes.read().clone(),
+                &role_reason.read().clone(),
+            ) else {
+                return;
+            };
+            role_receipt.set(None);
+            role_failed.set(None);
+            role_want.set(Some(want));
+        })
+    };
+    let on_review_approve = {
+        let review_id = review_id;
+        let review_version = review_version;
+        let review_reason = review_reason;
+        let review_want = review_want;
+        let review_receipt = review_receipt;
+        let review_failed = review_failed;
+        Callback::new(move |_: MouseEvent| {
+            let mut review_want = review_want;
+            let mut review_receipt = review_receipt;
+            let mut review_failed = review_failed;
+            let Some(want) = iam_review_want(
+                &review_id.read().clone(),
+                &review_version.read().clone(),
+                IamReviewDecision::Approve,
+                &review_reason.read().clone(),
+            ) else {
+                return;
+            };
+            review_receipt.set(None);
+            review_failed.set(None);
+            review_want.set(Some(want));
+        })
+    };
+    let on_review_reject = {
+        let review_id = review_id;
+        let review_version = review_version;
+        let review_reason = review_reason;
+        let review_want = review_want;
+        let review_receipt = review_receipt;
+        let review_failed = review_failed;
+        Callback::new(move |_: MouseEvent| {
+            let mut review_want = review_want;
+            let mut review_receipt = review_receipt;
+            let mut review_failed = review_failed;
+            let Some(want) = iam_review_want(
+                &review_id.read().clone(),
+                &review_version.read().clone(),
+                IamReviewDecision::Reject,
+                &review_reason.read().clone(),
+            ) else {
+                return;
+            };
+            review_receipt.set(None);
+            review_failed.set(None);
+            review_want.set(Some(want));
+        })
+    };
+    let on_invite = {
+        let invite_person = invite_person;
+        let invite_role = invite_role;
+        let invite_scope = invite_scope;
+        let invite_expires = invite_expires;
+        let invite_want = invite_want;
+        let invite_receipt = invite_receipt;
+        let invite_failed = invite_failed;
+        Callback::new(move |_: MouseEvent| {
+            let mut invite_want = invite_want;
+            let mut invite_receipt = invite_receipt;
+            let mut invite_failed = invite_failed;
+            let Some(want) = invite_send_want(
+                &invite_person.read().clone(),
+                &invite_role.read().clone(),
+                &invite_scope.read().clone(),
+                &invite_expires.read().clone(),
+            ) else {
+                return;
+            };
+            invite_receipt.set(None);
+            invite_failed.set(None);
+            invite_want.set(Some(want));
+        })
+    };
+    let on_suspend = {
+        let user_id = user_id;
+        let member_version = member_version;
+        let reason = reason;
+        let draft = draft;
+        let receipt = receipt;
+        let failed = failed;
+        Callback::new(move |_: MouseEvent| {
+            let mut draft = draft;
+            let mut receipt = receipt;
+            let mut failed = failed;
+            let user_now = user_id.read().clone();
+            let version_now = member_version.read().clone();
+            let reason_now = reason.read().clone();
+            let Some(want) = iam_user_draft(
+                IamUserAction::Suspend,
+                &user_now,
+                &version_now,
+                &reason_now,
+            ) else {
+                return;
+            };
+            receipt.set(None);
+            failed.set(None);
+            draft.set(Some(want));
+        })
+    };
+    let on_restore = {
+        let user_id = user_id;
+        let member_version = member_version;
+        let reason = reason;
+        let draft = draft;
+        let receipt = receipt;
+        let failed = failed;
+        Callback::new(move |_: MouseEvent| {
+            let mut draft = draft;
+            let mut receipt = receipt;
+            let mut failed = failed;
+            let user_now = user_id.read().clone();
+            let version_now = member_version.read().clone();
+            let reason_now = reason.read().clone();
+            let Some(want) = iam_user_draft(
+                IamUserAction::Restore,
+                &user_now,
+                &version_now,
+                &reason_now,
+            ) else {
+                return;
+            };
+            receipt.set(None);
+            failed.set(None);
+            draft.set(Some(want));
+        })
+    };
+    let on_sessions = {
+        let user_id = user_id;
+        let member_version = member_version;
+        let reason = reason;
+        let draft = draft;
+        let receipt = receipt;
+        let failed = failed;
+        Callback::new(move |_: MouseEvent| {
+            let mut draft = draft;
+            let mut receipt = receipt;
+            let mut failed = failed;
+            let user_now = user_id.read().clone();
+            let version_now = member_version.read().clone();
+            let reason_now = reason.read().clone();
+            let Some(want) = iam_user_draft(
+                IamUserAction::RevokeSessions,
+                &user_now,
+                &version_now,
+                &reason_now,
+            ) else {
+                return;
+            };
+            receipt.set(None);
+            failed.set(None);
+            draft.set(Some(want));
+        })
+    };
     let got = workspace.read();
     let retry = Callback::new(move |_: ()| {
         let mut w = workspace;
         w.restart();
     });
+    let refresh = {
+        let failed = failed;
+        Callback::new(move |_: ()| {
+            let mut failed = failed;
+            failed.set(None);
+            let mut w = workspace;
+            w.restart();
+        })
+    };
+    let role_refresh = {
+        let failed = role_failed;
+        Callback::new(move |_: ()| {
+            let mut failed = failed;
+            failed.set(None);
+            let mut w = workspace;
+            w.restart();
+        })
+    };
+    let review_refresh = {
+        let failed = review_failed;
+        Callback::new(move |_: ()| {
+            let mut failed = failed;
+            failed.set(None);
+            let mut w = workspace;
+            w.restart();
+        })
+    };
+    let user_now = user_id.read().clone();
+    let version_now = member_version.read().clone();
+    let reason_now = reason.read().clone();
+    let busy = draft.read().is_some();
+    let receipt_now = receipt.read().clone();
+    let failed_now = failed.read().clone();
+    let role_id_now = role_id.read().clone();
+    let role_name_now = role_name.read().clone();
+    let role_version_now = role_version.read().clone();
+    let role_permissions_now = role_permissions.read().clone();
+    let role_grantable_now = role_grantable.read().clone();
+    let role_scopes_now = role_scopes.read().clone();
+    let role_reason_now = role_reason.read().clone();
+    let role_busy = role_want.read().is_some();
+    let role_receipt_now = role_receipt.read().clone();
+    let role_failed_now = role_failed.read().clone();
+    let review_id_now = review_id.read().clone();
+    let review_version_now = review_version.read().clone();
+    let review_reason_now = review_reason.read().clone();
+    let review_busy = review_want.read().is_some();
+    let review_receipt_now = review_receipt.read().clone();
+    let review_failed_now = review_failed.read().clone();
+    let invite_person_now = invite_person.read().clone();
+    let invite_role_now = invite_role.read().clone();
+    let invite_scope_now = invite_scope.read().clone();
+    let invite_expires_now = invite_expires.read().clone();
+    let invite_busy = invite_want.read().is_some();
+    let invite_receipt_now = invite_receipt.read().clone();
+    let invite_failed_now = invite_failed.read().clone();
+    let invitation_busy = invitation_want.read().is_some();
+    let invitation_receipt_now = invitation_receipt.read().clone();
+    let invitation_failed_now = invitation_failed.read().clone();
+    let invitations_now = invitations.read();
+    let invitations_retry = Callback::new(move |_: ()| {
+        let mut invitations = invitations;
+        invitations.restart();
+    });
+    let invite_refresh = {
+        let failed = invite_failed;
+        Callback::new(move |_: ()| {
+            let mut failed = failed;
+            failed.set(None);
+            let mut invitations = invitations;
+            invitations.restart();
+        })
+    };
+    let invitation_refresh = {
+        let failed = invitation_failed;
+        Callback::new(move |_: ()| {
+            let mut failed = failed;
+            failed.set(None);
+            let mut invitations = invitations;
+            invitations.restart();
+        })
+    };
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -2887,7 +5284,1304 @@ pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(page) => iam_workspace_view(page),
+                    View::Ready((page, access)) => {
+                        let note = iam_user_note(access);
+                        let denied = note.is_some();
+                        let users = iam_user_rows(page);
+                        let versioned_ready = iam_user_id_ready(&user_now)
+                            && iam_user_version(&version_now).is_some()
+                            && iam_reason_ready(&reason_now);
+                        let sessions_ready = iam_user_id_ready(&user_now);
+                        let role_note = iam_role_save_note(access, &page.scope_kind);
+                        let role_denied = role_note.is_some();
+                        let role_ready = iam_role_save_ready(
+                            &role_id_now,
+                            &role_name_now,
+                            &role_version_now,
+                            &role_permissions_now,
+                            &role_grantable_now,
+                            &role_scopes_now,
+                            &role_reason_now,
+                        );
+                        let review_note = iam_review_note(access);
+                        let review_denied = review_note.is_some();
+                        let review_ready = iam_review_ready(
+                            &review_id_now,
+                            &review_version_now,
+                            &review_reason_now,
+                        );
+                        let invitation_view_note = invitation_note(access);
+                        let invitation_manage = invitation_manage_note(access);
+                        let invitation_denied = invitation_manage.is_some();
+                        let invite_ready_now = invite_ready(
+                            &invite_person_now,
+                            &invite_role_now,
+                            &invite_scope_now,
+                            &invite_expires_now,
+                        );
+                        rsx! {
+                            {iam_workspace_view(page)}
+                            h2 { class: "ad-h2", "Users" }
+                            if users.is_empty() {
+                                p { class: "ad-muted", "No users in this workspace." }
+                            } else {
+                                {row_list(&users)}
+                            }
+                            div { class: "ad-actions",
+                                label { class: "ad-label", for: "ad-iam-user-id", "User ID" }
+                                input {
+                                    id: "ad-iam-user-id",
+                                    class: "ad-input",
+                                    value: "{user_now}",
+                                    disabled: busy || denied,
+                                    oninput: move |event| {
+                                        let mut value = user_id;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-iam-user-version", "Member version" }
+                                input {
+                                    id: "ad-iam-user-version",
+                                    class: "ad-input",
+                                    value: "{version_now}",
+                                    disabled: busy || denied,
+                                    oninput: move |event| {
+                                        let mut value = member_version;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-iam-user-reason", "Reason" }
+                                input {
+                                    id: "ad-iam-user-reason",
+                                    class: "ad-input",
+                                    value: "{reason_now}",
+                                    disabled: busy || denied,
+                                    oninput: move |event| {
+                                        let mut value = reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || denied || !versioned_ready,
+                                        onclick: on_suspend,
+                                        "Suspend user"
+                                    }
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || denied || !versioned_ready,
+                                        onclick: on_restore,
+                                        "Propose restore"
+                                    }
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || denied || !sessions_ready,
+                                        onclick: on_sessions,
+                                        "Revoke company sessions"
+                                    }
+                                }
+                                if busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(error) = &failed_now {
+                                    {write_fail(error, refresh)}
+                                }
+                                if let Some(change) = &receipt_now {
+                                    p { class: "ad-muted", role: "status", "{iam_user_change_line(change)}" }
+                                }
+                                h2 { class: "ad-h2", "Save role" }
+                                label { class: "ad-label", for: "ad-iam-role-id", "Role ID (blank for a new role)" }
+                                input {
+                                    id: "ad-iam-role-id",
+                                    class: "ad-input",
+                                    value: "{role_id_now}",
+                                    disabled: role_busy || role_denied,
+                                    oninput: move |event| {
+                                        let mut value = role_id;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-iam-role-name", "Role name" }
+                                input {
+                                    id: "ad-iam-role-name",
+                                    class: "ad-input",
+                                    value: "{role_name_now}",
+                                    disabled: role_busy || role_denied,
+                                    oninput: move |event| {
+                                        let mut value = role_name;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-iam-role-version", "Role version" }
+                                input {
+                                    id: "ad-iam-role-version",
+                                    class: "ad-input",
+                                    value: "{role_version_now}",
+                                    disabled: role_busy || role_denied,
+                                    oninput: move |event| {
+                                        let mut value = role_version;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-iam-role-permissions", "Permissions (comma separated)" }
+                                input {
+                                    id: "ad-iam-role-permissions",
+                                    class: "ad-input",
+                                    value: "{role_permissions_now}",
+                                    disabled: role_busy || role_denied,
+                                    oninput: move |event| {
+                                        let mut value = role_permissions;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-iam-role-grantable", "Grantable permissions (comma separated)" }
+                                input {
+                                    id: "ad-iam-role-grantable",
+                                    class: "ad-input",
+                                    value: "{role_grantable_now}",
+                                    disabled: role_busy || role_denied,
+                                    oninput: move |event| {
+                                        let mut value = role_grantable;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-iam-role-scopes", "Scopes (holding, branch or department)" }
+                                input {
+                                    id: "ad-iam-role-scopes",
+                                    class: "ad-input",
+                                    value: "{role_scopes_now}",
+                                    disabled: role_busy || role_denied,
+                                    oninput: move |event| {
+                                        let mut value = role_scopes;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-iam-role-reason", "Reason" }
+                                input {
+                                    id: "ad-iam-role-reason",
+                                    class: "ad-input",
+                                    value: "{role_reason_now}",
+                                    disabled: role_busy || role_denied,
+                                    oninput: move |event| {
+                                        let mut value = role_reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &role_note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: role_busy || role_denied || !role_ready,
+                                        onclick: on_role_save,
+                                        "Save role for review"
+                                    }
+                                }
+                                if role_busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(error) = &role_failed_now {
+                                    {write_fail(error, role_refresh)}
+                                }
+                                if let Some(change) = &role_receipt_now {
+                                    p { class: "ad-muted", role: "status", "{iam_role_save_line(change)}" }
+                                }
+                                h2 { class: "ad-h2", "Decide review" }
+                                label { class: "ad-label", for: "ad-iam-review-id", "Review ID" }
+                                input {
+                                    id: "ad-iam-review-id",
+                                    class: "ad-input",
+                                    value: "{review_id_now}",
+                                    disabled: review_busy || review_denied,
+                                    oninput: move |event| {
+                                        let mut value = review_id;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-iam-review-version", "Review version" }
+                                input {
+                                    id: "ad-iam-review-version",
+                                    class: "ad-input",
+                                    value: "{review_version_now}",
+                                    disabled: review_busy || review_denied,
+                                    oninput: move |event| {
+                                        let mut value = review_version;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-iam-review-reason", "Reason" }
+                                input {
+                                    id: "ad-iam-review-reason",
+                                    class: "ad-input",
+                                    value: "{review_reason_now}",
+                                    disabled: review_busy || review_denied,
+                                    oninput: move |event| {
+                                        let mut value = review_reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &review_note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: review_busy || review_denied || !review_ready,
+                                        onclick: on_review_approve,
+                                        "Approve review"
+                                    }
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: review_busy || review_denied || !review_ready,
+                                        onclick: on_review_reject,
+                                        "Reject review"
+                                    }
+                                }
+                                if review_busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(error) = &review_failed_now {
+                                    {write_fail(error, review_refresh)}
+                                }
+                                if let Some(change) = &review_receipt_now {
+                                    p { class: "ad-muted", role: "status", "{iam_review_line(change)}" }
+                                }
+                            }
+                            h2 { class: "ad-h2", "Account invitations" }
+                            if let Some(note) = &invitation_view_note {
+                                p { class: "ad-muted", "{note}" }
+                            } else {
+                                if let Some(note) = &invitation_manage {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                match view((*invitations_now).as_ref()) {
+                                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                                    View::Fail(error) => rsx! { {fail_block(error, invitations_retry)} },
+                                    View::Ready(None) => rsx! {},
+                                    View::Ready(Some(list)) => rsx! {
+                                        if list.is_empty() {
+                                            p { class: "ad-muted", "No account invitations yet." }
+                                        } else {
+                                            ul { class: "ad-list",
+                                                for invitation in list.iter() {
+                                                    li { class: "ad-row",
+                                                        span { class: "ad-row-title", "{invitation.email}" }
+                                                        span { class: "ad-muted", "{invitation_row(invitation).sub}" }
+                                                        span { class: "ad-row-amount", "{invitation_row(invitation).amount}" }
+                                                        {invitation_row_actions(access, invitation, invitation_want, invitation_receipt, invitation_failed, invitation_busy)}
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                }
+                                div { class: "ad-actions",
+                                    label { class: "ad-label", for: "ad-invite-person", "Person ID" }
+                                    input {
+                                        id: "ad-invite-person",
+                                        class: "ad-input",
+                                        value: "{invite_person_now}",
+                                        disabled: invite_busy || invitation_denied,
+                                        oninput: move |event| {
+                                            let mut value = invite_person;
+                                            value.set(event.value());
+                                        },
+                                    }
+                                    label { class: "ad-label", for: "ad-invite-role", "Business role" }
+                                    input {
+                                        id: "ad-invite-role",
+                                        class: "ad-input",
+                                        value: "{invite_role_now}",
+                                        disabled: invite_busy || invitation_denied,
+                                        oninput: move |event| {
+                                            let mut value = invite_role;
+                                            value.set(event.value());
+                                        },
+                                    }
+                                    label { class: "ad-label", for: "ad-invite-scope", "Scope (holding, branch or department)" }
+                                    input {
+                                        id: "ad-invite-scope",
+                                        class: "ad-input",
+                                        value: "{invite_scope_now}",
+                                        disabled: invite_busy || invitation_denied,
+                                        oninput: move |event| {
+                                            let mut value = invite_scope;
+                                            value.set(event.value());
+                                        },
+                                    }
+                                    label { class: "ad-label", for: "ad-invite-expires", "Access expiry (YYYY-MM-DD)" }
+                                    input {
+                                        id: "ad-invite-expires",
+                                        class: "ad-input",
+                                        value: "{invite_expires_now}",
+                                        disabled: invite_busy || invitation_denied,
+                                        oninput: move |event| {
+                                            let mut value = invite_expires;
+                                            value.set(event.value());
+                                        },
+                                    }
+                                    div { class: "ad-action-row",
+                                        button {
+                                            class: "ad-btn ad-btn-ghost",
+                                            disabled: invite_busy || invitation_denied || !invite_ready_now,
+                                            onclick: on_invite,
+                                            "Send invitation"
+                                        }
+                                    }
+                                    if invite_busy {
+                                        p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                    }
+                                    if let Some(error) = &invite_failed_now {
+                                        {write_fail(error, invite_refresh)}
+                                    }
+                                    if let Some(change) = &invite_receipt_now {
+                                        p { class: "ad-muted", role: "status", "{invite_line(change)}" }
+                                    }
+                                    if invitation_busy {
+                                        p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                    }
+                                    if let Some(error) = &invitation_failed_now {
+                                        {write_fail(error, invitation_refresh)}
+                                    }
+                                    if let Some(change) = &invitation_receipt_now {
+                                        p { class: "ad-muted", role: "status", "{invitation_change_line(change)}" }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct TechPreviewDraft {
+    draft: ProvisioningDraft,
+    key: String,
+}
+
+#[derive(Clone)]
+struct TechApplyDraft {
+    draft: ProvisioningDraft,
+    token: String,
+    key: String,
+}
+
+#[derive(Clone)]
+struct TechRetryDraft {
+    id: String,
+    expected_version: i64,
+    key: String,
+}
+
+#[derive(Clone)]
+struct TechFieldPreviewDraft {
+    draft: FieldSyncDraft,
+    key: String,
+}
+
+#[derive(Clone)]
+struct TechFieldSyncDraft {
+    draft: FieldSyncDraft,
+    token: String,
+    key: String,
+}
+
+#[allow(non_snake_case)]
+pub fn TechnologyWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let page = p.get_technology_workspace().await?;
+            let access = p.access().await?;
+            Ok((page, access))
+        }
+    });
+    let engagements = use_signal(String::new);
+    let source_kind = use_signal(|| "position".to_owned());
+    let package_id = use_signal(String::new);
+    let revision = use_signal(String::new);
+    let exclude = use_signal(String::new);
+    let valid_until = use_signal(String::new);
+    let restore_access = use_signal(|| false);
+    let revoke_only = use_signal(|| false);
+    let revoke_ids = use_signal(String::new);
+    let reason = use_signal(String::new);
+    let preview_draft = use_signal(|| None::<TechPreviewDraft>);
+    let previewed_draft = use_signal(|| None::<ProvisioningDraft>);
+    let held_preview = use_signal(|| None::<ProvisioningPreview>);
+    let preview_failed = use_signal(|| None::<AdminError>);
+    let preview_applied = use_signal(|| None::<String>);
+    let apply_draft = use_signal(|| None::<TechApplyDraft>);
+    let apply_receipt = use_signal(|| None::<ProvisioningChange>);
+    let apply_failed = use_signal(|| None::<AdminError>);
+    let apply_applied = use_signal(|| None::<String>);
+    let retry_draft = use_signal(|| None::<TechRetryDraft>);
+    let retry_receipt = use_signal(|| None::<ProvisioningChange>);
+    let retry_failed = use_signal(|| None::<AdminError>);
+    let retry_applied = use_signal(|| None::<String>);
+    let field_connection = use_signal(String::new);
+    let field_person = use_signal(String::new);
+    let field_direction = use_signal(|| "read".to_owned());
+    let field_reason = use_signal(String::new);
+    let field_preview_draft = use_signal(|| None::<TechFieldPreviewDraft>);
+    let field_previewed_draft = use_signal(|| None::<FieldSyncDraft>);
+    let field_held_preview = use_signal(|| None::<FieldSyncPreview>);
+    let field_preview_failed = use_signal(|| None::<AdminError>);
+    let field_preview_applied = use_signal(|| None::<String>);
+    let field_sync_draft = use_signal(|| None::<TechFieldSyncDraft>);
+    let field_receipt = use_signal(|| None::<FieldSyncReceipt>);
+    let field_sync_failed = use_signal(|| None::<AdminError>);
+    let field_sync_applied = use_signal(|| None::<String>);
+    let second = port.clone();
+    let preview_write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match preview_draft.read().clone() {
+                Some(want) => p
+                    .preview_provisioning(&want.draft, &want.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let third = port.clone();
+    let apply_write = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match apply_draft.read().clone() {
+                Some(want) => {
+                    p.apply_provisioning(&want.draft, &want.token, &want.key)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let fourth = port.clone();
+    let retry_write = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match retry_draft.read().clone() {
+                Some(want) => {
+                    p.retry_provisioning(&want.id, want.expected_version, &want.key)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let fifth = port.clone();
+    let field_preview_write = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            match field_preview_draft.read().clone() {
+                Some(want) => p
+                    .preview_field_sync(&want.draft, &want.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let sixth = port.clone();
+    let field_sync_write = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            match field_sync_draft.read().clone() {
+                Some(want) => {
+                    p.sync_fields(&want.draft, &want.token, &want.key)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut preview_draft = preview_draft;
+        let mut previewed_draft = previewed_draft;
+        let mut held_preview = held_preview;
+        let mut preview_failed = preview_failed;
+        let mut preview_applied = preview_applied;
+        let Some(want) = preview_draft.read().clone() else {
+            return;
+        };
+        let done = {
+            let got = preview_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(preview)) => Some(Ok(preview.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else { return };
+        match done {
+            Ok(Some(preview)) => {
+                if preview_applied.read().as_deref() == Some(preview.token.as_str()) {
+                    return;
+                }
+                preview_applied.set(Some(preview.token.clone()));
+                previewed_draft.set(Some(want.draft));
+                held_preview.set(Some(preview));
+                preview_failed.set(None);
+                preview_draft.set(None);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                preview_failed.set(Some(error));
+                preview_draft.set(None);
+            }
+        }
+    });
+    use_effect(move || {
+        let mut apply_draft = apply_draft;
+        let mut apply_receipt = apply_receipt;
+        let mut apply_failed = apply_failed;
+        let mut apply_applied = apply_applied;
+        let mut held_preview = held_preview;
+        let mut previewed_draft = previewed_draft;
+        if apply_draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = apply_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else { return };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!(
+                    "{}:{}:{}",
+                    change.id,
+                    change.status,
+                    change.reviews.len()
+                );
+                if apply_applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                apply_applied.set(Some(fingerprint));
+                apply_receipt.set(Some(change));
+                apply_failed.set(None);
+                apply_draft.set(None);
+                held_preview.set(None);
+                previewed_draft.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                apply_failed.set(Some(error));
+                apply_draft.set(None);
+            }
+        }
+    });
+    use_effect(move || {
+        let mut retry_draft = retry_draft;
+        let mut retry_receipt = retry_receipt;
+        let mut retry_failed = retry_failed;
+        let mut retry_applied = retry_applied;
+        if retry_draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = retry_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else { return };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!("{}:{}", change.id, change.status);
+                if retry_applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                retry_applied.set(Some(fingerprint));
+                retry_receipt.set(Some(change));
+                retry_failed.set(None);
+                retry_draft.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                retry_failed.set(Some(error));
+                retry_draft.set(None);
+            }
+        }
+    });
+    use_effect(move || {
+        let mut field_preview_draft = field_preview_draft;
+        let mut field_previewed_draft = field_previewed_draft;
+        let mut field_held_preview = field_held_preview;
+        let mut field_preview_failed = field_preview_failed;
+        let mut field_preview_applied = field_preview_applied;
+        let Some(want) = field_preview_draft.read().clone() else {
+            return;
+        };
+        let done = {
+            let got = field_preview_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(preview)) => Some(Ok(preview.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else { return };
+        match done {
+            Ok(Some(preview)) => {
+                if field_preview_applied.read().as_deref() == Some(preview.token.as_str()) {
+                    return;
+                }
+                field_preview_applied.set(Some(preview.token.clone()));
+                field_previewed_draft.set(Some(want.draft));
+                field_held_preview.set(Some(preview));
+                field_preview_failed.set(None);
+                field_preview_draft.set(None);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                field_preview_failed.set(Some(error));
+                field_preview_draft.set(None);
+            }
+        }
+    });
+    use_effect(move || {
+        let mut field_sync_draft = field_sync_draft;
+        let mut field_receipt = field_receipt;
+        let mut field_sync_failed = field_sync_failed;
+        let mut field_sync_applied = field_sync_applied;
+        let mut field_held_preview = field_held_preview;
+        let mut field_previewed_draft = field_previewed_draft;
+        if field_sync_draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = field_sync_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(receipt)) => Some(Ok(receipt.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else { return };
+        match done {
+            Ok(Some(receipt)) => {
+                let fingerprint = match &receipt {
+                    FieldSyncReceipt::Read { id, token, .. } => {
+                        format!("read:{id}:{token}")
+                    }
+                    FieldSyncReceipt::Write {
+                        id,
+                        review_id,
+                        status,
+                    } => format!("write:{id}:{review_id}:{status}"),
+                };
+                if field_sync_applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                field_sync_applied.set(Some(fingerprint));
+                field_receipt.set(Some(receipt));
+                field_sync_failed.set(None);
+                field_sync_draft.set(None);
+                field_held_preview.set(None);
+                field_previewed_draft.set(None);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                field_sync_failed.set(Some(error));
+                field_sync_draft.set(None);
+            }
+        }
+    });
+    let on_preview = {
+        let preview_draft = preview_draft;
+        let preview_failed = preview_failed;
+        Callback::new(move |_: MouseEvent| {
+            let mut preview_draft = preview_draft;
+            let mut preview_failed = preview_failed;
+            if preview_draft.read().is_some() {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok((_, access))) => Some(access.clone()),
+                    _ => None,
+                }
+            };
+            let Some(access) = held else { return };
+            if tech_provision_note(&access).is_some() {
+                return;
+            }
+            let Some(draft) = tech_draft(
+                &engagements.read().clone(),
+                &source_kind.read().clone(),
+                &package_id.read().clone(),
+                &revision.read().clone(),
+                &exclude.read().clone(),
+                &valid_until.read().clone(),
+                *restore_access.read(),
+                *revoke_only.read(),
+                &revoke_ids.read().clone(),
+                &reason.read().clone(),
+            ) else {
+                return;
+            };
+            let key = tech_preview_key(&draft);
+            preview_failed.set(None);
+            preview_draft.set(Some(TechPreviewDraft { draft, key }));
+        })
+    };
+    let on_apply = {
+        let apply_draft = apply_draft;
+        let apply_receipt = apply_receipt;
+        let apply_failed = apply_failed;
+        Callback::new(move |_: MouseEvent| {
+            let mut apply_draft = apply_draft;
+            let mut apply_receipt = apply_receipt;
+            let mut apply_failed = apply_failed;
+            if apply_draft.read().is_some() {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok((_, access))) => Some(access.clone()),
+                    _ => None,
+                }
+            };
+            let Some(access) = held else { return };
+            if tech_provision_note(&access).is_some() {
+                return;
+            }
+            let Some(draft) = previewed_draft.read().clone() else {
+                return;
+            };
+            let Some(preview) = held_preview.read().clone() else {
+                return;
+            };
+            let key = tech_apply_key(&draft, &preview.token);
+            apply_receipt.set(None);
+            apply_failed.set(None);
+            apply_draft.set(Some(TechApplyDraft {
+                draft,
+                token: preview.token,
+                key,
+            }));
+        })
+    };
+    let on_retry = {
+        let retry_draft = retry_draft;
+        let retry_receipt = retry_receipt;
+        let retry_failed = retry_failed;
+        Callback::new(move |(id, expected_version): (String, i64)| {
+            let mut retry_draft = retry_draft;
+            let mut retry_receipt = retry_receipt;
+            let mut retry_failed = retry_failed;
+            if retry_draft.read().is_some() {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok((page, access))) => {
+                        let row = page
+                            .operations
+                            .iter()
+                            .find(|row| row.id == id && row.version == expected_version)
+                            .cloned();
+                        row.map(|row| (row, access.clone()))
+                    }
+                    _ => None,
+                }
+            };
+            let Some((row, access)) = held else {
+                return;
+            };
+            if tech_retry_note(&access, &row).is_some() {
+                return;
+            }
+            let key = tech_retry_key(&row.id, row.version);
+            retry_receipt.set(None);
+            retry_failed.set(None);
+            retry_draft.set(Some(TechRetryDraft {
+                id: row.id,
+                expected_version: row.version,
+                key,
+            }));
+        })
+    };
+    let on_field_preview = {
+        let field_preview_draft = field_preview_draft;
+        let field_preview_failed = field_preview_failed;
+        let field_connection = field_connection;
+        let field_person = field_person;
+        let field_direction = field_direction;
+        let field_reason = field_reason;
+        Callback::new(move |_: MouseEvent| {
+            let mut field_preview_draft = field_preview_draft;
+            let mut field_preview_failed = field_preview_failed;
+            if field_preview_draft.read().is_some() {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok((_, access))) => Some(access.clone()),
+                    _ => None,
+                }
+            };
+            let Some(access) = held else { return };
+            if tech_field_note(&access).is_some() {
+                return;
+            }
+            let Some(draft) = tech_field_draft(
+                &field_connection.read().clone(),
+                &field_person.read().clone(),
+                &field_direction.read().clone(),
+                &field_reason.read().clone(),
+            ) else {
+                return;
+            };
+            let key = tech_field_preview_key(&draft);
+            field_preview_failed.set(None);
+            field_preview_draft.set(Some(TechFieldPreviewDraft { draft, key }));
+        })
+    };
+    let on_field_sync = {
+        let field_sync_draft = field_sync_draft;
+        let field_receipt = field_receipt;
+        let field_sync_failed = field_sync_failed;
+        Callback::new(move |_: MouseEvent| {
+            let mut field_sync_draft = field_sync_draft;
+            let mut field_receipt = field_receipt;
+            let mut field_sync_failed = field_sync_failed;
+            if field_sync_draft.read().is_some() {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok((_, access))) => Some(access.clone()),
+                    _ => None,
+                }
+            };
+            let Some(access) = held else { return };
+            if tech_field_note(&access).is_some() {
+                return;
+            }
+            let Some(draft) = field_previewed_draft.read().clone() else {
+                return;
+            };
+            let Some(preview) = field_held_preview.read().clone() else {
+                return;
+            };
+            let key = tech_field_sync_key(&draft, &preview.token);
+            field_receipt.set(None);
+            field_sync_failed.set(None);
+            field_sync_draft.set(Some(TechFieldSyncDraft {
+                draft,
+                token: preview.token,
+                key,
+            }));
+        })
+    };
+    let got = workspace.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+    });
+    let refresh = {
+        let apply_failed = apply_failed;
+        let preview_failed = preview_failed;
+        let retry_failed = retry_failed;
+        Callback::new(move |_: ()| {
+            let mut apply_failed = apply_failed;
+            let mut preview_failed = preview_failed;
+            let mut retry_failed = retry_failed;
+            apply_failed.set(None);
+            preview_failed.set(None);
+            retry_failed.set(None);
+            let mut w = workspace;
+            w.restart();
+        })
+    };
+    let engagements_now = engagements.read().clone();
+    let source_now = source_kind.read().clone();
+    let package_now = package_id.read().clone();
+    let revision_now = revision.read().clone();
+    let exclude_now = exclude.read().clone();
+    let valid_until_now = valid_until.read().clone();
+    let restore_now = *restore_access.read();
+    let revoke_only_now = *revoke_only.read();
+    let revoke_ids_now = revoke_ids.read().clone();
+    let reason_now = reason.read().clone();
+    let busy = preview_draft.read().is_some()
+        || apply_draft.read().is_some()
+        || retry_draft.read().is_some();
+    let held_preview_now = held_preview.read().clone();
+    let apply_receipt_now = apply_receipt.read().clone();
+    let apply_failed_now = apply_failed.read().clone();
+    let preview_failed_now = preview_failed.read().clone();
+    let retry_receipt_now = retry_receipt.read().clone();
+    let retry_failed_now = retry_failed.read().clone();
+    let field_connection_now = field_connection.read().clone();
+    let field_person_now = field_person.read().clone();
+    let field_direction_now = field_direction.read().clone();
+    let field_reason_now = field_reason.read().clone();
+    let busy_field = field_preview_draft.read().is_some() || field_sync_draft.read().is_some();
+    let field_held_preview_now = field_held_preview.read().clone();
+    let field_receipt_now = field_receipt.read().clone();
+    let field_sync_failed_now = field_sync_failed.read().clone();
+    let field_preview_failed_now = field_preview_failed.read().clone();
+    let field_receipt_line = match &field_receipt_now {
+        Some(FieldSyncReceipt::Read { id, impact, .. }) => Some(format!(
+            "Person {id} synced from the directory — {} added, {} removed, {} access removed.",
+            impact.members_added.len(),
+            impact.members_removed.len(),
+            impact.access_removed.len()
+        )),
+        Some(FieldSyncReceipt::Write {
+            id,
+            review_id,
+            status,
+        }) => Some(format!(
+            "Directory operation {id} {status} — review {review_id}."
+        )),
+        None => None,
+    };
+    let field_refresh = {
+        let field_preview_failed = field_preview_failed;
+        let field_sync_failed = field_sync_failed;
+        Callback::new(move |_: ()| {
+            let mut field_preview_failed = field_preview_failed;
+            let mut field_sync_failed = field_sync_failed;
+            field_preview_failed.set(None);
+            field_sync_failed.set(None);
+            let mut w = workspace;
+            w.restart();
+        })
+    };
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Technology provisioning", &holding_slug)}
+            section { class: "ad-card", aria_label: "Technology provisioning workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready((page, access)) => {
+                        let ready = tech_draft_ready(
+                            &engagements_now,
+                            &source_now,
+                            &package_now,
+                            &revision_now,
+                            &exclude_now,
+                            &valid_until_now,
+                            restore_now,
+                            revoke_only_now,
+                            &revoke_ids_now,
+                            &reason_now,
+                        );
+                        let note = tech_provision_note(access);
+                        let field_ready = tech_field_draft_ready(
+                            &field_connection_now,
+                            &field_person_now,
+                            &field_direction_now,
+                            &field_reason_now,
+                        );
+                        let field_note = tech_field_note(access);
+                        let retry_rows: Vec<(String, i64, Option<String>)> = page
+                            .operations
+                            .iter()
+                            .filter(|row| row.resumable())
+                            .map(|row| (row.id.clone(), row.version, tech_retry_note(access, row)))
+                            .collect();
+                        rsx! {
+                            {tech_workspace_view(page)}
+                            if !retry_rows.is_empty() {
+                                div { class: "ad-actions",
+                                    h2 { class: "ad-h2", "Resume operations" }
+                                    for (op_id, op_version, op_note) in retry_rows {
+                                        div { class: "ad-action-row",
+                                            span { class: "ad-row-title", "{op_id}" }
+                                            if let Some(op_note) = &op_note {
+                                                span { class: "ad-muted", "{op_note}" }
+                                            }
+                                            button {
+                                                class: "ad-btn ad-btn-ghost",
+                                                disabled: busy || op_note.is_some(),
+                                                onclick: move |_| on_retry.call((op_id.clone(), op_version)),
+                                                "Retry operation"
+                                            }
+                                        }
+                                    }
+                                    if busy {
+                                        p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                    }
+                                    if let Some(error) = &retry_failed_now {
+                                        {write_fail(error, refresh)}
+                                    }
+                                    if let Some(change) = &retry_receipt_now {
+                                        p { class: "ad-muted", role: "status",
+                                            "Operation {change.id} {change.status} saved."
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "ad-actions",
+                                h2 { class: "ad-h2", "Preview provisioning" }
+                                label { class: "ad-label", for: "ad-tech-engagements", "Engagement IDs" }
+                                input {
+                                    id: "ad-tech-engagements",
+                                    class: "ad-input",
+                                    value: "{engagements_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = engagements;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-tech-source", "Source" }
+                                select {
+                                    id: "ad-tech-source",
+                                    class: "ad-input",
+                                    disabled: busy,
+                                    onchange: move |event| {
+                                        let mut value = source_kind;
+                                        value.set(event.value());
+                                    },
+                                    option { value: "position", selected: source_now == "position", "Position" }
+                                    option { value: "supplemental", selected: source_now == "supplemental", "Supplemental package" }
+                                }
+                                label { class: "ad-label", for: "ad-tech-package", "Package ID" }
+                                input {
+                                    id: "ad-tech-package",
+                                    class: "ad-input",
+                                    value: "{package_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = package_id;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-tech-revision", "Package revision" }
+                                input {
+                                    id: "ad-tech-revision",
+                                    class: "ad-input",
+                                    value: "{revision_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = revision;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-tech-exclude", "Exclude resources" }
+                                input {
+                                    id: "ad-tech-exclude",
+                                    class: "ad-input",
+                                    value: "{exclude_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = exclude;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-tech-valid-until", "Access expiry (ms)" }
+                                input {
+                                    id: "ad-tech-valid-until",
+                                    class: "ad-input",
+                                    value: "{valid_until_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = valid_until;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-tech-restore", "Restore previous access" }
+                                input {
+                                    id: "ad-tech-restore",
+                                    r#type: "checkbox",
+                                    checked: restore_now,
+                                    disabled: busy,
+                                    onchange: move |event| {
+                                        let mut value = restore_access;
+                                        value.set(event.checked());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-tech-revoke-only", "Revoke only" }
+                                input {
+                                    id: "ad-tech-revoke-only",
+                                    r#type: "checkbox",
+                                    checked: revoke_only_now,
+                                    disabled: busy,
+                                    onchange: move |event| {
+                                        let mut value = revoke_only;
+                                        value.set(event.checked());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-tech-revoke-ids", "Revoke application IDs" }
+                                input {
+                                    id: "ad-tech-revoke-ids",
+                                    class: "ad-input",
+                                    value: "{revoke_ids_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = revoke_ids;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-tech-reason", "Reason" }
+                                input {
+                                    id: "ad-tech-reason",
+                                    class: "ad-input",
+                                    value: "{reason_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || !ready || note.is_some(),
+                                        onclick: on_preview,
+                                        "Preview provisioning"
+                                    }
+                                }
+                                if busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(error) = &preview_failed_now {
+                                    {write_fail(error, refresh)}
+                                }
+                                if let Some(preview) = &held_preview_now {
+                                    {tech_preview_view(preview)}
+                                    div { class: "ad-action-row",
+                                        button {
+                                            class: "ad-btn",
+                                            disabled: busy || note.is_some(),
+                                            onclick: on_apply,
+                                            "Apply provisioning"
+                                        }
+                                    }
+                                }
+                                if let Some(error) = &apply_failed_now {
+                                    {write_fail(error, refresh)}
+                                }
+                                if let Some(change) = &apply_receipt_now {
+                                    p { class: "ad-muted", role: "status",
+                                        "Provisioning operation {change.id} {change.status} — {change.reviews.len()} reviews queued."
+                                    }
+                                }
+                            }
+                            div { class: "ad-actions",
+                                h2 { class: "ad-h2", "Sync directory fields" }
+                                label { class: "ad-label", for: "ad-tech-field-connection", "Directory connection ID" }
+                                input {
+                                    id: "ad-tech-field-connection",
+                                    class: "ad-input",
+                                    value: "{field_connection_now}",
+                                    disabled: busy_field,
+                                    oninput: move |event| {
+                                        let mut value = field_connection;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-tech-field-person", "Person ID" }
+                                input {
+                                    id: "ad-tech-field-person",
+                                    class: "ad-input",
+                                    value: "{field_person_now}",
+                                    disabled: busy_field,
+                                    oninput: move |event| {
+                                        let mut value = field_person;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-tech-field-direction", "Direction" }
+                                select {
+                                    id: "ad-tech-field-direction",
+                                    class: "ad-input",
+                                    disabled: busy_field,
+                                    onchange: move |event| {
+                                        let mut value = field_direction;
+                                        value.set(event.value());
+                                    },
+                                    option { value: "read", selected: field_direction_now == "read", "Read from directory" }
+                                    option { value: "write", selected: field_direction_now == "write", "Write to directory" }
+                                }
+                                label { class: "ad-label", for: "ad-tech-field-reason", "Reason" }
+                                input {
+                                    id: "ad-tech-field-reason",
+                                    class: "ad-input",
+                                    value: "{field_reason_now}",
+                                    disabled: busy_field,
+                                    oninput: move |event| {
+                                        let mut value = field_reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &field_note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy_field || !field_ready || field_note.is_some(),
+                                        onclick: on_field_preview,
+                                        "Preview field sync"
+                                    }
+                                }
+                                if busy_field {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(error) = &field_preview_failed_now {
+                                    {write_fail(error, field_refresh)}
+                                }
+                                if let Some(preview) = &field_held_preview_now {
+                                    {tech_field_preview_view(preview)}
+                                    div { class: "ad-action-row",
+                                        button {
+                                            class: "ad-btn",
+                                            disabled: busy_field || field_note.is_some(),
+                                            onclick: on_field_sync,
+                                            "Sync fields"
+                                        }
+                                    }
+                                }
+                                if let Some(error) = &field_sync_failed_now {
+                                    {write_fail(error, field_refresh)}
+                                }
+                                if let Some(line) = &field_receipt_line {
+                                    p { class: "ad-muted", role: "status", "{line}" }
+                                }
+                            }
+                        }
+                    },
                 }
             }
         }
@@ -5168,6 +8862,1526 @@ pub fn BillingStatementRecord(port: Arc<dyn AdminPort>, holding_slug: String, id
 }
 
 #[allow(non_snake_case)]
+fn readiness_detail_view(workspace: &ReadinessWorkspace) -> Element {
+    let inputs = &workspace.inputs;
+    let setup_accepted = if inputs.setup_accepted { "Accepted" } else { "Pending" };
+    let currency = if inputs.currency_compatible { "Compatible" } else { "Incompatible" };
+    rsx! {
+        div { class: "ad-actions",
+            h2 { class: "ad-h2", "Release acceptance · {workspace.state}" }
+            {field("Scope", &inputs.scope_version)}
+            {field("Build", &inputs.software_version)}
+            {field("Configuration revision", &inputs.configuration_revision.to_string())}
+            {field("Setup version", &inputs.setup_version.to_string())}
+            {field("Company setup", setup_accepted)}
+            {field("Establishments", &inputs.establishment_count.to_string())}
+            {field("Currency and payroll jurisdiction", currency)}
+            if let Some(release) = &workspace.release {
+                {field("Release", &release.id)}
+                {field("Release version", &release.version.to_string())}
+                {field("Submitted by", &release.requested_by)}
+                {field("Submission reason", &release.reason)}
+                {field("Scope", &release.scope_version)}
+                {field("Build", &release.software_version)}
+                {field("Configuration revision", &release.configuration_revision.to_string())}
+                {field("Setup version", &release.setup_version.to_string())}
+                {field("Evidence SHA-256", &release.evidence_sha256)}
+                {field("Revoked at", &release.revoked_at.map(|value| value.to_string()).unwrap_or_default())}
+                {field("Created at", &release.created_at.to_string())}
+                p { class: "ad-label", "Submitted evidence" }
+                {row_list(&release.evidence.iter().map(readiness_evidence_row).collect::<Vec<_>>())}
+            }
+            p { class: "ad-label", "Independent review gates" }
+            {row_list(&workspace.gates.iter().map(readiness_gate_row).collect::<Vec<_>>())}
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ReadinessSubmitAction {
+    draft: ReadinessSubmitDraft,
+    key: String,
+}
+
+#[derive(Clone)]
+struct ReadinessReviewAction {
+    id: String,
+    draft: ReadinessReviewDraft,
+    key: String,
+}
+
+#[derive(Clone)]
+struct ReadinessRevokeAction {
+    id: String,
+    draft: ReadinessRevokeDraft,
+    key: String,
+}
+
+fn readiness_evidence_input(
+    criterion_id: &str,
+    permission: &str,
+    summary_value: String,
+    files_value: String,
+    mut summaries: Signal<BTreeMap<String, String>>,
+    mut files: Signal<BTreeMap<String, String>>,
+    busy: bool,
+) -> Element {
+    let summary_for = criterion_id.to_owned();
+    let files_for = criterion_id.to_owned();
+    let summary_id = format!("ad-readiness-summary-{criterion_id}");
+    let files_id = format!("ad-readiness-files-{criterion_id}");
+    rsx! {
+        div { class: "ad-field",
+            label { class: "ad-label", r#for: "{summary_id}", "{criterion_id} · {permission} evidence summary" }
+            input {
+                id: "{summary_id}",
+                class: "ad-input",
+                value: "{summary_value}",
+                disabled: busy,
+                oninput: move |event| {
+                    let mut summaries = summaries;
+                    summaries.write().insert(summary_for.clone(), event.value());
+                },
+            }
+            label { class: "ad-label", r#for: "{files_id}", "Files, one per line as reference|sha256" }
+            textarea {
+                id: "{files_id}",
+                class: "ad-input",
+                rows: "3",
+                value: "{files_value}",
+                disabled: busy,
+                oninput: move |event| {
+                    let mut files = files;
+                    files.write().insert(files_for.clone(), event.value());
+                },
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ReadinessWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_readiness_workspace().await }
+    });
+    let scope_text = use_signal(String::new);
+    let software_text = use_signal(String::new);
+    let config_text = use_signal(String::new);
+    let setup_text = use_signal(String::new);
+    let submit_reason = use_signal(String::new);
+    let summaries = use_signal(BTreeMap::<String, String>::new);
+    let files = use_signal(BTreeMap::<String, String>::new);
+    let review_criterion = use_signal(String::new);
+    let review_state = use_signal(|| "passed".to_owned());
+    let review_reason = use_signal(String::new);
+    let revoke_reason = use_signal(String::new);
+    let seeded = use_signal(|| false);
+    let seeded_release = use_signal(|| None::<String>);
+    let mut submit_action = use_signal(|| None::<ReadinessSubmitAction>);
+    let mut review_action = use_signal(|| None::<ReadinessReviewAction>);
+    let mut revoke_action = use_signal(|| None::<ReadinessRevokeAction>);
+    let mut submit_receipt = use_signal(|| None::<ReadinessSubmitReceipt>);
+    let mut review_receipt = use_signal(|| None::<ReadinessReviewReceipt>);
+    let mut revoke_receipt = use_signal(|| None::<ReadinessRevokeReceipt>);
+    let mut failed_submit = use_signal(|| None::<AdminError>);
+    let mut failed_review = use_signal(|| None::<AdminError>);
+    let mut failed_revoke = use_signal(|| None::<AdminError>);
+    let mut applied_submit = use_signal(|| None::<String>);
+    let mut applied_review = use_signal(|| None::<String>);
+    let mut applied_revoke = use_signal(|| None::<String>);
+    use_effect(move || {
+        let mut scope_text = scope_text;
+        let mut software_text = software_text;
+        let mut config_text = config_text;
+        let mut setup_text = setup_text;
+        let mut review_criterion = review_criterion;
+        let mut seeded = seeded;
+        if *seeded.read() {
+            return;
+        }
+        let got = workspace.read();
+        if let Some(Ok(page)) = (*got).as_ref() {
+            scope_text.set(page.inputs.scope_version.clone());
+            software_text.set(page.inputs.software_version.clone());
+            config_text.set(page.inputs.configuration_revision.to_string());
+            setup_text.set(page.inputs.setup_version.to_string());
+            if let Some(first_gate) = page.gates.first() {
+                review_criterion.set(first_gate.id.clone());
+            }
+            seeded.set(true);
+        }
+    });
+    use_effect(move || {
+        let mut seeded_release = seeded_release;
+        let mut summaries = summaries;
+        let mut files = files;
+        let got = workspace.read();
+        let Some(Ok(page)) = (*got).as_ref() else {
+            return;
+        };
+        let Some(release) = &page.release else {
+            return;
+        };
+        if seeded_release.read().as_deref() == Some(release.id.as_str()) {
+            return;
+        }
+        let mut next_summaries = BTreeMap::new();
+        let mut next_files = BTreeMap::new();
+        for entry in &release.evidence {
+            next_summaries.insert(entry.criterion_id.clone(), entry.summary.clone());
+            next_files.insert(entry.criterion_id.clone(), readiness_files_render(&entry.files));
+        }
+        summaries.set(next_summaries);
+        files.set(next_files);
+        seeded_release.set(Some(release.id.clone()));
+    });
+    let second = port.clone();
+    let submit_write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = submit_action.read().clone();
+            match current {
+                Some(want) => p.submit_readiness_release(&want.draft, &want.key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut submit_action = submit_action;
+        let mut submit_receipt = submit_receipt;
+        let mut failed_submit = failed_submit;
+        let mut applied_submit = applied_submit;
+        if submit_action.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = submit_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!("{}:{}:{}", change.id, change.state, change.version);
+                if applied_submit.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied_submit.set(Some(fingerprint));
+                submit_receipt.set(Some(change));
+                failed_submit.set(None);
+                submit_action.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed_submit.set(Some(error));
+                submit_action.set(None);
+            }
+        }
+    });
+    let third = port.clone();
+    let review_write = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = review_action.read().clone();
+            match current {
+                Some(want) => {
+                    p.review_readiness_release(&want.id, &want.draft, &want.key)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut review_action = review_action;
+        let mut review_receipt = review_receipt;
+        let mut failed_review = failed_review;
+        let mut applied_review = applied_review;
+        if review_action.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = review_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!(
+                    "{}:{}:{}:{}",
+                    change.id, change.criterion_id, change.state, change.version
+                );
+                if applied_review.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied_review.set(Some(fingerprint));
+                review_receipt.set(Some(change));
+                failed_review.set(None);
+                review_action.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed_review.set(Some(error));
+                review_action.set(None);
+            }
+        }
+    });
+    let fourth = port.clone();
+    let revoke_write = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let current = revoke_action.read().clone();
+            match current {
+                Some(want) => {
+                    p.revoke_readiness_release(&want.id, &want.draft, &want.key)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut revoke_action = revoke_action;
+        let mut revoke_receipt = revoke_receipt;
+        let mut failed_revoke = failed_revoke;
+        let mut applied_revoke = applied_revoke;
+        if revoke_action.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = revoke_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!("{}:{}:{}", change.id, change.state, change.version);
+                if applied_revoke.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied_revoke.set(Some(fingerprint));
+                revoke_receipt.set(Some(change));
+                failed_revoke.set(None);
+                revoke_action.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed_revoke.set(Some(error));
+                revoke_action.set(None);
+            }
+        }
+    });
+    let on_submit = {
+        let mut submit_action = submit_action;
+        let mut submit_receipt = submit_receipt;
+        let mut failed_submit = failed_submit;
+        let review_action = review_action;
+        let revoke_action = revoke_action;
+        let workspace = workspace;
+        Callback::new(move |_: MouseEvent| {
+            let mut submit_action = submit_action;
+            let mut submit_receipt = submit_receipt;
+            let mut failed_submit = failed_submit;
+            if submit_action.read().is_some()
+                || review_action.read().is_some()
+                || revoke_action.read().is_some()
+            {
+                return;
+            }
+            let can_submit = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok(page)) => page.can_submit,
+                    _ => false,
+                }
+            };
+            if !can_submit {
+                return;
+            }
+            let Some(draft) = readiness_submit_draft(
+                &scope_text.read().clone(),
+                &software_text.read().clone(),
+                &config_text.read().clone(),
+                &setup_text.read().clone(),
+                &submit_reason.read().clone(),
+                &summaries.read().clone(),
+                &files.read().clone(),
+            ) else {
+                return;
+            };
+            let key = readiness_submit_key(&draft);
+            submit_receipt.set(None);
+            failed_submit.set(None);
+            submit_action.set(Some(ReadinessSubmitAction { draft, key }));
+        })
+    };
+    let on_review = {
+        let mut review_action = review_action;
+        let mut review_receipt = review_receipt;
+        let mut failed_review = failed_review;
+        let submit_action = submit_action;
+        let revoke_action = revoke_action;
+        let workspace = workspace;
+        Callback::new(move |_: MouseEvent| {
+            let mut review_action = review_action;
+            let mut review_receipt = review_receipt;
+            let mut failed_review = failed_review;
+            if submit_action.read().is_some()
+                || review_action.read().is_some()
+                || revoke_action.read().is_some()
+            {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok(page)) => Some(page.clone()),
+                    _ => None,
+                }
+            };
+            let Some(page) = held else {
+                return;
+            };
+            let Some(release) = page.release.clone() else {
+                return;
+            };
+            let criterion_now = {
+                let chosen = review_criterion.read().clone();
+                if chosen.is_empty() {
+                    page.gates.first().map(|gate| gate.id.clone()).unwrap_or_default()
+                } else {
+                    chosen
+                }
+            };
+            let gate = page.gates.iter().find(|gate| gate.id == criterion_now);
+            let Some(gate) = gate else {
+                return;
+            };
+            if readiness_review_note(&page, gate).is_some() {
+                return;
+            }
+            let Some(draft) = readiness_review_draft(
+                release.version,
+                &criterion_now,
+                &review_state.read().clone(),
+                &review_reason.read().clone(),
+            ) else {
+                return;
+            };
+            let key = readiness_review_key(&release.id, &draft);
+            review_receipt.set(None);
+            failed_review.set(None);
+            review_action.set(Some(ReadinessReviewAction {
+                id: release.id,
+                draft,
+                key,
+            }));
+        })
+    };
+    let on_revoke = {
+        let mut revoke_action = revoke_action;
+        let mut revoke_receipt = revoke_receipt;
+        let mut failed_revoke = failed_revoke;
+        let submit_action = submit_action;
+        let review_action = review_action;
+        let workspace = workspace;
+        Callback::new(move |_: MouseEvent| {
+            let mut revoke_action = revoke_action;
+            let mut revoke_receipt = revoke_receipt;
+            let mut failed_revoke = failed_revoke;
+            if submit_action.read().is_some()
+                || review_action.read().is_some()
+                || revoke_action.read().is_some()
+            {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok(page)) => Some(page.clone()),
+                    _ => None,
+                }
+            };
+            let Some(page) = held else {
+                return;
+            };
+            if readiness_revoke_note(page.can_submit, page.release.as_ref()).is_some() {
+                return;
+            }
+            let Some(release) = page.release.clone() else {
+                return;
+            };
+            let Some(draft) =
+                readiness_revoke_draft(release.version, &revoke_reason.read().clone())
+            else {
+                return;
+            };
+            let key = readiness_revoke_key(&release.id, &draft);
+            revoke_receipt.set(None);
+            failed_revoke.set(None);
+            revoke_action.set(Some(ReadinessRevokeAction {
+                id: release.id,
+                draft,
+                key,
+            }));
+        })
+    };
+    let got = workspace.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+    });
+    let refresh = {
+        let failed_submit = failed_submit;
+        let failed_review = failed_review;
+        let failed_revoke = failed_revoke;
+        Callback::new(move |_: ()| {
+            let mut failed_submit = failed_submit;
+            failed_submit.set(None);
+            let mut failed_review = failed_review;
+            failed_review.set(None);
+            let mut failed_revoke = failed_revoke;
+            failed_revoke.set(None);
+            let mut w = workspace;
+            w.restart();
+        })
+    };
+    let scope_now = scope_text.read().clone();
+    let software_now = software_text.read().clone();
+    let config_now = config_text.read().clone();
+    let setup_now = setup_text.read().clone();
+    let submit_reason_now = submit_reason.read().clone();
+    let summaries_now = summaries.read().clone();
+    let files_now = files.read().clone();
+    let review_criterion_now = review_criterion.read().clone();
+    let review_state_now = review_state.read().clone();
+    let review_reason_now = review_reason.read().clone();
+    let revoke_reason_now = revoke_reason.read().clone();
+    let busy = submit_action.read().is_some()
+        || review_action.read().is_some()
+        || revoke_action.read().is_some();
+    let submit_receipt_now = submit_receipt.read().clone();
+    let review_receipt_now = review_receipt.read().clone();
+    let revoke_receipt_now = revoke_receipt.read().clone();
+    let failed_submit_now = failed_submit.read().clone();
+    let failed_review_now = failed_review.read().clone();
+    let failed_revoke_now = failed_revoke.read().clone();
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Business readiness", &holding_slug)}
+            section { class: "ad-card", aria_label: "Business readiness workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(page) => {
+                        let form_scope = ReadinessScope::parse(&scope_now)
+                            .unwrap_or_else(|| ReadinessScope::parse(&page.inputs.scope_version).unwrap_or(ReadinessScope::Production));
+                        let form_criteria: Vec<(String, String)> = form_scope
+                            .criteria()
+                            .iter()
+                            .map(|(id, permission)| ((*id).to_owned(), (*permission).to_owned()))
+                            .collect();
+                        let submit_note = readiness_submit_note(page.can_submit);
+                        let revoke_note = readiness_revoke_note(page.can_submit, page.release.as_ref());
+                        let held_version = page.release.as_ref().map(|release| release.version).unwrap_or(0);
+                        let effective_criterion = if review_criterion_now.is_empty() {
+                            page.gates.first().map(|gate| gate.id.clone()).unwrap_or_default()
+                        } else {
+                            review_criterion_now.clone()
+                        };
+                        let selected_gate = page.gates.iter().find(|gate| gate.id == effective_criterion);
+                        let review_note = selected_gate.and_then(|gate| readiness_review_note(page, gate));
+                        let submit_ok = readiness_submit_ready(
+                            &scope_now,
+                            &software_now,
+                            &config_now,
+                            &setup_now,
+                            &submit_reason_now,
+                            &summaries_now,
+                            &files_now,
+                        );
+                        let review_ok = readiness_review_ready(held_version, &effective_criterion, &review_state_now, &review_reason_now);
+                        let revoke_ok = readiness_revoke_ready(held_version, &revoke_reason_now);
+                        rsx! {
+                            {readiness_detail_view(page)}
+                            if !page.blockers.is_empty() {
+                                div { class: "ad-actions",
+                                    p { class: "ad-label", "Open blockers" }
+                                    for blocker in &page.blockers {
+                                        p { class: "ad-muted", "{blocker}" }
+                                    }
+                                }
+                            }
+                            div { class: "ad-actions",
+                                h2 { class: "ad-h2", "Submit release for independent review" }
+                                label { class: "ad-label", r#for: "ad-readiness-scope", "Release scope" }
+                                select {
+                                    id: "ad-readiness-scope",
+                                    class: "ad-input",
+                                    disabled: busy,
+                                    onchange: move |event| {
+                                        let mut value = scope_text;
+                                        value.set(event.value());
+                                    },
+                                    option { value: "thai-hotel-v1-crm-analytics", selected: scope_now == "thai-hotel-v1-crm-analytics", "Thai hotel production scope" }
+                                    option { value: "legal-th-operations-v1", selected: scope_now == "legal-th-operations-v1", "Legal operations scope" }
+                                }
+                                label { class: "ad-label", r#for: "ad-readiness-software", "Software version" }
+                                input {
+                                    id: "ad-readiness-software",
+                                    class: "ad-input",
+                                    value: "{software_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = software_text;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", r#for: "ad-readiness-config", "Expected configuration revision" }
+                                input {
+                                    id: "ad-readiness-config",
+                                    class: "ad-input",
+                                    value: "{config_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = config_text;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", r#for: "ad-readiness-setup", "Expected setup version" }
+                                input {
+                                    id: "ad-readiness-setup",
+                                    class: "ad-input",
+                                    value: "{setup_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = setup_text;
+                                        value.set(event.value());
+                                    },
+                                }
+                                for item in &form_criteria {
+                                    {readiness_evidence_input(
+                                        &item.0,
+                                        &item.1,
+                                        summaries_now.get(&item.0).cloned().unwrap_or_default(),
+                                        files_now.get(&item.0).cloned().unwrap_or_default(),
+                                        summaries,
+                                        files,
+                                        busy,
+                                    )}
+                                }
+                                label { class: "ad-label", r#for: "ad-readiness-submit-reason", "Submission reason" }
+                                input {
+                                    id: "ad-readiness-submit-reason",
+                                    class: "ad-input",
+                                    value: "{submit_reason_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = submit_reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &submit_note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn",
+                                        disabled: busy || !submit_ok || submit_note.is_some(),
+                                        onclick: on_submit,
+                                        "Submit release"
+                                    }
+                                }
+                                if busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(error) = &failed_submit_now {
+                                    {write_fail(error, refresh.clone())}
+                                }
+                                if let Some(change) = &submit_receipt_now {
+                                    p { class: "ad-muted", role: "status", "{readiness_submit_line(change)}" }
+                                }
+                            }
+                            if page.release.is_some() {
+                                div { class: "ad-actions",
+                                    h2 { class: "ad-h2", "Independent review" }
+                                    label { class: "ad-label", r#for: "ad-readiness-criterion", "Criterion" }
+                                    select {
+                                        id: "ad-readiness-criterion",
+                                        class: "ad-input",
+                                        disabled: busy,
+                                        onchange: move |event| {
+                                            let mut value = review_criterion;
+                                            value.set(event.value());
+                                        },
+                                        for gate in &page.gates {
+                                            option { value: "{gate.id}", selected: effective_criterion == gate.id, "{gate.id} · {gate.permission}" }
+                                        }
+                                    }
+                                    label { class: "ad-label", r#for: "ad-readiness-state", "Review state" }
+                                    select {
+                                        id: "ad-readiness-state",
+                                        class: "ad-input",
+                                        disabled: busy,
+                                        onchange: move |event| {
+                                            let mut value = review_state;
+                                            value.set(event.value());
+                                        },
+                                        option { value: "passed", selected: review_state_now == "passed", "Passed" }
+                                        option { value: "pending", selected: review_state_now == "pending", "Pending" }
+                                    }
+                                    label { class: "ad-label", r#for: "ad-readiness-review-reason", "Review reason" }
+                                    input {
+                                        id: "ad-readiness-review-reason",
+                                        class: "ad-input",
+                                        value: "{review_reason_now}",
+                                        disabled: busy,
+                                        oninput: move |event| {
+                                            let mut value = review_reason;
+                                            value.set(event.value());
+                                        },
+                                    }
+                                    if let Some(note) = &review_note {
+                                        p { class: "ad-muted", "{note}" }
+                                    }
+                                    div { class: "ad-action-row",
+                                        button {
+                                            class: "ad-btn",
+                                            disabled: busy || !review_ok || review_note.is_some(),
+                                            onclick: on_review,
+                                            "Record review"
+                                        }
+                                    }
+                                    if let Some(error) = &failed_review_now {
+                                        {write_fail(error, refresh.clone())}
+                                    }
+                                    if let Some(change) = &review_receipt_now {
+                                        p { class: "ad-muted", role: "status", "{readiness_review_line(change)}" }
+                                    }
+                                }
+                                div { class: "ad-actions",
+                                    h2 { class: "ad-h2", "Revoke release acceptance" }
+                                    label { class: "ad-label", r#for: "ad-readiness-revoke-reason", "Revocation reason" }
+                                    input {
+                                        id: "ad-readiness-revoke-reason",
+                                        class: "ad-input",
+                                        value: "{revoke_reason_now}",
+                                        disabled: busy,
+                                        oninput: move |event| {
+                                            let mut value = revoke_reason;
+                                            value.set(event.value());
+                                        },
+                                    }
+                                    if let Some(note) = &revoke_note {
+                                        p { class: "ad-muted", "{note}" }
+                                    }
+                                    div { class: "ad-action-row",
+                                        button {
+                                            class: "ad-btn ad-btn-ghost",
+                                            disabled: busy || !revoke_ok || revoke_note.is_some(),
+                                            onclick: on_revoke,
+                                            "Revoke release"
+                                        }
+                                    }
+                                    if let Some(error) = &failed_revoke_now {
+                                        {write_fail(error, refresh.clone())}
+                                    }
+                                    if let Some(change) = &revoke_receipt_now {
+                                        p { class: "ad-muted", role: "status", "{readiness_revoke_line(change)}" }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn usage_view(row: &ExecutiveUsage) -> Element {
+    let rows = vec![usage_row(row)];
+    rsx! {
+        div { class: "ad-actions",
+            p { class: "ad-label", "Generation jobs" }
+            {row_list(&rows)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn UsageWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let access = use_resource(move || {
+        let p = first.clone();
+        async move { p.access().await }
+    });
+    let mut month = use_signal(String::new);
+    let mut asked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let usage = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = asked.read().clone();
+            match want {
+                Some(want) => p.get_executive_usage(&want).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let load = {
+        let month = month;
+        let mut asked = asked;
+        Callback::new(move |_: MouseEvent| {
+            let now = month.read().trim().to_owned();
+            if !usage_ready(&now) {
+                return;
+            }
+            asked.set(Some(now));
+        })
+    };
+    let month_now = month.read().clone();
+    let ready = usage_ready(&month_now);
+    let got_access = access.read();
+    let access_retry = Callback::new(move |_: ()| {
+        let mut a = access;
+        a.restart();
+    });
+    let got_usage = usage.read();
+    let usage_retry = Callback::new(move |_: ()| {
+        let mut u = usage;
+        u.restart();
+    });
+    let asked_now = asked.read().clone();
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Platform usage", &holding_slug)}
+            section { class: "ad-card", aria_label: "Executive usage workspace",
+                match view((*got_access).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, access_retry),
+                    View::Ready(access) => {
+                        let note = usage_note(access);
+                        let denied = note.is_some();
+                        rsx! {
+                            div { class: "ad-actions",
+                                label { class: "ad-label", for: "ad-usage-month", "UTC month (YYYY-MM)" }
+                                input {
+                                    id: "ad-usage-month",
+                                    class: "ad-input",
+                                    value: "{month_now}",
+                                    disabled: denied,
+                                    oninput: move |event| {
+                                        let mut value = month;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn",
+                                        disabled: denied || !ready,
+                                        onclick: load,
+                                        "Load usage"
+                                    }
+                                }
+                            }
+                            match view((*got_usage).as_ref()) {
+                                View::Wait => rsx! {
+                                    if asked_now.is_some() {
+                                        p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" }
+                                    }
+                                },
+                                View::Fail(error) => rsx! { {fail_block(error, usage_retry)} },
+                                View::Ready(None) => rsx! {
+                                    p { class: "ad-muted", "Enter a month, then load the executive generation job count for this company." }
+                                },
+                                View::Ready(Some(row)) => rsx! { {usage_view(row)} },
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct OpsProvisionAction {
+    draft: ProvisionHoldingDraft,
+    key: String,
+}
+
+#[derive(Clone)]
+struct OpsRecoverAction {
+    draft: RecoverDeadLetterDraft,
+    key: String,
+}
+
+#[derive(Clone)]
+struct OpsMigrationAction {
+    draft: RunMigrationDraft,
+    key: String,
+}
+
+fn ops_detail_view(workspace: &OperationsWorkspace) -> Element {
+    let provision = ops_provision_rows(workspace);
+    let slots = ops_slot_rows(workspace);
+    let holdings = ops_holding_rows(workspace);
+    let totals = format!(
+        "{} holdings · {} pending · {} dead-letter · {} claimed",
+        workspace.total_holdings,
+        workspace.total_pending,
+        workspace.total_dead,
+        workspace.total_claimed
+    );
+    rsx! {
+        div {
+            p { class: "ad-muted", "{totals}" }
+            h2 { class: "ad-h2", "Provisioned holdings" }
+            if provision.is_empty() {
+                p { class: "ad-muted", "No holdings have been provisioned yet." }
+            } else {
+                {row_list(&provision)}
+            }
+            h2 { class: "ad-h2", "Available resource slots" }
+            if slots.is_empty() {
+                p { class: "ad-muted", "No resource slot is available for a new Holding." }
+            } else {
+                {row_list(&slots)}
+            }
+            h2 { class: "ad-h2", "Holdings" }
+            if holdings.is_empty() {
+                p { class: "ad-muted", "No holdings are registered." }
+            } else {
+                {row_list(&holdings)}
+            }
+            for holding in &workspace.holdings {
+                if !holding.dead_letters.is_empty() {
+                    h2 { class: "ad-h2", "Failed jobs in {holding.display_name}" }
+                    {row_list(&ops_dead_rows(holding))}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn OperationsWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_operations_workspace().await }
+    });
+    let slot_text = use_signal(String::new);
+    let slug_text = use_signal(String::new);
+    let display_text = use_signal(String::new);
+    let provision_reason = use_signal(String::new);
+    let recover_holding = use_signal(String::new);
+    let recover_event = use_signal(String::new);
+    let recover_attempts = use_signal(String::new);
+    let recover_error = use_signal(String::new);
+    let recover_reason = use_signal(String::new);
+    let migrate_holding = use_signal(String::new);
+    let migrate_reason = use_signal(String::new);
+    let seeded = use_signal(|| false);
+    let mut provision_action = use_signal(|| None::<OpsProvisionAction>);
+    let mut recover_action = use_signal(|| None::<OpsRecoverAction>);
+    let mut migration_action = use_signal(|| None::<OpsMigrationAction>);
+    let mut provision_receipt = use_signal(|| None::<ProvisionHoldingResult>);
+    let mut recover_receipt = use_signal(|| None::<RecoverDeadLetterResult>);
+    let mut migration_receipt = use_signal(|| None::<RunMigrationResult>);
+    let mut failed_provision = use_signal(|| None::<AdminError>);
+    let mut failed_recover = use_signal(|| None::<AdminError>);
+    let mut failed_migration = use_signal(|| None::<AdminError>);
+    let mut applied_provision = use_signal(|| None::<String>);
+    let mut applied_recover = use_signal(|| None::<String>);
+    let mut applied_migration = use_signal(|| None::<String>);
+    use_effect(move || {
+        let mut slot_text = slot_text;
+        let mut recover_holding = recover_holding;
+        let mut recover_event = recover_event;
+        let mut recover_attempts = recover_attempts;
+        let mut recover_error = recover_error;
+        let mut migrate_holding = migrate_holding;
+        let mut seeded = seeded;
+        if *seeded.read() {
+            return;
+        }
+        let got = workspace.read();
+        if let Some(Ok(page)) = (*got).as_ref() {
+            if let Some(slot) = page.slots.first() {
+                slot_text.set(slot.id.clone());
+            }
+            if let Some(holding) = page.holdings.first() {
+                migrate_holding.set(holding.id.clone());
+            }
+            for holding in &page.holdings {
+                if let Some(dead) = holding.dead_letters.first() {
+                    recover_holding.set(holding.id.clone());
+                    recover_event.set(dead.id.clone());
+                    recover_attempts.set(dead.attempts.to_string());
+                    recover_error.set(dead.last_error.clone().unwrap_or_default());
+                    break;
+                }
+            }
+            seeded.set(true);
+        }
+    });
+    let second = port.clone();
+    let provision_write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = provision_action.read().clone();
+            match current {
+                Some(want) => p.provision_holding(&want.draft, &want.key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut provision_action = provision_action;
+        let mut provision_receipt = provision_receipt;
+        let mut failed_provision = failed_provision;
+        let mut applied_provision = applied_provision;
+        if provision_action.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = provision_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!("{}:{}", change.id, change.version);
+                if applied_provision.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied_provision.set(Some(fingerprint));
+                provision_receipt.set(Some(change));
+                failed_provision.set(None);
+                provision_action.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed_provision.set(Some(error));
+                provision_action.set(None);
+            }
+        }
+    });
+    let third = port.clone();
+    let recover_write = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = recover_action.read().clone();
+            match current {
+                Some(want) => p.recover_dead_letter(&want.draft, &want.key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut recover_action = recover_action;
+        let mut recover_receipt = recover_receipt;
+        let mut failed_recover = failed_recover;
+        let mut applied_recover = applied_recover;
+        if recover_action.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = recover_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!("{}:{}", change.event_id, change.recovered_at);
+                if applied_recover.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied_recover.set(Some(fingerprint));
+                recover_receipt.set(Some(change));
+                failed_recover.set(None);
+                recover_action.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed_recover.set(Some(error));
+                recover_action.set(None);
+            }
+        }
+    });
+    let fourth = port.clone();
+    let migration_write = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let current = migration_action.read().clone();
+            match current {
+                Some(want) => p.run_holding_migration(&want.draft, &want.key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut migration_action = migration_action;
+        let mut migration_receipt = migration_receipt;
+        let mut failed_migration = failed_migration;
+        let mut applied_migration = applied_migration;
+        if migration_action.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = migration_write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!("{}:{}", change.run_id, change.finished_at);
+                if applied_migration.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied_migration.set(Some(fingerprint));
+                migration_receipt.set(Some(change));
+                failed_migration.set(None);
+                migration_action.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed_migration.set(Some(error));
+                migration_action.set(None);
+            }
+        }
+    });
+    let on_provision = {
+        let mut provision_action = provision_action;
+        let mut provision_receipt = provision_receipt;
+        let mut failed_provision = failed_provision;
+        let recover_action = recover_action;
+        let migration_action = migration_action;
+        let workspace = workspace;
+        Callback::new(move |_: MouseEvent| {
+            let mut provision_action = provision_action;
+            let mut provision_receipt = provision_receipt;
+            let mut failed_provision = failed_provision;
+            if provision_action.read().is_some()
+                || recover_action.read().is_some()
+                || migration_action.read().is_some()
+            {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok(page)) => Some(page.clone()),
+                    _ => None,
+                }
+            };
+            let Some(page) = held else {
+                return;
+            };
+            if ops_manage_note(&page.actor_role).is_some() {
+                return;
+            }
+            let Some(draft) = ops_provision_draft(
+                &page.slots,
+                &slot_text.read().clone(),
+                &slug_text.read().clone(),
+                &display_text.read().clone(),
+                &provision_reason.read().clone(),
+            ) else {
+                return;
+            };
+            let key = ops_provision_key(&draft);
+            provision_receipt.set(None);
+            failed_provision.set(None);
+            provision_action.set(Some(OpsProvisionAction { draft, key }));
+        })
+    };
+    let on_recover = {
+        let mut recover_action = recover_action;
+        let mut recover_receipt = recover_receipt;
+        let mut failed_recover = failed_recover;
+        let provision_action = provision_action;
+        let migration_action = migration_action;
+        let workspace = workspace;
+        Callback::new(move |_: MouseEvent| {
+            let mut recover_action = recover_action;
+            let mut recover_receipt = recover_receipt;
+            let mut failed_recover = failed_recover;
+            if provision_action.read().is_some()
+                || recover_action.read().is_some()
+                || migration_action.read().is_some()
+            {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok(page)) => Some(page.clone()),
+                    _ => None,
+                }
+            };
+            let Some(page) = held else {
+                return;
+            };
+            if ops_manage_note(&page.actor_role).is_some() {
+                return;
+            }
+            let Some(draft) = ops_recover_draft(
+                &recover_holding.read().clone(),
+                &recover_event.read().clone(),
+                &recover_attempts.read().clone(),
+                &recover_error.read().clone(),
+                &recover_reason.read().clone(),
+            ) else {
+                return;
+            };
+            let key = ops_recover_key(&draft);
+            recover_receipt.set(None);
+            failed_recover.set(None);
+            recover_action.set(Some(OpsRecoverAction { draft, key }));
+        })
+    };
+    let on_migrate = {
+        let mut migration_action = migration_action;
+        let mut migration_receipt = migration_receipt;
+        let mut failed_migration = failed_migration;
+        let provision_action = provision_action;
+        let recover_action = recover_action;
+        let workspace = workspace;
+        Callback::new(move |_: MouseEvent| {
+            let mut migration_action = migration_action;
+            let mut migration_receipt = migration_receipt;
+            let mut failed_migration = failed_migration;
+            if provision_action.read().is_some()
+                || recover_action.read().is_some()
+                || migration_action.read().is_some()
+            {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok(page)) => Some(page.clone()),
+                    _ => None,
+                }
+            };
+            let Some(page) = held else {
+                return;
+            };
+            if ops_manage_note(&page.actor_role).is_some() {
+                return;
+            }
+            let Some(draft) = ops_migration_draft(
+                &page.holdings,
+                &migrate_holding.read().clone(),
+                &migrate_reason.read().clone(),
+            ) else {
+                return;
+            };
+            let key = ops_migration_key(&draft);
+            migration_receipt.set(None);
+            failed_migration.set(None);
+            migration_action.set(Some(OpsMigrationAction { draft, key }));
+        })
+    };
+    let got = workspace.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+    });
+    let refresh = {
+        let failed_provision = failed_provision;
+        let failed_recover = failed_recover;
+        let failed_migration = failed_migration;
+        Callback::new(move |_: ()| {
+            let mut failed_provision = failed_provision;
+            failed_provision.set(None);
+            let mut failed_recover = failed_recover;
+            failed_recover.set(None);
+            let mut failed_migration = failed_migration;
+            failed_migration.set(None);
+            let mut w = workspace;
+            w.restart();
+        })
+    };
+    let slot_now = slot_text.read().clone();
+    let slug_now = slug_text.read().clone();
+    let display_now = display_text.read().clone();
+    let provision_reason_now = provision_reason.read().clone();
+    let recover_holding_now = recover_holding.read().clone();
+    let recover_event_now = recover_event.read().clone();
+    let recover_attempts_now = recover_attempts.read().clone();
+    let recover_error_now = recover_error.read().clone();
+    let recover_reason_now = recover_reason.read().clone();
+    let migrate_holding_now = migrate_holding.read().clone();
+    let migrate_reason_now = migrate_reason.read().clone();
+    let busy = provision_action.read().is_some()
+        || recover_action.read().is_some()
+        || migration_action.read().is_some();
+    let provision_receipt_now = provision_receipt.read().clone();
+    let recover_receipt_now = recover_receipt.read().clone();
+    let migration_receipt_now = migration_receipt.read().clone();
+    let failed_provision_now = failed_provision.read().clone();
+    let failed_recover_now = failed_recover.read().clone();
+    let failed_migration_now = failed_migration.read().clone();
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Platform operations", &holding_slug)}
+            section { class: "ad-card", aria_label: "Platform operations workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(page) => {
+                        let manage_note = ops_manage_note(&page.actor_role);
+                        let denied = manage_note.is_some();
+                        let provision_ok = ops_provision_ready(&page.slots, &slot_now, &slug_now, &display_now, &provision_reason_now);
+                        let recover_ok = ops_recover_ready(&recover_holding_now, &recover_event_now, &recover_attempts_now, &recover_error_now, &recover_reason_now);
+                        let migration_ok = ops_migration_ready(&page.holdings, &migrate_holding_now, &migrate_reason_now);
+                        rsx! {
+                            {ops_detail_view(page)}
+                            if let Some(note) = &manage_note {
+                                p { class: "ad-muted", "{note}" }
+                            }
+                            div { class: "ad-actions",
+                                h2 { class: "ad-h2", "Provision a Holding" }
+                                label { class: "ad-label", r#for: "ad-ops-slot", "Resource slot" }
+                                input {
+                                    id: "ad-ops-slot",
+                                    class: "ad-input",
+                                    value: "{slot_now}",
+                                    disabled: busy || denied,
+                                    oninput: move |event| {
+                                        let mut value = slot_text;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", r#for: "ad-ops-slug", "Company URL slug" }
+                                input {
+                                    id: "ad-ops-slug",
+                                    class: "ad-input",
+                                    value: "{slug_now}",
+                                    disabled: busy || denied,
+                                    oninput: move |event| {
+                                        let mut value = slug_text;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", r#for: "ad-ops-display", "Display name" }
+                                input {
+                                    id: "ad-ops-display",
+                                    class: "ad-input",
+                                    value: "{display_now}",
+                                    disabled: busy || denied,
+                                    oninput: move |event| {
+                                        let mut value = display_text;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", r#for: "ad-ops-provision-reason", "Reason" }
+                                input {
+                                    id: "ad-ops-provision-reason",
+                                    class: "ad-input",
+                                    value: "{provision_reason_now}",
+                                    disabled: busy || denied,
+                                    oninput: move |event| {
+                                        let mut value = provision_reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn",
+                                        disabled: busy || denied || !provision_ok,
+                                        onclick: on_provision,
+                                        "Provision holding"
+                                    }
+                                }
+                                if let Some(error) = &failed_provision_now {
+                                    {write_fail(error, refresh.clone())}
+                                }
+                                if let Some(change) = &provision_receipt_now {
+                                    p { class: "ad-muted", role: "status", "{ops_provision_line(change)}" }
+                                }
+                            }
+                            div { class: "ad-actions",
+                                h2 { class: "ad-h2", "Recover a failed job" }
+                                label { class: "ad-label", r#for: "ad-ops-recover-holding", "Holding ID" }
+                                input {
+                                    id: "ad-ops-recover-holding",
+                                    class: "ad-input",
+                                    value: "{recover_holding_now}",
+                                    disabled: busy || denied,
+                                    oninput: move |event| {
+                                        let mut value = recover_holding;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", r#for: "ad-ops-recover-event", "Failed job ID" }
+                                input {
+                                    id: "ad-ops-recover-event",
+                                    class: "ad-input",
+                                    value: "{recover_event_now}",
+                                    disabled: busy || denied,
+                                    oninput: move |event| {
+                                        let mut value = recover_event;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", r#for: "ad-ops-recover-attempts", "Expected attempts" }
+                                input {
+                                    id: "ad-ops-recover-attempts",
+                                    class: "ad-input",
+                                    value: "{recover_attempts_now}",
+                                    disabled: busy || denied,
+                                    oninput: move |event| {
+                                        let mut value = recover_attempts;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", r#for: "ad-ops-recover-error", "Expected last error (optional)" }
+                                input {
+                                    id: "ad-ops-recover-error",
+                                    class: "ad-input",
+                                    value: "{recover_error_now}",
+                                    disabled: busy || denied,
+                                    oninput: move |event| {
+                                        let mut value = recover_error;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", r#for: "ad-ops-recover-reason", "Reason" }
+                                input {
+                                    id: "ad-ops-recover-reason",
+                                    class: "ad-input",
+                                    value: "{recover_reason_now}",
+                                    disabled: busy || denied,
+                                    oninput: move |event| {
+                                        let mut value = recover_reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn",
+                                        disabled: busy || denied || !recover_ok,
+                                        onclick: on_recover,
+                                        "Recover failed job"
+                                    }
+                                }
+                                if let Some(error) = &failed_recover_now {
+                                    {write_fail(error, refresh.clone())}
+                                }
+                                if let Some(change) = &recover_receipt_now {
+                                    p { class: "ad-muted", role: "status", "{ops_recover_line(change)}" }
+                                }
+                            }
+                            div { class: "ad-actions",
+                                h2 { class: "ad-h2", "Run a Holding migration" }
+                                p { class: "ad-muted", "Track {MIGRATION_TRACK}" }
+                                label { class: "ad-label", r#for: "ad-ops-migrate-holding", "Holding ID" }
+                                input {
+                                    id: "ad-ops-migrate-holding",
+                                    class: "ad-input",
+                                    value: "{migrate_holding_now}",
+                                    disabled: busy || denied,
+                                    oninput: move |event| {
+                                        let mut value = migrate_holding;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", r#for: "ad-ops-migrate-reason", "Reason" }
+                                input {
+                                    id: "ad-ops-migrate-reason",
+                                    class: "ad-input",
+                                    value: "{migrate_reason_now}",
+                                    disabled: busy || denied,
+                                    oninput: move |event| {
+                                        let mut value = migrate_reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn",
+                                        disabled: busy || denied || !migration_ok,
+                                        onclick: on_migrate,
+                                        "Run holding migration"
+                                    }
+                                }
+                                if let Some(error) = &failed_migration_now {
+                                    {write_fail(error, refresh.clone())}
+                                }
+                                if let Some(change) = &migration_receipt_now {
+                                    p { class: "ad-muted", role: "status", "{ops_migration_line(change)}" }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
 pub fn EvidenceSection(
     port: Arc<dyn AdminPort>,
     holding_slug: String,
@@ -5268,6 +10482,58 @@ pub fn BillingSection(
 }
 
 #[allow(non_snake_case)]
+pub fn TechnologySection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Technology record not found", &holding_slug);
+    }
+    TechnologyWorkspaceScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn UsageSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Usage record not found", &holding_slug);
+    }
+    UsageWorkspaceScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn ReadinessSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Readiness record not found", &holding_slug);
+    }
+    ReadinessWorkspaceScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+#[allow(non_snake_case)]
+pub fn OperationsSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Platform operations record not found", &holding_slug);
+    }
+    OperationsWorkspaceScreen(port, holding_slug)
+}
+
 pub fn AdminSection(
     port: Arc<dyn AdminPort>,
     holding_slug: String,
@@ -5321,4 +10587,488 @@ pub fn AdminEntry(
         return not_found_page("Record not found", &holding_slug);
     }
     EvidenceWorkspaceScreen(port, holding_slug)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manage() -> Access {
+        Access {
+            directory_manage: true,
+            ..Access::none()
+        }
+    }
+
+    #[test]
+    fn tech_field_helpers_gate_by_manage_permission() {
+        let apply_only = Access {
+            directory_apply: true,
+            ..Access::none()
+        };
+        assert_eq!(tech_field_note(&manage()), None);
+        let note = tech_field_note(&apply_only).expect("apply alone must not sync fields");
+        assert!(note.contains("iam.directory.manage"), "{note}");
+        assert!(tech_field_note(&Access::none()).is_some());
+    }
+
+    #[test]
+    fn tech_field_draft_trims_and_validates() {
+        let draft = tech_field_draft(" conn-1 ", " person-1 ", " write ", "  Sync reviewed fields  ")
+            .expect("draft");
+        assert_eq!(draft.connection_id, "conn-1");
+        assert_eq!(draft.person_id, "person-1");
+        assert_eq!(draft.direction, FieldSyncDirection::Write);
+        assert_eq!(draft.reason, "Sync reviewed fields");
+        assert!(tech_field_draft_ready("conn-1", "person-1", "read", "Sync reviewed fields"));
+        assert!(!tech_field_draft_ready("", "person-1", "read", "Sync reviewed fields"));
+        assert!(!tech_field_draft_ready("conn-1", "person-1", "sideways", "Sync reviewed fields"));
+        assert!(!tech_field_draft_ready("conn-1", "person-1", "read", "no"));
+    }
+
+    #[test]
+    fn tech_field_keys_are_deterministic_and_token_bound() {
+        let draft = tech_field_draft("conn-1", "person-1", "read", "Sync reviewed fields")
+            .expect("draft");
+        assert_eq!(tech_field_preview_key(&draft), tech_field_preview_key(&draft));
+        let sync = tech_field_sync_key(&draft, "token-a");
+        assert_eq!(sync, tech_field_sync_key(&draft, "token-a"));
+        assert_ne!(sync, tech_field_sync_key(&draft, "token-b"));
+        assert_ne!(sync, tech_field_preview_key(&draft));
+    }
+
+    #[test]
+    fn tech_field_rows_render_from_and_to() {
+        let preview = FieldSyncPreview {
+            token: "t".into(),
+            person_name: "Ada".into(),
+            changes: vec![
+                FieldSyncChange {
+                    label: "Title".into(),
+                    from: "Engineer".into(),
+                    to: "Director".into(),
+                },
+                FieldSyncChange {
+                    label: "Phone".into(),
+                    from: String::new(),
+                    to: "555-1".into(),
+                },
+            ],
+        };
+        let rows = tech_field_rows(&preview);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "Title");
+        assert_eq!(rows[0].sub, "Engineer → Director");
+        assert_eq!(rows[1].sub, "— → 555-1");
+    }
+
+    #[test]
+    fn usage_gate_matches_platform_roles() {
+        for role in ["platform_admin", "platform_auditor"] {
+            let access = Access {
+                role: Some(role.to_owned()),
+                ..Access::none()
+            };
+            assert!(access.can_usage_read(), "{role}");
+            assert_eq!(usage_note(&access), None, "{role}");
+        }
+        for role in ["platform_owner", "holding_owner", "admin", "viewer"] {
+            let access = Access {
+                role: Some(role.to_owned()),
+                ..Access::none()
+            };
+            assert!(!access.can_usage_read(), "{role}");
+            let note = usage_note(&access).expect("denied role needs a note");
+            assert!(note.contains("billing.usage.read"), "{note}");
+        }
+        assert!(!Access::none().can_usage_read());
+        assert!(usage_note(&Access::none()).is_some());
+    }
+
+    #[test]
+    fn usage_ready_validates_utc_month() {
+        assert!(usage_ready("2026-06"));
+        assert!(usage_ready(" 2026-06 "));
+        assert!(!usage_ready(""));
+        assert!(!usage_ready("2026-13"));
+        assert!(!usage_ready("2026-6"));
+        assert!(!usage_ready("0000-06"));
+    }
+
+    #[test]
+    fn usage_row_maps_company_month_and_jobs() {
+        let row = ExecutiveUsage {
+            company_id: "co1".into(),
+            month: "2026-06".into(),
+            generation_jobs: 42,
+        };
+        let mapped = usage_row(&row);
+        assert_eq!(mapped.id, "co1:2026-06");
+        assert_eq!(mapped.title, "2026-06");
+        assert_eq!(mapped.sub, "co1");
+        assert_eq!(mapped.amount, "42");
+    }
+
+    fn readiness_workspace(user_id: &str, permissions: &[&str]) -> ReadinessWorkspace {
+        ReadinessWorkspace {
+            state: "pending".into(),
+            inputs: crate::port::ReadinessInputs {
+                scope_version: "legal-th-operations-v1".into(),
+                software_version: "rel-1".into(),
+                configuration_revision: 3,
+                setup_version: 2,
+                setup_accepted: true,
+                establishment_count: 1,
+                currency_compatible: true,
+            },
+            release: Some(ReadinessRelease {
+                id: "rel-1".into(),
+                version: 2,
+                requested_by: "requester-1".into(),
+                reason: "Submit legal release for review".into(),
+                scope_version: "legal-th-operations-v1".into(),
+                software_version: "rel-1".into(),
+                configuration_revision: 3,
+                setup_version: 2,
+                evidence_sha256: "a".repeat(64),
+                evidence: Vec::new(),
+                revoked_at: None,
+                created_at: 1730000000000,
+            }),
+            gates: vec![ReadinessGate {
+                id: "legal_workflows".into(),
+                label: "Legal workflows".into(),
+                owner: "Legal".into(),
+                permission: "legal.manage".into(),
+                state: "pending".into(),
+                reviewer_id: None,
+                reason: None,
+                reviewed_at: None,
+            }],
+            blockers: Vec::new(),
+            can_submit: permissions.contains(&"organization.manage"),
+            permissions: permissions.iter().map(|value| (*value).to_owned()).collect(),
+            current_user_id: Some(user_id.to_owned()),
+        }
+    }
+
+    #[test]
+    fn readiness_notes_match_server_authorization() {
+        assert_eq!(readiness_submit_note(true), None);
+        let denied = readiness_submit_note(false).expect("submit note");
+        assert!(denied.contains("organization.manage"), "{denied}");
+        let workspace = readiness_workspace("reviewer-1", &["legal.manage"]);
+        let gate = &workspace.gates[0];
+        assert_eq!(readiness_review_note(&workspace, gate), None);
+        let lacking = readiness_workspace("reviewer-1", &["organization.manage"]);
+        let note = readiness_review_note(&lacking, &lacking.gates[0]).expect("permission note");
+        assert!(note.contains("legal.manage"), "{note}");
+        let own = readiness_workspace("requester-1", &["legal.manage"]);
+        let note = readiness_review_note(&own, &own.gates[0]).expect("independent note");
+        assert!(note.contains("independent"), "{note}");
+        assert!(readiness_revoke_note(false, None).is_some());
+        let no_release = readiness_workspace("reviewer-1", &["organization.manage"]);
+        let mut no_release = no_release;
+        no_release.release = None;
+        assert!(readiness_revoke_note(true, no_release.release.as_ref()).is_some());
+        assert_eq!(readiness_revoke_note(true, workspace.release.as_ref()), None);
+    }
+
+    #[test]
+    fn readiness_files_text_parses_reference_and_sha_lines() {
+        let sha = "b".repeat(64);
+        let parsed = readiness_files_text(&format!("evidence/runbook.pdf|{sha}\n")).expect("files");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].reference, "evidence/runbook.pdf");
+        assert_eq!(parsed[0].sha256, sha);
+        assert!(readiness_files_text("").is_none());
+        assert!(readiness_files_text("missing-separator").is_none());
+        assert!(readiness_files_text(&format!("ref|{}", "B".repeat(64))).is_none());
+        assert_eq!(readiness_files_render(&parsed), format!("evidence/runbook.pdf|{sha}"));
+    }
+
+    #[test]
+    fn readiness_drafts_validate_like_the_server() {
+        let sha = "c".repeat(64);
+        let mut summaries = BTreeMap::new();
+        let mut files = BTreeMap::new();
+        for (id, _) in ReadinessScope::Legal.criteria() {
+            summaries.insert((*id).to_owned(), "Reviewed evidence for this criterion".to_owned());
+            files.insert((*id).to_owned(), format!("files/{id}.pdf|{sha}"));
+        }
+        let draft = readiness_submit_draft(
+            "legal-th-operations-v1",
+            "rel-1",
+            "3",
+            "2",
+            "Submit legal release for review",
+            &summaries,
+            &files,
+        )
+        .expect("submit draft");
+        assert_eq!(draft.scope, ReadinessScope::Legal);
+        assert_eq!(draft.evidence.len(), ReadinessScope::Legal.criteria().len());
+        assert!(readiness_submit_ready(
+            "legal-th-operations-v1",
+            "rel-1",
+            "3",
+            "2",
+            "Submit legal release for review",
+            &summaries,
+            &files,
+        ));
+        assert!(!readiness_submit_ready(
+            "legal-th-operations-v1",
+            "rel-1",
+            "3",
+            "0",
+            "Submit legal release for review",
+            &summaries,
+            &files,
+        ));
+        summaries.insert("legal_ai".to_owned(), "no".to_owned());
+        assert!(readiness_submit_draft(
+            "legal-th-operations-v1",
+            "rel-1",
+            "3",
+            "2",
+            "Submit legal release for review",
+            &summaries,
+            &files,
+        )
+        .is_none());
+        let review = readiness_review_draft(2, "legal_ai", "passed", "Independently reviewed and passed")
+            .expect("review draft");
+        assert_eq!(review.state, ReadinessReviewState::Passed);
+        assert!(readiness_review_draft(2, "legal_ai", "sideways", "Independently reviewed and passed").is_none());
+        assert!(readiness_review_draft(0, "legal_ai", "passed", "Independently reviewed and passed").is_none());
+        assert!(readiness_revoke_draft(2, "Release withdrawn after change").is_some());
+        assert!(!readiness_revoke_ready(2, "no"));
+    }
+
+    #[test]
+    fn readiness_keys_are_deterministic_and_distinct() {
+        let workspace = readiness_workspace("reviewer-1", &["legal.manage"]);
+        let release = workspace.release.as_ref().expect("release");
+        let review = readiness_review_draft(2, "legal_workflows", "passed", "Independently reviewed")
+            .expect("review");
+        assert_eq!(
+            readiness_review_key(&release.id, &review),
+            readiness_review_key(&release.id, &review)
+        );
+        let revoke = readiness_revoke_draft(2, "Release withdrawn after change").expect("revoke");
+        assert_ne!(
+            readiness_review_key(&release.id, &review),
+            readiness_revoke_key(&release.id, &revoke)
+        );
+        let row = readiness_gate_row(&workspace.gates[0]);
+        assert_eq!(row.id, "legal_workflows");
+        assert_eq!(row.amount, "pending");
+        assert!(row.sub.contains("legal.manage"), "{}", row.sub);
+    }
+
+    fn ops_slot() -> PlatformSlot {
+        PlatformSlot {
+            id: "h004".into(),
+            write_binding: "H004_DB".into(),
+            read_binding: "H004_READ_DB".into(),
+            files_binding: "H004_FILES".into(),
+            beta: false,
+            internal: false,
+        }
+    }
+
+    fn ops_holding() -> PlatformHoldingOp {
+        PlatformHoldingOp {
+            id: "h004".into(),
+            slug: "northstar".into(),
+            display_name: "Northstar".into(),
+            status: "attention".into(),
+            pending_events: 2,
+            dead_letter_events: 1,
+            claimed_events: 0,
+            error: None,
+            dead_letters: vec![PlatformDeadLetterRow {
+                id: "evt-1".into(),
+                event_type: "job.retry".into(),
+                aggregate_id: "agg-1".into(),
+                aggregate_version: 3,
+                attempts: 4,
+                last_error: Some("boom".into()),
+            }],
+            migration_track: MIGRATION_TRACK.to_owned(),
+            migration_applied: 7,
+            migration_pending: vec!["0007_x".into()],
+            migration_latest: Some("0006_y".into()),
+            migration_error: None,
+        }
+    }
+
+    #[test]
+    fn ops_notes_match_platform_roles() {
+        for role in ["platform_admin", "platform_auditor"] {
+            assert_eq!(ops_read_note(role), None, "{role}");
+        }
+        for role in ["platform_owner", "holding_owner", "admin", "viewer", ""] {
+            let note = ops_read_note(role).expect("read note");
+            assert!(note.contains("platform_admin"), "{note}");
+        }
+        assert_eq!(ops_manage_note("platform_admin"), None);
+        let note = ops_manage_note("platform_auditor").expect("manage note");
+        assert!(note.contains("platform_admin"), "{note}");
+        assert!(ops_manage_note("").is_some());
+    }
+
+    #[test]
+    fn ops_drafts_validate_like_the_server() {
+        let slots = vec![ops_slot()];
+        let draft = ops_provision_draft(
+            &slots,
+            " h004 ",
+            "northstar",
+            " Northstar ",
+            "Reviewed onboarding and verified resource health.",
+        )
+        .expect("provision draft");
+        assert_eq!(draft.holding_id, "h004");
+        assert_eq!(draft.display_name, "Northstar");
+        assert_eq!(draft.write_binding, "H004_DB");
+        assert!(ops_provision_ready(
+            &slots,
+            "h004",
+            "northstar",
+            "Northstar",
+            "Reviewed onboarding and verified resource health."
+        ));
+        assert!(!ops_provision_ready(
+            &slots,
+            "h999",
+            "northstar",
+            "Northstar",
+            "Reviewed onboarding and verified resource health."
+        ));
+        assert!(!ops_provision_ready(
+            &slots,
+            "h004",
+            "Northstar",
+            "Northstar",
+            "Reviewed onboarding and verified resource health."
+        ));
+        assert!(!ops_provision_ready(
+            &slots,
+            "h004",
+            "northstar",
+            "N",
+            "Reviewed onboarding and verified resource health."
+        ));
+        assert!(!ops_provision_ready(&slots, "h004", "northstar", "Northstar", "too short"));
+        let recover = ops_recover_draft("h004", "evt-1", "4", "boom", "Retry after fixing the worker")
+            .expect("recover draft");
+        assert_eq!(recover.expected_attempts, 4);
+        assert_eq!(recover.expected_last_error.as_deref(), Some("boom"));
+        let recover = ops_recover_draft("h004", "evt-1", "4", " ", "Retry after fixing the worker")
+            .expect("recover draft without error");
+        assert_eq!(recover.expected_last_error, None);
+        assert!(!ops_recover_ready("h004", "evt-1", "0", "boom", "Retry after fixing the worker"));
+        assert!(!ops_recover_ready("h004", "Evt 1", "4", "boom", "Retry after fixing the worker"));
+        assert!(!ops_recover_ready("h004", "evt-1", "4", "boom", "no"));
+        assert!(!ops_recover_ready("h004", "evt-1", "many", "boom", "Retry after fixing the worker"));
+        let holdings = vec![ops_holding()];
+        assert!(ops_migration_ready(&holdings, "h004", "Apply reviewed write migrations"));
+        assert!(!ops_migration_ready(&holdings, "h999", "Apply reviewed write migrations"));
+        assert!(!ops_migration_ready(&holdings, "h004", "no"));
+    }
+
+    #[test]
+    fn ops_keys_are_deterministic_and_distinct() {
+        let slots = vec![ops_slot()];
+        let provision = ops_provision_draft(
+            &slots,
+            "h004",
+            "northstar",
+            "Northstar",
+            "Reviewed onboarding and verified resource health.",
+        )
+        .expect("provision draft");
+        assert_eq!(ops_provision_key(&provision), ops_provision_key(&provision));
+        let recover = ops_recover_draft("h004", "evt-1", "4", "boom", "Retry after fixing the worker")
+            .expect("recover draft");
+        assert_eq!(ops_recover_key(&recover), ops_recover_key(&recover));
+        assert_ne!(ops_provision_key(&provision), ops_recover_key(&recover));
+        let migration = ops_migration_draft(&[ops_holding()], "h004", "Apply reviewed migrations")
+            .expect("migration draft");
+        assert_ne!(ops_recover_key(&recover), ops_migration_key(&migration));
+    }
+
+    #[test]
+    fn ops_rows_and_lines_render_from_port_rows() {
+        let slot = ops_slot();
+        let slot_row = ops_slot_row(&slot);
+        assert_eq!(slot_row.id, "h004");
+        assert!(slot_row.sub.contains("H004_DB"), "{}", slot_row.sub);
+        let holding = ops_holding();
+        let holding_row = ops_holding_row(&holding);
+        assert_eq!(holding_row.title, "Northstar");
+        assert_eq!(holding_row.amount, "2 pending");
+        let dead = ops_dead_row(&holding.dead_letters[0]);
+        assert_eq!(dead.title, "job.retry");
+        assert_eq!(dead.amount, "4 attempts");
+        let provision = PlatformProvisionRow {
+            id: "prov-1".into(),
+            holding_id: "h004".into(),
+            slug: "northstar".into(),
+            display_name: "Northstar".into(),
+            status: "active".into(),
+            version: 2,
+            error: None,
+        };
+        let row = ops_provision_row(&provision);
+        assert_eq!(row.amount, "v2");
+        assert!(row.sub.contains("active"), "{}", row.sub);
+        let line = ops_provision_line(&ProvisionHoldingResult {
+            id: "prov-1".into(),
+            holding_id: "h004".into(),
+            slug: "northstar".into(),
+            display_name: "Northstar".into(),
+            status: "active".into(),
+            version: 2,
+            activated_at: 9,
+        });
+        assert!(line.contains("Northstar") && line.contains("active"), "{line}");
+        let line = ops_recover_line(&RecoverDeadLetterResult {
+            event_id: "evt-1".into(),
+            holding_id: "h004".into(),
+            status: "queued".into(),
+            previous_attempts: 4,
+            previous_error: Some("boom".into()),
+            recovered_at: 9,
+        });
+        assert!(line.contains("evt-1") && line.contains("4 attempts"), "{line}");
+        let line = ops_migration_line(&RunMigrationResult {
+            run_id: "run-1".into(),
+            holding_id: "h004".into(),
+            track: MIGRATION_TRACK.to_owned(),
+            status: "succeeded".into(),
+            applied_before: 7,
+            applied_after: 8,
+            pending: Vec::new(),
+            finished_at: 9,
+        });
+        assert!(line.contains("run-1") && line.contains("8 after"), "{line}");
+        let workspace = OperationsWorkspace {
+            actor_role: "platform_admin".into(),
+            generated_at: 1,
+            provision_rows: vec![provision],
+            slots: vec![ops_slot()],
+            holdings: vec![ops_holding()],
+            total_holdings: 1,
+            total_pending: 2,
+            total_dead: 1,
+            total_claimed: 0,
+        };
+        assert_eq!(ops_provision_rows(&workspace).len(), 1);
+        assert_eq!(ops_slot_rows(&workspace).len(), 1);
+        assert_eq!(ops_holding_rows(&workspace).len(), 1);
+        assert_eq!(ops_dead_rows(&workspace.holdings[0]).len(), 1);
+    }
 }

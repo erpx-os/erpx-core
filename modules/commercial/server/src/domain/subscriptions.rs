@@ -8,7 +8,7 @@
 //! derives recovery only from the retained grant-event history.
 
 use crate::domain::packages::{CompanyPackageGrant, CompanyPackageHistoryRight};
-use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_SUBSCRIPTIONS: usize = 1024;
@@ -75,6 +75,7 @@ pub struct CompanySubscription {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
 pub struct SubscriptionTransition {
+    pub company_id: String,
     pub package_id: String,
     pub package_version: i64,
     pub state: String,
@@ -262,7 +263,8 @@ fn validate_sources(
         }
     }
     for transition in transitions {
-        if transition.package_id.is_empty()
+        if transition.company_id != company_id
+            || transition.package_id.is_empty()
             || transition.package_id.chars().count() > 200
             || !(1..=MAX_SAFE).contains(&transition.package_version)
             || !(1..=MAX_SAFE).contains(&transition.version)
@@ -283,7 +285,8 @@ fn validate_sources(
 }
 
 fn invalid() -> BusinessError {
-    BusinessError::invalid(
+    BusinessError::new(
+        FailureKind::Unavailable,
         "COMMERCIAL_SUBSCRIPTION_FACTS_INVALID",
         "The current Commercial subscription facts are invalid.",
     )
@@ -306,6 +309,50 @@ mod tests {
             reason: "r".into(),
             evidence: "e".into(),
         }
+    }
+
+    fn transition(company_id: &str) -> SubscriptionTransition {
+        SubscriptionTransition {
+            company_id: company_id.into(),
+            package_id: "legal".into(),
+            package_version: 1,
+            state: "active".into(),
+            starts_at: 0,
+            ends_at: None,
+            version: 1,
+            recorded_at: 500,
+        }
+    }
+
+    #[test]
+    fn foreign_transition_company_and_invalid_facts_fail_unavailable() {
+        let error = company_subscriptions(
+            "company-1",
+            &[grant("legal".into())],
+            &[],
+            &[transition("company-2")],
+            TimestampMillis::new(1000),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "COMMERCIAL_SUBSCRIPTION_FACTS_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert!(
+            company_subscriptions(
+                "company-1",
+                &[grant("legal".into())],
+                &[],
+                &[transition("company-1")],
+                TimestampMillis::new(1000),
+            )
+            .is_ok()
+        );
+        let mut invalid = grant("legal".into());
+        invalid.state = "unknown".into();
+        let error =
+            company_subscriptions("company-1", &[invalid], &[], &[], TimestampMillis::new(1000))
+                .unwrap_err();
+        assert_eq!(error.code, "COMMERCIAL_SUBSCRIPTION_FACTS_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
     }
 
     #[test]

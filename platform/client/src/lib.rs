@@ -185,6 +185,28 @@ fn slug(value: &str) -> bool {
         })
 }
 
+pub fn slug_for_host(host: &str) -> Option<&'static str> {
+    let lowered = host.to_ascii_lowercase();
+    let host = lowered.strip_suffix(":443").unwrap_or(&lowered);
+    match host {
+        "acme.jesadakorn.com" => Some("acme"),
+        "northstar.jesadakorn.com" => Some("northstar"),
+        "admin.jesadakorn.com" => Some("erpx"),
+        "ezze-dev.jesadakorn.com" => Some("ezze"),
+        "127.0.0.1" | "localhost" | "::1" => Some("local"),
+        _ => None,
+    }
+}
+
+pub fn slug_from(preferred: Option<&str>, host: Option<&str>) -> String {
+    if let Some(slug) = preferred.filter(|slug| !slug.is_empty()) {
+        return slug.to_owned();
+    }
+    host.and_then(slug_for_host)
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
 impl Context {
     pub fn new(
         company: impl Into<String>,
@@ -851,7 +873,7 @@ mod tests {
         ApiMatch, CLIENT_MAX_API_VERSION, CLIENT_MIN_API_VERSION, ClientProbe, Context,
         DESTINATION_HEADER, Inbox, InboxPort, Item, MODULE_HEADER, MemoryInbox, PROOF_HEADER,
         Preference, Section, WorkContext, fingerprint_matches, negotiate_api, negotiate_server_api,
-        new_intent_nonce, normalize_fingerprint,
+        new_intent_nonce, normalize_fingerprint, slug_for_host, slug_from,
     };
 
     #[test]
@@ -866,6 +888,71 @@ mod tests {
                 .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
         );
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn slug_for_host_maps_each_registered_holding_host_to_its_slug() {
+        assert_eq!(slug_for_host("acme.jesadakorn.com"), Some("acme"));
+        assert_eq!(slug_for_host("northstar.jesadakorn.com"), Some("northstar"));
+        assert_eq!(slug_for_host("admin.jesadakorn.com"), Some("erpx"));
+        assert_eq!(slug_for_host("ezze-dev.jesadakorn.com"), Some("ezze"));
+    }
+
+    #[test]
+    fn slug_for_host_maps_loopback_hosts_to_the_local_slug() {
+        assert_eq!(slug_for_host("localhost"), Some("local"));
+        assert_eq!(slug_for_host("127.0.0.1"), Some("local"));
+        assert_eq!(slug_for_host("::1"), Some("local"));
+        assert_eq!(slug_for_host("LOCALHOST"), Some("local"));
+        assert_eq!(slug_for_host("127.0.0.1:443"), Some("local"));
+    }
+
+    #[test]
+    fn slug_for_host_rejects_the_account_and_retired_console_hosts() {
+        assert_eq!(slug_for_host("account-dev-erpx.jesadakorn.com"), None);
+        assert_eq!(slug_for_host("console-dev-erpx.jesadakorn.com"), None);
+    }
+
+    #[test]
+    fn slug_for_host_rejects_unknown_and_empty_hosts() {
+        assert_eq!(slug_for_host("example.com"), None);
+        assert_eq!(slug_for_host(""), None);
+        assert_eq!(slug_for_host("acme.jesadakorn.com."), None);
+    }
+
+    #[test]
+    fn slug_for_host_ignores_host_case_and_the_default_https_port() {
+        assert_eq!(slug_for_host("ACME.JESADAKORN.COM"), Some("acme"));
+        assert_eq!(slug_for_host("acme.jesadakorn.com:443"), Some("acme"));
+        assert_eq!(slug_for_host("acme.jesadakorn.com:8443"), None);
+    }
+
+    #[test]
+    fn slug_from_prefers_the_preferred_slug_over_the_host() {
+        assert_eq!(
+            slug_from(Some("custom"), Some("acme.jesadakorn.com")),
+            "custom"
+        );
+        assert_eq!(slug_from(Some("custom"), Some("localhost")), "custom");
+    }
+
+    #[test]
+    fn slug_from_derives_the_slug_from_the_host_without_a_preferred_slug() {
+        assert_eq!(
+            slug_from(None, Some("northstar.jesadakorn.com")),
+            "northstar"
+        );
+        assert_eq!(slug_from(Some(""), Some("admin.jesadakorn.com")), "erpx");
+        assert_eq!(slug_from(None, Some("localhost")), "local");
+        assert_eq!(slug_from(None, Some("127.0.0.1")), "local");
+    }
+
+    #[test]
+    fn slug_from_is_empty_without_a_preferred_slug_or_a_holding_host() {
+        assert_eq!(slug_from(None, None), "");
+        assert_eq!(slug_from(None, Some("account-dev-erpx.jesadakorn.com")), "");
+        assert_eq!(slug_from(Some(""), None), "");
+        assert_eq!(slug_from(None, Some("example.com")), "");
     }
 
     #[test]

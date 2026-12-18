@@ -6,8 +6,8 @@ use serde_json::Value as JsonValue;
 
 use crate::port::{
     CashMovement, CatalogEdit, CatalogItem, DayClose, DayClosePage, DayReport, KitchenItem,
-    KitchenPage, Line, OpsPage, Pay, PosError, PosPort, Refund, Sale, SalePage, ServicePolicy,
-    SettingsPage, SettingsRegister, Shift, ShiftPage, Ticket,
+    KitchenPage, Line, OpsPage, Pay, PosError, PosPort, Refund, Sale, SalePage, SeatTable,
+    ServicePolicy, SettingsPage, SettingsRegister, Shift, ShiftPage, Ticket,
 };
 
 const CSS: &str = include_str!("pos.css");
@@ -330,6 +330,98 @@ pub fn cancel_landed(ticket: &Ticket, held_version: i64) -> bool {
 
 pub fn cancel_done_text() -> &'static str {
     "Sale cancelled."
+}
+
+pub fn guests_editable(ticket: &Ticket, guests: Option<i64>) -> bool {
+    ticket.can_sell
+        && ticket.version >= 1
+        && matches!(ticket.sale.state.as_str(), "open" | "held")
+        && !pay_started(ticket)
+        && guests.is_some_and(|count| (1..=100).contains(&count))
+}
+
+pub fn table_moveable(ticket: &Ticket) -> bool {
+    ticket.can_sell
+        && ticket.version >= 1
+        && matches!(ticket.sale.state.as_str(), "open" | "held")
+}
+
+pub fn seat_at<'a>(tables: &'a [SeatTable], sale_id: &str) -> Option<&'a SeatTable> {
+    tables
+        .iter()
+        .find(|table| table.occupied_sale.as_deref() == Some(sale_id))
+}
+
+pub fn seat_options<'a>(
+    tables: &'a [SeatTable],
+    register_id: Option<&str>,
+) -> Vec<&'a SeatTable> {
+    tables
+        .iter()
+        .filter(|table| {
+            table.occupied_sale.is_none()
+                && register_id.is_none_or(|register| table.register_id == register)
+        })
+        .collect()
+}
+
+pub fn seat_free(tables: &[SeatTable], register_id: &str, table_id: &str) -> bool {
+    tables.iter().any(|table| {
+        table.id == table_id
+            && table.register_id == register_id
+            && table.occupied_sale.is_none()
+    })
+}
+
+pub fn seat_ready(
+    page: &ShiftPage,
+    shift_id: &str,
+    guests: &str,
+    currency: &str,
+    tables: &[SeatTable],
+    table_id: &str,
+) -> bool {
+    page.can_sell
+        && guests_from_text(guests).is_some()
+        && sale_currency_ok(currency)
+        && page.items.iter().any(|shift| {
+            shift.id == shift_id
+                && shift.state == "open"
+                && seat_free(tables, &shift.register_id, table_id)
+        })
+}
+
+pub type GuestsAct = (i64, i64);
+pub type SeatMoveAct = (String, i64);
+
+pub fn guests_landed(ticket: &Ticket, held: &GuestsAct) -> bool {
+    ticket.version > held.1 && matches!(ticket.sale.state.as_str(), "open" | "held")
+}
+
+pub fn move_landed(ticket: &Ticket, tables: &[SeatTable], held: &SeatMoveAct) -> bool {
+    ticket.version > held.1
+        && seat_at(tables, &ticket.sale.id).is_some_and(|table| table.id == held.0)
+}
+
+pub fn seat_sub(table: &SeatTable) -> String {
+    let mut bits = Vec::new();
+    if !table.register_name.trim().is_empty() {
+        bits.push(table.register_name.clone());
+    }
+    if table.seats > 0 {
+        bits.push(format!("Seats {}", table.seats));
+    }
+    match &table.occupied_sale {
+        None => bits.push("Available".to_owned()),
+        Some(_) => {
+            if table.occupied_number.trim().is_empty() {
+                bits.push("Occupied".to_owned());
+            } else {
+                bits.push(format!("Occupied · {}", table.occupied_number));
+            }
+        }
+    }
+    bits.join(" · ")
 }
 
 pub fn uncertain(error: &PosError) -> bool {
@@ -1810,6 +1902,45 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             }
         }
     });
+    let mut guests_act = use_signal(|| None::<(i64, i64)>);
+    let mut guests_text = use_signal(|| String::new());
+    let eleventh = port.clone();
+    let guests_id = id.clone();
+    let guests_done = use_resource(move || {
+        let p = eleventh.clone();
+        let guests_id = guests_id.clone();
+        async move {
+            match guests_act.read().clone() {
+                Some((guests, version)) => {
+                    p.set_sale_guests(&guests_id, version, guests).await?;
+                    Ok(Some(()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut move_act = use_signal(|| None::<(String, i64)>);
+    let mut move_pick = use_signal(|| None::<String>);
+    let twelfth = port.clone();
+    let move_id = id.clone();
+    let table_done = use_resource(move || {
+        let p = twelfth.clone();
+        let move_id = move_id.clone();
+        async move {
+            match move_act.read().clone() {
+                Some((table, version)) => {
+                    p.move_sale_table(&move_id, version, &table).await?;
+                    Ok(Some(()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let thirteenth = port.clone();
+    let seats = use_resource(move || {
+        let p = thirteenth.clone();
+        async move { p.list_tables().await }
+    });
     let mut add_product = use_signal(|| String::new());
     let mut add_note = use_signal(|| String::new());
     let mut add_qty = use_signal(|| 1000_i64);
@@ -1923,11 +2054,35 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     };
     let cancel_uncertain_now =
         cancel_act.read().is_some() && cancel_error.as_ref().is_some_and(uncertain);
+    let got_seats = seats.read();
+    let seats_known = matches!(view((*got_seats).as_ref()), View::Ready(_));
+    let seat_rows: Vec<SeatTable> = match view((*got_seats).as_ref()) {
+        View::Ready(rows) => rows.clone(),
+        _ => Vec::new(),
+    };
+    let got_guests = guests_done.read();
+    let guests_now = matches!(view((*got_guests).as_ref()), View::Ready(Some(())));
+    let guests_error = match view((*got_guests).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let guests_uncertain_now =
+        guests_act.read().is_some() && guests_error.as_ref().is_some_and(uncertain);
+    let got_move = table_done.read();
+    let move_now = matches!(view((*got_move).as_ref()), View::Ready(Some(())));
+    let move_error = match view((*got_move).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let move_uncertain_now =
+        move_act.read().is_some() && move_error.as_ref().is_some_and(uncertain);
     let checkout_locked = pay_uncertain_now
         || done_uncertain_now
         || hold_uncertain_now
         || add_uncertain_now
-        || cancel_uncertain_now;
+        || cancel_uncertain_now
+        || guests_uncertain_now
+        || move_uncertain_now;
     let qty_locked = qty_uncertain_now || rm_uncertain_now || checkout_locked;
     let rows: Vec<(Line, i64, bool, String, String, String, String, String)> = ready
         .as_ref()
@@ -2119,6 +2274,32 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                 && !add_uncertain_now
         })
         .unwrap_or(false);
+    let guests_text_value = guests_text.read().clone();
+    let guests_count = guests_from_text(&guests_text_value);
+    let can_guests = ready
+        .as_ref()
+        .map(|found| {
+            guests_editable(found, guests_count) && !dirty && !guests_uncertain_now
+        })
+        .unwrap_or(false);
+    let move_pick_value = move_pick.read().clone();
+    let can_move = ready
+        .as_ref()
+        .map(|found| {
+            table_moveable(found)
+                && move_pick_value.is_some()
+                && !dirty
+                && !move_uncertain_now
+        })
+        .unwrap_or(false);
+    let current_seat = ready
+        .as_ref()
+        .and_then(|found| seat_at(&seat_rows, &found.sale.id).cloned());
+    let move_options: Vec<SeatTable> = seat_options(&seat_rows, None)
+        .into_iter()
+        .filter(|table| current_seat.as_ref().is_none_or(|seat| seat.id != table.id))
+        .cloned()
+        .collect();
     let ret_rows: Vec<(Line, i64, bool, String, String, String, String, i64)> = ready
         .as_ref()
         .map(|found| {
@@ -2162,6 +2343,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         "Return requested."
     } else if added_now {
         "Line added."
+    } else if guests_now {
+        "Guests updated."
+    } else if move_now {
+        "Table moved."
     } else if removed_now {
         "Line removed."
     } else if let Some(text) = recovered.read().clone() {
@@ -2177,6 +2362,8 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         || (rev_act.read().is_some() && (*got_rev).is_none())
         || (add_act.read().is_some() && (*got_add).is_none())
         || (cancel_act.read().is_some() && (*got_cancel).is_none())
+        || (guests_act.read().is_some() && (*got_guests).is_none())
+        || (move_act.read().is_some() && (*got_move).is_none())
         || (ret_act.read().is_some() && (*got_ret).is_none());
     let retry_ticket = Callback::new(move |_: ()| {
         let mut r = ticket;
@@ -2222,6 +2409,14 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         let mut r = cancelled;
         r.restart();
     });
+    let retry_guests = Callback::new(move |_: ()| {
+        let mut r = guests_done;
+        r.restart();
+    });
+    let retry_move = Callback::new(move |_: ()| {
+        let mut r = table_done;
+        r.restart();
+    });
     let reload_line = saved_line.clone();
     let rm_line = removed_line.clone();
     let ret_keep = ret_locked;
@@ -2233,6 +2428,8 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     let rev_keep = rev_uncertain_now;
     let add_keep = add_uncertain_now;
     let cancel_keep = cancel_uncertain_now;
+    let guests_keep = guests_uncertain_now;
+    let move_keep = move_uncertain_now;
     let reload = Callback::new(move |_: ()| {
         if let Some(line) = reload_line.clone() {
             pending.write().retain(|(line_id, _)| line_id != &line);
@@ -2268,6 +2465,14 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         if !cancel_keep {
             cancel_act.set(None);
         }
+        if !guests_keep {
+            guests_act.set(None);
+            guests_text.set(String::new());
+        }
+        if !move_keep {
+            move_act.set(None);
+            move_pick.set(None);
+        }
         cancel_ask.set(false);
         rev_ask.set(None);
         rev_target.set(None);
@@ -2282,6 +2487,8 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             ret_note.set(None);
         }
         let mut r = ticket;
+        r.restart();
+        let mut r = seats;
         r.restart();
     });
     use_effect(move || {
@@ -2375,6 +2582,26 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                 cancel_act.set(None);
                 cancel_ask.set(false);
                 recovered.set(Some(cancel_done_text()));
+            }
+        }
+        let held = guests_act.read().clone();
+        if let Some(held) = held {
+            if guests_landed(&fresh, &held) {
+                guests_act.set(None);
+                guests_text.set(String::new());
+                recovered.set(Some("Guests updated."));
+            }
+        }
+        let held = move_act.read().clone();
+        if let Some(held) = held {
+            let rows = match (*seats.read()).as_ref() {
+                Some(Ok(rows)) => rows.clone(),
+                _ => Vec::new(),
+            };
+            if move_landed(&fresh, &rows, &held) {
+                move_act.set(None);
+                move_pick.set(None);
+                recovered.set(Some("Table moved."));
             }
         }
     });
@@ -2600,6 +2827,118 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         "Add line"
                     }
                 }
+                section { class: "pos-ready", aria_label: "Table and guests",
+                    h3 { class: "pos-h3", "Table & guests" }
+                    if !found.can_sell {
+                        p { class: "pos-muted", "Your role cannot change the table or guest count on this ticket." }
+                    }
+                    if cancel_pay_started {
+                        p { class: "pos-muted", "Guest count is locked after payment starts." }
+                    }
+                    if dirty {
+                        p { class: "pos-muted", "Save the quantity change first." }
+                    }
+                    div { class: "pos-field",
+                        span { "Guests on this bill" }
+                        input {
+                            class: "pos-input",
+                            type: "text",
+                            value: "{guests_text_value}",
+                            aria_label: "Guests on this bill",
+                            disabled: !found.can_sell || busy || guests_uncertain_now || move_uncertain_now,
+                            oninput: move |evt| {
+                                guests_text.set(evt.value());
+                                recovered.set(None);
+                            },
+                        }
+                    }
+                    if !guests_text_value.trim().is_empty() && guests_count.is_none() {
+                        p { class: "pos-muted", "Choose between 1 and 100 guests." }
+                    }
+                    if let Some(error) = &guests_error {
+                        {fail_block(error, retry_or_refresh(error, retry_guests, refresh_ticket.clone()))}
+                    }
+                    if guests_uncertain_now {
+                        p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same guest count once — it will not apply it twice. Refresh the status to check whether it landed; the guest count stays locked until the outcome is known." }
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            onclick: move |_| refresh_ticket.call(()),
+                            "Refresh status"
+                        }
+                    }
+                    if can_guests && !guests_now && !guests_uncertain_now {
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            disabled: busy,
+                            aria_label: "Save guest count",
+                            onclick: move |_| {
+                                let Some(count) = guests_from_text(&guests_text.read()) else {
+                                    return;
+                                };
+                                recovered.set(None);
+                                guests_act.set(Some((count, version)));
+                            },
+                            "Save guests"
+                        }
+                    }
+                    if seats_known {
+                        if let Some(seat) = &current_seat {
+                            p { class: "pos-muted", "Current table {seat.name}" }
+                        }
+                        if move_options.is_empty() {
+                            p { class: "pos-muted", "No free tables right now." }
+                        } else {
+                            div { class: "pos-rows",
+                                for seat in move_options.clone() {
+                                    button {
+                                        key: "move-seat-{seat.id}",
+                                        class: if move_pick_value.as_ref() == Some(&seat.id) { "pos-row pos-row-active" } else { "pos-row" },
+                                        aria_pressed: if move_pick_value.as_ref() == Some(&seat.id) { "true" } else { "false" },
+                                        disabled: !table_moveable(found) || busy || move_uncertain_now || guests_uncertain_now,
+                                        onclick: move |_| {
+                                            recovered.set(None);
+                                            move_pick.set(Some(seat.id.clone()));
+                                        },
+                                        span {
+                                            span { class: "pos-row-title", "{seat.name}" }
+                                            span { class: "pos-row-sub", "{seat_sub(&seat)}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(error) = &move_error {
+                            {fail_block(error, retry_or_refresh(error, retry_move, refresh_ticket.clone()))}
+                        }
+                        if move_uncertain_now {
+                            p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same table move once — it will not move the sale twice. Refresh the status to check whether it landed; the table stays locked until the outcome is known." }
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh_ticket.call(()),
+                                "Refresh status"
+                            }
+                        }
+                        if can_move && !move_now && !move_uncertain_now {
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                disabled: busy,
+                                aria_label: "Move this sale to the picked table",
+                                onclick: move |_| {
+                                    let Some(table) = move_pick.read().clone() else {
+                                        return;
+                                    };
+                                    recovered.set(None);
+                                    move_act.set(Some((table, version)));
+                                },
+                                "Move table"
+                            }
+                        }
+                    }
+                }
                 section { class: "pos-ready", aria_label: "Checkout readiness",
                     h3 { class: "pos-h3", "Checkout" }
                     p { class: "pos-muted", "Paid {money(paid, &found.sale.currency)} of {money(found.sale.total_minor, &found.sale.currency)}" }
@@ -2678,7 +3017,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                             "Refresh status"
                         }
                     }
-                    if saved_line.is_some() || completed_now || paid_now || ret_confirmed_now || reviewed_now || removed_now || added_now || held_now || resumed_now || cancel_now || recovered.read().is_some() {
+                    if saved_line.is_some() || completed_now || paid_now || ret_confirmed_now || reviewed_now || removed_now || added_now || guests_now || move_now || held_now || resumed_now || cancel_now || recovered.read().is_some() {
                         div { class: "pos-done", role: "status",
                             p { class: "pos-muted", "{done_text}" }
                             button {
@@ -3100,26 +3439,40 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         let p = third.clone();
         async move { p.list_shifts().await }
     });
-    let mut create_act = use_signal(|| None::<(String, i64, String, Option<String>, String)>);
+    let mut create_act =
+        use_signal(|| None::<(String, i64, String, Option<String>, String, Option<String>)>);
     let fourth = port.clone();
     let created = use_resource(move || {
         let p = fourth.clone();
         async move {
             match create_act.read().clone() {
-                Some((shift, guests, mode, currency, nonce)) => {
-                    let id = p
-                        .create_sale(&shift, guests, &mode, currency.as_deref(), &nonce)
-                        .await?;
+                Some((shift, guests, mode, currency, nonce, table)) => {
+                    let id = match &table {
+                        Some(seat) => {
+                            p.create_sale_seated(&shift, seat, guests, currency.as_deref(), &nonce)
+                                .await?
+                        }
+                        None => {
+                            p.create_sale(&shift, guests, &mode, currency.as_deref(), &nonce)
+                                .await?
+                        }
+                    };
                     Ok(Some(id))
                 }
                 None => Ok(None),
             }
         }
     });
+    let fifth = port.clone();
+    let seats = use_resource(move || {
+        let p = fifth.clone();
+        async move { p.list_tables().await }
+    });
     let mut create_shift = use_signal(|| None::<String>);
     let mut create_guests = use_signal(|| "1".to_owned());
     let mut create_mode = use_signal(|| "retail".to_owned());
     let mut create_currency = use_signal(|| String::new());
+    let mut create_table = use_signal(|| None::<String>);
     let mut create_msg = use_signal(|| None::<String>);
     let got = list.read();
     let (rows, list_error) = match view((*got).as_ref()) {
@@ -3157,7 +3510,22 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let create_currency_value = create_currency.read().clone();
     let create_guests_count = guests_from_text(&create_guests_value);
     let create_role_ok = shifts_page.as_ref().map(|page| page.can_sell).unwrap_or(false);
-    let can_create = shifts_page
+    let got_seats = seats.read();
+    let seat_rows: Vec<SeatTable> = match view((*got_seats).as_ref()) {
+        View::Ready(rows) => rows.clone(),
+        _ => Vec::new(),
+    };
+    let create_table_value = create_table.read().clone();
+    let chosen_register = create_shift_value.as_deref().and_then(|id| {
+        open.iter()
+            .find(|shift| shift.id == id)
+            .map(|shift| shift.register_id.clone())
+    });
+    let seat_opts: Vec<SeatTable> = seat_options(&seat_rows, chosen_register.as_deref())
+        .into_iter()
+        .cloned()
+        .collect();
+    let can_create_plain = shifts_page
         .as_ref()
         .map(|page| {
             create_sale_ready(
@@ -3169,6 +3537,18 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             )
         })
         .unwrap_or(false);
+    let can_create_seated = match (&shifts_page, &create_shift_value, &create_table_value) {
+        (Some(page), Some(shift_id), Some(table_id)) => seat_ready(
+            page,
+            shift_id,
+            &create_guests_value,
+            &create_currency_value,
+            &seat_rows,
+            table_id,
+        ),
+        _ => false,
+    };
+    let can_create = can_create_plain || can_create_seated;
     let got_created = created.read();
     let created_id = match view((*got_created).as_ref()) {
         View::Ready(Some(id)) => Some(id.clone()),
@@ -3205,11 +3585,27 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         if !create_uncertain_now {
             create_act.set(None);
             create_msg.set(None);
+            create_table.set(None);
         }
         let mut r = list;
         r.restart();
         let mut r = shifts;
         r.restart();
+    });
+    use_effect(move || {
+        let rows = match (*seats.read()).as_ref() {
+            Some(Ok(rows)) => rows.clone(),
+            _ => return,
+        };
+        let pick = create_table.read().clone();
+        if let Some(table_id) = pick {
+            if !rows
+                .iter()
+                .any(|table| table.id == table_id && table.occupied_sale.is_none())
+            {
+                create_table.set(None);
+            }
+        }
     });
     use_effect(move || {
         if matches!((*created.read()).as_ref(), Some(Ok(Some(_))))
@@ -3249,6 +3645,7 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                                     disabled: !page.can_sell || create_locked || create_busy,
                                     onclick: move |_| {
                                         create_shift.set(Some(shift.id.clone()));
+                                        create_table.set(None);
                                         create_msg.set(None);
                                     },
                                     span {
@@ -3315,6 +3712,44 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
+                if !seat_opts.is_empty() {
+                    div { class: "pos-field",
+                        span { "Table" }
+                        p { class: "pos-muted", "Start this sale at a free table. Seated sales are dine-in." }
+                        div { class: "pos-rows",
+                            button {
+                                key: "create-nosseat",
+                                class: if create_table_value.is_none() { "pos-row pos-row-active" } else { "pos-row" },
+                                aria_pressed: if create_table_value.is_none() { "true" } else { "false" },
+                                disabled: !create_role_ok || create_locked || create_busy,
+                                onclick: move |_| {
+                                    create_table.set(None);
+                                    create_msg.set(None);
+                                },
+                                span {
+                                    span { class: "pos-row-title", "No table" }
+                                    span { class: "pos-row-sub", "Counter or takeaway" }
+                                }
+                            }
+                            for seat in seat_opts.clone() {
+                                button {
+                                    key: "create-seat-{seat.id}",
+                                    class: if create_table_value.as_ref() == Some(&seat.id) { "pos-row pos-row-active" } else { "pos-row" },
+                                    aria_pressed: if create_table_value.as_ref() == Some(&seat.id) { "true" } else { "false" },
+                                    disabled: !create_role_ok || create_locked || create_busy,
+                                    onclick: move |_| {
+                                        create_table.set(Some(seat.id.clone()));
+                                        create_msg.set(None);
+                                    },
+                                    span {
+                                        span { class: "pos-row-title", "{seat.name}" }
+                                        span { class: "pos-row-sub", "{seat_sub(&seat)}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 div { class: "pos-field",
                     span { "Currency" }
                     input {
@@ -3370,7 +3805,12 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                         let Some(guests) = guests_from_text(&create_guests.read()) else {
                             return;
                         };
-                        let mode = create_mode.read().clone();
+                        let table = create_table.read().clone();
+                        let mode = if table.is_some() {
+                            "dine_in".to_owned()
+                        } else {
+                            create_mode.read().clone()
+                        };
                         let currency_text = create_currency.read().trim().to_owned();
                         let currency = if currency_text.is_empty() {
                             None
@@ -3380,7 +3820,11 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                         let held_act = create_act.read().clone();
                         if let Some(held) = held_act {
                             if create_uncertain_now
-                                || same_create_intent(&held, &shift_id, guests, &mode, &currency)
+                                || (held.0 == shift_id
+                                    && held.1 == guests
+                                    && held.2 == mode
+                                    && held.3 == currency
+                                    && held.5 == table)
                             {
                                 create_act.set(Some(held));
                                 return;
@@ -3398,7 +3842,7 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                         picked.set(None);
                         lookup_act.set(None);
                         create_msg.set(None);
-                        create_act.set(Some((shift_id, guests, mode, currency, nonce)));
+                        create_act.set(Some((shift_id, guests, mode, currency, nonce, table)));
                     },
                     "Create sale"
                 }
@@ -6441,5 +6885,134 @@ mod tests {
             subtotal_minor: 10000,
         }];
         assert!(blockers(&found, false).contains(&"Payment is incomplete."));
+    }
+
+    fn seat(id: &str, register_id: &str, occupied_sale: Option<&str>) -> SeatTable {
+        SeatTable {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            register_id: register_id.to_owned(),
+            register_name: "Bar".to_owned(),
+            seats: 4,
+            occupied_sale: occupied_sale.map(str::to_owned),
+            occupied_number: if occupied_sale.is_some() {
+                "POS-9".to_owned()
+            } else {
+                String::new()
+            },
+        }
+    }
+
+    #[test]
+    fn guests_and_table_gates_match_server_states() {
+        let open = ticket(10000, Vec::new(), Vec::new(), true);
+        assert!(guests_editable(&open, Some(2)));
+        assert!(table_moveable(&open));
+        assert!(!guests_editable(&open, None));
+        assert!(!guests_editable(&open, Some(0)));
+        assert!(!guests_editable(&open, Some(101)));
+        let mut held = ticket(10000, Vec::new(), Vec::new(), true);
+        held.sale.state = "held".to_owned();
+        assert!(guests_editable(&held, Some(3)));
+        assert!(table_moveable(&held));
+        let mut completed = ticket(10000, Vec::new(), Vec::new(), true);
+        completed.sale.state = "completed".to_owned();
+        assert!(!guests_editable(&completed, Some(2)));
+        assert!(!table_moveable(&completed));
+        let paid = ticket(10000, vec![pay(10000, 0)], Vec::new(), true);
+        assert!(!guests_editable(&paid, Some(2)));
+        assert!(table_moveable(&paid));
+        let mut denied = ticket(10000, Vec::new(), Vec::new(), true);
+        denied.can_sell = false;
+        assert!(!guests_editable(&denied, Some(2)));
+        assert!(!table_moveable(&denied));
+        let mut stale = ticket(10000, Vec::new(), Vec::new(), true);
+        stale.version = 0;
+        assert!(!guests_editable(&stale, Some(2)));
+        assert!(!table_moveable(&stale));
+    }
+
+    #[test]
+    fn seat_helpers_filter_occupied_and_register() {
+        let tables = vec![
+            seat("t-1", "reg-a", None),
+            seat("t-2", "reg-a", Some("sale-9")),
+            seat("t-3", "reg-b", None),
+        ];
+        let all: Vec<&str> = seat_options(&tables, None)
+            .iter()
+            .map(|table| table.id.as_str())
+            .collect();
+        assert_eq!(all, vec!["t-1", "t-3"]);
+        let reg_a: Vec<&str> = seat_options(&tables, Some("reg-a"))
+            .iter()
+            .map(|table| table.id.as_str())
+            .collect();
+        assert_eq!(reg_a, vec!["t-1"]);
+        assert_eq!(
+            seat_at(&tables, "sale-9").map(|table| table.id.as_str()),
+            Some("t-2")
+        );
+        assert!(seat_at(&tables, "sale-1").is_none());
+        assert!(seat_free(&tables, "reg-a", "t-1"));
+        assert!(!seat_free(&tables, "reg-a", "t-2"));
+        assert!(!seat_free(&tables, "reg-b", "t-1"));
+        assert_eq!(seat_sub(&tables[0]), "Bar · Seats 4 · Available");
+        assert_eq!(seat_sub(&tables[1]), "Bar · Seats 4 · Occupied · POS-9");
+    }
+
+    #[test]
+    fn seat_ready_requires_open_shift_at_register() {
+        let shift = Shift {
+            id: "sh-1".to_owned(),
+            register_id: "reg-a".to_owned(),
+            register_name: "Bar".to_owned(),
+            business_date: "2026-12-18".to_owned(),
+            state: "open".to_owned(),
+            opening_minor: 0,
+            counted_minor: None,
+            expected_minor: None,
+            variance_minor: None,
+            version: 1,
+        };
+        let page = ShiftPage {
+            items: vec![shift],
+            next_cursor: None,
+            registers: Vec::new(),
+            movements: Vec::new(),
+            can_sell: true,
+            can_approve: false,
+        };
+        let tables = vec![
+            seat("t-1", "reg-a", None),
+            seat("t-2", "reg-a", Some("sale-9")),
+        ];
+        assert!(seat_ready(&page, "sh-1", "2", "", &tables, "t-1"));
+        assert!(!seat_ready(&page, "sh-1", "2", "", &tables, "t-2"));
+        assert!(!seat_ready(&page, "sh-1", "0", "", &tables, "t-1"));
+        assert!(!seat_ready(&page, "sh-1", "2", "thb", &tables, "t-1"));
+        assert!(!seat_ready(&page, "sh-9", "2", "", &tables, "t-1"));
+        let mut closed = page.clone();
+        closed.items[0].state = "closed".to_owned();
+        assert!(!seat_ready(&closed, "sh-1", "2", "", &tables, "t-1"));
+        let mut denied = page;
+        denied.can_sell = false;
+        assert!(!seat_ready(&denied, "sh-1", "2", "", &tables, "t-1"));
+    }
+
+    #[test]
+    fn guests_and_move_landed_require_version_bump() {
+        let fresh = ticket(10000, Vec::new(), Vec::new(), true);
+        assert!(guests_landed(&fresh, &(4, 4)));
+        assert!(!guests_landed(&fresh, &(4, 5)));
+        let mut completed = ticket(10000, Vec::new(), Vec::new(), true);
+        completed.sale.state = "completed".to_owned();
+        completed.version = 9;
+        assert!(!guests_landed(&completed, &(4, 5)));
+        let tables = vec![seat("t-2", "reg-a", Some("sale-1"))];
+        assert!(move_landed(&fresh, &tables, &("t-2".to_owned(), 4)));
+        assert!(!move_landed(&fresh, &tables, &("t-1".to_owned(), 4)));
+        assert!(!move_landed(&fresh, &tables, &("t-2".to_owned(), 5)));
+        assert!(!move_landed(&fresh, &[], &("t-2".to_owned(), 4)));
     }
 }

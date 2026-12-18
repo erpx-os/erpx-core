@@ -14,7 +14,7 @@ use crate::port::{
     PrepProfileInput, PrepRateInput, PrepRateReceipt, PrepView, PrepareInitial, Profile,
     ProfileAccount, ProfileView, Recommendation, RecommendationCommand, RecommendationPage,
     ReportOrder, Resource, ResourceCommand, ResourceInput, ResourcePage, SaveCalendar, Scenario,
-    ScenarioPage, Spec, SpecDetail, SpecLine, SpecOp, SpecPage,
+    ScenarioPage, Spec, SpecDetail, SpecDetailOperation, SpecLine, SpecOp, SpecPage,
 };
 
 const CSS: &str = include_str!("manufacturing.css");
@@ -1902,7 +1902,7 @@ pub fn draft_complete(
     machine_minutes: &str,
 ) -> Result<CompleteOperation, String> {
     let operation_id = clean_id(operation_id)
-        .ok_or_else(|| "Give the routing operation id from the run.".to_owned())?;
+        .ok_or_else(|| "Choose a routing operation from this order's specification.".to_owned())?;
     let labor: i64 = labor_minutes
         .trim()
         .parse()
@@ -2119,6 +2119,28 @@ pub fn materials_tracked(
             .unwrap_or("")
             != "none"
     })
+}
+
+pub fn operation_choices(operations: &[SpecDetailOperation]) -> Vec<(String, String)> {
+    let mut sorted: Vec<&SpecDetailOperation> = operations.iter().collect();
+    sorted.sort_by(|a, b| a.ordinal.cmp(&b.ordinal).then_with(|| a.id.cmp(&b.id)));
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for operation in sorted {
+        if seen.insert(operation.id.clone()) {
+            out.push((
+                operation.id.clone(),
+                format!(
+                    "{} · {} · {} + {} min",
+                    operation.name,
+                    operation.resource_name,
+                    operation.setup_minutes,
+                    operation.run_minutes_per_batch
+                ),
+            ));
+        }
+    }
+    out
 }
 
 pub fn order_event_row(event: &OrderEvent) -> Row {
@@ -3966,18 +3988,17 @@ pub fn OrderPanel(
                             .ok()
                             .flatten()
                             .map(|spec| spec.output_product_id);
-                        let lines = p
-                            .spec_detail(&order.specification_id)
-                            .await
-                            .ok()
-                            .map(|detail| {
-                                detail
-                                    .lines
-                                    .into_iter()
-                                    .map(|line| line.product_id)
-                                    .collect::<Vec<String>>()
-                            });
-                        Some((output_id, lines, products))
+                        let detail = p.spec_detail(&order.specification_id).await.ok();
+                        let lines = detail.as_ref().map(|detail| {
+                            detail
+                                .lines
+                                .iter()
+                                .map(|line| line.product_id.clone())
+                                .collect::<Vec<String>>()
+                        });
+                        let operations =
+                            detail.map(|detail| detail.operations).unwrap_or_default();
+                        Some((output_id, lines, products, operations))
                     }
                     None => None,
                 },
@@ -4301,12 +4322,16 @@ pub fn OrderPanel(
     let x_issue_allocs_now = x_issue_allocs.read().clone();
     let x_pass_allocs_now = x_pass_allocs.read().clone();
     let got_o_tracking = o_tracking.read();
-    let (o_output_id, o_line_ids, o_products) = match (*got_o_tracking).as_ref() {
-        Some(Some((output_id, line_ids, products))) => {
-            (output_id.clone(), line_ids.clone(), products.clone())
-        }
-        _ => (None, None, None),
+    let (o_output_id, o_line_ids, o_products, o_operations) = match (*got_o_tracking).as_ref() {
+        Some(Some((output_id, line_ids, products, operations))) => (
+            output_id.clone(),
+            line_ids.clone(),
+            products.clone(),
+            operations.clone(),
+        ),
+        _ => (None, None, None, Vec::new()),
     };
+    let o_op_choices = operation_choices(&o_operations);
     let o_output_mode = output_tracking_mode(o_products.as_deref(), o_output_id.as_deref());
     let o_materials_tracked = materials_tracked(o_products.as_deref(), o_line_ids.as_deref());
     let x_receipt_title = x_intent_now
@@ -4710,14 +4735,21 @@ pub fn OrderPanel(
                     if x_receipt.is_none() && current_event.status == "in_progress" && o_access.can_write() {
                         div { class: "mfg-review",
                             label { class: "mfg-label", for: "mfg-order-op-id",
-                                "Routing operation id"
-                                input {
+                                "Routing operation"
+                                select {
                                     id: "mfg-order-op-id",
                                     class: "mfg-input",
-                                    disabled: x_busy || x_uncertain,
+                                    disabled: x_busy || x_uncertain || o_op_choices.is_empty(),
                                     value: "{x_op_id_now}",
-                                    oninput: move |event| x_op_id.set(event.value()),
+                                    onchange: move |event| x_op_id.set(event.value()),
+                                    option { value: "", "Choose a routing operation" }
+                                    for (op_id, op_label) in o_op_choices.clone() {
+                                        option { key: "{op_id}", value: "{op_id}", "{op_label}" }
+                                    }
                                 }
+                            }
+                            if o_op_choices.is_empty() {
+                                p { class: "mfg-muted", "Routing operations could not be loaded for this order. Reload progress, then choose an operation." }
                             }
                             label { class: "mfg-label", for: "mfg-order-op-labor",
                                 "Actual labor minutes"
@@ -4750,7 +4782,7 @@ pub fn OrderPanel(
                                 }
                             }
                             p { class: "mfg-muted",
-                                "Recording operation time at version {current_event.version} keeps the run in progress. Give the routing operation id and the actual minutes. A write role is required."
+                                "Recording operation time at version {current_event.version} keeps the run in progress. Choose the routing operation from this order's specification and give the actual minutes. Operations complete in routing order, and the server refuses a step whose earlier work is not done. A write role is required."
                             }
                             div { class: "mfg-actions",
                                 button {
@@ -9522,6 +9554,27 @@ mod tests {
         assert!(draft_complete("op1", "1000000", "0").is_ok());
         assert!(draft_complete("op1", "1000001", "0").is_err());
         assert!(draft_complete("op1", "0", "1000001").is_err());
+        assert!(draft_complete("", "0", "0").is_err());
+    }
+
+    #[test]
+    fn operation_choices_follow_routing_order_once_each() {
+        let op = |id: &str, ordinal: i64, name: &str| SpecDetailOperation {
+            id: id.to_owned(),
+            resource_id: "res1".to_owned(),
+            resource_name: "Mixer line".to_owned(),
+            name: name.to_owned(),
+            setup_minutes: 15,
+            run_minutes_per_batch: 40,
+            ordinal,
+        };
+        let choices = operation_choices(&[op("op2", 1, "Bake"), op("op1", 0, "Mix"), op("op1", 0, "Mix")]);
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].0, "op1");
+        assert!(choices[0].1.contains("Mix"));
+        assert!(choices[0].1.contains("Mixer line"));
+        assert_eq!(choices[1].0, "op2");
+        assert!(operation_choices(&[]).is_empty());
     }
 
     #[test]

@@ -51,16 +51,17 @@ pub use handbook::{
     same_handbook_editor_intent, same_handbook_intent, same_handbook_update_intent,
 };
 pub use messages::{
-    ChannelCompose, ChannelCreateIntent, Conversation, ConversationList, MSG_CREATE_UNCERTAIN_LINE,
-    MSG_MANAGE_UNCERTAIN_LINE, MSG_READ_UNCERTAIN_LINE, MSG_SEND_UNCERTAIN_LINE, MessageCompose,
-    PeopleList, ReadIntent, RoomCompose, RoomCreateIntent, RoomManageForm, RoomManageIntent,
-    SendIntent, TeamCompose, TeamCreateIntent, TeamManageForm, TeamManageIntent, TeamScreen,
-    bump_msg_revision, channel_create_locked, channel_draft, channel_row, join_older, kind_label,
+    ChannelCompose, ChannelCreateIntent, ConvOpen, Conversation, ConversationList,
+    MSG_CREATE_UNCERTAIN_LINE, MSG_MANAGE_UNCERTAIN_LINE, MSG_READ_UNCERTAIN_LINE,
+    MSG_SEND_UNCERTAIN_LINE, MessageCompose, PeopleList, ReadIntent, RoomCompose,
+    RoomCreateIntent, RoomManageForm, RoomManageIntent, SendIntent, TeamCompose,
+    TeamCreateIntent, TeamManageForm, TeamManageIntent, TeamScreen, bump_msg_revision,
+    channel_create_locked, channel_draft, channel_row, conversation_hits, join_older, kind_label,
     member_ids, message_draft, msg_revision_of, older_cursor, person_row, read_locked,
     room_create_locked, room_draft, room_manage_locked, room_row, room_title, same_channel_create_intent,
     same_read_intent, same_room_create_intent, same_room_manage_intent, same_send_intent,
     same_team_create_intent, same_team_manage_intent, send_locked, team_create_locked, team_draft,
-    team_manage_locked, team_row,
+    team_hits, team_manage_locked, team_row,
 };
 pub use plan::{
     PLAN_UNCERTAIN_LINE, DailyPlan, PlanSaveIntent, bump_plan_revision, parse_plan_minute,

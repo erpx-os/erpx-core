@@ -72,6 +72,7 @@ pub struct SpecDetailLine {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpecDetailOperation {
+    pub id: String,
     pub resource_id: String,
     pub resource_name: String,
     pub name: String,
@@ -1811,6 +1812,7 @@ fn spec_detail_operation_of(
     specification_id: &str,
 ) -> Option<SpecDetailOperation> {
     let owner = row.get("specification_id")?.as_str()?;
+    let id = row.get("id")?.as_str()?;
     let resource_id = row.get("resource_id")?.as_str()?;
     let resource_name = row.get("resource_name")?.as_str()?;
     let name = row.get("name")?.as_str()?;
@@ -1819,6 +1821,7 @@ fn spec_detail_operation_of(
     let ordinal = row.get("ordinal")?.as_i64()?;
     let name_ok = |value: &str| (2..=160).contains(&value.chars().count());
     if owner != specification_id
+        || !clean_alloc_id(id)
         || resource_id.trim().is_empty()
         || resource_id.len() > 180
         || !name_ok(resource_name)
@@ -1830,6 +1833,7 @@ fn spec_detail_operation_of(
         return None;
     }
     Some(SpecDetailOperation {
+        id: id.trim().to_owned(),
         resource_id: resource_id.to_owned(),
         resource_name: resource_name.to_owned(),
         name: name.to_owned(),
@@ -5685,6 +5689,7 @@ mod tests {
         assert_eq!(got.lines[0].substitution_group.as_deref(), Some("grp-a"));
         assert_eq!(got.lines[1].substitution_group, None);
         assert_eq!(got.operations.len(), 1);
+        assert_eq!(got.operations[0].id, "op1");
         assert_eq!(got.operations[0].resource_name, "Mixer line");
         assert_eq!(got.operations[0].run_minutes_per_batch, 40);
     }
@@ -5715,6 +5720,35 @@ mod tests {
         let empty_lines = detail_body("[]", "[]");
         assert!(matches!(
             run(port(&empty_lines).spec_detail("spec1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn spec_detail_rejects_operations_without_a_clean_id() {
+        let line = "[{\"id\":\"ln1\",\"specification_id\":\"spec1\",\"product_id\":\"mat1\",\"quantity_milli\":2000,\"substitution_group\":null,\"ordinal\":0}]";
+        let missing = detail_body(
+            line,
+            "[{\"specification_id\":\"spec1\",\"resource_id\":\"res1\",\"resource_name\":\"Mixer line\",\"name\":\"Mix\",\"setup_minutes\":15,\"run_minutes_per_batch\":40,\"ordinal\":0}]",
+        );
+        assert!(matches!(
+            run(port(&missing).spec_detail("spec1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let blank = detail_body(
+            line,
+            "[{\"id\":\"  \",\"specification_id\":\"spec1\",\"resource_id\":\"res1\",\"resource_name\":\"Mixer line\",\"name\":\"Mix\",\"setup_minutes\":15,\"run_minutes_per_batch\":40,\"ordinal\":0}]",
+        );
+        assert!(matches!(
+            run(port(&blank).spec_detail("spec1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let spaced = detail_body(
+            line,
+            "[{\"id\":\"op 1\",\"specification_id\":\"spec1\",\"resource_id\":\"res1\",\"resource_name\":\"Mixer line\",\"name\":\"Mix\",\"setup_minutes\":15,\"run_minutes_per_batch\":40,\"ordinal\":0}]",
+        );
+        assert!(matches!(
+            run(port(&spaced).spec_detail("spec1")),
             Err(ManufacturingError::Unavailable(_))
         ));
     }

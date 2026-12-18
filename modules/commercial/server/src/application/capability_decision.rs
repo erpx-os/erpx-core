@@ -415,7 +415,8 @@ fn disabled_access() -> PurchasedAccess {
 }
 
 fn invalid_facts() -> BusinessError {
-    BusinessError::invalid(
+    BusinessError::new(
+        FailureKind::Unavailable,
         "COMMERCIAL_PURCHASE_FACTS_INVALID",
         "The current Commercial purchase facts are invalid.",
     )
@@ -430,6 +431,27 @@ mod tests {
         assert!(validate_capability(&"ก".repeat(128)).is_ok());
         assert!(validate_capability(&"😀".repeat(128)).is_ok());
         assert!(validate_capability(&"ก".repeat(129)).is_err());
+    }
+
+    #[test]
+    fn invalid_purchase_facts_are_unavailable() {
+        let facts = CompanyPurchaseFacts {
+            grants: vec![crate::domain::packages::CompanyPackageGrant {
+                company_id: "company-2".into(),
+                package_id: "legal".into(),
+                package_version: 1,
+                state: "active".into(),
+                starts_at: 0,
+                ends_at: None,
+                version: 1,
+                reason: "r".into(),
+                evidence: "e".into(),
+            }],
+            history: Vec::new(),
+        };
+        let error = validate_purchase_facts("company-1", &facts).unwrap_err();
+        assert_eq!(error.code, "COMMERCIAL_PURCHASE_FACTS_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
     }
 
     #[test]

@@ -3,18 +3,24 @@ use std::sync::Arc;
 use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::*;
 use erpx_admin_product_ui::port::{
-    Access, AdminError, AdminPort, Agent, AgentVersion, Assignment, BillingAccount, BillingAudit,
+    Access, AccountInvitation, AdminError, AdminPort, Agent, AgentVersion, Assignment,
+    BillingAccount, BillingAudit,
     BillingCost, BillingEnrollment, BillingInvoice, BillingJob, BillingPeriod, BillingPlan,
     BillingWorkspace, BrandActive, BrandCategory, BrandDraft, BrandEvent, BrandIdentity,
     BrandLock, BrandMedia, BrandVersion, BrandWorkspace, EvidenceWorkspace, Fut,
-    GovernanceWorkspace, IamAssignment, IamRole, IamWorkspace, Invocation, Pool, RecordDetail,
-    RecordKind, Session,
+    GovernanceWorkspace, IamAssignment, IamRole, IamWorkspace, Invocation, OperationsWorkspace,
+    PlatformDeadLetterRow, PlatformHoldingOp, PlatformProvisionRow, PlatformSlot, Pool,
+    ReadinessEvidenceEntry, ReadinessEvidenceFile, ReadinessGate, ReadinessInputs,
+    ReadinessRelease, ReadinessScope, ReadinessWorkspace, RecordDetail,
+    RecordKind, Session, TechnologyApplication, TechnologyOperation, TechnologyWorkspace,
 };
 use erpx_admin_product_ui::screens::{
     AgentRecord, AssignmentRecord, BillingCostRecord, BillingStatementRecord,
     BillingWorkspaceScreen, BrandDraftRecord, BrandVersionRecord, BrandWorkspaceScreen,
     EvidenceWorkspaceScreen, GovernanceWorkspaceScreen, IamAssignmentRecord, IamWorkspaceScreen,
-    InvocationRecord, PoolRecord, SessionRecord, VersionRecord,
+    InvocationRecord, OperationsWorkspaceScreen, PoolRecord, ReadinessWorkspaceScreen,
+    SessionRecord,
+    TechnologyWorkspaceScreen, VersionRecord,
 };
 
 #[derive(Clone)]
@@ -73,6 +79,10 @@ fn iam_workspace_root(props: RootProps) -> Element {
     IamWorkspaceScreen(props.port.0, props.holding_slug)
 }
 
+fn technology_root(props: RootProps) -> Element {
+    TechnologyWorkspaceScreen(props.port.0, props.holding_slug)
+}
+
 fn brand_workspace_root(props: RootProps) -> Element {
     BrandWorkspaceScreen(props.port.0, props.holding_slug)
 }
@@ -95,6 +105,65 @@ fn billing_cost_root(props: RootProps) -> Element {
 
 fn billing_statement_root(props: RootProps) -> Element {
     BillingStatementRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn readiness_root(props: RootProps) -> Element {
+    ReadinessWorkspaceScreen(props.port.0, props.holding_slug)
+}
+
+fn operations_root(props: RootProps) -> Element {
+    OperationsWorkspaceScreen(props.port.0, props.holding_slug)
+}
+
+fn sample_operations_workspace() -> OperationsWorkspace {
+    OperationsWorkspace {
+        actor_role: "platform_admin".into(),
+        generated_at: 1730003000000,
+        provision_rows: vec![PlatformProvisionRow {
+            id: "prov-1".into(),
+            holding_id: "h004".into(),
+            slug: "northstar".into(),
+            display_name: "Northstar".into(),
+            status: "active".into(),
+            version: 2,
+            error: None,
+        }],
+        slots: vec![PlatformSlot {
+            id: "h005".into(),
+            write_binding: "H005_DB".into(),
+            read_binding: "H005_READ_DB".into(),
+            files_binding: "H005_FILES".into(),
+            beta: false,
+            internal: false,
+        }],
+        holdings: vec![PlatformHoldingOp {
+            id: "h004".into(),
+            slug: "northstar".into(),
+            display_name: "Northstar".into(),
+            status: "attention".into(),
+            pending_events: 2,
+            dead_letter_events: 1,
+            claimed_events: 0,
+            error: None,
+            dead_letters: vec![PlatformDeadLetterRow {
+                id: "evt-1".into(),
+                event_type: "job.retry".into(),
+                aggregate_id: "agg-1".into(),
+                aggregate_version: 3,
+                attempts: 4,
+                last_error: Some("boom".into()),
+            }],
+            migration_track: "holding-write".into(),
+            migration_applied: 7,
+            migration_pending: Vec::new(),
+            migration_latest: Some("0007_x".into()),
+            migration_error: None,
+        }],
+        total_holdings: 1,
+        total_pending: 2,
+        total_dead: 1,
+        total_claimed: 0,
+    }
 }
 
 #[derive(Default)]
@@ -317,6 +386,42 @@ fn sample_iam_workspace() -> IamWorkspace {
         current_user_id: "admin-1".into(),
         scope_kind: "holding".into(),
         scope_node_id: None,
+    }
+}
+
+fn sample_technology_application() -> TechnologyApplication {
+    TechnologyApplication {
+        id: "app-1".into(),
+        company_id: "co1".into(),
+        person_id: "person-1".into(),
+        engagement_id: "eng-1".into(),
+        position_id: Some("pos-1".into()),
+        package_id: "pkg-standard".into(),
+        package_revision: 2,
+        source_kind: "position".into(),
+        valid_from: 1730000000000,
+        valid_until: 1733000000000,
+        ended_at: None,
+        created_at: 1730000000000,
+        active: true,
+    }
+}
+
+fn sample_technology_operation() -> TechnologyOperation {
+    TechnologyOperation {
+        id: "op-1".into(),
+        status: "retry".into(),
+        version: 2,
+        last_error: Some("FRESH_MFA_REQUIRED".into()),
+        created_at: 1730001000000,
+        reviews_pending: 1,
+    }
+}
+
+fn sample_technology_workspace() -> TechnologyWorkspace {
+    TechnologyWorkspace {
+        applications: vec![sample_technology_application()],
+        operations: vec![sample_technology_operation()],
     }
 }
 
@@ -546,13 +651,103 @@ fn sample_billing_workspace() -> BillingWorkspace {
     }
 }
 
+fn sample_readiness_workspace() -> ReadinessWorkspace {
+    let sha = "d".repeat(64);
+    ReadinessWorkspace {
+        state: "pending".into(),
+        inputs: ReadinessInputs {
+            scope_version: "legal-th-operations-v1".into(),
+            software_version: "rel-1".into(),
+            configuration_revision: 3,
+            setup_version: 2,
+            setup_accepted: true,
+            establishment_count: 1,
+            currency_compatible: true,
+        },
+        release: Some(ReadinessRelease {
+            id: "rel-1".into(),
+            version: 2,
+            requested_by: "requester-1".into(),
+            reason: "Submit the legal release for independent review".into(),
+            scope_version: "legal-th-operations-v1".into(),
+            software_version: "rel-1".into(),
+            configuration_revision: 3,
+            setup_version: 2,
+            evidence_sha256: sha.clone(),
+            evidence: ReadinessScope::Legal
+                .criteria()
+                .iter()
+                .map(|(id, _)| ReadinessEvidenceEntry {
+                    criterion_id: (*id).to_owned(),
+                    summary: "Reviewed evidence for this criterion".into(),
+                    files: vec![ReadinessEvidenceFile {
+                        reference: format!("files/{id}.pdf"),
+                        sha256: sha.clone(),
+                    }],
+                })
+                .collect(),
+            revoked_at: None,
+            created_at: 1730000000000,
+        }),
+        gates: ReadinessScope::Legal
+            .criteria()
+            .iter()
+            .map(|(id, permission)| ReadinessGate {
+                id: (*id).to_owned(),
+                label: format!("{id} label"),
+                owner: "Legal owner".into(),
+                permission: (*permission).to_owned(),
+                state: "pending".into(),
+                reviewer_id: None,
+                reason: None,
+                reviewed_at: None,
+            })
+            .collect(),
+        blockers: vec!["Legal workflows: independent acceptance pending.".into()],
+        can_submit: true,
+        permissions: vec!["organization.manage".into(), "legal.manage".into()],
+        current_user_id: Some("reviewer-1".into()),
+    }
+}
+
+fn sample_invitations() -> Vec<AccountInvitation> {
+    vec![
+        AccountInvitation {
+            id: "invite-1".into(),
+            person_id: "person-1".into(),
+            email: "person1@example.test".into(),
+            status: "pending".into(),
+            expires_at: 1730600000000,
+            delivery_state: Some("failed".into()),
+            attempts: Some(2),
+            error: Some("SMTP_DOWN".into()),
+            sent_at: Some(1730001000000),
+        },
+        AccountInvitation {
+            id: "invite-2".into(),
+            person_id: "person-2".into(),
+            email: "person2@example.test".into(),
+            status: "accepted".into(),
+            expires_at: 1730600000000,
+            delivery_state: None,
+            attempts: None,
+            error: None,
+            sent_at: None,
+        },
+    ]
+}
+
 #[derive(Clone)]
 struct Fake {
     evidence: Option<EvidenceWorkspace>,
     governance: Option<GovernanceWorkspace>,
     iam: Option<IamWorkspace>,
+    invitations: Vec<AccountInvitation>,
+    technology: Option<TechnologyWorkspace>,
     brand: Option<BrandWorkspace>,
     billing: Option<BillingWorkspace>,
+    readiness: Option<ReadinessWorkspace>,
+    operations: Option<OperationsWorkspace>,
     access: Access,
     fail: Option<AdminError>,
     pending: bool,
@@ -564,13 +759,21 @@ impl Fake {
             evidence: Some(sample_evidence()),
             governance: Some(sample_governance()),
             iam: Some(sample_iam_workspace()),
+            invitations: sample_invitations(),
+            technology: Some(sample_technology_workspace()),
             brand: Some(sample_brand_workspace()),
             billing: Some(sample_billing_workspace()),
+            readiness: Some(sample_readiness_workspace()),
+            operations: Some(sample_operations_workspace()),
             access: Access {
                 ai_read: true,
                 iam_read: true,
                 ai_manage: true,
                 iam_manage: true,
+                directory_apply: true,
+                directory_manage: true,
+                iam_roles_manage: true,
+                iam_review: true,
                 role: Some("admin".to_owned()),
             },
             fail: None,
@@ -585,6 +788,10 @@ impl Fake {
             iam_read: true,
             ai_manage: false,
             iam_manage: false,
+            directory_apply: false,
+            directory_manage: false,
+            iam_roles_manage: false,
+            iam_review: false,
             role: Some("viewer".to_owned()),
         };
         fake
@@ -618,6 +825,7 @@ impl Fake {
                 scope_kind: "holding".into(),
                 scope_node_id: None,
             }),
+            invitations: Vec::new(),
             brand: Some(BrandWorkspace {
                 drafts: Vec::new(),
                 versions: Vec::new(),
@@ -643,11 +851,31 @@ impl Fake {
                 legacy: None,
                 can_manage: true,
             }),
+            technology: Some(TechnologyWorkspace {
+                applications: Vec::new(),
+                operations: Vec::new(),
+            }),
+            readiness: Some(sample_readiness_workspace()),
+            operations: Some(OperationsWorkspace {
+                actor_role: "platform_admin".into(),
+                generated_at: 1,
+                provision_rows: Vec::new(),
+                slots: Vec::new(),
+                holdings: Vec::new(),
+                total_holdings: 0,
+                total_pending: 0,
+                total_dead: 0,
+                total_claimed: 0,
+            }),
             access: Access {
                 ai_read: true,
                 iam_read: true,
                 ai_manage: true,
                 iam_manage: true,
+                directory_apply: true,
+                directory_manage: true,
+                iam_roles_manage: true,
+                iam_review: true,
                 role: Some("admin".to_owned()),
             },
             fail: None,
@@ -800,6 +1028,77 @@ impl AdminPort for Fake {
                 Some(page) => Ok(page),
                 None => Err(AdminError::Unavailable(
                     "iam assignment workspace read is not available in this workspace.".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_account_invitations<'a>(&'a self) -> Fut<'a, Vec<AccountInvitation>> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let fail = self.fail.clone();
+        let found = self.invitations.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            Ok(found)
+        })
+    }
+
+    fn get_technology_workspace<'a>(&'a self) -> Fut<'a, TechnologyWorkspace> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let fail = self.fail.clone();
+        let found = self.technology.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match found {
+                Some(page) => Ok(page),
+                None => Err(AdminError::Unavailable(
+                    "technology workspace read is not available in this workspace.".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_operations_workspace<'a>(&'a self) -> Fut<'a, OperationsWorkspace> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let fail = self.fail.clone();
+        let found = self.operations.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match found {
+                Some(page) => Ok(page),
+                None => Err(AdminError::Unavailable(
+                    "platform operations are not available in this workspace.".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_readiness_workspace<'a>(&'a self) -> Fut<'a, ReadinessWorkspace> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let fail = self.fail.clone();
+        let found = self.readiness.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match found {
+                Some(page) => Ok(page),
+                None => Err(AdminError::Unavailable(
+                    "business readiness is not available in this workspace.".into(),
                 )),
             }
         })
@@ -1093,6 +1392,10 @@ fn governance_workspace_renders_lists_and_create_form() {
     assert_has(&rendered, "Name");
     assert_has(&rendered, "Purpose");
     assert_has(&rendered, "Create agent");
+    assert_has(&rendered, "New agent pool");
+    assert_has(&rendered, "Pool name");
+    assert_has(&rendered, "Member user ids");
+    assert_has(&rendered, "Create pool");
     assert!(rendered.tags.iter().any(|tag| tag == "button"));
     assert!(rendered.tags.iter().any(|tag| tag == "input"));
 }
@@ -1116,6 +1419,8 @@ fn governance_workspace_view_only_shows_create_note() {
     assert_has(&rendered, "Desk assistant");
     assert_has(&rendered, "Agent creation needs the ai.manage permission.");
     assert_has(&rendered, "Create agent");
+    assert_has(&rendered, "Pool creation needs the ai.manage permission.");
+    assert_has(&rendered, "Create pool");
 }
 
 #[test]
@@ -1184,6 +1489,169 @@ fn iam_workspace_empty_shows_empty_states() {
     assert_has(&rendered, "IAM assignments");
     assert_has(&rendered, "No IAM assignments in this workspace.");
     assert_has(&rendered, "No IAM roles in this workspace.");
+    assert_has(&rendered, "No users in this workspace.");
+    assert_has(&rendered, "Suspend user");
+}
+
+fn iam_platform_admin() -> Fake {
+    let mut fake = Fake::sample();
+    fake.access.role = Some("platform_admin".to_owned());
+    fake
+}
+
+#[test]
+fn iam_workspace_platform_admin_renders_user_access_form() {
+    let rendered = render(iam_workspace_root, props(iam_platform_admin(), ""));
+    assert_has(&rendered, "Users");
+    assert_has(&rendered, "u-target");
+    assert_has(&rendered, "1 assignment");
+    assert_has(&rendered, "User ID");
+    assert_has(&rendered, "Member version");
+    assert_has(&rendered, "Suspend user");
+    assert_has(&rendered, "Propose restore");
+    assert_has(&rendered, "Revoke company sessions");
+    assert_lacks(&rendered, "cannot change user access");
+    assert!(rendered.tags.iter().any(|tag| tag == "input"));
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn iam_workspace_viewer_shows_user_access_note() {
+    let rendered = render(iam_workspace_root, props(Fake::view_only(), ""));
+    assert_has(&rendered, "Users");
+    assert_has(&rendered, "cannot change user access");
+    assert_has(&rendered, "platform_admin role");
+    assert_has(&rendered, "Suspend user");
+    assert_has(&rendered, "Revoke company sessions");
+}
+
+#[test]
+fn iam_workspace_renders_role_and_review_forms() {
+    let rendered = render(iam_workspace_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Save role");
+    assert_has(&rendered, "Role ID (blank for a new role)");
+    assert_has(&rendered, "Role name");
+    assert_has(&rendered, "Permissions (comma separated)");
+    assert_has(&rendered, "Grantable permissions (comma separated)");
+    assert_has(&rendered, "Scopes (holding, branch or department)");
+    assert_has(&rendered, "Save role for review");
+    assert_has(&rendered, "Decide review");
+    assert_has(&rendered, "Review ID");
+    assert_has(&rendered, "Approve review");
+    assert_has(&rendered, "Reject review");
+    assert_lacks(&rendered, "cannot save them");
+    assert_lacks(&rendered, "cannot decide reviews");
+}
+
+#[test]
+fn iam_workspace_viewer_shows_role_and_review_notes() {
+    let rendered = render(iam_workspace_root, props(Fake::view_only(), ""));
+    assert_has(&rendered, "iam.roles.manage");
+    assert_has(&rendered, "cannot save them");
+    assert_has(&rendered, "iam.review");
+    assert_has(&rendered, "cannot decide reviews");
+    assert_has(&rendered, "Save role for review");
+    assert_has(&rendered, "Approve review");
+}
+
+fn iam_holding_owner() -> Fake {
+    let mut fake = Fake::sample();
+    fake.access.role = Some("holding_owner".to_owned());
+    fake
+}
+
+#[test]
+fn iam_workspace_owner_renders_account_invitations() {
+    let rendered = render(iam_workspace_root, props(iam_holding_owner(), ""));
+    assert_has(&rendered, "Account invitations");
+    assert_has(&rendered, "person1@example.test");
+    assert_has(&rendered, "pending · failed");
+    assert_has(&rendered, "pending");
+    assert_has(&rendered, "person2@example.test");
+    assert_has(&rendered, "accepted");
+    assert_has(&rendered, "Retry delivery");
+    assert_has(&rendered, "Revoke invitation");
+    assert_has(&rendered, "Person ID");
+    assert_has(&rendered, "Business role");
+    assert_has(&rendered, "Send invitation");
+    assert_lacks(&rendered, "Invitations need the holding owner");
+    assert_lacks(&rendered, "iam.manage permission");
+}
+
+#[test]
+fn iam_workspace_owner_without_manage_shows_manage_note() {
+    let mut fake = iam_holding_owner();
+    fake.access.iam_manage = false;
+    let rendered = render(iam_workspace_root, props(fake, ""));
+    assert_has(&rendered, "Account invitations");
+    assert_has(&rendered, "person1@example.test");
+    assert_has(&rendered, "iam.manage permission");
+    assert_has(&rendered, "Send invitation");
+    assert_lacks(&rendered, "Retry delivery");
+    assert_lacks(&rendered, "Revoke invitation");
+}
+
+#[test]
+fn iam_workspace_viewer_shows_invitation_note() {
+    let rendered = render(iam_workspace_root, props(Fake::view_only(), ""));
+    assert_has(&rendered, "Account invitations");
+    assert_has(&rendered, "Invitations need the holding owner");
+    assert_lacks(&rendered, "person1@example.test");
+    assert_lacks(&rendered, "Send invitation");
+    assert_lacks(&rendered, "Retry delivery");
+}
+
+#[test]
+fn iam_workspace_owner_empty_invitations_shows_empty_state() {
+    let mut fake = iam_holding_owner();
+    fake.invitations = Vec::new();
+    let rendered = render(iam_workspace_root, props(fake, ""));
+    assert_has(&rendered, "Account invitations");
+    assert_has(&rendered, "No account invitations yet.");
+    assert_has(&rendered, "Send invitation");
+}
+
+#[test]
+fn technology_workspace_renders_lists_and_form() {
+    let rendered = render(technology_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Technology provisioning");
+    assert_has(&rendered, "Applied packages");
+    assert_has(&rendered, "pkg-standard");
+    assert_has(&rendered, "active · position · rev 2 · person-1");
+    assert_has(&rendered, "Provisioning operations");
+    assert_has(&rendered, "retry");
+    assert_has(&rendered, "Resume operations");
+    assert_has(&rendered, "Retry operation");
+    assert_has(&rendered, "Preview provisioning");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+    assert!(rendered.tags.iter().any(|tag| tag == "input"));
+    assert!(rendered.tags.iter().any(|tag| tag == "select"));
+}
+
+#[test]
+fn technology_workspace_empty_shows_empty_states() {
+    let rendered = render(technology_root, props(Fake::empty(), ""));
+    assert_has(&rendered, "Technology provisioning");
+    assert_has(&rendered, "No applied packages in this workspace.");
+    assert_has(&rendered, "No provisioning operations in this workspace.");
+    assert_has(&rendered, "Preview provisioning");
+    assert_lacks(&rendered, "Retry operation");
+}
+
+#[test]
+fn technology_workspace_view_only_shows_permission_note() {
+    let rendered = render(technology_root, props(Fake::view_only(), ""));
+    assert_has(&rendered, "Technology provisioning");
+    assert_has(&rendered, "iam.directory.apply permission");
+    assert_has(&rendered, "Preview provisioning");
+}
+
+#[test]
+fn technology_workspace_pending_shows_loading() {
+    let rendered = render(technology_root, props(Fake::hanging(), ""));
+    assert_has(&rendered, "Technology provisioning");
+    assert_has(&rendered, "Loading…");
+    assert_lacks(&rendered, "Preview provisioning");
 }
 
 fn brand_view_only() -> Fake {
@@ -1424,4 +1892,86 @@ fn billing_statement_record_not_found_shows_empty_state() {
     let rendered = render(billing_statement_root, props(Fake::sample(), "gone"));
     assert_has(&rendered, "Billing statement not found");
     assert_has(&rendered, "That record was not found.");
+}
+
+#[test]
+fn readiness_workspace_renders_gates_release_and_submit_form() {
+    let rendered = render(readiness_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Business readiness");
+    assert_has(&rendered, "Release acceptance");
+    assert_has(&rendered, "legal_workflows");
+    assert_has(&rendered, "legal.manage");
+    assert_has(&rendered, "rel-1");
+    assert_has(&rendered, "requester-1");
+    assert_has(&rendered, "Submit release for independent review");
+    assert_has(&rendered, "Record review");
+    assert_has(&rendered, "Revoke release");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn readiness_workspace_without_permission_shows_submit_note() {
+    let mut fake = Fake::sample();
+    if let Some(page) = &mut fake.readiness {
+        page.can_submit = false;
+        page.permissions = vec!["records.read".into()];
+    }
+    let rendered = render(readiness_root, props(fake, ""));
+    assert_has(&rendered, "Business readiness");
+    assert_has(&rendered, "organization.manage");
+}
+
+#[test]
+fn readiness_workspace_unauthorized_shows_sign_in() {
+    let rendered = render(
+        readiness_root,
+        props(Fake::failing(AdminError::Unauthorized), ""),
+    );
+    assert_has(&rendered, "Sign-in required");
+}
+
+#[test]
+fn readiness_workspace_pending_shows_loading() {
+    let rendered = render(readiness_root, props(Fake::hanging(), ""));
+    assert_has(&rendered, "Loading…");
+}
+
+#[test]
+fn operations_workspace_renders_holdings_slots_and_forms() {
+    let rendered = render(operations_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Platform operations");
+    assert_has(&rendered, "Northstar");
+    assert_has(&rendered, "h005");
+    assert_has(&rendered, "job.retry");
+    assert_has(&rendered, "Provision a Holding");
+    assert_has(&rendered, "Recover a failed job");
+    assert_has(&rendered, "Run a Holding migration");
+    assert_has(&rendered, "holding-write");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn operations_workspace_auditor_shows_manage_note() {
+    let mut fake = Fake::sample();
+    if let Some(page) = &mut fake.operations {
+        page.actor_role = "platform_auditor".into();
+    }
+    let rendered = render(operations_root, props(fake, ""));
+    assert_has(&rendered, "Platform operations");
+    assert_has(&rendered, "platform_admin role");
+}
+
+#[test]
+fn operations_workspace_unauthorized_shows_sign_in() {
+    let rendered = render(
+        operations_root,
+        props(Fake::failing(AdminError::Unauthorized), ""),
+    );
+    assert_has(&rendered, "Sign-in required");
+}
+
+#[test]
+fn operations_workspace_pending_shows_loading() {
+    let rendered = render(operations_root, props(Fake::hanging(), ""));
+    assert_has(&rendered, "Loading…");
 }
