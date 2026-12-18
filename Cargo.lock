@@ -2762,6 +2762,7 @@ name = "erpx-launcher"
 version = "0.1.0"
 dependencies = [
  "dioxus",
+ "erpx-agent-product-ui",
  "erpx-apps-product-ui",
  "erpx-assets-product-ui",
  "erpx-client",

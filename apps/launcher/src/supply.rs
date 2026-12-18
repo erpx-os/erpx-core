@@ -3,11 +3,15 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_supply_product_ui::screens::error_line;
 use erpx_supply_product_ui::{
-    BillDecisionJourney, BillList, BillRecord, HttpSupplyPort, InventoryLotRecord, QualityHoldList,
-    RfqActJourney, RfqCreateJourney, RfqList, RfqRecord, StockCountJourney, StockCountList,
-    StockCountRecord, StockCountReviseJourney, StockCountSaveJourney, StockCountTransitionJourney,
-    StockMovementJourney, SupplierPromiseJourney, SupplyHome, SupplyPort, TransferCreateJourney,
-    TransferJourney, TransferList, TransferRecord, TransferTransitionJourney,
+    BillDecisionJourney, BillList, BillRecord, HttpSupplyPort, InventoryLotRecord, LandedCostList,
+    LandedCostRecord, MovementRecord, PostingSetupPage, ProductList, ProductRecord,
+    PurchaseOrderList, PurchaseOrderRecord, QualityHoldList, QualityHoldRecord, ReorderPolicyList,
+    ReorderPolicyRecord, RfqActJourney, RfqCreateJourney, RfqList, RfqRecord, StockCountJourney,
+    StockCountList, StockCountRecord, StockCountReviseJourney, StockCountSaveJourney,
+    StockCountTransitionJourney, StockMovementJourney, StockPositionRecord, StockRegisterList,
+    SupplierList, SupplierPromiseJourney, SupplierRecord, SupplyHome, SupplyPort,
+    TransferCreateJourney, TransferJourney, TransferList, TransferRecord,
+    TransferTransitionJourney, WarehouseList, WarehouseRecord,
 };
 
 #[derive(Clone)]
@@ -44,10 +48,27 @@ enum Screen {
     Promise,
     Quality,
     Lot,
+    LandedCosts,
+    Products,
+    PurchaseOrders,
+    ReorderPolicies,
+    StockRegister,
+    Suppliers,
+    Warehouses,
+    PostingSetup,
+    LandedCost,
+    InventoryMovement,
+    Product,
+    PurchaseOrder,
+    QualityHold,
+    ReorderPolicy,
+    Supplier,
+    Warehouse,
+    StockPosition,
 }
 
 impl Screen {
-    fn all() -> [Screen; 23] {
+    fn all() -> [Screen; 40] {
         [
             Screen::Home,
             Screen::Stock,
@@ -72,6 +93,23 @@ impl Screen {
             Screen::Promise,
             Screen::Quality,
             Screen::Lot,
+            Screen::LandedCosts,
+            Screen::Products,
+            Screen::PurchaseOrders,
+            Screen::ReorderPolicies,
+            Screen::StockRegister,
+            Screen::Suppliers,
+            Screen::Warehouses,
+            Screen::PostingSetup,
+            Screen::LandedCost,
+            Screen::InventoryMovement,
+            Screen::Product,
+            Screen::PurchaseOrder,
+            Screen::QualityHold,
+            Screen::ReorderPolicy,
+            Screen::Supplier,
+            Screen::Warehouse,
+            Screen::StockPosition,
         ]
     }
 
@@ -100,6 +138,23 @@ impl Screen {
             Screen::Promise => "sup-promise",
             Screen::Quality => "sup-quality",
             Screen::Lot => "sup-lot",
+            Screen::LandedCosts => "sup-landed-costs",
+            Screen::Products => "sup-products",
+            Screen::PurchaseOrders => "sup-purchase-orders",
+            Screen::ReorderPolicies => "sup-reorder-policies",
+            Screen::StockRegister => "sup-stock-register",
+            Screen::Suppliers => "sup-suppliers",
+            Screen::Warehouses => "sup-warehouses",
+            Screen::PostingSetup => "sup-posting-setup",
+            Screen::LandedCost => "sup-landed-cost",
+            Screen::InventoryMovement => "sup-inventory-movement",
+            Screen::Product => "sup-product",
+            Screen::PurchaseOrder => "sup-purchase-order",
+            Screen::QualityHold => "sup-quality-hold",
+            Screen::ReorderPolicy => "sup-reorder-policy",
+            Screen::Supplier => "sup-supplier",
+            Screen::Warehouse => "sup-warehouse",
+            Screen::StockPosition => "sup-stock-position",
         }
     }
 
@@ -128,6 +183,23 @@ impl Screen {
             Screen::Promise => "Supplier promise",
             Screen::Quality => "Quality holds",
             Screen::Lot => "Inventory lot",
+            Screen::LandedCosts => "Landed costs",
+            Screen::Products => "Products",
+            Screen::PurchaseOrders => "Purchase orders",
+            Screen::ReorderPolicies => "Reorder policies",
+            Screen::StockRegister => "Stock register",
+            Screen::Suppliers => "Suppliers",
+            Screen::Warehouses => "Warehouses",
+            Screen::PostingSetup => "Posting setup",
+            Screen::LandedCost => "Landed cost",
+            Screen::InventoryMovement => "Inventory movement",
+            Screen::Product => "Product",
+            Screen::PurchaseOrder => "Purchase order",
+            Screen::QualityHold => "Quality hold",
+            Screen::ReorderPolicy => "Reorder policy",
+            Screen::Supplier => "Supplier",
+            Screen::Warehouse => "Warehouse",
+            Screen::StockPosition => "Stock position",
         }
     }
 }
@@ -370,6 +442,96 @@ fn LotView(port: Port, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn LandedCostsView(port: Port, slug: String) -> Element {
+    LandedCostList(port.0, slug)
+}
+
+#[component]
+fn ProductsView(port: Port, slug: String) -> Element {
+    ProductList(port.0, slug)
+}
+
+#[component]
+fn PurchaseOrdersView(port: Port, slug: String) -> Element {
+    PurchaseOrderList(port.0, slug)
+}
+
+#[component]
+fn ReorderPoliciesView(port: Port, slug: String) -> Element {
+    ReorderPolicyList(port.0, slug)
+}
+
+#[component]
+fn StockRegisterView(port: Port, slug: String) -> Element {
+    StockRegisterList(port.0, slug)
+}
+
+#[component]
+fn SuppliersView(port: Port, slug: String) -> Element {
+    SupplierList(port.0, slug)
+}
+
+#[component]
+fn WarehousesView(port: Port, slug: String) -> Element {
+    WarehouseList(port.0, slug)
+}
+
+#[component]
+fn PostingSetupView(port: Port, slug: String) -> Element {
+    PostingSetupPage(port.0, slug)
+}
+
+#[component]
+fn LandedCostView(port: Port, slug: String, id: String) -> Element {
+    LandedCostRecord(port.0, slug, id)
+}
+
+#[component]
+fn InventoryMovementView(port: Port, slug: String, id: String) -> Element {
+    MovementRecord(port.0, slug, id)
+}
+
+#[component]
+fn ProductView(port: Port, slug: String, id: String) -> Element {
+    ProductRecord(port.0, slug, id)
+}
+
+#[component]
+fn PurchaseOrderView(port: Port, slug: String, id: String) -> Element {
+    PurchaseOrderRecord(port.0, slug, id)
+}
+
+#[component]
+fn QualityHoldView(port: Port, slug: String, id: String) -> Element {
+    QualityHoldRecord(port.0, slug, id)
+}
+
+#[component]
+fn ReorderPolicyView(port: Port, slug: String, id: String) -> Element {
+    ReorderPolicyRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupplierView(port: Port, slug: String, id: String) -> Element {
+    SupplierRecord(port.0, slug, id)
+}
+
+#[component]
+fn WarehouseView(port: Port, slug: String, id: String) -> Element {
+    WarehouseRecord(port.0, slug, id)
+}
+
+#[component]
+fn StockPositionView(
+    port: Port,
+    slug: String,
+    warehouse_id: String,
+    product_id: String,
+) -> Element {
+    StockPositionRecord(port.0, slug, warehouse_id, product_id)
+}
+
+#[component]
 fn RfqActView(port: Port, id: String, on_done: Callback<String>) -> Element {
     let first = port.0.clone();
     let want = id.clone();
@@ -583,6 +745,26 @@ pub fn SupplyStandalone() -> Element {
     let count_transition_id = use_signal(|| None::<String>);
     let lot_text = use_signal(String::new);
     let lot_id = use_signal(|| None::<String>);
+    let landed_cost_text = use_signal(String::new);
+    let landed_cost_id = use_signal(|| None::<String>);
+    let movement_text = use_signal(String::new);
+    let movement_id = use_signal(|| None::<String>);
+    let product_text = use_signal(String::new);
+    let product_id = use_signal(|| None::<String>);
+    let purchase_order_text = use_signal(String::new);
+    let purchase_order_id = use_signal(|| None::<String>);
+    let quality_hold_text = use_signal(String::new);
+    let quality_hold_id = use_signal(|| None::<String>);
+    let reorder_policy_text = use_signal(String::new);
+    let reorder_policy_id = use_signal(|| None::<String>);
+    let supplier_text = use_signal(String::new);
+    let supplier_id = use_signal(|| None::<String>);
+    let warehouse_text = use_signal(String::new);
+    let warehouse_id = use_signal(|| None::<String>);
+    let stock_position_warehouse_text = use_signal(String::new);
+    let stock_position_warehouse_id = use_signal(|| None::<String>);
+    let stock_position_product_text = use_signal(String::new);
+    let stock_position_product_id = use_signal(|| None::<String>);
     let active = *screen.read();
     let open_rfq = rfq_id.read().clone();
     let open_rfq_act = rfq_act_id.read().clone();
@@ -594,6 +776,16 @@ pub fn SupplyStandalone() -> Element {
     let open_count_revise = count_revise_id.read().clone();
     let open_count_transition = count_transition_id.read().clone();
     let open_lot = lot_id.read().clone();
+    let open_landed_cost = landed_cost_id.read().clone();
+    let open_movement = movement_id.read().clone();
+    let open_product = product_id.read().clone();
+    let open_purchase_order = purchase_order_id.read().clone();
+    let open_quality_hold = quality_hold_id.read().clone();
+    let open_reorder_policy = reorder_policy_id.read().clone();
+    let open_supplier = supplier_id.read().clone();
+    let open_warehouse = warehouse_id.read().clone();
+    let open_stock_position_warehouse = stock_position_warehouse_id.read().clone();
+    let open_stock_position_product = stock_position_product_id.read().clone();
     let view = Port(port.clone());
     let rfq_created = Callback::new(move |id: String| {
         rfq_text.set(id.clone());
@@ -791,6 +983,119 @@ pub fn SupplyStandalone() -> Element {
                 }
             }
         },
+        Screen::LandedCosts => rsx! {
+            div { key: "{Screen::LandedCosts.key()}",
+                LandedCostsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Products => rsx! {
+            div { key: "{Screen::Products.key()}",
+                ProductsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::PurchaseOrders => rsx! {
+            div { key: "{Screen::PurchaseOrders.key()}",
+                PurchaseOrdersView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::ReorderPolicies => rsx! {
+            div { key: "{Screen::ReorderPolicies.key()}",
+                ReorderPoliciesView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::StockRegister => rsx! {
+            div { key: "{Screen::StockRegister.key()}",
+                StockRegisterView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Suppliers => rsx! {
+            div { key: "{Screen::Suppliers.key()}",
+                SuppliersView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Warehouses => rsx! {
+            div { key: "{Screen::Warehouses.key()}",
+                WarehousesView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::PostingSetup => rsx! {
+            div { key: "{Screen::PostingSetup.key()}",
+                PostingSetupView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::LandedCost => rsx! {
+            { lookup("Landed cost", "Open landed cost", landed_cost_text, landed_cost_id) }
+            if let Some(id) = &open_landed_cost {
+                div { key: "sup-landed-cost-{id}",
+                    LandedCostView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::InventoryMovement => rsx! {
+            { lookup("Inventory movement", "Open movement", movement_text, movement_id) }
+            if let Some(id) = &open_movement {
+                div { key: "sup-inventory-movement-{id}",
+                    InventoryMovementView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::Product => rsx! {
+            { lookup("Product", "Open product", product_text, product_id) }
+            if let Some(id) = &open_product {
+                div { key: "sup-product-{id}",
+                    ProductView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::PurchaseOrder => rsx! {
+            { lookup("Purchase order", "Open purchase order", purchase_order_text, purchase_order_id) }
+            if let Some(id) = &open_purchase_order {
+                div { key: "sup-purchase-order-{id}",
+                    PurchaseOrderView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::QualityHold => rsx! {
+            { lookup("Quality hold", "Open quality hold", quality_hold_text, quality_hold_id) }
+            if let Some(id) = &open_quality_hold {
+                div { key: "sup-quality-hold-{id}",
+                    QualityHoldView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::ReorderPolicy => rsx! {
+            { lookup("Reorder policy", "Open reorder policy", reorder_policy_text, reorder_policy_id) }
+            if let Some(id) = &open_reorder_policy {
+                div { key: "sup-reorder-policy-{id}",
+                    ReorderPolicyView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::Supplier => rsx! {
+            { lookup("Supplier", "Open supplier", supplier_text, supplier_id) }
+            if let Some(id) = &open_supplier {
+                div { key: "sup-supplier-{id}",
+                    SupplierView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::Warehouse => rsx! {
+            { lookup("Warehouse", "Open warehouse", warehouse_text, warehouse_id) }
+            if let Some(id) = &open_warehouse {
+                div { key: "sup-warehouse-{id}",
+                    WarehouseView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::StockPosition => rsx! {
+            { lookup("Warehouse", "Open stock position", stock_position_warehouse_text, stock_position_warehouse_id) }
+            { lookup("Product", "Open stock position", stock_position_product_text, stock_position_product_id) }
+            if let (Some(warehouse_id), Some(product_id)) = (&open_stock_position_warehouse, &open_stock_position_product) {
+                div { key: "sup-stock-position-{warehouse_id}-{product_id}",
+                    StockPositionView { port: view.clone(), slug: slug.clone(), warehouse_id: warehouse_id.clone(), product_id: product_id.clone() }
+                }
+            }
+        },
     };
     rsx! {
         nav { class: "sup-actions", aria_label: "Supply screens",
@@ -816,7 +1121,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 23);
+        assert_eq!(all.len(), 40);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));

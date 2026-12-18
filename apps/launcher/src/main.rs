@@ -1,3 +1,4 @@
+mod agent;
 mod apps;
 mod assets;
 mod catalog;
@@ -247,6 +248,7 @@ fn root(product: select::Product) -> fn() -> dioxus::prelude::Element {
         select::Product::Recruit => recruit::RecruitStandalone,
         select::Product::Service => service::ServiceStandalone,
         select::Product::Apps => apps::AppsStandalone,
+        select::Product::Agent => agent::AgentStandalone,
     }
 }
 

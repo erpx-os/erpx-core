@@ -3,11 +3,11 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_people_product_ui::{
     BenefitPlanRecord, BenefitRecord, BenefitsEnrollmentsList, BenefitsList, ClearanceRecord,
-    EvaluationGraph, HoldingTemplatesList, HttpPeoplePort, LeaveAdmin, LeaveList, LifecycleManage,
-    LifecycleOpen, MoveReview, MyBenefitsList, OvertimeList, PayrollMonthRecord, PayslipList,
-    PayslipRecord, PeopleHome, PeoplePort, PersonList, PersonRecord, RunList, RunPayslipList,
-    RunRecord, UsersAccessOrganizations, UsersAccessRoles, UsersAccessTeams, UsersAccessUsers,
-    move_review_supported, payroll_month_ok,
+    EngagementSetup, EvaluationGraph, HoldingTemplatesList, HttpPeoplePort, LeaveAdmin, LeaveList,
+    LifecycleManage, LifecycleOpen, MoveReview, MyBenefitsList, OvertimeList, PayrollMappings,
+    PayrollMonthRecord, PayslipList, PayslipRecord, PeopleHome, PeoplePort, PersonList,
+    PersonRecord, RunList, RunPayslipList, RunRecord, UsersAccessOrganizations, UsersAccessRoles,
+    UsersAccessTeams, UsersAccessUsers, move_review_supported, payroll_month_ok,
 };
 
 #[derive(Clone)]
@@ -48,10 +48,12 @@ enum Screen {
     AccessTeams,
     AccessOrganizations,
     MoveReview,
+    EngagementSetup,
+    PayrollMappings,
 }
 
 impl Screen {
-    fn all() -> [Screen; 27] {
+    fn all() -> [Screen; 29] {
         [
             Screen::Home,
             Screen::People,
@@ -80,6 +82,8 @@ impl Screen {
             Screen::AccessTeams,
             Screen::AccessOrganizations,
             Screen::MoveReview,
+            Screen::EngagementSetup,
+            Screen::PayrollMappings,
         ]
     }
 
@@ -112,6 +116,8 @@ impl Screen {
             Screen::AccessTeams => "people-access-teams",
             Screen::AccessOrganizations => "people-access-organizations",
             Screen::MoveReview => "people-move-review",
+            Screen::EngagementSetup => "people-engagement-setup",
+            Screen::PayrollMappings => "people-payroll-mappings",
         }
     }
 
@@ -144,6 +150,8 @@ impl Screen {
             Screen::AccessTeams => "Access teams",
             Screen::AccessOrganizations => "Access organizations",
             Screen::MoveReview => "Move review",
+            Screen::EngagementSetup => "Engagement setup",
+            Screen::PayrollMappings => "Payroll account mappings",
         }
     }
 }
@@ -399,6 +407,16 @@ fn AccessTeamsView(port: Port, slug: String) -> Element {
 #[component]
 fn AccessOrganizationsView(port: Port, slug: String) -> Element {
     UsersAccessOrganizations(port.0, slug)
+}
+
+#[component]
+fn EngagementSetupView(port: Port, slug: String) -> Element {
+    EngagementSetup(port.0, slug)
+}
+
+#[component]
+fn PayrollMappingsView(port: Port, slug: String) -> Element {
+    PayrollMappings(port.0, slug)
 }
 
 fn lookup(
@@ -756,6 +774,16 @@ pub fn PeopleStandalone() -> Element {
                 }
             }
         },
+        Screen::EngagementSetup => rsx! {
+            div { key: "{active.key()}",
+                EngagementSetupView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::PayrollMappings => rsx! {
+            div { key: "{active.key()}",
+                PayrollMappingsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
         nav { class: "ppl-form-actions", aria_label: "People screens",
@@ -781,7 +809,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 27);
+        assert_eq!(all.len(), 29);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));

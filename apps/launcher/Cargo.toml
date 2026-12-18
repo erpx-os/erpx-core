@@ -34,6 +34,7 @@ erpx-learn-product-ui = { path = "../../products/learn/ui-dioxus" }
 erpx-recruit-product-ui = { path = "../../products/recruit/ui-dioxus" }
 erpx-service-product-ui = { path = "../../products/service/ui-dioxus" }
 erpx-apps-product-ui = { path = "../../products/apps/ui-dioxus" }
+erpx-agent-product-ui = { path = "../../products/agent/ui-dioxus" }
 erpx-ui = { path = "../../platform/ui" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

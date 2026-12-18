@@ -18,6 +18,7 @@ pub enum Product {
     Recruit,
     Service,
     Apps,
+    Agent,
 }
 
 impl Product {
@@ -41,6 +42,7 @@ impl Product {
             Product::Recruit => "recruit",
             Product::Service => "service",
             Product::Apps => "apps",
+            Product::Agent => "agent",
         }
     }
 
@@ -64,6 +66,7 @@ impl Product {
             Product::Recruit => "RECRUIT",
             Product::Service => "SERVICE",
             Product::Apps => "APPS",
+            Product::Agent => "AGENT",
         }
     }
 
@@ -87,6 +90,7 @@ impl Product {
             "recruit" => Some(Product::Recruit),
             "service" => Some(Product::Service),
             "apps" => Some(Product::Apps),
+            "agent" => Some(Product::Agent),
             _ => None,
         }
     }
@@ -1623,6 +1627,7 @@ mod tests {
             "recruit",
             "service",
             "apps",
+            "agent",
         ] {
             assert_eq!(Product::from_slug(slug).map(|p| p.slug()), Some(slug));
         }
