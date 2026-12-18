@@ -108,6 +108,14 @@ pub fn staff_can(detail: &StaffTaskDetail, action: &str) -> bool {
     detail.permitted_actions.iter().any(|seen| seen == action)
 }
 
+pub fn staff_open_id(opened: &Option<String>, denied: bool) -> Option<String> {
+    if denied {
+        None
+    } else {
+        opened.clone()
+    }
+}
+
 pub fn parse_staff_ids(text: &str) -> Vec<String> {
     text.split(',')
         .map(|part| part.trim().to_owned())
@@ -752,6 +760,7 @@ pub fn StaffTaskList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let mut applied_stamp = use_signal(|| stamp_now.clone());
     let mut shown = use_signal(|| None::<(String, Vec<StaffTask>)>);
     let mut query = use_signal(String::new);
+    let mut opened = use_signal(|| None::<String>);
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
     }
@@ -785,6 +794,9 @@ pub fn StaffTaskList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         if shown.read().is_some() {
             shown.set(None);
         }
+        if opened.read().is_some() {
+            opened.set(None);
+        }
         query.set(String::new());
         let mut next = list;
         next.restart();
@@ -798,6 +810,9 @@ pub fn StaffTaskList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             Some((_, Err(error))) if list_cleared(Some(&error)) => {
                 if shown.read().is_some() {
                     shown.set(None);
+                }
+                if opened.read().is_some() {
+                    opened.set(None);
                 }
             }
             _ => {}
@@ -822,6 +837,7 @@ pub fn StaffTaskList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         _ => None,
     };
     let denied = list_cleared(fail.as_ref());
+    let opened_now = staff_open_id(&opened.read().clone(), denied);
     let query_now = query.read().clone();
     let visible = fresh
         .as_ref()
@@ -831,6 +847,13 @@ pub fn StaffTaskList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     });
     rsx! {
         div { class: "app-root",
+            onkeydown: move |evt| {
+                if evt.key() == Key::Named(NamedKey::Escape) {
+                    if opened.read().is_some() {
+                        opened.set(None);
+                    }
+                }
+            },
             style { "{CSS}" }
             {head("Staff tasks", &holding_slug)}
             {StaffTaskCompose(port.clone(), holding_slug.clone(), "list")}
@@ -855,7 +878,11 @@ pub fn StaffTaskList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                         }
                         div { class: "app-rows",
                             for row in staff_rows(tasks) {
-                                div { class: "app-row", key: "{row.id}",
+                                button {
+                                    key: "{row.id}",
+                                    class: if opened_now.as_ref() == Some(&row.id) { "app-row app-row-active" } else { "app-row" },
+                                    aria_pressed: if opened_now.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                    onclick: move |_| opened.set(Some(row.id.clone())),
                                     span {
                                         span { class: "app-row-title", "{row.title}" }
                                         span { class: "app-row-sub", "{row.sub}" }
@@ -870,6 +897,16 @@ pub fn StaffTaskList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                     {fail_block(error, retry)}
                 } else if fresh.is_none() {
                     p { class: "app-muted", role: "status", "Loading\u{2026}" }
+                }
+            }
+            if let Some(id) = &opened_now {
+                {StaffTaskRecord(port.clone(), holding_slug.clone(), id.clone())}
+                div { class: "app-compose-actions",
+                    button {
+                        class: "app-btn app-btn-ghost",
+                        onclick: move |_| opened.set(None),
+                        "Close staff task"
+                    }
                 }
             }
         }
@@ -2158,6 +2195,15 @@ mod tests {
         assert_eq!(staff_due_text(&tasks[0]), "Due 1790000000000");
         assert_eq!(staff_state_label("in_progress"), "In progress");
         assert_eq!(staff_state_label("unknown"), "Task");
+    }
+
+    #[test]
+    fn open_id_hides_on_denied_and_keeps_pick() {
+        let picked = Some("task-1".to_owned());
+        assert_eq!(staff_open_id(&picked, false), picked);
+        assert_eq!(staff_open_id(&picked, true), None);
+        assert_eq!(staff_open_id(&None, false), None);
+        assert_eq!(staff_open_id(&None, true), None);
     }
 
     #[test]

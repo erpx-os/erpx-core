@@ -150,6 +150,8 @@ fn sample_courses() -> Vec<Course> {
             state: "published".to_owned(),
             version: 1,
             created_by: "u1".to_owned(),
+            can_read_documents: true,
+            can_manage_documents: true,
         },
         Course {
             id: "c2".to_owned(),
@@ -161,6 +163,8 @@ fn sample_courses() -> Vec<Course> {
             state: "draft".to_owned(),
             version: 1,
             created_by: "u1".to_owned(),
+            can_read_documents: false,
+            can_manage_documents: false,
         },
     ]
 }
@@ -234,6 +238,8 @@ fn sample_detail(assignment: &Assignment) -> AssignmentDetail {
         learner_eligible: true,
         can_write: true,
         can_review: true,
+        can_read_documents: true,
+        can_manage_documents: true,
         actor_id: "u1".to_owned(),
     }
 }
@@ -304,6 +310,7 @@ struct Fake {
     cert_docs: DocumentPage,
     docs_fail: Option<LearnError>,
     own: bool,
+    docs_ok: bool,
 }
 
 impl Fake {
@@ -317,6 +324,7 @@ impl Fake {
             cert_docs: sample_cert_docs(),
             docs_fail: None,
             own: false,
+            docs_ok: false,
         }
     }
 
@@ -336,6 +344,7 @@ impl Fake {
             cert_docs: DocumentPage { items: Vec::new() },
             docs_fail: None,
             own: false,
+            docs_ok: false,
         }
     }
 
@@ -349,6 +358,7 @@ impl Fake {
             cert_docs: sample_cert_docs(),
             docs_fail: None,
             own: false,
+            docs_ok: false,
         }
     }
 
@@ -368,6 +378,13 @@ impl Fake {
     fn completed_own() -> Self {
         let mut fake = Self::sample();
         fake.own = true;
+        fake.docs_ok = true;
+        fake
+    }
+
+    fn reader_other() -> Self {
+        let mut fake = Self::sample();
+        fake.docs_ok = true;
         fake
     }
 
@@ -465,10 +482,15 @@ impl LearnPort for Fake {
         id: &'a str,
     ) -> Fut<'a, Option<AssignmentDetail>> {
         let own = self.own;
+        let docs_ok = self.docs_ok;
         let found = self.assignments.iter().find(|item| item.id == id).map(|item| {
             let mut detail = sample_detail(item);
             if own {
                 detail.actor_id = "p1".to_owned();
+            }
+            if !docs_ok {
+                detail.can_read_documents = false;
+                detail.can_manage_documents = false;
             }
             detail
         });
@@ -828,11 +850,19 @@ fn assignment_record_renders_certificate_documents_for_own_completion() {
 }
 
 #[test]
-fn assignment_record_hides_certificate_documents_for_other_actor() {
+fn assignment_record_hides_certificate_documents_without_document_read() {
     let rendered = render(assignment_record_root, props(Fake::sample(), "a3"));
     assert_has(&rendered, "Safety basics");
     assert_lacks(&rendered, "Completion certificate");
     assert_lacks(&rendered, "certificate.pdf");
+}
+
+#[test]
+fn assignment_record_shows_certificate_documents_for_document_reader() {
+    let rendered = render(assignment_record_root, props(Fake::reader_other(), "a3"));
+    assert_has(&rendered, "Completion certificate");
+    assert_has(&rendered, "certificate.pdf");
+    assert_has(&rendered, "Ready");
 }
 
 #[test]

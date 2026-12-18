@@ -79,6 +79,100 @@ pub struct DirRefresh {
     pub provider_version: String,
 }
 
+pub const DIR_PROVIDERS: [&str; 3] = ["active_directory", "entra_id", "univention"];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DirConnectionDraft {
+    pub id: Option<String>,
+    pub name: String,
+    pub provider: String,
+    pub secret_profile: String,
+    pub authority: String,
+    pub ldap_url: String,
+    pub base_dn: String,
+    pub group_base_dn: String,
+    pub user_filter: String,
+    pub tenant_id: String,
+    pub client_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirConnectionInput {
+    pub id: Option<String>,
+    pub expected_version: i64,
+    pub name: String,
+    pub provider: String,
+    pub mode: String,
+    pub secret_profile: String,
+    pub authority: String,
+    pub ldap_url: Option<String>,
+    pub base_dn: Option<String>,
+    pub group_base_dn: Option<String>,
+    pub user_filter: Option<String>,
+    pub tenant_id: Option<String>,
+    pub client_id: Option<String>,
+}
+
+impl DirConnectionInput {
+    pub fn value(&self) -> Value {
+        let mut config = serde_json::Map::new();
+        config.insert("mode".to_owned(), Value::String(self.mode.clone()));
+        config.insert(
+            "secretProfile".to_owned(),
+            Value::String(self.secret_profile.clone()),
+        );
+        config.insert(
+            "authority".to_owned(),
+            Value::String(self.authority.clone()),
+        );
+        if let Some(value) = &self.ldap_url {
+            config.insert("ldapUrl".to_owned(), Value::String(value.clone()));
+        }
+        if let Some(value) = &self.base_dn {
+            config.insert("baseDn".to_owned(), Value::String(value.clone()));
+        }
+        if let Some(value) = &self.group_base_dn {
+            config.insert("groupBaseDn".to_owned(), Value::String(value.clone()));
+        }
+        if let Some(value) = &self.user_filter {
+            config.insert("userFilter".to_owned(), Value::String(value.clone()));
+        }
+        if let Some(value) = &self.tenant_id {
+            config.insert("tenantId".to_owned(), Value::String(value.clone()));
+        }
+        if let Some(value) = &self.client_id {
+            config.insert("clientId".to_owned(), Value::String(value.clone()));
+        }
+        let mut root = serde_json::Map::new();
+        if let Some(id) = &self.id {
+            root.insert("id".to_owned(), Value::String(id.clone()));
+        }
+        root.insert(
+            "expectedVersion".to_owned(),
+            Value::Number(self.expected_version.into()),
+        );
+        root.insert("name".to_owned(), Value::String(self.name.clone()));
+        root.insert("provider".to_owned(), Value::String(self.provider.clone()));
+        root.insert("config".to_owned(), Value::Object(config));
+        Value::Object(root)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirSaveReceipt {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirTestReceipt {
+    pub id: String,
+    pub status: String,
+    pub users: usize,
+    pub groups: usize,
+}
+
 pub const DIR_ACTION_KINDS: [&str; 6] = [
     "account.create",
     "account.disable",
@@ -217,6 +311,54 @@ pub trait DirectoryPort: Send + Sync {
             ))
         })
     }
+    fn save_connection<'a>(
+        &'a self,
+        input: &'a DirConnectionInput,
+        key: &'a str,
+    ) -> DirFut<'a, DirSaveReceipt> {
+        let _ = (input, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory connection actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+    fn test_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirTestReceipt> {
+        let _ = (connection, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory connection actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+    fn activate_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirReceipt> {
+        let _ = (connection, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory connection actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+    fn disable_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirReceipt> {
+        let _ = (connection, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory connection actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
     fn scope_stamp(&self) -> String {
         String::new()
     }
@@ -227,6 +369,7 @@ pub struct HttpDirectoryPort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: Option<Context>,
+    origin: Option<String>,
     transport: T,
 }
 
@@ -242,12 +385,18 @@ impl<T: Transport> HttpDirectoryPort<T> {
             slug: holding_slug.into(),
             headers,
             context: None,
+            origin: None,
             transport,
         }
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
+        self.origin = Some(origin.into());
         self
     }
 
@@ -281,6 +430,44 @@ impl<T: Transport> HttpDirectoryPort<T> {
         let reply = self
             .transport
             .post(&self.url_for(suffix), &headers, body)
+            .map_err(ItError::Uncertain)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+
+    fn connections_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/iam/connections{suffix}",
+            self.base,
+            escape(&self.slug)
+        )
+    }
+
+    fn post_connection(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<TransportResponse, ItError> {
+        if self.slug.is_empty() {
+            return Err(ItError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = ctx_headers(&self.headers, self.context.as_ref());
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+                && !name.eq_ignore_ascii_case("origin")
+        });
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        if let Some(origin) = &self.origin {
+            headers.push(("origin".to_owned(), origin.clone()));
+        }
+        let reply = self
+            .transport
+            .post(&self.connections_url(suffix), &headers, body)
             .map_err(ItError::Uncertain)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -427,6 +614,77 @@ impl<T: Transport + Send + Sync> DirectoryPort for HttpDirectoryPort<T> {
             let reply = self.post("/reviews/apply", &body, key)?;
             let status = if decision == "approve" { "queued" } else { "rejected" };
             parse_job_receipt(&reply.body, &job.id, status, "review")
+        })
+    }
+
+    fn save_connection<'a>(
+        &'a self,
+        input: &'a DirConnectionInput,
+        key: &'a str,
+    ) -> DirFut<'a, DirSaveReceipt> {
+        Box::pin(async move {
+            check_connection_input(input)?;
+            check_key(key)?;
+            let body = input.value().to_string();
+            let reply = self.post_connection("", &body, key)?;
+            parse_connection_save(&reply.body)
+        })
+    }
+
+    fn test_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirTestReceipt> {
+        Box::pin(async move {
+            if !ident(&connection.id) {
+                return Err(ItError::Invalid("connection id is invalid".into()));
+            }
+            check_version(connection.version)?;
+            check_key(key)?;
+            let body =
+                serde_json::json!({ "expectedVersion": connection.version }).to_string();
+            let suffix = format!("/{}/test", escape(&connection.id));
+            let reply = self.post_connection(&suffix, &body, key)?;
+            parse_connection_test(&reply.body, &connection.id)
+        })
+    }
+
+    fn activate_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirReceipt> {
+        Box::pin(async move {
+            if !ident(&connection.id) {
+                return Err(ItError::Invalid("connection id is invalid".into()));
+            }
+            check_version(connection.version)?;
+            check_key(key)?;
+            let body =
+                serde_json::json!({ "expectedVersion": connection.version }).to_string();
+            let suffix = format!("/{}/activate", escape(&connection.id));
+            let reply = self.post_connection(&suffix, &body, key)?;
+            parse_connection_activate(&reply.body)
+        })
+    }
+
+    fn disable_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirReceipt> {
+        Box::pin(async move {
+            if !ident(&connection.id) {
+                return Err(ItError::Invalid("connection id is invalid".into()));
+            }
+            check_version(connection.version)?;
+            check_key(key)?;
+            let body =
+                serde_json::json!({ "expectedVersion": connection.version }).to_string();
+            let suffix = format!("/{}/disable", escape(&connection.id));
+            let reply = self.post_connection(&suffix, &body, key)?;
+            parse_connection_disable(&reply.body, &connection.id)
         })
     }
 
@@ -618,6 +876,184 @@ pub fn dir_can_configure(data: &DirectoryData, connection: &DirConnection) -> bo
 
 pub fn dir_can_review(data: &DirectoryData, job: &DirJob) -> bool {
     data.can_review && data.can_manage && job.version >= 1 && job.status == "pending_review"
+}
+
+pub fn dir_can_test(data: &DirectoryData, connection: &DirConnection) -> bool {
+    data.can_manage && connection.version >= 1
+}
+
+pub fn dir_can_activate(data: &DirectoryData, connection: &DirConnection) -> bool {
+    data.can_manage
+        && connection.version >= 1
+        && connection.tested_version == Some(connection.version)
+}
+
+pub fn dir_can_disable(data: &DirectoryData, connection: &DirConnection) -> bool {
+    data.can_manage && connection.version >= 1
+}
+
+pub fn dir_provider_label(provider: &str) -> &'static str {
+    match provider {
+        "active_directory" => "Active Directory",
+        "entra_id" => "Entra ID",
+        "univention" => "Univention",
+        _ => "Directory",
+    }
+}
+
+fn profile_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 80
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn tenant_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+fn opt_field(value: &str, max: usize) -> Option<Option<String>> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Some(None);
+    }
+    if trimmed.chars().count() > max || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(Some(trimmed.to_owned()))
+}
+
+pub fn new_dir_connection(
+    data: &DirectoryData,
+    draft: &DirConnectionDraft,
+) -> Option<DirConnectionInput> {
+    if !data.can_manage {
+        return None;
+    }
+    let name = draft.name.trim();
+    if !(2..=100).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return None;
+    }
+    let profile = draft.secret_profile.trim();
+    if !profile_ok(profile) {
+        return None;
+    }
+    let authority = draft.authority.trim();
+    if authority.chars().count() < 3
+        || authority.chars().count() > 200
+        || authority.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let (id, expected_version) = match &draft.id {
+        Some(id) => {
+            if !ident(id) {
+                return None;
+            }
+            let connection = data.connections.iter().find(|item| item.id == *id)?;
+            if !(0..=i64::from(i32::MAX)).contains(&connection.version) {
+                return None;
+            }
+            (Some(id.clone()), connection.version)
+        }
+        None => (None, 0),
+    };
+    let provider = draft.provider.trim();
+    let mut input = DirConnectionInput {
+        id,
+        expected_version,
+        name: name.to_owned(),
+        provider: provider.to_owned(),
+        mode: String::new(),
+        secret_profile: profile.to_owned(),
+        authority: authority.to_owned(),
+        ldap_url: None,
+        base_dn: None,
+        group_base_dn: None,
+        user_filter: None,
+        tenant_id: None,
+        client_id: None,
+    };
+    match provider {
+        "active_directory" | "univention" => {
+            let ldap_url = draft.ldap_url.trim();
+            if !ldap_url.starts_with("ldaps://")
+                || ldap_url.chars().count() > 2048
+                || ldap_url.chars().any(char::is_control)
+            {
+                return None;
+            }
+            let base_dn = draft.base_dn.trim();
+            if base_dn.is_empty()
+                || base_dn.chars().count() > 2048
+                || base_dn.chars().any(char::is_control)
+            {
+                return None;
+            }
+            input.mode = "ldaps".to_owned();
+            input.ldap_url = Some(ldap_url.to_owned());
+            input.base_dn = Some(base_dn.to_owned());
+            input.group_base_dn = opt_field(&draft.group_base_dn, 2048)?;
+            input.user_filter = opt_field(&draft.user_filter, 2048)?;
+        }
+        "entra_id" => {
+            let tenant = draft.tenant_id.trim();
+            if !tenant_ok(tenant) {
+                return None;
+            }
+            input.mode = "oidc".to_owned();
+            input.tenant_id = Some(tenant.to_owned());
+            input.client_id = opt_field(&draft.client_id, 512)?;
+        }
+        _ => return None,
+    }
+    Some(input)
+}
+
+fn check_connection_input(input: &DirConnectionInput) -> Result<(), ItError> {
+    let invalid = |text: &str| ItError::Invalid(text.to_owned());
+    if !(2..=100).contains(&input.name.trim().chars().count()) {
+        return Err(invalid("connection name needs 2 to 100 characters"));
+    }
+    if !profile_ok(input.secret_profile.trim()) {
+        return Err(invalid("choose an approved private credential profile"));
+    }
+    let authority = input.authority.trim();
+    if authority.chars().count() < 3 || authority.chars().count() > 200 {
+        return Err(invalid("enter the directory authority"));
+    }
+    if !(0..=i64::from(i32::MAX)).contains(&input.expected_version) {
+        return Err(invalid("connection version is out of range; reload the directory"));
+    }
+    if let Some(id) = &input.id {
+        if !ident(id) {
+            return Err(invalid("connection id is invalid"));
+        }
+    }
+    match (input.provider.as_str(), input.mode.as_str()) {
+        ("active_directory" | "univention", "ldaps") => {
+            let ldap_url = input.ldap_url.as_deref().unwrap_or_default();
+            if !ldap_url.starts_with("ldaps://") || ldap_url.chars().count() > 2048 {
+                return Err(invalid("an ldaps URL is required for this provider"));
+            }
+            let base_dn = input.base_dn.as_deref().unwrap_or_default().trim();
+            if base_dn.is_empty() || base_dn.chars().count() > 2048 {
+                return Err(invalid("a base DN is required for this provider"));
+            }
+        }
+        ("entra_id", "oidc") => {
+            if !tenant_ok(input.tenant_id.as_deref().unwrap_or_default().trim()) {
+                return Err(invalid("choose a concrete Entra tenant"));
+            }
+        }
+        _ => return Err(invalid("provider and authentication method do not match")),
+    }
+    Ok(())
 }
 
 pub fn dir_action_label(kind: &str) -> &'static str {
@@ -855,6 +1291,52 @@ pub fn dir_review_key(job: &DirJob, decision: &str) -> String {
     command_key("it-directory-review", &[&job.id, &version, decision])
 }
 
+pub fn dir_connection_key(input: &DirConnectionInput) -> String {
+    let version = input.expected_version.to_string();
+    command_key(
+        "it-directory-connection-save",
+        &[
+            input.id.as_deref().unwrap_or(""),
+            &version,
+            &input.name,
+            &input.provider,
+            &input.mode,
+            &input.secret_profile,
+            &input.authority,
+            input.ldap_url.as_deref().unwrap_or(""),
+            input.base_dn.as_deref().unwrap_or(""),
+            input.group_base_dn.as_deref().unwrap_or(""),
+            input.user_filter.as_deref().unwrap_or(""),
+            input.tenant_id.as_deref().unwrap_or(""),
+            input.client_id.as_deref().unwrap_or(""),
+        ],
+    )
+}
+
+pub fn dir_test_key(connection: &DirConnection) -> String {
+    let version = connection.version.to_string();
+    command_key(
+        "it-directory-connection-test",
+        &[&connection.id, &version],
+    )
+}
+
+pub fn dir_activate_key(connection: &DirConnection) -> String {
+    let version = connection.version.to_string();
+    command_key(
+        "it-directory-connection-activate",
+        &[&connection.id, &version],
+    )
+}
+
+pub fn dir_disable_key(connection: &DirConnection) -> String {
+    let version = connection.version.to_string();
+    command_key(
+        "it-directory-connection-disable",
+        &[&connection.id, &version],
+    )
+}
+
 fn uncertain(action: &str) -> ItError {
     ItError::Uncertain(format!(
         "{action} result could not be read; reload the directory before trying again"
@@ -970,6 +1452,73 @@ pub fn parse_write_enabled(body: &str, expected: bool) -> Result<bool, ItError> 
         Some(value) if value == expected => Ok(value),
         _ => Err(uncertain("configure")),
     }
+}
+
+fn root_value(body: &str, action: &str) -> Result<Value, ItError> {
+    serde_json::from_str(body).map_err(|_| uncertain(action))
+}
+
+pub fn parse_connection_save(body: &str) -> Result<DirSaveReceipt, ItError> {
+    let root = root_value(body, "connection save")?;
+    let id = text_of(&root, "id", 200).ok_or_else(|| uncertain("connection save"))?;
+    if !ident(&id) {
+        return Err(uncertain("connection save"));
+    }
+    let version = num_of(&root, "version", 1).ok_or_else(|| uncertain("connection save"))?;
+    if root.get("status").and_then(Value::as_str) != Some("draft") {
+        return Err(uncertain("connection save"));
+    }
+    Ok(DirSaveReceipt {
+        id,
+        version,
+        status: "draft".to_owned(),
+    })
+}
+
+pub fn parse_connection_test(body: &str, id: &str) -> Result<DirTestReceipt, ItError> {
+    let root = root_value(body, "connection test")?;
+    if text_of(&root, "id", 200).as_deref() != Some(id)
+        || root.get("status").and_then(Value::as_str) != Some("tested")
+    {
+        return Err(uncertain("connection test"));
+    }
+    let users = num_of(&root, "userCount", 0).ok_or_else(|| uncertain("connection test"))?;
+    let groups = num_of(&root, "groupCount", 0).ok_or_else(|| uncertain("connection test"))?;
+    if users > 10_000 || groups > 10_000 {
+        return Err(uncertain("connection test"));
+    }
+    Ok(DirTestReceipt {
+        id: id.to_owned(),
+        status: "tested".to_owned(),
+        users: usize::try_from(users).map_err(|_| uncertain("connection test"))?,
+        groups: usize::try_from(groups).map_err(|_| uncertain("connection test"))?,
+    })
+}
+
+pub fn parse_connection_activate(body: &str) -> Result<DirReceipt, ItError> {
+    let root = root_value(body, "connection activation")?;
+    let id =
+        text_of(&root, "id", 200).ok_or_else(|| uncertain("connection activation"))?;
+    if !ident(&id) || root.get("status").and_then(Value::as_str) != Some("pending") {
+        return Err(uncertain("connection activation"));
+    }
+    Ok(DirReceipt {
+        id,
+        status: "pending".to_owned(),
+    })
+}
+
+pub fn parse_connection_disable(body: &str, id: &str) -> Result<DirReceipt, ItError> {
+    let root = root_value(body, "connection disable")?;
+    if text_of(&root, "id", 200).as_deref() != Some(id)
+        || root.get("status").and_then(Value::as_str) != Some("disabled")
+    {
+        return Err(uncertain("connection disable"));
+    }
+    Ok(DirReceipt {
+        id: id.to_owned(),
+        status: "disabled".to_owned(),
+    })
 }
 
 fn check_token(token: &str) -> Result<(), ItError> {
@@ -1093,6 +1642,10 @@ enum DirAttempt {
     Preview(DirChange, String),
     Submit(DirChange, String, String, bool),
     Review(DirJob, String, String),
+    SaveConnection(DirConnectionInput, String),
+    TestConnection(DirConnection, String),
+    ActivateConnection(DirConnection, String),
+    DisableConnection(DirConnection, String),
 }
 
 impl DirAttempt {
@@ -1105,6 +1658,10 @@ impl DirAttempt {
             DirAttempt::Preview(_, key) => key,
             DirAttempt::Submit(_, _, key, _) => key,
             DirAttempt::Review(_, _, key) => key,
+            DirAttempt::SaveConnection(_, key)
+            | DirAttempt::TestConnection(_, key)
+            | DirAttempt::ActivateConnection(_, key)
+            | DirAttempt::DisableConnection(_, key) => key,
         }
     }
 }
@@ -1234,6 +1791,50 @@ pub fn DirectoryList(port: Arc<dyn DirectoryPort>, holding_slug: String) -> Elem
                             ))
                         }),
                 )),
+                Some(DirAttempt::SaveConnection(input, key)) => Some((
+                    key.clone(),
+                    p.save_connection(&input, &key)
+                        .await
+                        .map(|done| {
+                            DirOutcome::Notice(format!(
+                                "Connection {} saved as draft version {}. Test the exact configuration before proposing activation.",
+                                done.id, done.version
+                            ))
+                        }),
+                )),
+                Some(DirAttempt::TestConnection(connection, key)) => Some((
+                    key.clone(),
+                    p.test_connection(&connection, &key)
+                        .await
+                        .map(|done| {
+                            DirOutcome::Notice(format!(
+                                "Connection {} tested: {} users and {} groups observed. It can now be proposed for activation.",
+                                done.id, done.users, done.groups
+                            ))
+                        }),
+                )),
+                Some(DirAttempt::ActivateConnection(connection, key)) => Some((
+                    key.clone(),
+                    p.activate_connection(&connection, &key)
+                        .await
+                        .map(|receipt| {
+                            DirOutcome::Notice(format!(
+                                "Activation of connection {} is pending independent review ({}).",
+                                connection.id, receipt.id
+                            ))
+                        }),
+                )),
+                Some(DirAttempt::DisableConnection(connection, key)) => Some((
+                    key.clone(),
+                    p.disable_connection(&connection, &key)
+                        .await
+                        .map(|receipt| {
+                            DirOutcome::Notice(format!(
+                                "Connection {} is {}.",
+                                receipt.id, receipt.status
+                            ))
+                        }),
+                )),
                 None => None,
             }
         }
@@ -1297,6 +1898,17 @@ pub fn DirectoryList(port: Arc<dyn DirectoryPort>, holding_slug: String) -> Elem
     let member_action = use_signal(|| "add".to_owned());
     let reason = use_signal(String::new);
     let acked = use_signal(Vec::<String>::new);
+    let conn_edit = use_signal(String::new);
+    let conn_name = use_signal(String::new);
+    let conn_provider = use_signal(|| "active_directory".to_owned());
+    let conn_profile = use_signal(String::new);
+    let conn_authority = use_signal(String::new);
+    let conn_ldap_url = use_signal(String::new);
+    let conn_base_dn = use_signal(String::new);
+    let conn_group_dn = use_signal(String::new);
+    let conn_user_filter = use_signal(String::new);
+    let conn_tenant = use_signal(String::new);
+    let conn_client = use_signal(String::new);
     let touch = Callback::new(move |_: ()| {
         let mut a = attempt;
         a.set(None);
@@ -1333,6 +1945,25 @@ pub fn DirectoryList(port: Arc<dyn DirectoryPort>, holding_slug: String) -> Elem
         reason: reason.read().clone(),
     };
     let built_now = data.as_ref().and_then(|page| new_dir_change(page, &draft));
+    let conn_draft = DirConnectionDraft {
+        id: {
+            let text = conn_edit.read().clone();
+            if text.is_empty() { None } else { Some(text) }
+        },
+        name: conn_name.read().clone(),
+        provider: conn_provider.read().clone(),
+        secret_profile: conn_profile.read().clone(),
+        authority: conn_authority.read().clone(),
+        ldap_url: conn_ldap_url.read().clone(),
+        base_dn: conn_base_dn.read().clone(),
+        group_base_dn: conn_group_dn.read().clone(),
+        user_filter: conn_user_filter.read().clone(),
+        tenant_id: conn_tenant.read().clone(),
+        client_id: conn_client.read().clone(),
+    };
+    let conn_built = data
+        .as_ref()
+        .and_then(|page| new_dir_connection(page, &conn_draft));
     let held_now = held.read().clone();
     let acked_now = acked.read().clone();
     let manage_text = match &data {
@@ -1348,7 +1979,7 @@ pub fn DirectoryList(port: Arc<dyn DirectoryPort>, holding_slug: String) -> Elem
             style { "{CSS}" }
             {head("Directory", &format!("IT · {holding_slug}"))}
             p { class: "it-muted",
-                "Directory connections, recent directory work and lifecycle cases in your Company scope. Reading needs iam.read; refresh, cancel, configure, preview and propose need iam.directory.manage, direct apply and retry need iam.directory.apply, and review decisions need iam.review with iam.directory.manage. Configure, propose, apply and retry also need fresh MFA."
+                "Directory connections, recent directory work and lifecycle cases in your Company scope. Reading needs iam.read; refresh, cancel, configure, preview and propose need iam.directory.manage, direct apply and retry need iam.directory.apply, and review decisions need iam.review with iam.directory.manage. Saving, testing, activating and disabling a connection need iam.directory.manage and fresh MFA, and activation then needs independent review. Configure, propose, apply and retry also need fresh MFA."
             }
             if let Some(notice_text) = &notice_now {
                 p { class: "it-muted", role: "status", "{notice_text}" }
@@ -1404,6 +2035,21 @@ pub fn DirectoryList(port: Arc<dyn DirectoryPort>, holding_slug: String) -> Elem
                                 let configure_attempt = attempt;
                                 let configure_notice = notice;
                                 let configure_failed = failed;
+                                let test_item = item.clone();
+                                let can_test = dir_can_test(page, &item);
+                                let test_attempt = attempt;
+                                let test_notice = notice;
+                                let test_failed = failed;
+                                let activate_item = item.clone();
+                                let can_activate = dir_can_activate(page, &item);
+                                let activate_attempt = attempt;
+                                let activate_notice = notice;
+                                let activate_failed = failed;
+                                let disable_item = item.clone();
+                                let can_disable = dir_can_disable(page, &item);
+                                let disable_attempt = attempt;
+                                let disable_notice = notice;
+                                let disable_failed = failed;
                                 rsx! {
                                     div { class: "it-row", key: "{item.id}",
                                         span {
@@ -1450,11 +2096,65 @@ pub fn DirectoryList(port: Arc<dyn DirectoryPort>, holding_slug: String) -> Elem
                                                 if !write_on { "Enable write-back" }
                                             }
                                         }
+                                        if can_test {
+                                            button {
+                                                class: "it-btn it-btn-ghost",
+                                                disabled: busy,
+                                                onclick: move |_| {
+                                                    let key = dir_test_key(&test_item);
+                                                    let mut a = test_attempt;
+                                                    a.set(Some(DirAttempt::TestConnection(test_item.clone(), key)));
+                                                    let mut m = test_notice;
+                                                    m.set(None);
+                                                    let mut f = test_failed;
+                                                    f.set(None);
+                                                },
+                                                "Test connection"
+                                            }
+                                        }
+                                        if can_activate {
+                                            button {
+                                                class: "it-btn it-btn-ghost",
+                                                disabled: busy,
+                                                onclick: move |_| {
+                                                    let key = dir_activate_key(&activate_item);
+                                                    let mut a = activate_attempt;
+                                                    a.set(Some(DirAttempt::ActivateConnection(activate_item.clone(), key)));
+                                                    let mut m = activate_notice;
+                                                    m.set(None);
+                                                    let mut f = activate_failed;
+                                                    f.set(None);
+                                                },
+                                                "Propose activation"
+                                            }
+                                        }
+                                        if can_disable {
+                                            button {
+                                                class: "it-btn it-btn-ghost",
+                                                disabled: busy,
+                                                onclick: move |_| {
+                                                    let key = dir_disable_key(&disable_item);
+                                                    let mut a = disable_attempt;
+                                                    a.set(Some(DirAttempt::DisableConnection(disable_item.clone(), key)));
+                                                    let mut m = disable_notice;
+                                                    m.set(None);
+                                                    let mut f = disable_failed;
+                                                    f.set(None);
+                                                },
+                                                "Disable connection"
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                }
+            }
+            if let Some(page) = &data {
+                section { class: "it-card", aria_label: "Add or edit a directory connection",
+                    h2 { class: "it-h2", "Add or edit a directory connection" }
+                    {connection_form(page, conn_edit, conn_name, conn_provider, conn_profile, conn_authority, conn_ldap_url, conn_base_dn, conn_group_dn, conn_user_filter, conn_tenant, conn_client, attempt, notice, failed, touch, busy, conn_built.clone())}
                 }
             }
             if let Some(page) = &data {
@@ -1584,6 +2284,247 @@ pub fn DirectoryList(port: Arc<dyn DirectoryPort>, holding_slug: String) -> Elem
                         None => rsx! {},
                     }
                 }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn connection_form(
+    page: &DirectoryData,
+    edit: Signal<String>,
+    name: Signal<String>,
+    provider: Signal<String>,
+    profile: Signal<String>,
+    authority: Signal<String>,
+    ldap_url: Signal<String>,
+    base_dn: Signal<String>,
+    group_dn: Signal<String>,
+    user_filter: Signal<String>,
+    tenant: Signal<String>,
+    client: Signal<String>,
+    attempt: Signal<Option<DirAttempt>>,
+    notice: Signal<Option<String>>,
+    failed: Signal<Option<ItError>>,
+    touch: Callback<()>,
+    busy: bool,
+    built: Option<DirConnectionInput>,
+) -> Element {
+    let edit_text = edit.read().clone();
+    let name_text = name.read().clone();
+    let provider_text = provider.read().clone();
+    let profile_text = profile.read().clone();
+    let authority_text = authority.read().clone();
+    let ldap_url_text = ldap_url.read().clone();
+    let base_dn_text = base_dn.read().clone();
+    let group_dn_text = group_dn.read().clone();
+    let user_filter_text = user_filter.read().clone();
+    let tenant_text = tenant.read().clone();
+    let client_text = client.read().clone();
+    let can_submit = built.is_some();
+    rsx! {
+        if !page.can_manage {
+            p { class: "it-muted", "Saving a connection needs iam.directory.manage in your scope. You can review the connections above." }
+        }
+        label { class: "it-form-label",
+            "Connection"
+            select {
+                class: "it-select",
+                value: "{edit_text}",
+                aria_label: "Connection to add or edit",
+                disabled: busy || !page.can_manage,
+                onchange: move |evt| {
+                    touch.call(());
+                    let mut e = edit;
+                    e.set(evt.value());
+                },
+                option { value: "", "New connection" }
+                for connection in page.connections.clone() {
+                    option { key: "{connection.id}", value: "{connection.id}", "{connection.name} ({connection.provider})" }
+                }
+            }
+        }
+        label { class: "it-form-label",
+            "Connection name"
+            input {
+                class: "it-search-input",
+                r#type: "text",
+                value: "{name_text}",
+                placeholder: "Main Active Directory",
+                aria_label: "Connection name",
+                disabled: busy || !page.can_manage,
+                oninput: move |evt| {
+                    touch.call(());
+                    let mut n = name;
+                    n.set(evt.value());
+                },
+            }
+        }
+        label { class: "it-form-label",
+            "Provider"
+            select {
+                class: "it-select",
+                value: "{provider_text}",
+                aria_label: "Directory provider",
+                disabled: busy || !page.can_manage,
+                onchange: move |evt| {
+                    touch.call(());
+                    let mut p = provider;
+                    p.set(evt.value());
+                },
+                for kind in DIR_PROVIDERS {
+                    option { key: "{kind}", value: "{kind}", "{dir_provider_label(kind)}" }
+                }
+            }
+        }
+        label { class: "it-form-label",
+            "Credential profile"
+            input {
+                class: "it-search-input",
+                r#type: "text",
+                value: "{profile_text}",
+                placeholder: "Approved server-side profile name",
+                aria_label: "Credential profile",
+                disabled: busy || !page.can_manage,
+                oninput: move |evt| {
+                    touch.call(());
+                    let mut p = profile;
+                    p.set(evt.value());
+                },
+            }
+        }
+        label { class: "it-form-label",
+            "Authority"
+            input {
+                class: "it-search-input",
+                r#type: "text",
+                value: "{authority_text}",
+                placeholder: "Directory authority for this connection",
+                aria_label: "Directory authority",
+                disabled: busy || !page.can_manage,
+                oninput: move |evt| {
+                    touch.call(());
+                    let mut a = authority;
+                    a.set(evt.value());
+                },
+            }
+        }
+        if provider_text != "entra_id" {
+            label { class: "it-form-label",
+                "LDAPS URL"
+                input {
+                    class: "it-search-input",
+                    r#type: "text",
+                    value: "{ldap_url_text}",
+                    placeholder: "ldaps://directory.example.com:636",
+                    aria_label: "LDAPS URL",
+                    disabled: busy || !page.can_manage,
+                    oninput: move |evt| {
+                        touch.call(());
+                        let mut u = ldap_url;
+                        u.set(evt.value());
+                    },
+                }
+            }
+            label { class: "it-form-label",
+                "Base DN"
+                input {
+                    class: "it-search-input",
+                    r#type: "text",
+                    value: "{base_dn_text}",
+                    placeholder: "DC=example,DC=com",
+                    aria_label: "Base DN",
+                    disabled: busy || !page.can_manage,
+                    oninput: move |evt| {
+                        touch.call(());
+                        let mut b = base_dn;
+                        b.set(evt.value());
+                    },
+                }
+            }
+            label { class: "it-form-label",
+                "Group base DN (optional)"
+                input {
+                    class: "it-search-input",
+                    r#type: "text",
+                    value: "{group_dn_text}",
+                    aria_label: "Group base DN",
+                    disabled: busy || !page.can_manage,
+                    oninput: move |evt| {
+                        touch.call(());
+                        let mut g = group_dn;
+                        g.set(evt.value());
+                    },
+                }
+            }
+            label { class: "it-form-label",
+                "User filter (optional)"
+                input {
+                    class: "it-search-input",
+                    r#type: "text",
+                    value: "{user_filter_text}",
+                    aria_label: "User filter",
+                    disabled: busy || !page.can_manage,
+                    oninput: move |evt| {
+                        touch.call(());
+                        let mut u = user_filter;
+                        u.set(evt.value());
+                    },
+                }
+            }
+        }
+        if provider_text == "entra_id" {
+            label { class: "it-form-label",
+                "Entra tenant"
+                input {
+                    class: "it-search-input",
+                    r#type: "text",
+                    value: "{tenant_text}",
+                    placeholder: "Tenant identifier",
+                    aria_label: "Entra tenant",
+                    disabled: busy || !page.can_manage,
+                    oninput: move |evt| {
+                        touch.call(());
+                        let mut t = tenant;
+                        t.set(evt.value());
+                    },
+                }
+            }
+            label { class: "it-form-label",
+                "Client ID (optional)"
+                input {
+                    class: "it-search-input",
+                    r#type: "text",
+                    value: "{client_text}",
+                    aria_label: "Client ID",
+                    disabled: busy || !page.can_manage,
+                    oninput: move |evt| {
+                        touch.call(());
+                        let mut c = client;
+                        c.set(evt.value());
+                    },
+                }
+            }
+            p { class: "it-muted", "The issuer is derived from the tenant on the server." }
+        }
+        p { class: "it-muted", "The credential profile is an approved server-side profile name, not a password. Authority cannot change after a connection is created. Saving returns the connection to an untested draft; testing observes the provider, and activation needs independent review." }
+        div { class: "it-action-row",
+            button {
+                class: "it-btn",
+                disabled: busy || !can_submit,
+                onclick: move |_| {
+                    let Some(input) = built.clone() else {
+                        return;
+                    };
+                    let key = dir_connection_key(&input);
+                    let mut a = attempt;
+                    a.set(Some(DirAttempt::SaveConnection(input, key)));
+                    let mut m = notice;
+                    m.set(None);
+                    let mut f = failed;
+                    f.set(None);
+                },
+                "Save draft connection"
             }
         }
     }
@@ -2066,7 +3007,7 @@ mod tests {
 
     #[derive(Clone)]
     struct Rec {
-        log: Arc<Mutex<Vec<(String, String, String, String)>>>,
+        log: Arc<Mutex<Vec<(String, String, String, String, String)>>>,
         post_body: String,
     }
 
@@ -2078,17 +3019,20 @@ mod tests {
             }
         }
 
-        fn calls(&self) -> Vec<(String, String, String, String)> {
+        fn calls(&self) -> Vec<(String, String, String, String, String)> {
             self.log.lock().expect("log lock").clone()
         }
     }
 
     impl Transport for Rec {
         fn get(&self, url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
-            self.log
-                .lock()
-                .expect("log lock")
-                .push(("GET".to_owned(), url.to_owned(), String::new(), String::new()));
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ));
             Ok(TransportResponse {
                 status: 200,
                 body: self.post_body.clone(),
@@ -2106,11 +3050,16 @@ mod tests {
                 .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
                 .map(|(_, value)| value.clone())
                 .unwrap_or_default();
+            let seen = headers
+                .iter()
+                .map(|(name, value)| format!("{name}={value};"))
+                .collect::<String>();
             self.log.lock().expect("log lock").push((
                 "POST".to_owned(),
                 url.to_owned(),
                 body.to_owned(),
                 key,
+                seen,
             ));
             Ok(TransportResponse {
                 status: 200,
@@ -2354,6 +3303,373 @@ mod tests {
         assert!(matches!(mismatch, Err(ItError::Uncertain(_))));
         let malformed = parse_preview(r#"{"data":{"objects":[]}}"#);
         assert!(matches!(malformed, Err(ItError::Unavailable(_))));
+    }
+
+    struct Code {
+        status: u16,
+        body: String,
+    }
+
+    impl Transport for Code {
+        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used".to_owned())
+        }
+    }
+
+    struct Down;
+
+    impl Transport for Down {
+        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            Err("down".to_owned())
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("down".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("down".to_owned())
+        }
+    }
+
+    fn ldaps_draft() -> DirConnectionDraft {
+        DirConnectionDraft {
+            name: "Main AD".to_owned(),
+            provider: "active_directory".to_owned(),
+            secret_profile: "ad-main".to_owned(),
+            authority: "corp.example.com".to_owned(),
+            ldap_url: "ldaps://directory.example.com:636".to_owned(),
+            base_dn: "DC=example,DC=com".to_owned(),
+            ..DirConnectionDraft::default()
+        }
+    }
+
+    fn entra_draft() -> DirConnectionDraft {
+        DirConnectionDraft {
+            name: "Cloud directory".to_owned(),
+            provider: "entra_id".to_owned(),
+            secret_profile: "entra-main".to_owned(),
+            authority: "entra.example.com".to_owned(),
+            tenant_id: "tenant-123".to_owned(),
+            ..DirConnectionDraft::default()
+        }
+    }
+
+    #[test]
+    fn connection_builder_ldaps_and_entra() {
+        let data = sample_data();
+        let ldaps = new_dir_connection(&data, &ldaps_draft()).expect("ldaps draft");
+        assert_eq!(ldaps.id, None);
+        assert_eq!(ldaps.expected_version, 0);
+        assert_eq!(ldaps.mode, "ldaps");
+        assert_eq!(ldaps.tenant_id, None);
+        let value = ldaps.value();
+        assert_eq!(value["expectedVersion"], 0);
+        assert_eq!(value["config"]["mode"], "ldaps");
+        assert_eq!(value["config"]["ldapUrl"], "ldaps://directory.example.com:636");
+        assert!(value["config"].get("tenantId").is_none());
+        assert!(value["config"].get("issuer").is_none());
+        let entra = new_dir_connection(&data, &entra_draft()).expect("entra draft");
+        assert_eq!(entra.mode, "oidc");
+        assert_eq!(entra.ldap_url, None);
+        let value = entra.value();
+        assert_eq!(value["config"]["tenantId"], "tenant-123");
+        assert!(value["config"].get("ldapUrl").is_none());
+        assert!(value["config"].get("issuer").is_none());
+        let mut edit = ldaps_draft();
+        edit.id = Some("conn-1".to_owned());
+        let edited = new_dir_connection(&data, &edit).expect("edit draft");
+        assert_eq!(edited.id.as_deref(), Some("conn-1"));
+        assert_eq!(edited.expected_version, 4);
+    }
+
+    #[test]
+    fn connection_builder_rejects_fail_closed() {
+        let data = sample_data();
+        let mut denied = sample_data();
+        denied.can_manage = false;
+        assert!(new_dir_connection(&denied, &ldaps_draft()).is_none());
+        let mut short_name = ldaps_draft();
+        short_name.name = "A".to_owned();
+        assert!(new_dir_connection(&data, &short_name).is_none());
+        let mut bad_profile = ldaps_draft();
+        bad_profile.secret_profile = "has space".to_owned();
+        assert!(new_dir_connection(&data, &bad_profile).is_none());
+        let mut short_authority = ldaps_draft();
+        short_authority.authority = "ab".to_owned();
+        assert!(new_dir_connection(&data, &short_authority).is_none());
+        let mut plain_url = ldaps_draft();
+        plain_url.ldap_url = "ldap://directory.example.com:389".to_owned();
+        assert!(new_dir_connection(&data, &plain_url).is_none());
+        let mut no_base = ldaps_draft();
+        no_base.base_dn = "  ".to_owned();
+        assert!(new_dir_connection(&data, &no_base).is_none());
+        let mut no_tenant = entra_draft();
+        no_tenant.tenant_id = String::new();
+        assert!(new_dir_connection(&data, &no_tenant).is_none());
+        let mut bad_tenant = entra_draft();
+        bad_tenant.tenant_id = "tenant_123".to_owned();
+        assert!(new_dir_connection(&data, &bad_tenant).is_none());
+        let mut unknown = ldaps_draft();
+        unknown.provider = "ldap".to_owned();
+        assert!(new_dir_connection(&data, &unknown).is_none());
+        let mut ghost = ldaps_draft();
+        ghost.id = Some("conn-gone".to_owned());
+        assert!(new_dir_connection(&data, &ghost).is_none());
+    }
+
+    #[test]
+    fn connection_gates_match_server() {
+        let data = sample_data();
+        let conn = &data.connections[0];
+        assert!(dir_can_test(&data, conn));
+        assert!(dir_can_activate(&data, conn));
+        assert!(dir_can_disable(&data, conn));
+        let mut untested = sample_data();
+        untested.connections[0].tested_version = Some(3);
+        assert!(!dir_can_activate(&untested, &untested.connections[0].clone()));
+        assert!(dir_can_test(&untested, &untested.connections[0].clone()));
+        let mut no_manage = sample_data();
+        no_manage.can_manage = false;
+        assert!(!dir_can_test(&no_manage, conn));
+        assert!(!dir_can_activate(&no_manage, conn));
+        assert!(!dir_can_disable(&no_manage, conn));
+        let mut v0 = sample_data();
+        v0.connections[0].version = 0;
+        assert!(!dir_can_test(&v0, &v0.connections[0].clone()));
+        assert!(!dir_can_disable(&v0, &v0.connections[0].clone()));
+    }
+
+    #[test]
+    fn connection_keys_stable_and_distinct() {
+        let data = sample_data();
+        let input = new_dir_connection(&data, &ldaps_draft()).expect("input");
+        assert_eq!(dir_connection_key(&input), dir_connection_key(&input));
+        let mut other = ldaps_draft();
+        other.base_dn = "DC=other,DC=com".to_owned();
+        let changed = new_dir_connection(&data, &other).expect("changed");
+        assert_ne!(dir_connection_key(&input), dir_connection_key(&changed));
+        let conn = &data.connections[0];
+        assert_eq!(dir_test_key(conn), dir_test_key(conn));
+        assert_ne!(dir_test_key(conn), dir_activate_key(conn));
+        assert_ne!(dir_activate_key(conn), dir_disable_key(conn));
+        assert_ne!(dir_test_key(conn), dir_disable_key(conn));
+    }
+
+    #[test]
+    fn connection_parsers_fail_closed() {
+        let saved = parse_connection_save(r#"{"id":"conn-2","version":1,"status":"draft"}"#)
+            .expect("save receipt");
+        assert_eq!(saved.id, "conn-2");
+        assert_eq!(saved.version, 1);
+        assert!(matches!(
+            parse_connection_save(r#"{"data":{"id":"conn-2","version":1,"status":"draft"}}"#),
+            Err(ItError::Uncertain(_))
+        ));
+        assert!(matches!(
+            parse_connection_save(r#"{"id":"conn-2","version":1,"status":"active"}"#),
+            Err(ItError::Uncertain(_))
+        ));
+        assert!(matches!(
+            parse_connection_save(r#"{"id":"conn-2","version":0,"status":"draft"}"#),
+            Err(ItError::Uncertain(_))
+        ));
+        let tested = parse_connection_test(
+            r#"{"id":"conn-1","userCount":12,"groupCount":3,"status":"tested"}"#,
+            "conn-1",
+        )
+        .expect("test receipt");
+        assert_eq!(tested.users, 12);
+        assert_eq!(tested.groups, 3);
+        assert!(matches!(
+            parse_connection_test(
+                r#"{"id":"conn-9","userCount":12,"groupCount":3,"status":"tested"}"#,
+                "conn-1"
+            ),
+            Err(ItError::Uncertain(_))
+        ));
+        assert!(matches!(
+            parse_connection_test(
+                r#"{"id":"conn-1","userCount":-1,"groupCount":3,"status":"tested"}"#,
+                "conn-1"
+            ),
+            Err(ItError::Uncertain(_))
+        ));
+        let review = parse_connection_activate(
+            r#"{"id":"rev-9","status":"pending","message":"Activation requires independent review."}"#,
+        )
+        .expect("activate receipt");
+        assert_eq!(review.id, "rev-9");
+        assert!(matches!(
+            parse_connection_activate(r#"{"id":"conn-1","status":"active"}"#),
+            Err(ItError::Uncertain(_))
+        ));
+        let disabled = parse_connection_disable(
+            r#"{"id":"conn-1","status":"disabled"}"#,
+            "conn-1",
+        )
+        .expect("disable receipt");
+        assert_eq!(disabled.status, "disabled");
+        assert!(matches!(
+            parse_connection_disable(r#"{"id":"conn-1","status":"draft"}"#, "conn-1"),
+            Err(ItError::Uncertain(_))
+        ));
+    }
+
+    #[test]
+    fn http_connection_save_shape_and_receipt() {
+        let data = sample_data();
+        let input = new_dir_connection(&data, &ldaps_draft()).expect("input");
+        let rec = Rec::new(r#"{"id":"conn-2","version":1,"status":"draft"}"#);
+        let port = HttpDirectoryPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+            .with_origin("https://acme.example.test");
+        let key = dir_connection_key(&input);
+        let done = run(port.save_connection(&input, &key)).expect("save");
+        assert_eq!(done.id, "conn-2");
+        assert_eq!(done.version, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/iam/connections"));
+        assert!(calls[0].2.contains("\"expectedVersion\":0"));
+        assert!(calls[0].2.contains("\"provider\":\"active_directory\""));
+        assert!(calls[0].2.contains("\"mode\":\"ldaps\""));
+        assert!(calls[0].2.contains("\"secretProfile\":\"ad-main\""));
+        assert!(!calls[0].2.contains("tenantId"));
+        assert!(!calls[0].2.contains("issuer"));
+        assert_eq!(calls[0].3, key);
+        assert!(calls[0].4.contains("origin=https://acme.example.test;"));
+        let rec2 = Rec::new(r#"{"id":"conn-3","version":1,"status":"draft"}"#);
+        let port2 = HttpDirectoryPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec2.clone());
+        let entra = new_dir_connection(&data, &entra_draft()).expect("entra");
+        let done2 = run(port2.save_connection(&entra, &dir_connection_key(&entra))).expect("save entra");
+        assert_eq!(done2.id, "conn-3");
+        let calls2 = rec2.calls();
+        assert!(calls2[0].2.contains("\"mode\":\"oidc\""));
+        assert!(calls2[0].2.contains("\"tenantId\":\"tenant-123\""));
+        assert!(!calls2[0].2.contains("ldapUrl"));
+        assert!(!calls2[0].4.contains("origin="));
+    }
+
+    #[test]
+    fn http_connection_test_activate_disable() {
+        let data = sample_data();
+        let conn = data.connections[0].clone();
+        let rec = Rec::new(r#"{"id":"conn-1","userCount":12,"groupCount":3,"status":"tested"}"#);
+        let port = HttpDirectoryPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let key = dir_test_key(&conn);
+        let done = run(port.test_connection(&conn, &key)).expect("test");
+        assert_eq!(done.users, 12);
+        assert_eq!(done.groups, 3);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/iam/connections/conn-1/test"));
+        assert!(calls[0].2.contains("\"expectedVersion\":4"));
+        assert_eq!(calls[0].3, key);
+        let rec2 = Rec::new(r#"{"id":"rev-9","status":"pending","message":"Activation requires independent review."}"#);
+        let port2 = HttpDirectoryPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec2.clone());
+        let review = run(port2.activate_connection(&conn, &dir_activate_key(&conn))).expect("activate");
+        assert_eq!(review.id, "rev-9");
+        assert!(rec2.calls()[0].1.ends_with("/iam/connections/conn-1/activate"));
+        let rec3 = Rec::new(r#"{"id":"conn-1","status":"disabled"}"#);
+        let port3 = HttpDirectoryPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec3.clone());
+        let off = run(port3.disable_connection(&conn, &dir_disable_key(&conn))).expect("disable");
+        assert_eq!(off.status, "disabled");
+        assert!(rec3.calls()[0].1.ends_with("/iam/connections/conn-1/disable"));
+    }
+
+    #[test]
+    fn http_connection_validation_stays_local() {
+        let data = sample_data();
+        let mut bad = new_dir_connection(&data, &ldaps_draft()).expect("input");
+        bad.provider = "entra_id".to_owned();
+        let rec = Rec::new(r#"{"id":"conn-2","version":1,"status":"draft"}"#);
+        let port = HttpDirectoryPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let err = run(port.save_connection(&bad, &dir_connection_key(&bad))).expect_err("mismatched mode");
+        assert!(matches!(err, ItError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+        let input = new_dir_connection(&data, &ldaps_draft()).expect("input");
+        let err = run(port.save_connection(&input, "bad key")).expect_err("bad key");
+        assert!(matches!(err, ItError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+        let conn = data.connections[0].clone();
+        let mut v0 = conn.clone();
+        v0.version = 0;
+        let err = run(port.test_connection(&v0, &dir_test_key(&v0))).expect_err("version zero");
+        assert!(matches!(err, ItError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_connection_denied_conflict_and_down() {
+        let data = sample_data();
+        let input = new_dir_connection(&data, &ldaps_draft()).expect("input");
+        let key = dir_connection_key(&input);
+        let denied = HttpDirectoryPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            Code {
+                status: 403,
+                body: r#"{"error":{"code":"FORBIDDEN","message":"Directory manage permission is required."}}"#
+                    .to_owned(),
+            },
+        );
+        assert_eq!(
+            run(denied.save_connection(&input, &key)),
+            Err(ItError::Unauthorized)
+        );
+        let conflict = HttpDirectoryPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            Code {
+                status: 409,
+                body: r#"{"error":{"code":"CONNECTION_CHANGED","message":"This connection changed. Refresh first."}}"#
+                    .to_owned(),
+            },
+        );
+        assert!(matches!(
+            run(conflict.save_connection(&input, &key)),
+            Err(ItError::Conflict(_))
+        ));
+        let down = HttpDirectoryPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Down);
+        assert!(matches!(
+            run(down.save_connection(&input, &key)),
+            Err(ItError::Uncertain(_))
+        ));
     }
 }
 

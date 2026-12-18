@@ -18,6 +18,7 @@ use crate::port::{
     NotificationView, Post, PostComment, PostPage, PublishedMenu, PublishedMenuPage,
     PublishedMenuSummary,
 };
+use crate::staff::StaffTaskList;
 
 const CSS: &str = include_str!("apps.css");
 const SIGN_IN_TEXT: &str =
@@ -837,6 +838,11 @@ fn HomeNotes(port: AppsPortRef, holding_slug: String) -> Element {
 }
 
 #[component]
+fn HomeStaff(port: AppsPortRef, holding_slug: String) -> Element {
+    StaffTaskList(port.0, holding_slug)
+}
+
+#[component]
 fn HomeComments(port: AppsPortRef, holding_slug: String, post_id: String) -> Element {
     PostComments(port.0, holding_slug, post_id, "home")
 }
@@ -1200,6 +1206,7 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             }
             HomeMenu { port: AppsPortRef(port.clone()), holding_slug: holding_slug.clone() }
             HomeNotes { port: AppsPortRef(port.clone()), holding_slug: holding_slug.clone() }
+            HomeStaff { port: AppsPortRef(port.clone()), holding_slug: holding_slug.clone() }
             if opened_now.is_some() {
                 section { class: "app-card", aria_label: "Opened record",
                     h2 { class: "app-h2", "{detail_title}" }

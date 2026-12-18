@@ -24,8 +24,9 @@ use crate::readiness::{
     Feature, HttpReadiness, PlatformHealth, Readiness, ReadinessPort, RolloutReceipt,
 };
 use crate::directory::{
-    DirChange, DirConnection, DirFut, DirJob, DirPreview, DirReceipt, DirRefresh, DirSubmit,
-    DirectoryData, DirectoryPort, HttpDirectoryPort,
+    DirChange, DirConnection, DirConnectionInput, DirFut, DirJob, DirPreview, DirReceipt,
+    DirRefresh, DirSaveReceipt, DirSubmit, DirTestReceipt, DirectoryData, DirectoryPort,
+    HttpDirectoryPort,
 };
 use crate::resources::{
     HttpResourcesPort, ResApply, ResFut, ResOperation, ResPreview, ResProvisioning, ResReceipt,
@@ -854,6 +855,58 @@ pub trait ItPort: Send + Sync {
         })
     }
 
+    fn save_directory_connection<'a>(
+        &'a self,
+        input: &'a DirConnectionInput,
+        key: &'a str,
+    ) -> DirFut<'a, DirSaveReceipt> {
+        let _ = (input, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory connection actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn test_directory_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirTestReceipt> {
+        let _ = (connection, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory connection actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn activate_directory_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirReceipt> {
+        let _ = (connection, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory connection actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn disable_directory_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirReceipt> {
+        let _ = (connection, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "directory connection actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
     fn directory_scope_stamp(&self) -> String {
         String::new()
     }
@@ -956,6 +1009,7 @@ pub struct HttpItPort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: Option<Context>,
+    origin: Option<String>,
     transport: T,
 }
 
@@ -1007,12 +1061,18 @@ impl<T: Transport> HttpItPort<T> {
             slug: holding_slug.into(),
             headers,
             context: None,
+            origin: None,
             transport,
         }
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
+        self.origin = Some(origin.into());
         self
     }
 
@@ -1097,6 +1157,10 @@ impl<T: Transport> HttpItPort<T> {
             self.headers.clone(),
             SharedTransport { inner: self },
         );
+        let port = match &self.origin {
+            Some(origin) => port.with_origin(origin.clone()),
+            None => port,
+        };
         match &self.context {
             Some(context) => port.with_context(context.clone()),
             None => port,
@@ -2756,6 +2820,50 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
         Box::pin(async move {
             let port = self.directory_adapter();
             port.apply_review(job, decision, key).await
+        })
+    }
+
+    fn save_directory_connection<'a>(
+        &'a self,
+        input: &'a DirConnectionInput,
+        key: &'a str,
+    ) -> DirFut<'a, DirSaveReceipt> {
+        Box::pin(async move {
+            let port = self.directory_adapter();
+            port.save_connection(input, key).await
+        })
+    }
+
+    fn test_directory_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirTestReceipt> {
+        Box::pin(async move {
+            let port = self.directory_adapter();
+            port.test_connection(connection, key).await
+        })
+    }
+
+    fn activate_directory_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirReceipt> {
+        Box::pin(async move {
+            let port = self.directory_adapter();
+            port.activate_connection(connection, key).await
+        })
+    }
+
+    fn disable_directory_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirReceipt> {
+        Box::pin(async move {
+            let port = self.directory_adapter();
+            port.disable_connection(connection, key).await
         })
     }
 

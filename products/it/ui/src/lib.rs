@@ -20,14 +20,17 @@ pub use approvals::{
     kind_label, parse_evidence, parse_queue, visible_rows,
 };
 pub use directory::{
-    DIR_ACTION_KINDS, DirCase, DirChange, DirCompany, DirConnection, DirDraft, DirJob,
-    DirPreview, DirReceipt, DirRefresh, DirSubmit, DirectoryData, DirectoryList, DirectoryPort,
-    HttpDirectoryPort, dir_ack_change, dir_action_label, dir_cancel_key, dir_can_configure,
-    dir_can_cancel,
-    dir_can_refresh, dir_can_retry, dir_can_review, dir_change_kind, dir_configure_key,
-    dir_preview_key, dir_refresh_key, dir_retry_key, dir_review_key, dir_submit_key,
-    directory_grant, new_dir_change, parse_directory, parse_job_receipt, parse_preview,
-    parse_refresh, parse_submit_receipt, parse_write_enabled,
+    DIR_ACTION_KINDS, DIR_PROVIDERS, DirCase, DirChange, DirCompany, DirConnection,
+    DirConnectionDraft, DirConnectionInput, DirDraft, DirJob, DirPreview, DirReceipt, DirRefresh,
+    DirSaveReceipt, DirSubmit, DirTestReceipt, DirectoryData, DirectoryList, DirectoryPort,
+    HttpDirectoryPort, dir_activate_key, dir_ack_change, dir_action_label, dir_cancel_key,
+    dir_can_activate, dir_can_configure, dir_can_cancel, dir_can_disable, dir_can_refresh,
+    dir_can_retry, dir_can_review, dir_can_test, dir_change_kind, dir_configure_key,
+    dir_connection_key, dir_disable_key, dir_preview_key, dir_provider_label, dir_refresh_key,
+    dir_retry_key, dir_review_key, dir_submit_key, dir_test_key, directory_grant,
+    new_dir_change, new_dir_connection, parse_connection_activate, parse_connection_disable,
+    parse_connection_save, parse_connection_test, parse_directory, parse_job_receipt,
+    parse_preview, parse_refresh, parse_submit_receipt, parse_write_enabled,
 };
 pub use executive::{
     AppearanceRow, ExecutiveList, ExecutivePort, ExecutiveRecord, HttpExecutivePort, METRIC_IDS,

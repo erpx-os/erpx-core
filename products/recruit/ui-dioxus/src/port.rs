@@ -259,6 +259,52 @@ pub struct HireHandoff {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HireHandoffQueueRow {
+    pub id: String,
+    pub offer_id: String,
+    pub application_id: String,
+    pub candidate_id: String,
+    pub candidate_version: i64,
+    pub offer_version: i64,
+    pub currency: String,
+    pub base_amount_minor: i64,
+    pub start_date: String,
+    pub job_title: String,
+    pub legal_name: String,
+    pub candidate_status: String,
+    pub consumed: bool,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HireHandoffDetail {
+    pub id: String,
+    pub company_id: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub offer_id: String,
+    pub offer_version: i64,
+    pub offer_status: String,
+    pub source_offer_version: i64,
+    pub application_id: String,
+    pub candidate_id: String,
+    pub candidate_version: i64,
+    pub candidate_status: String,
+    pub retention_until: String,
+    pub legal_name: String,
+    pub email: String,
+    pub phone: Option<String>,
+    pub consent_evidence: String,
+    pub accepted_evidence: Option<String>,
+    pub currency: String,
+    pub base_amount_minor: i64,
+    pub start_date: String,
+    pub job_title: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplicationDetail {
     pub application: Application,
     pub requisition_id: Option<String>,
@@ -634,6 +680,20 @@ pub trait RecruitPort: Send + Sync {
         Box::pin(async move {
             Err(RecruitError::Unavailable(
                 "Application creation is unavailable here.".into(),
+            ))
+        })
+    }
+    fn list_hire_handoffs<'a>(&'a self) -> Fut<'a, Vec<HireHandoffQueueRow>> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Hire handoffs are unavailable here.".into(),
+            ))
+        })
+    }
+    fn get_hire_handoff<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<HireHandoffDetail>> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Hire handoffs are unavailable here.".into(),
             ))
         })
     }
@@ -1228,6 +1288,109 @@ fn handoff_of(data: &Value, offer: Option<&Offer>) -> Result<Option<HireHandoff>
             "malformed application detail".into(),
         )),
     }
+}
+
+fn hire_handoff_queue_row_of(row: &Value) -> Option<HireHandoffQueueRow> {
+    let candidate_version = req_int(row, "candidate_version")?;
+    let offer_version = req_int(row, "offer_version")?;
+    let base_amount_minor = req_int(row, "base_amount_minor")?;
+    let created_at = req_int(row, "created_at")?;
+    let start_date = req_text(row, "start_date")?;
+    if candidate_version < 1
+        || offer_version < 1
+        || base_amount_minor < 0
+        || created_at < 0
+        || !valid_date(&start_date)
+    {
+        return None;
+    }
+    Some(HireHandoffQueueRow {
+        id: req_text(row, "id")?,
+        offer_id: req_text(row, "offer_id")?,
+        application_id: req_text(row, "application_id")?,
+        candidate_id: req_text(row, "candidate_id")?,
+        candidate_version,
+        offer_version,
+        currency: offer_currency(&req_text(row, "currency")?)?,
+        base_amount_minor,
+        start_date,
+        job_title: req_text(row, "job_title")?,
+        legal_name: req_text(row, "legal_name")?,
+        candidate_status: req_text(row, "candidate_status")?,
+        consumed: row.get("consumed").and_then(Value::as_bool)?,
+        created_at,
+    })
+}
+
+fn hire_handoff_detail_of(data: &Value, id: &str) -> Result<HireHandoffDetail, RecruitError> {
+    let malformed = || RecruitError::Unavailable("malformed hire handoff".into());
+    let row = data
+        .get("handoff")
+        .and_then(Value::as_object)
+        .ok_or_else(malformed)?;
+    let row = Value::Object(row.clone());
+    let offer_version = req_int(&row, "offer_version").filter(|v| *v >= 1).ok_or_else(malformed)?;
+    let source_offer_version = req_int(&row, "source_offer_version")
+        .filter(|v| *v >= 1)
+        .ok_or_else(malformed)?;
+    let candidate_version = req_int(&row, "candidate_version")
+        .filter(|v| *v >= 1)
+        .ok_or_else(malformed)?;
+    let base_amount_minor = req_int(&row, "base_amount_minor")
+        .filter(|v| *v >= 0)
+        .ok_or_else(malformed)?;
+    let created_at = req_int(&row, "created_at").filter(|v| *v >= 0).ok_or_else(malformed)?;
+    let status = req_text(&row, "status").ok_or_else(malformed)?;
+    let offer_status = req_text(&row, "offer_status").ok_or_else(malformed)?;
+    let email = req_text(&row, "email").ok_or_else(malformed)?;
+    let start_date = req_text(&row, "start_date").ok_or_else(malformed)?;
+    let retention_until = req_text(&row, "retention_until").ok_or_else(malformed)?;
+    let consent_evidence = req_text(&row, "consent_evidence").ok_or_else(malformed)?;
+    let accepted_evidence = opt_text(&row, "accepted_evidence").map_err(|_| malformed())?;
+    let department_id = opt_text(&row, "department_id").map_err(|_| malformed())?;
+    let phone = opt_text(&row, "phone").map_err(|_| malformed())?;
+    let detail_id = req_text(&row, "id").ok_or_else(malformed)?;
+    if detail_id != id
+        || status != "open"
+        || offer_status != "accepted"
+        || source_offer_version != offer_version
+        || !email.contains('@')
+        || consent_evidence.trim().is_empty()
+        || accepted_evidence
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+        || !valid_date(&start_date)
+        || !valid_date(&retention_until)
+    {
+        return Err(malformed());
+    }
+    Ok(HireHandoffDetail {
+        id: detail_id,
+        company_id: req_text(&row, "company_id").ok_or_else(malformed)?,
+        branch_id: req_text(&row, "branch_id").ok_or_else(malformed)?,
+        department_id,
+        offer_id: req_text(&row, "offer_id").ok_or_else(malformed)?,
+        offer_version,
+        offer_status,
+        source_offer_version,
+        application_id: req_text(&row, "application_id").ok_or_else(malformed)?,
+        candidate_id: req_text(&row, "candidate_id").ok_or_else(malformed)?,
+        candidate_version,
+        candidate_status: req_text(&row, "candidate_status").ok_or_else(malformed)?,
+        retention_until,
+        legal_name: req_text(&row, "legal_name").ok_or_else(malformed)?,
+        email,
+        phone,
+        consent_evidence,
+        accepted_evidence,
+        currency: offer_currency(&req_text(&row, "currency").ok_or_else(malformed)?)
+            .ok_or_else(malformed)?,
+        base_amount_minor,
+        start_date,
+        job_title: req_text(&row, "job_title").ok_or_else(malformed)?,
+        status,
+        created_at,
+    })
 }
 
 fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, RecruitError> {
@@ -2624,6 +2787,32 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
             application_create_receipt_of(&data, key)
         })
     }
+
+    fn list_hire_handoffs<'a>(&'a self) -> Fut<'a, Vec<HireHandoffQueueRow>> {
+        Box::pin(async move {
+            let reply = self.get("/hire-handoffs")?;
+            let data = data_of(&reply.body)?;
+            let rows = rows_of(&data, "handoffs", "hire handoff")?;
+            rows.iter()
+                .map(hire_handoff_queue_row_of)
+                .collect::<Option<Vec<HireHandoffQueueRow>>>()
+                .ok_or_else(|| {
+                    RecruitError::Unavailable("malformed hire handoff queue".into())
+                })
+        })
+    }
+
+    fn get_hire_handoff<'a>(&'a self, id: &'a str) -> Fut<'a, Option<HireHandoffDetail>> {
+        Box::pin(async move {
+            check_id(id, "hire handoff id is required")?;
+            let suffix = format!("/hire-handoffs/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["HIRE_HANDOFF_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            Ok(Some(hire_handoff_detail_of(&data, id)?))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -2633,7 +2822,8 @@ mod tests {
     use super::{
         ApplicationAction, OfferAction, PrivacyAction, ProposalAction, Recommendation,
         RecruitError, RequisitionAction, application_create_body, application_create_receipt_of,
-        candidate_body, candidate_receipt_of, change_body, detail_full, offer_body,
+        candidate_body, candidate_receipt_of, change_body, detail_full,
+        hire_handoff_detail_of, hire_handoff_queue_row_of, offer_body,
         offer_change_body, offer_change_receipt_of, offer_create_receipt_of, privacy_change_body,
         privacy_of, privacy_receipt_of, proposal_body, proposal_change_body,
         proposal_create_receipt_of, proposal_review_receipt_of, application_change_receipt_of,
@@ -3885,5 +4075,73 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn hire_handoff_queue_row_parses_owner_facts() {
+        let row = json!({
+            "id": "hire1", "offer_id": "offer1", "application_id": "app1",
+            "candidate_id": "cand1", "candidate_version": 3, "offer_version": 4,
+            "currency": "thb", "base_amount_minor": 6500000,
+            "start_date": "2027-03-01", "job_title": "Engineer",
+            "legal_name": "Jane Doe", "candidate_status": "accepted",
+            "consumed": false, "created_at": 42
+        });
+        let parsed = hire_handoff_queue_row_of(&row).expect("queue row");
+        assert_eq!(parsed.id, "hire1");
+        assert_eq!(parsed.currency, "THB");
+        assert_eq!(parsed.base_amount_minor, 6500000);
+        assert!(!parsed.consumed);
+        for bad in [
+            json!({"id": "hire1", "offer_id": "offer1", "application_id": "app1", "candidate_id": "cand1", "candidate_version": 0, "offer_version": 4, "currency": "THB", "base_amount_minor": 1, "start_date": "2027-03-01", "job_title": "Engineer", "legal_name": "Jane Doe", "candidate_status": "accepted", "consumed": false, "created_at": 42}),
+            json!({"id": "hire1", "offer_id": "offer1", "application_id": "app1", "candidate_id": "cand1", "candidate_version": 3, "offer_version": 4, "currency": "THB", "base_amount_minor": -1, "start_date": "2027-03-01", "job_title": "Engineer", "legal_name": "Jane Doe", "candidate_status": "accepted", "consumed": false, "created_at": 42}),
+            json!({"id": "hire1", "offer_id": "offer1", "application_id": "app1", "candidate_id": "cand1", "candidate_version": 3, "offer_version": 4, "currency": "THB", "base_amount_minor": 1, "start_date": "2027-13-01", "job_title": "Engineer", "legal_name": "Jane Doe", "candidate_status": "accepted", "consumed": false, "created_at": 42}),
+            json!({"id": "hire1", "offer_id": "offer1", "application_id": "app1", "candidate_id": "cand1", "candidate_version": 3, "offer_version": 4, "currency": "THB", "base_amount_minor": 1, "start_date": "2027-03-01", "job_title": "Engineer", "legal_name": "Jane Doe", "candidate_status": "accepted", "consumed": "no", "created_at": 42}),
+        ] {
+            assert_eq!(hire_handoff_queue_row_of(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn hire_handoff_detail_parses_and_fails_closed() {
+        let data = json!({"handoff": {
+            "id": "hire1", "company_id": "co1", "branch_id": "br1",
+            "department_id": null, "offer_id": "offer1", "offer_version": 4,
+            "offer_status": "accepted", "source_offer_version": 4,
+            "application_id": "app1", "candidate_id": "cand1",
+            "candidate_version": 3, "candidate_status": "accepted",
+            "retention_until": "2028-03-01", "legal_name": "Jane Doe",
+            "email": "jane.doe@example.com", "phone": null,
+            "consent_evidence": "consent-form-1",
+            "accepted_evidence": "signed-offer-1", "currency": "THB",
+            "base_amount_minor": 6500000, "start_date": "2027-03-01",
+            "job_title": "Engineer", "status": "open", "created_at": 42
+        }});
+        let parsed = hire_handoff_detail_of(&data, "hire1").expect("handoff detail");
+        assert_eq!(parsed.legal_name, "Jane Doe");
+        assert_eq!(parsed.offer_version, 4);
+        assert_eq!(parsed.department_id, None);
+        let mut mismatch = data.clone();
+        mismatch["handoff"]["source_offer_version"] = json!(3);
+        assert!(matches!(
+            hire_handoff_detail_of(&mismatch, "hire1"),
+            Err(RecruitError::Unavailable(_))
+        ));
+        let mut wrong_id = data.clone();
+        wrong_id["handoff"]["id"] = json!("hire2");
+        assert!(matches!(
+            hire_handoff_detail_of(&wrong_id, "hire1"),
+            Err(RecruitError::Unavailable(_))
+        ));
+        let mut unaccepted = data.clone();
+        unaccepted["handoff"]["offer_status"] = json!("approved");
+        assert!(matches!(
+            hire_handoff_detail_of(&unaccepted, "hire1"),
+            Err(RecruitError::Unavailable(_))
+        ));
+        assert!(matches!(
+            hire_handoff_detail_of(&json!({}), "hire1"),
+            Err(RecruitError::Unavailable(_))
+        ));
     }
 }

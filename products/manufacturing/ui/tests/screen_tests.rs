@@ -2793,12 +2793,16 @@ fn access_gating_helpers_follow_server_permissions() {
         allowed_order_actions(&writer, "planned"),
         vec!["reserve", "cancel"]
     );
-    assert_eq!(allowed_order_actions(&writer, "awaiting_qc"), vec!["fail-qc"]);
+    assert!(allowed_order_actions(&writer, "awaiting_qc").is_empty());
     assert!(allowed_order_actions(&writer, "qc_failed").contains(&"rework"));
     assert!(!allowed_order_actions(&writer, "qc_failed").contains(&"scrap"));
     assert!(order_access_ok(&writer, "issue"));
     assert!(!order_access_ok(&writer, "pass-qc"));
+    assert!(!order_access_ok(&writer, "fail-qc"));
     assert!(!order_access_ok(&writer, "scrap"));
+    assert!(order_note(&writer, "fail-qc")
+        .expect("fail note")
+        .contains("records.review"));
     let reviewer = Access {
         read: true,
         write: false,
@@ -2807,12 +2811,14 @@ fn access_gating_helpers_follow_server_permissions() {
     };
     assert_eq!(
         allowed_order_actions(&reviewer, "awaiting_qc"),
-        vec!["pass-qc"]
+        vec!["pass-qc", "fail-qc"]
     );
     assert_eq!(allowed_order_actions(&reviewer, "qc_failed"), vec!["scrap"]);
     assert!(allowed_order_actions(&reviewer, "planned").is_empty());
+    assert!(order_access_ok(&reviewer, "fail-qc"));
     assert!(order_note(&reviewer, "reserve").is_some());
     assert!(order_note(&reviewer, "pass-qc").is_none());
+    assert!(order_note(&reviewer, "fail-qc").is_none());
     assert!(create_note(&reviewer, "planning scenarios").is_some());
     let full = Access {
         read: true,
@@ -2882,12 +2888,9 @@ fn order_actions_for_gates_page_by_current_status_and_role() {
     assert!(order_actions_for(&order_page("planned", reviewer.clone())).is_empty());
     assert_eq!(
         order_actions_for(&order_page("awaiting_qc", reviewer.clone())),
-        vec!["pass-qc"]
+        vec!["pass-qc", "fail-qc"]
     );
-    assert_eq!(
-        order_actions_for(&order_page("awaiting_qc", writer.clone())),
-        vec!["fail-qc"]
-    );
+    assert!(order_actions_for(&order_page("awaiting_qc", writer.clone())).is_empty());
     assert_eq!(
         order_actions_for(&order_page("qc_failed", full.clone())),
         vec!["rework", "scrap"]
@@ -2939,7 +2942,7 @@ fn http_order_events_carry_review_only_access_gate() {
     assert!(page.access.can_review());
     assert!(!page.access.can_write());
     assert_eq!(page.access.role.as_deref(), Some("inspector"));
-    assert_eq!(order_actions_for(&page), vec!["pass-qc"]);
+    assert_eq!(order_actions_for(&page), vec!["pass-qc", "fail-qc"]);
     let calls = rec.calls();
     assert_eq!(
         calls[0].1,
@@ -3856,6 +3859,145 @@ fn http_rework_order_write_paths() {
     assert_eq!(
         err,
         ManufacturingError::Invalid("reload the work order before continuing".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_order_evidence_write_paths() {
+    let report = report_draft();
+    let evidence = vec!["set-1".to_owned(), "set-2".to_owned()];
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":null},"context":{}}"#,
+    );
+    let done = run(port.report_order_evidence(
+        "ord1",
+        3,
+        "run finished",
+        None,
+        &report,
+        &evidence,
+        "key-report-ev01",
+    ))
+    .expect("report with evidence");
+    assert_eq!(done.status, "awaiting_qc");
+    assert_eq!(done.version, 4);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0]
+        .0
+        .contains(r#""attachmentSetIds":["set-1","set-2"]"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-report-ev01"));
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"completed","version":5,"journalId":null},"context":{}}"#,
+    );
+    let allocs = out_allocs();
+    let done = run(port.pass_qc_order_evidence(
+        "ord1",
+        4,
+        "qc passed",
+        None,
+        &allocs,
+        "none",
+        &evidence,
+        "key-passqc-ev01",
+    ))
+    .expect("pass qc with evidence");
+    assert_eq!(done.status, "completed");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0]
+        .0
+        .contains(r#""attachmentSetIds":["set-1","set-2"]"#));
+    assert!(calls[0].1.ends_with("/manufacturing/orders/ord1/pass-qc"));
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"qc_failed","version":5,"journalId":null},"context":{}}"#,
+    );
+    let done = run(port.fail_qc_order_evidence(
+        "ord1",
+        4,
+        "surface defects",
+        None,
+        &evidence,
+        "key-failqc-ev01",
+    ))
+    .expect("fail qc with evidence");
+    assert_eq!(done.status, "qc_failed");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0]
+        .0
+        .contains(r#""attachmentSetIds":["set-1","set-2"]"#));
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"in_progress","version":6,"journalId":null},"context":{}}"#,
+    );
+    let done = run(port.rework_order_evidence(
+        "ord1",
+        5,
+        "rework defects",
+        None,
+        &evidence,
+        "key-rework-ev01",
+    ))
+    .expect("rework with evidence");
+    assert_eq!(done.status, "in_progress");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0]
+        .0
+        .contains(r#""attachmentSetIds":["set-1","set-2"]"#));
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":null},"context":{}}"#,
+    );
+    let _done = run(port.report_order_evidence(
+        "ord1",
+        3,
+        "run finished",
+        None,
+        &report,
+        &[],
+        "key-report-ev02",
+    ))
+    .expect("report without evidence");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].0.contains("attachmentSetIds"));
+    let eleven = (1..=11)
+        .map(|index| format!("set-{index}"))
+        .collect::<Vec<String>>();
+    let (port, rec) = ok_port("{}");
+    let err = run(port.report_order_evidence(
+        "ord1",
+        3,
+        "run finished",
+        None,
+        &report,
+        &eleven,
+        "key-report-ev03",
+    ))
+    .expect_err("eleven evidence sets must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("give at most ten clean evidence attachment sets".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let (port, rec) = ok_port("{}");
+    let err = run(port.fail_qc_order_evidence(
+        "ord1",
+        4,
+        "surface defects",
+        None,
+        &["bad id".to_owned()],
+        "key-failqc-ev02",
+    ))
+    .expect_err("whitespace evidence id must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("give at most ten clean evidence attachment sets".to_owned())
     );
     assert!(rec.calls().is_empty());
 }

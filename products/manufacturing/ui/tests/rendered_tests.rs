@@ -63,6 +63,15 @@ fn panel(props: RootProps) -> Element {
     OrderPanel(props.port.0, None, None, true, Access::none())
 }
 
+fn panel_record(props: RootProps) -> Element {
+    let initial = if props.id.is_empty() {
+        None
+    } else {
+        Some(props.id.clone())
+    };
+    OrderPanel(props.port.0, initial, None, true, Access::none())
+}
+
 fn posting(props: RootProps) -> Element {
     PostingSettings(props.port.0, props.slug)
 }
@@ -1013,6 +1022,42 @@ fn order_panel_renders_lookup_prompt() {
         assert_has(&out, needle);
     }
     assert_lacks(&out, "planner1");
+}
+
+fn awaiting_qc_fake(access: Access) -> Fake {
+    let mut fake = Fake::sample();
+    fake.access = access;
+    fake.order_events[0].status = "awaiting_qc".to_owned();
+    fake.order_events[0].version = 4;
+    fake
+}
+
+#[test]
+fn order_panel_awaiting_qc_writer_cannot_fail_qc() {
+    let access = Access {
+        read: true,
+        write: true,
+        review: false,
+        role: Some("operator".to_owned()),
+    };
+    let out = render(panel_record, props(awaiting_qc_fake(access), "ord1"));
+    assert_lacks(&out, "Fail QC");
+    assert_lacks(&out, "Pass QC");
+    assert_has(&out, "records.review");
+}
+
+#[test]
+fn order_panel_awaiting_qc_reviewer_sees_qc_evidence_forms() {
+    let access = Access {
+        read: true,
+        write: false,
+        review: true,
+        role: Some("inspector".to_owned()),
+    };
+    let out = render(panel_record, props(awaiting_qc_fake(access), "ord1"));
+    assert_has(&out, "Pass QC");
+    assert_has(&out, "Fail QC");
+    assert_has(&out, "Evidence attachment sets (optional, comma separated)");
 }
 
 #[test]

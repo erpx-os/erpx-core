@@ -138,7 +138,7 @@ pub(crate) fn approved_for(
         .unwrap_or_default()
 }
 
-fn parse_roles(value: Option<String>) -> Result<BTreeSet<String>, BusinessError> {
+pub(crate) fn parse_roles(value: Option<String>) -> Result<BTreeSet<String>, BusinessError> {
     let mut roles = BTreeSet::new();
     if let Some(value) = value {
         for role in value.split(',') {
@@ -164,7 +164,7 @@ fn parse_permissions(value: Option<String>) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-fn permission_set(headers: &HeaderMap) -> Result<BTreeSet<String>, BusinessError> {
+pub(crate) fn permission_set(headers: &HeaderMap) -> Result<BTreeSet<String>, BusinessError> {
     Ok(parse_permissions(single_header(headers, CONTEXT_PERMISSIONS)?))
 }
 

@@ -277,6 +277,12 @@ pub struct PaymentConfirmed {
     pub failed: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentImport {
+    pub id: String,
+    pub csv: String,
+}
+
 pub fn run_digest_ok(value: &str) -> bool {
     value.len() == 64
         && value
@@ -3645,6 +3651,17 @@ pub trait PeoplePort: Send + Sync {
             ))
         })
     }
+    fn import_payment_batch<'a>(
+        &'a self,
+        _req: &'a PaymentImport,
+        _key: &'a str,
+    ) -> Fut<'a, PaymentConfirmed> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payment batch import is unavailable".into(),
+            ))
+        })
+    }
     fn get_payment_batch_file<'a>(&'a self, _id: &'a str) -> Fut<'a, String> {
         Box::pin(async {
             Err(PeopleError::Unavailable(
@@ -6515,6 +6532,221 @@ fn payment_confirm_value(req: &PaymentConfirm) -> Value {
     Value::Object(serde_json::Map::from_iter([(
         "rows".to_owned(),
         Value::Array(rows),
+    )]))
+}
+
+const PAYMENT_IMPORT_HEADER: [&str; 5] = [
+    "reference",
+    "status",
+    "confirmation_ref",
+    "bank_transaction_id",
+    "bank_version",
+];
+
+const PAYMENT_IMPORT_MAX_BYTES: usize = 2_000_000;
+const PAYMENT_IMPORT_MAX_ROWS: usize = 5_000;
+
+fn payment_csv_error(message: String) -> PeopleError {
+    PeopleError::Invalid(message)
+}
+
+fn payment_csv_cells(source: &str) -> Result<Vec<Vec<String>>, PeopleError> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut cell = String::new();
+    let mut quoted = false;
+    let mut closed_quote = false;
+    let mut at_cell_start = true;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if quoted {
+            if ch == '"' && chars.get(i + 1) == Some(&'"') {
+                cell.push('"');
+                i += 1;
+            } else if ch == '"' {
+                quoted = false;
+                closed_quote = true;
+            } else {
+                cell.push(ch);
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '"' {
+            if !at_cell_start || closed_quote {
+                return Err(payment_csv_error("Malformed CSV quote.".to_owned()));
+            }
+            quoted = true;
+            at_cell_start = false;
+            i += 1;
+            continue;
+        }
+        if matches!(ch, ',' | '\n' | '\r') {
+            row.push(std::mem::take(&mut cell));
+            closed_quote = false;
+            at_cell_start = true;
+            if ch != ',' {
+                if ch == '\r' && chars.get(i + 1) == Some(&'\n') {
+                    i += 1;
+                }
+                rows.push(std::mem::take(&mut row));
+                if rows.len() > PAYMENT_IMPORT_MAX_ROWS + 1 {
+                    return Err(payment_csv_error(
+                        "Bank result exceeds the row limit.".to_owned(),
+                    ));
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if closed_quote {
+            return Err(payment_csv_error("Malformed CSV quote.".to_owned()));
+        }
+        cell.push(ch);
+        at_cell_start = false;
+        i += 1;
+    }
+    if quoted {
+        return Err(payment_csv_error("Unterminated CSV quote.".to_owned()));
+    }
+    if !cell.is_empty() || !row.is_empty() || !source.ends_with('\n') {
+        row.push(cell);
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn payment_csv_cell_bad(value: &str, max: usize) -> bool {
+    value.is_empty() || value.chars().count() > max || value.contains(['\r', '\n', '\0'])
+}
+
+pub(crate) fn parse_payment_import_csv(csv: &str) -> Result<Vec<PaymentConfirmRow>, PeopleError> {
+    if csv.len() > PAYMENT_IMPORT_MAX_BYTES {
+        return Err(payment_csv_error(
+            "Bank result exceeds the file limit.".to_owned(),
+        ));
+    }
+    let stripped = csv.strip_prefix('\u{feff}').unwrap_or(csv);
+    let raw = payment_csv_cells(stripped)?;
+    if raw.is_empty()
+        || raw[0].len() != PAYMENT_IMPORT_HEADER.len()
+        || raw[0]
+            .iter()
+            .zip(PAYMENT_IMPORT_HEADER.iter())
+            .any(|(cell, head)| cell != head)
+    {
+        return Err(payment_csv_error(
+            "Unexpected synthetic bank-result columns.".to_owned(),
+        ));
+    }
+    if raw.len() < 2 || raw.len() > PAYMENT_IMPORT_MAX_ROWS + 1 {
+        return Err(payment_csv_error(
+            "Bank result must contain 1–5000 rows.".to_owned(),
+        ));
+    }
+    let mut seen_references: Vec<&str> = Vec::new();
+    let mut seen_transactions: Vec<&str> = Vec::new();
+    let mut out = Vec::with_capacity(raw.len() - 1);
+    for (index, cells) in raw[1..].iter().enumerate() {
+        let line = index + 2;
+        if cells.len() != PAYMENT_IMPORT_HEADER.len() {
+            return Err(payment_csv_error(format!(
+                "Bank result row {line} has the wrong number of columns."
+            )));
+        }
+        let reference = cells[0].as_str();
+        let status = cells[1].as_str();
+        let confirmation_ref = cells[2].as_str();
+        let bank_transaction_id = cells[3].as_str();
+        let bank_version = cells[4].as_str();
+        if reference.is_empty()
+            || reference.trim() != reference
+            || reference.chars().count() > 240
+            || reference.contains(['\r', '\n', '\0'])
+        {
+            return Err(payment_csv_error(format!(
+                "Invalid payment reference on row {line}."
+            )));
+        }
+        if seen_references.contains(&reference) {
+            return Err(payment_csv_error(format!(
+                "Duplicate payment reference on row {line}."
+            )));
+        }
+        seen_references.push(reference);
+        if status != "confirmed" && status != "failed" {
+            return Err(payment_csv_error(format!(
+                "Invalid result status on row {line}."
+            )));
+        }
+        if status == "failed" {
+            if !confirmation_ref.is_empty()
+                || !bank_transaction_id.is_empty()
+                || !bank_version.is_empty()
+            {
+                return Err(payment_csv_error(format!(
+                    "Failed row {line} cannot carry settlement evidence."
+                )));
+            }
+            out.push(PaymentConfirmRow {
+                reference: reference.to_owned(),
+                status: "failed".to_owned(),
+                confirmation_ref: None,
+                bank_transaction_id: None,
+                bank_version: None,
+            });
+            continue;
+        }
+        let version_ok = !bank_version.is_empty()
+            && bank_version.bytes().all(|b| b.is_ascii_digit())
+            && !bank_version.starts_with('0');
+        if payment_csv_cell_bad(confirmation_ref, 160)
+            || payment_csv_cell_bad(bank_transaction_id, 240)
+            || !version_ok
+        {
+            return Err(payment_csv_error(format!(
+                "Confirmed row {line} requires an exact bank transaction, version and reference."
+            )));
+        }
+        let version: i64 = bank_version.parse().map_err(|_| {
+            payment_csv_error(format!("Invalid bank transaction version on row {line}."))
+        })?;
+        if seen_transactions.contains(&bank_transaction_id) {
+            return Err(payment_csv_error(format!(
+                "Duplicate bank transaction on row {line}."
+            )));
+        }
+        seen_transactions.push(bank_transaction_id);
+        out.push(PaymentConfirmRow {
+            reference: reference.to_owned(),
+            status: "confirmed".to_owned(),
+            confirmation_ref: Some(confirmation_ref.to_owned()),
+            bank_transaction_id: Some(bank_transaction_id.to_owned()),
+            bank_version: Some(version),
+        });
+    }
+    Ok(out)
+}
+
+fn check_payment_import(req: &PaymentImport) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.id) {
+        return Err(PeopleError::Invalid("payment batch id is required".into()));
+    }
+    if req.csv.is_empty() || req.csv.chars().count() > PAYMENT_IMPORT_MAX_BYTES {
+        return Err(PeopleError::Invalid(
+            "Paste the bank-result CSV to import.".into(),
+        ));
+    }
+    parse_payment_import_csv(&req.csv)?;
+    Ok(())
+}
+
+fn payment_import_value(req: &PaymentImport) -> Value {
+    Value::Object(serde_json::Map::from_iter([(
+        "csv".to_owned(),
+        Value::String(req.csv.clone()),
     )]))
 }
 
@@ -13167,6 +13399,41 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
         })
     }
 
+    fn import_payment_batch<'a>(
+        &'a self,
+        req: &'a PaymentImport,
+        key: &'a str,
+    ) -> Fut<'a, PaymentConfirmed> {
+        Box::pin(async move {
+            check_payment_import(req)?;
+            let rows = parse_payment_import_csv(&req.csv)?;
+            let body = payment_import_value(req).to_string();
+            let suffix = format!(
+                "/people/payments/batches/{}/import-result",
+                escape(&req.id)
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let confirmed = PaymentConfirmed {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                confirmed: data.get("confirmed").and_then(Value::as_i64).unwrap_or(-1),
+                failed: data.get("failed").and_then(Value::as_i64).unwrap_or(-1),
+            };
+            if confirmed.id != req.id
+                || !matches!(confirmed.status.as_str(), "partially_settled" | "settled")
+                || confirmed.confirmed < 0
+                || confirmed.failed < 0
+                || confirmed.confirmed + confirmed.failed != rows.len() as i64
+            {
+                return Err(PeopleError::Unavailable(
+                    "malformed payment batch result".into(),
+                ));
+            }
+            Ok(confirmed)
+        })
+    }
+
     fn get_payment_batch_file<'a>(&'a self, id: &'a str) -> Fut<'a, String> {
         Box::pin(async move {
             if !query_id_ok(id) {
@@ -15221,6 +15488,126 @@ mod tests {
             .expect_err("duplicate references");
         assert!(matches!(err, PeopleError::Invalid(_)));
         assert!(rec.calls().is_empty());
+    }
+
+    fn payment_import_csv() -> String {
+        "reference,status,confirmation_ref,bank_transaction_id,bank_version\nPAY-run-1-item-1,confirmed,bank-ref-1,btx-1,2\nPAY-run-1-item-2,failed,,,\n".to_owned()
+    }
+
+    fn payment_import() -> PaymentImport {
+        PaymentImport {
+            id: "batch-1".to_owned(),
+            csv: payment_import_csv(),
+        }
+    }
+
+    #[test]
+    fn http_import_payment_batch_shape_and_parse() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"batch-1","status":"partially_settled","confirmed":1,"failed":1}}"#,
+        );
+        let port = http(rec.clone());
+        let key = "people-payment-import:abc123";
+        let done = run(port.import_payment_batch(&payment_import(), key)).expect("imported");
+        assert_eq!(done.id, "batch-1");
+        assert_eq!(done.status, "partially_settled");
+        assert_eq!(done.confirmed, 1);
+        assert_eq!(done.failed, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].1.ends_with("/people/payments/batches/batch-1/import-result")
+        );
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+        let body: Value = serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(body["csv"], payment_import_csv());
+
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"batch-1","status":"settled","confirmed":1,"failed":0}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.import_payment_batch(&payment_import(), key))
+            .expect_err("count mismatch must fail closed");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_import_payment_batch_validation_stays_local() {
+        let header = "reference,status,confirmation_ref,bank_transaction_id,bank_version\n";
+        let cases: Vec<String> = vec![
+            String::new(),
+            format!("bad,header\nPAY-run-1-item-1,failed,,,\n"),
+            format!("{header}PAY-run-1-item-1,failed,REF-1,,\n"),
+            format!("{header}PAY-run-1-item-1,confirmed,REF-1,btx-1,0\n"),
+            format!("{header}PAY-run-1-item-1,confirmed,,btx-1,2\n"),
+            format!("{header}PAY-run-1-item-1,settled,,,\n"),
+            format!("{header}PAY-run-1-item-1,failed,,,\nPAY-run-1-item-1,failed,,,\n"),
+            format!(
+                "{header}PAY-run-1-item-1,confirmed,REF-1,btx-1,2\nPAY-run-1-item-2,confirmed,REF-2,btx-1,1\n"
+            ),
+            format!("{header}PAY-run-1-item-1,confirmed,REF-1,btx-1\n"),
+            format!("{header}PAY-run-1-item-1,confirmed,\"REF-1,btx-1,2\n"),
+        ];
+        for csv in cases {
+            let req = PaymentImport {
+                id: "batch-1".to_owned(),
+                csv,
+            };
+            let rec = Rec::new(200, "{}");
+            let port = http(rec.clone());
+            let err = run(port.import_payment_batch(&req, "people-payment-import:abc123"))
+                .expect_err("invalid import stays local");
+            assert!(matches!(err, PeopleError::Invalid(_)));
+            assert!(rec.calls().is_empty());
+        }
+
+        let mut blank_id = payment_import();
+        blank_id.id = " ".to_owned();
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.import_payment_batch(&blank_id, "people-payment-import:abc123"))
+            .expect_err("blank batch id");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let quoted = format!(
+            "{header}PAY-run-1-item-1,confirmed,\"REF,1\",btx-1,2\r\nPAY-run-1-item-2,failed,,,\r\n"
+        );
+        let rows = parse_payment_import_csv(&quoted).expect("quoted rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].confirmation_ref.as_deref(), Some("REF,1"));
+        assert_eq!(rows[0].bank_version, Some(2));
+        assert!(rows[1].bank_transaction_id.is_none());
+
+        let bom = format!("\u{feff}{header}PAY-run-1-item-1,failed,,,\n");
+        let rows = parse_payment_import_csv(&bom).expect("bom rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, "failed");
+    }
+
+    #[test]
+    fn http_import_payment_batch_errors_map_honestly() {
+        let denied = r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#;
+        let rec = Rec::new(403, denied);
+        let port = http(rec.clone());
+        let err = run(port.import_payment_batch(&payment_import(), "people-payment-import:abc123"))
+            .expect_err("denied import");
+        assert!(matches!(err, PeopleError::Unauthorized));
+
+        let conflict = r#"{"error":{"code":"PAYMENT_ITEMS_CHANGED","message":"Review the current outstanding payment items."}}"#;
+        let rec = Rec::new(409, conflict);
+        let port = http(rec.clone());
+        let err = run(port.import_payment_batch(&payment_import(), "people-payment-import:abc123"))
+            .expect_err("changed items conflict");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let rec = Rec::new(503, "down");
+        let port = http(rec.clone());
+        let err = run(port.import_payment_batch(&payment_import(), "people-payment-import:abc123"))
+            .expect_err("unavailable import");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
     }
 
     fn mapping_workspace_body() -> String {

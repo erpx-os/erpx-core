@@ -909,6 +909,27 @@ fn http_snapshot_with_selection_reads_server_detail_by_id() {
 }
 
 #[test]
+fn mock_snapshot_detail_carries_purchase_denial_to_screen_gates() {
+    let mut frozen = sample_detail("s1", "counsel");
+    frozen.purchase = Some(erpx_legal_portal_product_ui::port::PortalPurchase {
+        settle_existing: false,
+        history: false,
+        revision: "rev-1".to_owned(),
+    });
+    let mock = Mock {
+        shares: vec![sample_share("s1")],
+        details: vec![frozen],
+        fail: None,
+    };
+    let snap = run(mock.snapshot(Some("s1"))).expect("snapshot");
+    let detail = snap.detail.expect("selected detail");
+    assert!(!can_submit(&detail.purchase));
+    assert!(!can_recover(&detail.purchase));
+    let plain = run(mock.snapshot(None)).expect("snapshot");
+    assert!(plain.detail.is_none());
+}
+
+#[test]
 fn http_snapshot_rejects_detail_without_selection_and_bad_scope() {
     let url = format!("{BASE}/presentation-snapshot");
     let body = snapshot_body(Some("s1"));

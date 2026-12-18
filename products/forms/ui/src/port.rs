@@ -16,6 +16,8 @@ pub enum FormError {
     RateLimited(String),
     Campaign(String),
     NoBranch(String),
+    NotReady(String),
+    PresentationInvalid(String),
     Unavailable(String),
 }
 
@@ -27,7 +29,11 @@ impl FormError {
     pub fn load_retryable(&self) -> bool {
         matches!(
             self,
-            FormError::Unavailable(_) | FormError::Conflict(_) | FormError::RateLimited(_)
+            FormError::Unavailable(_)
+                | FormError::Conflict(_)
+                | FormError::RateLimited(_)
+                | FormError::NotReady(_)
+                | FormError::PresentationInvalid(_)
         )
     }
 
@@ -40,6 +46,8 @@ impl FormError {
             | FormError::RateLimited(message)
             | FormError::Campaign(message)
             | FormError::NoBranch(message)
+            | FormError::NotReady(message)
+            | FormError::PresentationInvalid(message)
             | FormError::Unavailable(message) => message,
         }
     }
@@ -424,6 +432,12 @@ fn map_status(status: u16, body: &str) -> FormError {
     }
     if status == 409 && code.as_deref() == Some("FORM_BRANCH_REQUIRED") {
         return FormError::NoBranch(text);
+    }
+    if status == 404 && code.as_deref() == Some("FORM_NOT_READY") {
+        return FormError::NotReady(text);
+    }
+    if status == 422 && code.as_deref() == Some("MARKETING_PRESENTATION_INVALID") {
+        return FormError::PresentationInvalid(text);
     }
     match status {
         404 => FormError::NotFound(text),
@@ -814,5 +828,53 @@ mod tests {
             let error = map_status(409, &body);
             assert!(matches!(error, FormError::Conflict(_)), "{code}: {error:?}");
         }
+    }
+
+    #[test]
+    fn not_ready_maps_distinctly_while_generic_not_found_stays_not_found() {
+        let body = r#"{"error":{"code":"FORM_NOT_READY","message":"The approved form presentation is currently unavailable."}}"#;
+        let error = map_status(404, body);
+        assert!(matches!(error, FormError::NotReady(_)), "{error:?}");
+        assert_eq!(
+            error.message(),
+            "The approved form presentation is currently unavailable."
+        );
+        assert!(!error.retryable());
+        assert!(error.load_retryable());
+        for code in ["NOT_FOUND", "FORM_NOT_FOUND"] {
+            let body = format!(r#"{{"error":{{"code":"{code}","message":"Not found."}}}}"#);
+            let error = map_status(404, &body);
+            assert!(matches!(error, FormError::NotFound(_)), "{code}: {error:?}");
+            assert!(!error.load_retryable());
+        }
+        let wrong_status = map_status(
+            422,
+            r#"{"error":{"code":"FORM_NOT_READY","message":"The approved form presentation is currently unavailable."}}"#,
+        );
+        assert!(matches!(wrong_status, FormError::Invalid(_)), "{wrong_status:?}");
+    }
+
+    #[test]
+    fn presentation_invalid_maps_distinctly_while_generic_422_stays_invalid() {
+        let body = r#"{"error":{"code":"MARKETING_PRESENTATION_INVALID","message":"Review the saved form presentation."}}"#;
+        let error = map_status(422, body);
+        assert!(
+            matches!(error, FormError::PresentationInvalid(_)),
+            "{error:?}"
+        );
+        assert_eq!(error.message(), "Review the saved form presentation.");
+        assert!(!error.retryable());
+        assert!(error.load_retryable());
+        let generic = map_status(
+            422,
+            r#"{"error":{"code":"MARKETING_PUBLIC_SUBMISSION_INVALID","message":"Use one bounded public form submission."}}"#,
+        );
+        assert!(matches!(generic, FormError::Invalid(_)), "{generic:?}");
+        assert!(!generic.load_retryable());
+        let wrong_status = map_status(404, body);
+        assert!(
+            matches!(wrong_status, FormError::NotFound(_)),
+            "{wrong_status:?}"
+        );
     }
 }

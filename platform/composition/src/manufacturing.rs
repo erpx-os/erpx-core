@@ -9,7 +9,7 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
@@ -832,7 +832,7 @@ impl<C: Clock + Send + Sync + 'static> ManufacturingBackend<C> {
     fn context(
         &self,
         headers: &HeaderMap,
-    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+    ) -> Result<(DeviceProof, CapturedHoldingMutation), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
@@ -840,13 +840,7 @@ impl<C: Clock + Send + Sync + 'static> ManufacturingBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            CapturedHoldingMutation::capture(headers, branch, department),
         ))
     }
 }
@@ -857,9 +851,9 @@ impl<C: Clock + Send + Sync + 'static> PlanningCommandHttpBackend for Manufactur
         request: PlanningCommandHttpRequest<'a>,
     ) -> PlanningCommandHttpFuture<'a, PlanningCommandHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
             self.service
-                .planning_command(request.host, proof, move || Ok(selection), request.command)
+                .planning_command(request.host, proof, move || captured.resolve(), request.command)
                 .await
                 .map_err(business)
         })
@@ -869,9 +863,10 @@ impl<C: Clock + Send + Sync + 'static> PlanningCommandHttpBackend for Manufactur
 impl<C: Clock + Send + Sync + 'static> BomHttpBackend for ManufacturingBackend<C> {
     fn read<'a>(&'a self, request: BomHttpRequest<'a>) -> BomHttpFuture<'a, BomHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
             self.service
-                .bom(request.host, proof, move || Ok(selection))
+                .bom(request.host, proof, move || captured.resolve_read(company.clone()))
                 .await
                 .map_err(business)
         })
@@ -884,9 +879,14 @@ impl<C: Clock + Send + Sync + 'static> SpecificationHttpBackend for Manufacturin
         request: SpecificationHttpRequest<'a>,
     ) -> SpecificationHttpFuture<'a, SpecificationHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
             self.service
-                .specification_command(request.host, proof, move || Ok(selection), request.command)
+                .specification_command(
+                    request.host,
+                    proof,
+                    move || captured.resolve(),
+                    request.command,
+                )
                 .await
                 .map_err(business)
         })
@@ -899,9 +899,14 @@ impl<C: Clock + Send + Sync + 'static> PlanningHttpBackend for ManufacturingBack
         request: PlanningHttpRequest<'a>,
     ) -> PlanningHttpFuture<'a, PlanningHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
             self.service
-                .planning(request.host, proof, move || Ok(selection))
+                .planning(
+                    request.host,
+                    proof,
+                    move || captured.resolve_read(company.clone()),
+                )
                 .await
                 .map_err(business)
         })

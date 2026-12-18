@@ -1079,6 +1079,23 @@ pub trait ManufacturingPort: Send + Sync {
         })
     }
 
+    fn report_order_evidence<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        report: &'a ReportOrder,
+        attachments: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_evidence(attachments)?;
+            self.report_order(id, expected_version, reason, entry_date, report, key)
+                .await
+        })
+    }
+
     fn pass_qc_order<'a>(
         &'a self,
         _id: &'a str,
@@ -1112,6 +1129,33 @@ pub trait ManufacturingPort: Send + Sync {
         })
     }
 
+    fn pass_qc_order_evidence<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        allocations: &'a [OutputAllocation],
+        tracking_mode: &'a str,
+        attachments: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_output_allocations(allocations, tracking_mode)?;
+            check_evidence(attachments)?;
+            self.pass_qc_order_tracked(
+                id,
+                expected_version,
+                reason,
+                entry_date,
+                allocations,
+                tracking_mode,
+                key,
+            )
+            .await
+        })
+    }
+
     fn fail_qc_order<'a>(
         &'a self,
         _id: &'a str,
@@ -1127,6 +1171,22 @@ pub trait ManufacturingPort: Send + Sync {
         })
     }
 
+    fn fail_qc_order_evidence<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        attachments: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_evidence(attachments)?;
+            self.fail_qc_order(id, expected_version, reason, entry_date, key)
+                .await
+        })
+    }
+
     fn rework_order<'a>(
         &'a self,
         _id: &'a str,
@@ -1139,6 +1199,22 @@ pub trait ManufacturingPort: Send + Sync {
             Err(ManufacturingError::Invalid(
                 "work order rework is unavailable here".to_owned(),
             ))
+        })
+    }
+
+    fn rework_order_evidence<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        attachments: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_evidence(attachments)?;
+            self.rework_order(id, expected_version, reason, entry_date, key)
+                .await
         })
     }
 
@@ -2368,6 +2444,15 @@ fn clean_alloc_id(text: &str) -> bool {
         && trimmed
             .chars()
             .all(|ch| !ch.is_control() && !ch.is_whitespace())
+}
+
+fn check_evidence(attachments: &[String]) -> Result<(), ManufacturingError> {
+    if attachments.len() > 10 || attachments.iter().any(|item| !clean_alloc_id(item)) {
+        return Err(ManufacturingError::Invalid(
+            "give at most ten clean evidence attachment sets".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn check_material_allocations(
@@ -4425,6 +4510,47 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         })
     }
 
+    fn report_order_evidence<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        report: &'a ReportOrder,
+        attachments: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            check_evidence(attachments)?;
+            let entry = order_common(id, expected_version, reason, entry_date)?;
+            if !decimal_ok(&report.output_quantity, 3, false)
+                || !decimal_ok(&report.scrap_quantity, 3, true)
+                || !decimal_ok(&report.labor_cost, 2, true)
+                || !decimal_ok(&report.overhead_cost, 2, true)
+            {
+                return Err(ManufacturingError::Invalid(
+                    "report a positive output quantity and valid scrap and costs".to_owned(),
+                ));
+            }
+            let mut body = production_body(id, "report", expected_version, reason, entry);
+            body["outputQuantity"] = Value::String(report.output_quantity.trim().to_owned());
+            body["scrapQuantity"] = Value::String(report.scrap_quantity.trim().to_owned());
+            body["laborCost"] = Value::String(report.labor_cost.trim().to_owned());
+            body["overheadCost"] = Value::String(report.overhead_cost.trim().to_owned());
+            if !attachments.is_empty() {
+                body["attachmentSetIds"] = Value::Array(
+                    attachments
+                        .iter()
+                        .map(|item| Value::String(item.trim().to_owned()))
+                        .collect(),
+                );
+            }
+            let reply = self.post("/production", key, &body)?;
+            bound_order_status(&reply.body, id, expected_version, "awaiting_qc")
+        })
+    }
+
     fn pass_qc_order<'a>(
         &'a self,
         id: &'a str,
@@ -4493,6 +4619,61 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         })
     }
 
+    fn pass_qc_order_evidence<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        allocations: &'a [OutputAllocation],
+        tracking_mode: &'a str,
+        attachments: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            check_evidence(attachments)?;
+            let entry = order_common(id, expected_version, reason, entry_date)?;
+            check_output_allocations(allocations, tracking_mode)?;
+            let mut body = serde_json::json!({
+                "expectedVersion": expected_version,
+                "reason": reason.trim(),
+                "outputLotAllocations": allocations
+                    .iter()
+                    .map(|allocation| {
+                        let mut row = serde_json::json!({
+                            "quantity": allocation.quantity.trim(),
+                        });
+                        if let Some(lot_code) = &allocation.lot_code {
+                            row["lotCode"] = Value::String(lot_code.trim().to_owned());
+                        }
+                        if let Some(serial) = &allocation.serial_number {
+                            row["serialNumber"] = Value::String(serial.trim().to_owned());
+                        }
+                        if let Some(expiry) = &allocation.expiry_date {
+                            row["expiryDate"] = Value::String(expiry.trim().to_owned());
+                        }
+                        row
+                    })
+                    .collect::<Vec<Value>>(),
+            });
+            if let Some(entry) = entry {
+                body["entryDate"] = Value::String(entry);
+            }
+            if !attachments.is_empty() {
+                body["attachmentSetIds"] = Value::Array(
+                    attachments
+                        .iter()
+                        .map(|item| Value::String(item.trim().to_owned()))
+                        .collect(),
+                );
+            }
+            let suffix = format!("/manufacturing/orders/{}/pass-qc", escape(id));
+            let reply = self.post(&suffix, key, &body)?;
+            bound_order_status(&reply.body, id, expected_version, "completed")
+        })
+    }
+
     fn fail_qc_order<'a>(
         &'a self,
         id: &'a str,
@@ -4510,6 +4691,33 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         })
     }
 
+    fn fail_qc_order_evidence<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        attachments: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            check_evidence(attachments)?;
+            let entry = order_common(id, expected_version, reason, entry_date)?;
+            let mut body = production_body(id, "fail-qc", expected_version, reason, entry);
+            if !attachments.is_empty() {
+                body["attachmentSetIds"] = Value::Array(
+                    attachments
+                        .iter()
+                        .map(|item| Value::String(item.trim().to_owned()))
+                        .collect(),
+                );
+            }
+            let reply = self.post("/production", key, &body)?;
+            bound_order_status(&reply.body, id, expected_version, "qc_failed")
+        })
+    }
+
     fn rework_order<'a>(
         &'a self,
         id: &'a str,
@@ -4522,6 +4730,33 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             check_key(key)?;
             let entry = order_common(id, expected_version, reason, entry_date)?;
             let body = production_body(id, "rework", expected_version, reason, entry);
+            let reply = self.post("/production", key, &body)?;
+            bound_order_status(&reply.body, id, expected_version, "in_progress")
+        })
+    }
+
+    fn rework_order_evidence<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        attachments: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            check_evidence(attachments)?;
+            let entry = order_common(id, expected_version, reason, entry_date)?;
+            let mut body = production_body(id, "rework", expected_version, reason, entry);
+            if !attachments.is_empty() {
+                body["attachmentSetIds"] = Value::Array(
+                    attachments
+                        .iter()
+                        .map(|item| Value::String(item.trim().to_owned()))
+                        .collect(),
+                );
+            }
             let reply = self.post("/production", key, &body)?;
             bound_order_status(&reply.body, id, expected_version, "in_progress")
         })

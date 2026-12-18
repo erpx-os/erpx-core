@@ -572,7 +572,7 @@ pub fn order_expected_status(action: &str) -> Option<&'static str> {
 
 pub fn order_access_ok(access: &Access, action: &str) -> bool {
     match action {
-        "pass-qc" | "scrap" => access.can_review(),
+        "pass-qc" | "fail-qc" | "scrap" => access.can_review(),
         _ => access.can_write(),
     }
 }
@@ -638,7 +638,7 @@ pub fn order_note(access: &Access, action: &str) -> Option<String> {
     if order_access_ok(access, action) {
         None
     } else {
-        let permission = if matches!(action, "pass-qc" | "scrap") {
+        let permission = if matches!(action, "pass-qc" | "fail-qc" | "scrap") {
             "records.review"
         } else {
             "records.write"
@@ -1924,6 +1924,25 @@ pub fn draft_complete(
     })
 }
 
+pub fn draft_evidence_set(text: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in text.split(',') {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let id = clean_id(trimmed)
+            .ok_or_else(|| "Give clean evidence attachment set ids.".to_owned())?;
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    if out.len() > 10 {
+        return Err("Give at most ten evidence attachment sets.".to_owned());
+    }
+    Ok(out)
+}
+
 pub fn draft_material_allocations(text: &str) -> Result<Vec<MaterialAllocation>, String> {
     let mut out = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -2785,13 +2804,21 @@ enum ExecKind {
         allocations: Vec<MaterialAllocation>,
         tracked: bool,
     },
-    Report { report: ReportOrder },
+    Report {
+        report: ReportOrder,
+        evidence: Vec<String>,
+    },
     PassQc {
         allocations: Vec<OutputAllocation>,
         tracking_mode: String,
+        evidence: Vec<String>,
     },
-    FailQc,
-    Rework,
+    FailQc {
+        evidence: Vec<String>,
+    },
+    Rework {
+        evidence: Vec<String>,
+    },
     Complete { operation: CompleteOperation },
 }
 
@@ -2809,8 +2836,8 @@ fn exec_action(kind: &ExecKind) -> &'static str {
         ExecKind::Issue { .. } => "issue",
         ExecKind::Report { .. } => "report",
         ExecKind::PassQc { .. } => "pass-qc",
-        ExecKind::FailQc => "fail-qc",
-        ExecKind::Rework => "rework",
+        ExecKind::FailQc { .. } => "fail-qc",
+        ExecKind::Rework { .. } => "rework",
         ExecKind::Complete { .. } => "complete-operation",
     }
 }
@@ -4019,6 +4046,10 @@ pub fn OrderPanel(
     let mut x_op_machine = use_signal(|| "0".to_owned());
     let mut x_issue_allocs = use_signal(|| String::new());
     let mut x_pass_allocs = use_signal(|| String::new());
+    let mut x_ev_report = use_signal(|| String::new());
+    let mut x_ev_pass = use_signal(|| String::new());
+    let mut x_ev_fail = use_signal(|| String::new());
+    let mut x_ev_rework = use_signal(|| String::new());
     let x_port = port.clone();
     let x_done = use_resource(move || {
         let p = x_port.clone();
@@ -4050,13 +4081,14 @@ pub fn OrderPanel(
                             )
                             .await
                         }
-                        ExecKind::Report { report } => {
-                            p.report_order(
+                        ExecKind::Report { report, evidence } => {
+                            p.report_order_evidence(
                                 &intent.id,
                                 intent.version,
                                 &intent.reason,
                                 None,
                                 report,
+                                evidence,
                                 &key,
                             )
                             .await
@@ -4064,34 +4096,38 @@ pub fn OrderPanel(
                         ExecKind::PassQc {
                             allocations,
                             tracking_mode,
+                            evidence,
                         } => {
-                            p.pass_qc_order_tracked(
+                            p.pass_qc_order_evidence(
                                 &intent.id,
                                 intent.version,
                                 &intent.reason,
                                 None,
                                 allocations,
                                 tracking_mode,
+                                evidence,
                                 &key,
                             )
                             .await
                         }
-                        ExecKind::FailQc => {
-                            p.fail_qc_order(
+                        ExecKind::FailQc { evidence } => {
+                            p.fail_qc_order_evidence(
                                 &intent.id,
                                 intent.version,
                                 &intent.reason,
                                 None,
+                                evidence,
                                 &key,
                             )
                             .await
                         }
-                        ExecKind::Rework => {
-                            p.rework_order(
+                        ExecKind::Rework { evidence } => {
+                            p.rework_order_evidence(
                                 &intent.id,
                                 intent.version,
                                 &intent.reason,
                                 None,
+                                evidence,
                                 &key,
                             )
                             .await
@@ -4249,6 +4285,10 @@ pub fn OrderPanel(
     let x_r_pass_now = x_r_pass.read().clone();
     let x_r_fail_now = x_r_fail.read().clone();
     let x_r_rework_now = x_r_rework.read().clone();
+    let x_ev_report_now = x_ev_report.read().clone();
+    let x_ev_pass_now = x_ev_pass.read().clone();
+    let x_ev_fail_now = x_ev_fail.read().clone();
+    let x_ev_rework_now = x_ev_rework.read().clone();
     let x_r_complete_now = x_r_complete.read().clone();
     let x_minutes_now = x_minutes.read().clone();
     let x_output_now = x_output.read().clone();
@@ -4819,6 +4859,16 @@ pub fn OrderPanel(
                                     oninput: move |event| x_r_report.set(event.value()),
                                 }
                             }
+                            label { class: "mfg-label", for: "mfg-order-report-evidence",
+                                "Evidence attachment sets (optional, comma separated)"
+                                input {
+                                    id: "mfg-order-report-evidence",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_ev_report_now}",
+                                    oninput: move |event| x_ev_report.set(event.value()),
+                                }
+                            }
                             p { class: "mfg-muted",
                                 "Reporting output at version {current_event.version} sends the run to QC. Scrap and costs may be zero; output must be positive. A write role is required."
                             }
@@ -4844,13 +4894,20 @@ pub fn OrderPanel(
                                                 return;
                                             }
                                         };
+                                        let evidence = match draft_evidence_set(&x_ev_report.read()) {
+                                            Ok(value) => value,
+                                            Err(message) => {
+                                                x_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
                                         x_problem.set(None);
                                         let prior = x_intent.read().clone();
                                         let wanted = ExecIntent {
                                             id: x_submit_id_report.clone(),
                                             version: o_version_now,
                                             reason: x_r_report.read().trim().to_owned(),
-                                            kind: ExecKind::Report { report },
+                                            kind: ExecKind::Report { report, evidence },
                                         };
                                         if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
                                             x_problem.set(Some(
@@ -4907,6 +4964,16 @@ pub fn OrderPanel(
                                     oninput: move |event| x_r_pass.set(event.value()),
                                 }
                             }
+                            label { class: "mfg-label", for: "mfg-order-pass-evidence",
+                                "Evidence attachment sets (optional, comma separated)"
+                                input {
+                                    id: "mfg-order-pass-evidence",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_ev_pass_now}",
+                                    oninput: move |event| x_ev_pass.set(event.value()),
+                                }
+                            }
                             p { class: "mfg-muted",
                                 "Passing QC at version {current_event.version} completes the order and capitalizes the output. Independent review is required: the person who reported output cannot pass it. Lot-tracked output needs its lots listed. Without review access the server refuses and access help is shown here."
                             }
@@ -4936,6 +5003,13 @@ pub fn OrderPanel(
                                             x_problem.set(Some(message));
                                             return;
                                         }
+                                        let evidence = match draft_evidence_set(&x_ev_pass.read()) {
+                                            Ok(value) => value,
+                                            Err(message) => {
+                                                x_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
                                         x_problem.set(None);
                                         let prior = x_intent.read().clone();
                                         let wanted = ExecIntent {
@@ -4945,6 +5019,7 @@ pub fn OrderPanel(
                                             kind: ExecKind::PassQc {
                                                 allocations,
                                                 tracking_mode: o_output_mode.clone(),
+                                                evidence,
                                             },
                                         };
                                         if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
@@ -4977,7 +5052,7 @@ pub fn OrderPanel(
                         if !o_access.can_review() {
                             p { class: "mfg-muted", "{pass_note}" }
                         }
-                        if o_access.can_write() {
+                        if o_access.can_review() {
                         div { class: "mfg-review",
                             label { class: "mfg-label", for: "mfg-order-fail-reason",
                                 "QC fail reason"
@@ -4987,6 +5062,16 @@ pub fn OrderPanel(
                                     disabled: x_busy || x_uncertain,
                                     value: "{x_r_fail_now}",
                                     oninput: move |event| x_r_fail.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-fail-evidence",
+                                "Evidence attachment sets (optional, comma separated)"
+                                input {
+                                    id: "mfg-order-fail-evidence",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_ev_fail_now}",
+                                    oninput: move |event| x_ev_fail.set(event.value()),
                                 }
                             }
                             p { class: "mfg-muted",
@@ -5007,13 +5092,20 @@ pub fn OrderPanel(
                                             ));
                                             return;
                                         }
+                                        let evidence = match draft_evidence_set(&x_ev_fail.read()) {
+                                            Ok(value) => value,
+                                            Err(message) => {
+                                                x_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
                                         x_problem.set(None);
                                         let prior = x_intent.read().clone();
                                         let wanted = ExecIntent {
                                             id: x_submit_id_fail.clone(),
                                             version: o_version_now,
                                             reason: x_r_fail.read().trim().to_owned(),
-                                            kind: ExecKind::FailQc,
+                                            kind: ExecKind::FailQc { evidence },
                                         };
                                         if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
                                             x_problem.set(Some(
@@ -5042,7 +5134,7 @@ pub fn OrderPanel(
                             }
                         }
                         }
-                        if !o_access.can_write() {
+                        if !o_access.can_review() {
                             p { class: "mfg-muted", "{fail_note}" }
                         }
                     }
@@ -5059,6 +5151,16 @@ pub fn OrderPanel(
                                     disabled: x_busy || x_uncertain,
                                     value: "{x_r_rework_now}",
                                     oninput: move |event| x_r_rework.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-rework-evidence",
+                                "Evidence attachment sets (optional, comma separated)"
+                                input {
+                                    id: "mfg-order-rework-evidence",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_ev_rework_now}",
+                                    oninput: move |event| x_ev_rework.set(event.value()),
                                 }
                             }
                             p { class: "mfg-muted",
@@ -5079,13 +5181,20 @@ pub fn OrderPanel(
                                             ));
                                             return;
                                         }
+                                        let evidence = match draft_evidence_set(&x_ev_rework.read()) {
+                                            Ok(value) => value,
+                                            Err(message) => {
+                                                x_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
                                         x_problem.set(None);
                                         let prior = x_intent.read().clone();
                                         let wanted = ExecIntent {
                                             id: x_submit_id_rework.clone(),
                                             version: o_version_now,
                                             reason: x_r_rework.read().trim().to_owned(),
-                                            kind: ExecKind::Rework,
+                                            kind: ExecKind::Rework { evidence },
                                         };
                                         if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
                                             x_problem.set(Some(
@@ -9510,5 +9619,25 @@ mod tests {
         assert!(materials_tracked(Some(&products), Some(&mixed)));
         assert!(materials_tracked(None, Some(&plain)));
         assert!(materials_tracked(Some(&products), None));
+    }
+
+    #[test]
+    fn evidence_set_draft_trims_dedupes_and_bounds() {
+        assert_eq!(draft_evidence_set("").expect("empty"), Vec::<String>::new());
+        assert_eq!(
+            draft_evidence_set(" set-1 , set-2,,set-1 ").expect("two sets"),
+            vec!["set-1".to_owned(), "set-2".to_owned()]
+        );
+        assert!(draft_evidence_set("set 1").is_err());
+        let eleven = (1..=11)
+            .map(|index| format!("set-{index}"))
+            .collect::<Vec<String>>()
+            .join(",");
+        assert!(draft_evidence_set(&eleven).is_err());
+        let ten = (1..=10)
+            .map(|index| format!("set-{index}"))
+            .collect::<Vec<String>>()
+            .join(",");
+        assert_eq!(draft_evidence_set(&ten).expect("ten sets").len(), 10);
     }
 }

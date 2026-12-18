@@ -21,7 +21,7 @@ use erpx_identity_access_server::public::iam_mutation_guards::{
 use erpx_operations_server::public::guided_intake::stage_statement;
 use erpx_people_payroll_server::public::assistant_quota_sql::expense_authority_snapshot;
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName};
-use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, CompanyId, FailureKind, UserId,
 };
@@ -422,7 +422,9 @@ impl RoutingFlowAccessPort for RoutingFlowAccessPortImpl {
                     self.workforce.payroll_access(connection, actor, id, now).await?;
                 }
                 FlowKind::StaffTask | FlowKind::Request | FlowKind::Record => {
-                    return Err(flow_access_reader_unavailable());
+                    return Err(PgTransactionError::Business(
+                        flow_access_reader_unavailable(),
+                    ));
                 }
             }
             Ok(())

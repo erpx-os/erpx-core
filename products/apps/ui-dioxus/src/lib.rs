@@ -121,7 +121,7 @@ pub use staff::{
     StaffTaskUpdateForm, bump_staff_revision, parse_staff_ids, same_staff_action_intent,
     same_staff_delegate_intent, same_staff_revoke_intent, same_staff_save_intent, staff_action_line,
     staff_action_locked, staff_can, staff_delegate_draft, staff_delegate_locked, staff_draft,
-    staff_due_text, staff_hits, staff_revoke_locked, staff_revoke_reason, staff_revision_of,
-    staff_row, staff_rows, staff_save_locked, staff_saved_line, staff_state_label,
+    staff_due_text, staff_hits, staff_open_id, staff_revoke_locked, staff_revoke_reason,
+    staff_revision_of, staff_row, staff_rows, staff_save_locked, staff_saved_line, staff_state_label,
     staff_transition_note, staff_version_ok,
 };

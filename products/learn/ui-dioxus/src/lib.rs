@@ -20,7 +20,8 @@ pub use port::{
     command_key, document_key, purchased, upload_file_ok, upload_media_type,
 };
 pub use screens::{
-    AssignmentList, AssignmentRecord, ConsumeDraft, CourseChangeDraft, CourseCreateDraft,
+    AssignmentList, AssignmentRecord, AssignHandlers, ConsumeDraft, CourseChangeDraft,
+    CourseCreateDraft,
     DocumentAddDraft, DocumentBindDraft, DocumentManageHandlers, DocumentManageView,
     EVIDENCE_LIMIT,
     CourseList, CourseRecord, EnrollDraft, LearnerRecord, LearnerSettings, LearnHome, MineList,
@@ -42,9 +43,11 @@ pub use screens::{
     plan_consume_purchased, plan_course_change,
     plan_course_change_purchased, plan_create_course, plan_create_course_purchased,
     plan_draft, plan_draft_purchased, plan_document_add, plan_document_bind, size_text,
+    document_active, document_download_ok, document_preview_ok,
     plan_eligibility,
     plan_eligibility_purchased, plan_enroll,
     plan_enroll_purchased, plan_metric, plan_metric_purchased, plan_prepare, plan_revoke,
+    assign_course_of, published_courses,
     plan_revoke_purchased,
     plan_submit, plan_cancel, readiness_text, replay_held, revoke_ok, review_selection,
     same_company, worker_create_ok, worker_link_ok, worker_modes_for,

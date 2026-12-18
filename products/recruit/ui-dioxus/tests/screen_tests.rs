@@ -11,9 +11,10 @@ use erpx_recruit_product_ui::port::{
 };
 use erpx_recruit_product_ui::screens::{
     application_create_ok, application_record_section_ok, application_rows,
-    can_create_application, can_create_candidate,
-    candidate_draft_ok, candidate_record_section_ok, error_line, held_locked, held_uncertain,
-    requisition_event_line, requisition_record_section_ok, requisition_rows, retryable,
+    can_create_application, can_create_candidate, candidate_draft_ok,
+    candidate_privacy_record_section_ok, candidate_record_section_ok, error_line,
+    hire_handoff_record_section_ok, held_locked, held_uncertain, requisition_event_line,
+    requisition_record_section_ok, requisition_rows, retryable,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -3460,4 +3461,170 @@ fn candidate_record_pane_section_gates() {
     assert!(!candidate_record_section_ok("documents"));
     assert!(!candidate_record_section_ok("Overview"));
     assert!(!candidate_record_section_ok(" overview"));
+}
+
+#[test]
+fn http_requisition_record_pane_populated_read_replays_without_writes() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"requisition":{"id":"req2","job_title":"Designer","openings":1,"target_start_date":"2027-02-01","status":"draft","version":1,"created_by":"user-1","canApprove":true,"canReject":true,"canCancel":true},"events":[{"version":1,"action":"create","actor_id":"user-1","reason":"Headcount opened","status":"draft","created_at":10}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    for _ in 0..2 {
+        let detail = run(port.get_requisition_detail("req2"))
+            .expect("pane requisition read")
+            .expect("pane requisition present");
+        assert_eq!(detail.requisition.id, "req2");
+        assert_eq!(detail.requisition.title, "Designer");
+        assert_eq!(detail.requisition.state, "draft");
+        assert_eq!(detail.requisition.version, 1);
+        assert_eq!(detail.requisition.can_approve, Some(true));
+        assert_eq!(detail.requisition.can_reject, Some(true));
+        assert_eq!(detail.requisition.can_cancel, Some(true));
+        assert_eq!(detail.events.len(), 1);
+        assert_eq!(detail.events[0].reason, "Headcount opened");
+    }
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.0 == "GET"));
+    assert!(calls
+        .iter()
+        .all(|call| call.1.ends_with("/talent/requisitions/req2")));
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"TALENT_REQUISITION_NOT_FOUND","message":"Requisition not found in this workspace."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_requisition_detail("gone")).expect("absent pane read"),
+        None
+    );
+}
+
+#[test]
+fn http_requisition_record_pane_validation_and_forbidden_fail_closed() {
+    let rec = Rec::new(200, r#"{"data":{},"context":{}}"#);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_requisition_detail("")).expect_err("empty pane requisition id must fail"),
+        RecruitError::Invalid("requisition id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    for (status, want) in [
+        (401, RecruitError::Unauthorized),
+        (403, RecruitError::Forbidden),
+    ] {
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+        ));
+        assert_eq!(
+            run(port.get_requisition_detail("req2")).expect_err("denied pane requisition must fail"),
+            want
+        );
+    }
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"requisition":{"id":"req2","job_title":"Designer","openings":1,"target_start_date":"2027-02-01","status":"draft","version":1},"events":[{"version":0,"action":"create","actor_id":"user-1","reason":"Headcount opened","status":"draft","created_at":10}]},"context":{}}"#,
+    ));
+    let err = run(port.get_requisition_detail("req2")).expect_err("malformed pane detail must fail closed");
+    assert!(matches!(err, RecruitError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn requisition_record_pane_section_gates() {
+    assert!(requisition_record_section_ok(""));
+    assert!(requisition_record_section_ok("overview"));
+    assert!(!requisition_record_section_ok("history"));
+    assert!(!requisition_record_section_ok("documents"));
+    assert!(!requisition_record_section_ok("Overview"));
+    assert!(!requisition_record_section_ok(" overview"));
+}
+
+#[test]
+fn http_hire_handoff_queue_populated_read_replays_without_writes() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"handoffs":[{"id":"hire1","offer_id":"offer1","application_id":"app1","candidate_id":"cand1","candidate_version":3,"offer_version":4,"currency":"THB","base_amount_minor":6500000,"start_date":"2027-03-01","job_title":"Engineer","legal_name":"Jane Doe","candidate_status":"accepted","consumed":false,"created_at":42}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    for _ in 0..2 {
+        let rows = run(port.list_hire_handoffs()).expect("handoff queue read");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "hire1");
+        assert_eq!(rows[0].legal_name, "Jane Doe");
+        assert_eq!(rows[0].offer_version, 4);
+        assert!(!rows[0].consumed);
+    }
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.0 == "GET"));
+    assert!(calls
+        .iter()
+        .all(|call| call.1.ends_with("/talent/hire-handoffs")));
+}
+
+#[test]
+fn http_hire_handoff_detail_reads_and_fails_closed() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"handoff":{"id":"hire1","company_id":"co1","branch_id":"br1","department_id":null,"offer_id":"offer1","offer_version":4,"offer_status":"accepted","source_offer_version":4,"application_id":"app1","candidate_id":"cand1","candidate_version":3,"candidate_status":"accepted","retention_until":"2028-03-01","legal_name":"Jane Doe","email":"jane.doe@example.com","phone":null,"consent_evidence":"consent-form-1","accepted_evidence":"signed-offer-1","currency":"THB","base_amount_minor":6500000,"start_date":"2027-03-01","job_title":"Engineer","status":"open","created_at":42}},"context":{}}"#,
+    ));
+    let detail = run(port.get_hire_handoff("hire1"))
+        .expect("handoff detail read")
+        .expect("handoff present");
+    assert_eq!(detail.id, "hire1");
+    assert_eq!(detail.email, "jane.doe@example.com");
+    assert_eq!(detail.status, "open");
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"HIRE_HANDOFF_NOT_FOUND","message":"Hire handoff not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_hire_handoff("gone")).expect("absent handoff read"),
+        None
+    );
+    let rec = Rec::new(200, r#"{"data":{},"context":{}}"#);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_hire_handoff("")).expect_err("empty handoff id must fail"),
+        RecruitError::Invalid("hire handoff id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    for (status, want) in [
+        (401, RecruitError::Unauthorized),
+        (403, RecruitError::Forbidden),
+    ] {
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+        ));
+        assert_eq!(
+            run(port.list_hire_handoffs()).expect_err("denied queue must fail"),
+            want
+        );
+        assert_eq!(
+            run(port.get_hire_handoff("hire1")).expect_err("denied detail must fail"),
+            want
+        );
+    }
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"handoffs":[{"id":"hire1","offer_id":"offer1","application_id":"app1","candidate_id":"cand1","candidate_version":3,"offer_version":4,"currency":"THB","base_amount_minor":6500000,"start_date":"2027-03-01","job_title":"Engineer","legal_name":"Jane Doe","candidate_status":"accepted","consumed":"no","created_at":42}]},"context":{}}"#,
+    ));
+    let err = run(port.list_hire_handoffs()).expect_err("malformed queue must fail closed");
+    assert!(matches!(err, RecruitError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn hire_handoff_and_privacy_pane_section_gates() {
+    for gate in [
+        hire_handoff_record_section_ok as fn(&str) -> bool,
+        candidate_privacy_record_section_ok,
+    ] {
+        assert!(gate(""));
+        assert!(gate("overview"));
+        assert!(!gate("history"));
+        assert!(!gate("Overview"));
+        assert!(!gate(" overview"));
+    }
 }

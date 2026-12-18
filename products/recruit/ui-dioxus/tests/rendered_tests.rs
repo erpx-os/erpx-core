@@ -4,14 +4,17 @@ use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::*;
 use erpx_recruit_product_ui::port::{
     Application, ApplicationDetail, ApplicationEvent, ApplicationPage, Candidate,
-    CandidatePrivacy, Fut, Offer, Owner, PrivacyEvent, Proposal, RecruitError, RecruitPort,
-    Requisition, RequisitionDetail, RequisitionEvent, RequisitionPage, Workspace,
+    CandidatePrivacy, Fut, HireHandoffDetail, HireHandoffQueueRow, Offer, Owner, PrivacyEvent,
+    Proposal, RecruitError, RecruitPort, Requisition, RequisitionDetail, RequisitionEvent,
+    RequisitionPage, Workspace,
 };
 use erpx_recruit_product_ui::screens::{
     ApplicationList, ApplicationRecord, ApplicationRecordPane, ApplicationRecordPaneSection,
-    ApplicationRecordSection, CandidatePipeline, CandidatePrivacyRecord, CandidateRecord,
-    CandidateRecordPane, CandidateRecordPaneSection, CandidateRecordSection, RecruitHome,
-    RequisitionList, RequisitionRecord,
+    ApplicationRecordSection, CandidatePipeline, CandidatePrivacyRecord,
+    CandidatePrivacyRecordPane, CandidatePrivacyRecordPaneSection, CandidateRecord,
+    CandidateRecordPane, CandidateRecordPaneSection, CandidateRecordSection, HireHandoffQueue,
+    HireHandoffRecord, HireHandoffRecordPane, HireHandoffRecordPaneSection, RecruitHome,
+    RequisitionList, RequisitionRecord, RequisitionRecordPane, RequisitionRecordPaneSection,
     RequisitionRecordSection,
 };
 
@@ -90,6 +93,38 @@ fn candidate_record_pane_section_root(props: RootProps) -> Element {
 
 fn requisition_record_section_root(props: RootProps) -> Element {
     RequisitionRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn requisition_record_pane_root(props: RootProps) -> Element {
+    RequisitionRecordPane(props.port.0, props.holding_slug, props.id)
+}
+
+fn requisition_record_pane_section_root(props: RootProps) -> Element {
+    RequisitionRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn privacy_record_pane_root(props: RootProps) -> Element {
+    CandidatePrivacyRecordPane(props.port.0, props.holding_slug, props.id)
+}
+
+fn privacy_record_pane_section_root(props: RootProps) -> Element {
+    CandidatePrivacyRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn hire_handoff_queue_root(props: RootProps) -> Element {
+    HireHandoffQueue(props.port.0, props.holding_slug)
+}
+
+fn hire_handoff_record_root(props: RootProps) -> Element {
+    HireHandoffRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn hire_handoff_record_pane_root(props: RootProps) -> Element {
+    HireHandoffRecordPane(props.port.0, props.holding_slug, props.id)
+}
+
+fn hire_handoff_record_pane_section_root(props: RootProps) -> Element {
+    HireHandoffRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
 }
 
 #[derive(Default)]
@@ -291,12 +326,62 @@ fn sample_privacy() -> CandidatePrivacy {
     }
 }
 
+fn sample_handoff_queue() -> Vec<HireHandoffQueueRow> {
+    vec![HireHandoffQueueRow {
+        id: "hire1".to_owned(),
+        offer_id: "offer1".to_owned(),
+        application_id: "app1".to_owned(),
+        candidate_id: "cand1".to_owned(),
+        candidate_version: 3,
+        offer_version: 4,
+        currency: "THB".to_owned(),
+        base_amount_minor: 6500000,
+        start_date: "2027-03-01".to_owned(),
+        job_title: "Engineer".to_owned(),
+        legal_name: "Jane Doe".to_owned(),
+        candidate_status: "accepted".to_owned(),
+        consumed: false,
+        created_at: 42,
+    }]
+}
+
+fn sample_handoff() -> HireHandoffDetail {
+    HireHandoffDetail {
+        id: "hire1".to_owned(),
+        company_id: "co1".to_owned(),
+        branch_id: "br1".to_owned(),
+        department_id: None,
+        offer_id: "offer1".to_owned(),
+        offer_version: 4,
+        offer_status: "accepted".to_owned(),
+        source_offer_version: 4,
+        application_id: "app1".to_owned(),
+        candidate_id: "cand1".to_owned(),
+        candidate_version: 3,
+        candidate_status: "accepted".to_owned(),
+        retention_until: "2028-03-01".to_owned(),
+        legal_name: "Jane Doe".to_owned(),
+        email: "jane.doe@example.com".to_owned(),
+        phone: None,
+        consent_evidence: "consent-form-1".to_owned(),
+        accepted_evidence: Some("signed-offer-1".to_owned()),
+        currency: "THB".to_owned(),
+        base_amount_minor: 6500000,
+        start_date: "2027-03-01".to_owned(),
+        job_title: "Engineer".to_owned(),
+        status: "open".to_owned(),
+        created_at: 42,
+    }
+}
+
 #[derive(Clone)]
 struct Fake {
     requisitions: Vec<Requisition>,
     applications: Vec<Application>,
     detail: Option<ApplicationDetail>,
     privacy: Option<CandidatePrivacy>,
+    handoffs: Vec<HireHandoffQueueRow>,
+    handoff: Option<HireHandoffDetail>,
     workspace: Option<Workspace>,
     fail: Option<RecruitError>,
 }
@@ -330,6 +415,8 @@ impl Fake {
             applications: sample_applications(),
             detail: Some(sample_detail()),
             privacy: Some(sample_privacy()),
+            handoffs: sample_handoff_queue(),
+            handoff: Some(sample_handoff()),
             fail: None,
         }
     }
@@ -444,6 +531,28 @@ impl RecruitPort for Fake {
             .as_ref()
             .filter(|view| view.id == id)
             .cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_hire_handoffs<'a>(&'a self) -> Fut<'a, Vec<HireHandoffQueueRow>> {
+        let rows = self.handoffs.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(rows),
+            }
+        })
+    }
+
+    fn get_hire_handoff<'a>(&'a self, id: &'a str) -> Fut<'a, Option<HireHandoffDetail>> {
+        let found = self.handoff.as_ref().filter(|h| h.id == id).cloned();
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
@@ -868,4 +977,179 @@ fn candidate_record_pane_section_unknown_hides_record() {
     assert_has(&rendered, "Candidate not found");
     assert_lacks(&rendered, "Jane Doe");
     assert_lacks(&rendered, "jane.doe@example.com");
+}
+
+#[test]
+fn requisition_record_pane_renders_detail_and_writes() {
+    let rendered = render(requisition_record_pane_root, props(Fake::sample(), "req2"));
+    assert_has(&rendered, "Recruit · acme");
+    assert_has(&rendered, "Designer");
+    assert_has(&rendered, "2027-02-01");
+    assert_has(&rendered, "Draft");
+    assert_has(&rendered, "Requisition history");
+    assert_has(&rendered, "Headcount opened");
+    assert_has(&rendered, "Approve requisition");
+    assert_has(&rendered, "Reject requisition");
+    assert_lacks(&rendered, "Requisition not found");
+}
+
+#[test]
+fn requisition_record_pane_missing_shows_not_found() {
+    let rendered = render(requisition_record_pane_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Requisition not found");
+    assert_lacks(&rendered, "Designer");
+    assert_lacks(&rendered, "Headcount opened");
+}
+
+#[test]
+fn requisition_record_pane_unauthorized_shows_sign_in() {
+    let rendered = render(
+        requisition_record_pane_root,
+        props(Fake::failing(RecruitError::Unauthorized), "req2"),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "Designer");
+    assert_lacks(&rendered, "Headcount opened");
+}
+
+#[test]
+fn requisition_record_pane_forbidden_shows_access_denied() {
+    let rendered = render(
+        requisition_record_pane_root,
+        props(Fake::failing(RecruitError::Forbidden), "req2"),
+    );
+    assert_has(&rendered, "Access denied");
+    assert_lacks(&rendered, "Designer");
+    assert_lacks(&rendered, "Headcount opened");
+}
+
+#[test]
+fn requisition_record_pane_section_overview_renders_facts() {
+    let mut root_props = props(Fake::sample(), "req2");
+    root_props.section = "overview".to_owned();
+    let rendered = render(requisition_record_pane_section_root, root_props);
+    assert_has(&rendered, "Designer");
+    assert_has(&rendered, "Headcount opened");
+    assert_lacks(&rendered, "Requisition not found");
+}
+
+#[test]
+fn requisition_record_pane_section_unknown_hides_record() {
+    let mut root_props = props(Fake::sample(), "req2");
+    root_props.section = "history".to_owned();
+    let rendered = render(requisition_record_pane_section_root, root_props);
+    assert_has(&rendered, "Requisition not found");
+    assert_lacks(&rendered, "Designer");
+    assert_lacks(&rendered, "Headcount opened");
+}
+
+#[test]
+fn hire_handoff_queue_renders_rows() {
+    let rendered = render(hire_handoff_queue_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Recruit · acme");
+    assert_has(&rendered, "Hire handoffs");
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "Engineer · Waiting for People");
+    assert_has(&rendered, "THB 65000.00");
+    assert_lacks(&rendered, "No hire handoffs yet");
+}
+
+#[test]
+fn hire_handoff_queue_unauthorized_shows_sign_in() {
+    let rendered = render(
+        hire_handoff_queue_root,
+        props(Fake::failing(RecruitError::Unauthorized), ""),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "Jane Doe");
+}
+
+#[test]
+fn hire_handoff_queue_forbidden_shows_access_denied() {
+    let rendered = render(
+        hire_handoff_queue_root,
+        props(Fake::failing(RecruitError::Forbidden), ""),
+    );
+    assert_has(&rendered, "Access denied");
+    assert_lacks(&rendered, "Jane Doe");
+}
+
+#[test]
+fn hire_handoff_record_renders_detail() {
+    let rendered = render(hire_handoff_record_root, props(Fake::sample(), "hire1"));
+    assert_has(&rendered, "Recruit · acme");
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "jane.doe@example.com");
+    assert_has(&rendered, "2027-03-01");
+    assert_has(&rendered, "THB 65000.00");
+    assert_has(&rendered, "Open");
+    assert_has(&rendered, "Company HR completes onboarding in People.");
+    assert_lacks(&rendered, "Hire handoff not found");
+}
+
+#[test]
+fn hire_handoff_record_missing_shows_not_found() {
+    let rendered = render(hire_handoff_record_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Hire handoff not found");
+    assert_lacks(&rendered, "jane.doe@example.com");
+}
+
+#[test]
+fn hire_handoff_record_unauthorized_shows_sign_in() {
+    let rendered = render(
+        hire_handoff_record_root,
+        props(Fake::failing(RecruitError::Unauthorized), "hire1"),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_lacks(&rendered, "jane.doe@example.com");
+}
+
+#[test]
+fn hire_handoff_record_forbidden_shows_access_denied() {
+    let rendered = render(
+        hire_handoff_record_root,
+        props(Fake::failing(RecruitError::Forbidden), "hire1"),
+    );
+    assert_has(&rendered, "Access denied");
+    assert_lacks(&rendered, "jane.doe@example.com");
+}
+
+#[test]
+fn hire_handoff_record_pane_section_overview_renders_facts() {
+    let mut root_props = props(Fake::sample(), "hire1");
+    root_props.section = "overview".to_owned();
+    let rendered = render(hire_handoff_record_pane_section_root, root_props);
+    assert_has(&rendered, "Jane Doe");
+    assert_lacks(&rendered, "Hire handoff not found");
+    let pane = render(hire_handoff_record_pane_root, props(Fake::sample(), "hire1"));
+    assert_has(&pane, "jane.doe@example.com");
+}
+
+#[test]
+fn hire_handoff_record_pane_section_unknown_hides_record() {
+    let mut root_props = props(Fake::sample(), "hire1");
+    root_props.section = "history".to_owned();
+    let rendered = render(hire_handoff_record_pane_section_root, root_props);
+    assert_has(&rendered, "Hire handoff not found");
+    assert_lacks(&rendered, "Jane Doe");
+    assert_lacks(&rendered, "jane.doe@example.com");
+}
+
+#[test]
+fn candidate_privacy_record_pane_renders_detail_and_actions() {
+    let rendered = render(privacy_record_pane_root, props(Fake::sample(), "cand1"));
+    assert_has(&rendered, "Candidate privacy");
+    assert_has(&rendered, "cand1");
+    assert_lacks(&rendered, "Candidate not found");
+}
+
+#[test]
+fn candidate_privacy_record_pane_section_unknown_hides_record() {
+    let mut root_props = props(Fake::sample(), "cand1");
+    root_props.section = "history".to_owned();
+    let rendered = render(privacy_record_pane_section_root, root_props);
+    assert_has(&rendered, "Candidate not found");
+    assert_lacks(&rendered, "cand1");
 }

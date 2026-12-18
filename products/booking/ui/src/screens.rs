@@ -1011,6 +1011,10 @@ fn drafts_for(
     drafts
 }
 
+fn drafts_dirty(baseline: &[EditDraft], drafts: &[EditDraft]) -> bool {
+    baseline != drafts
+}
+
 fn rate_for(booking: &ManagedBooking, draft: &EditDraft) -> ManageRate {
     booking
         .editable_rates
@@ -1056,6 +1060,8 @@ fn ManageDetail(
     let mut selected = use_signal(Vec::<String>::new);
     let mut editor = use_signal(|| None::<ChangeKind>);
     let mut drafts = use_signal(Vec::<EditDraft>::new);
+    let mut baseline = use_signal(Vec::<EditDraft>::new);
+    let mut discard_armed = use_signal(|| false);
     let mut local_error = use_signal(|| None::<String>);
     let mut quote_intent = use_signal(|| None::<(ChangeKind, Vec<EditRoom>)>);
     let quote_port = port.clone();
@@ -1251,11 +1257,14 @@ fn ManageDetail(
     });
     let booking_for_open = booking.clone();
     let on_open_change = Callback::new(move |_: ()| {
-        drafts.set(drafts_for(
+        let next = drafts_for(
             &booking_for_open,
             &selected.read(),
             ChangeKind::Change,
-        ));
+        );
+        baseline.set(next.clone());
+        discard_armed.set(false);
+        drafts.set(next);
         editor.set(Some(ChangeKind::Change));
         quote_intent.set(None);
         local_error.set(None);
@@ -1264,11 +1273,14 @@ fn ManageDetail(
     });
     let booking_for_cancel = booking.clone();
     let on_open_cancel = Callback::new(move |_: ()| {
-        drafts.set(drafts_for(
+        let next = drafts_for(
             &booking_for_cancel,
             &selected.read(),
             ChangeKind::Cancel,
-        ));
+        );
+        baseline.set(next.clone());
+        discard_armed.set(false);
+        drafts.set(next);
         editor.set(Some(ChangeKind::Cancel));
         quote_intent.set(None);
         local_error.set(None);
@@ -1412,6 +1424,35 @@ fn ManageDetail(
     let on_close_editor = Callback::new(move |_: ()| {
         editor.set(None);
         drafts.set(Vec::new());
+        baseline.set(Vec::new());
+        discard_armed.set(false);
+        quote_intent.set(None);
+        local_error.set(None);
+        let mut r = quote_res;
+        r.restart();
+    });
+    let on_close_request = Callback::new(move |_: ()| {
+        if drafts_dirty(&baseline.read(), &drafts.read()) {
+            discard_armed.set(true);
+            return;
+        }
+        editor.set(None);
+        drafts.set(Vec::new());
+        baseline.set(Vec::new());
+        discard_armed.set(false);
+        quote_intent.set(None);
+        local_error.set(None);
+        let mut r = quote_res;
+        r.restart();
+    });
+    let on_keep_editing = Callback::new(move |_: ()| {
+        discard_armed.set(false);
+    });
+    let on_close_keep_confirmation = Callback::new(move |_: ()| {
+        editor.set(None);
+        drafts.set(Vec::new());
+        baseline.set(Vec::new());
+        discard_armed.set(false);
         quote_intent.set(None);
         local_error.set(None);
         let mut r = quote_res;
@@ -1427,6 +1468,8 @@ fn ManageDetail(
         cancel_armed.set(false);
         editor.set(None);
         drafts.set(Vec::new());
+        baseline.set(Vec::new());
+        discard_armed.set(false);
         selected.set(Vec::new());
         local_error.set(None);
         let mut a = confirm_res;
@@ -1512,6 +1555,8 @@ fn ManageDetail(
     });
     let selected_now = selected.read().clone();
     let drafts_now = drafts.read().clone();
+    let dirty_now = drafts_dirty(&baseline.read(), &drafts_now);
+    let discard_armed_now = *discard_armed.read();
     let error_now = local_error.read().clone();
     let can_change_now = can_change(&booking, &selected_now);
     let can_cancel = booking.purchases.settle_existing;
@@ -1829,6 +1874,14 @@ fn ManageDetail(
                                 "Confirm changes"
                             }
                         }
+                        if pending_call.is_some() {
+                            button {
+                                class: "bk-btn bk-btn-ghost",
+                                disabled: confirm_waiting,
+                                onclick: move |_| on_close_keep_confirmation.call(()),
+                                "Close and keep confirmation"
+                            }
+                        }
                     }
                 } else {
                     if quote_waiting {
@@ -1925,7 +1978,7 @@ fn ManageDetail(
                         button {
                             class: "bk-btn bk-btn-ghost",
                             disabled: busy || pending_call.is_some(),
-                            onclick: move |_| on_close_editor.call(()),
+                            onclick: move |_| on_close_request.call(()),
                             "Close"
                         }
                         button {
@@ -1933,6 +1986,26 @@ fn ManageDetail(
                             disabled: quote_waiting || pending_call.is_some(),
                             onclick: move |_| on_review.call(()),
                             "Review price and terms"
+                        }
+                    }
+                    if discard_armed_now && dirty_now {
+                        div { class: "bk-notice", role: "alert",
+                            p { class: "bk-h3", "Discard changes?" }
+                            p { class: "bk-muted", "Your draft has unsaved changes." }
+                            div { class: "bk-actions",
+                                button {
+                                    class: "bk-btn bk-btn-ghost",
+                                    disabled: busy,
+                                    onclick: move |_| on_keep_editing.call(()),
+                                    "Keep editing"
+                                }
+                                button {
+                                    class: "bk-btn",
+                                    disabled: busy || pending_call.is_some(),
+                                    onclick: move |_| on_close_editor.call(()),
+                                    "Discard draft"
+                                }
+                            }
                         }
                     }
                 }
@@ -4102,6 +4175,37 @@ mod tests {
         assert!(!href.contains('#'));
         assert!(href.contains("%3C"));
         assert!(href.contains("PMS%231"));
+    }
+
+    #[test]
+    fn drafts_dirty_tracks_baseline_changes() {
+        let draft = |arrival: &str, rate_id: &str| EditDraft {
+            stay_id: "room-1".to_owned(),
+            arrival: arrival.to_owned(),
+            departure: "2026-11-03".to_owned(),
+            rate_id: rate_id.to_owned(),
+            type_id: "deluxe".to_owned(),
+        };
+        let baseline = vec![draft("2026-11-01", "flex")];
+        assert!(!drafts_dirty(&baseline, &baseline.clone()));
+        assert!(!drafts_dirty(&[], &[]));
+        assert!(drafts_dirty(&baseline, &[draft("2026-11-02", "flex")]));
+        assert!(drafts_dirty(&baseline, &[draft("2026-11-01", "std")]));
+        assert!(drafts_dirty(
+            &baseline,
+            &[
+                draft("2026-11-01", "flex"),
+                EditDraft {
+                    stay_id: "room-2".to_owned(),
+                    ..draft("2026-11-01", "flex")
+                }
+            ]
+        ));
+        let mut reverted = baseline.clone();
+        reverted[0].arrival = "2026-11-02".to_owned();
+        assert!(drafts_dirty(&baseline, &reverted));
+        reverted[0].arrival = "2026-11-01".to_owned();
+        assert!(!drafts_dirty(&baseline, &reverted));
     }
 
     #[test]

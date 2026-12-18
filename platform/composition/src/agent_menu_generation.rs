@@ -1,35 +1,27 @@
 use crate::agent_ai_transport::AiTransport;
 use crate::agent_supplementary_menu::{
-    ApprovedByScope, CONTEXT_COMPANY, CONTEXT_PERMISSIONS, CONTEXT_USER, MENU_PUBLISH_PERMISSION,
-    approved_for, sanitize, single_header,
+    ApprovedByScope, CONTEXT_COMPANY, CONTEXT_ROLES, CONTEXT_USER, MENU_MONEY_READ_PERMISSION,
+    MENU_PUBLISH_PERMISSION, approved_for, parse_roles, permission_set, sanitize, single_header,
 };
-use erpx_agent_server::public::supplementary_menu::MenuGenerationRecord;
 use erpx_agent_server::public::credential::CredentialKeys;
+use erpx_agent_server::public::guided_intake_ports::{AiProviderEnv, GuidedIntakeError};
+use erpx_agent_server::public::menu_generation::{
+    MenuGenerationTransport, MenuGenerationTransportFuture, PgMenuGeneration,
+};
 use erpx_agent_server::public::menu_generation_http::{
     MenuGenerationContext, MenuGenerationHttpBackend, MenuGenerationHttpFuture,
     MenuGenerationHttpRequest, MenuGenerationHttpTarget, generate_http,
     menu_generation_http_router,
 };
 use erpx_agent_server::public::supplementary_menu::{
-    MenuDefinition, MenuDraftRecord, MenuPublishGate, PgSupplementaryMenu, SupplementaryMenuError,
-    SupplementaryMenuPorts,
+    FieldAccess, MenuDefinition, MenuDraftRecord, MenuGenerationRecord, MenuPublishGate,
+    PgSupplementaryMenu, SupplementaryMenuError, SupplementaryMenuPorts, parse_menu_definition,
 };
+use erpx_agent_server::public::transport::{AiEndpoint, AiMessage, generate_provider_json};
 use erpx_platform_runtime_server::public::http_support::Router;
-use std::collections::BTreeMap;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use erpx_agent_server::public::guided_intake_ports::{
-    AiProviderEnv, AiProviderKind, AiProviderSnapshot, GuidedIntakeError, ai_snapshot_holds,
-    resolve_ai_endpoint,
-};
-use erpx_agent_server::public::menu_generation::{
-    is_simulation_snapshot, menu_provider_snapshot, menu_snapshot_id,
-};
-use erpx_agent_server::public::supplementary_menu::{
-    MenuGenerationPorts, MenuProviderSnapshot, MenuResolvedEndpoint,
-};
-use erpx_agent_server::public::transport::{
-    AiEndpoint, AiMessage, GeneratedJson, generate_provider_json,
-};
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
@@ -48,105 +40,56 @@ fn into_business(error: GuidedIntakeError) -> BusinessError {
     }
 }
 
-pub struct MenuGenerationBackend {
+struct MenuTransport {
     pool: DatabasePool,
-    company_id: String,
-    holding_slug: String,
-    env: AiProviderEnv,
-    credential_keys: Option<CredentialKeys>,
-    snapshot: Option<AiProviderSnapshot>,
 }
 
-impl MenuGenerationBackend {
-    pub fn new(
-        pool: DatabasePool,
-        company_id: impl Into<String>,
-        holding_slug: impl Into<String>,
-        env: AiProviderEnv,
-        credential_keys: Option<CredentialKeys>,
-    ) -> Self {
-        Self {
-            pool,
-            company_id: company_id.into(),
-            holding_slug: holding_slug.into(),
-            env,
-            credential_keys,
-            snapshot: None,
-        }
-    }
-}
-
-impl MenuGenerationPorts for MenuGenerationBackend {
-    async fn resolve(&mut self) -> Result<MenuResolvedEndpoint, BusinessError> {
-        let mut connection = self
-            .pool
-            .raw()
-            .acquire()
-            .await
-            .map_err(|_| unavailable())?;
-        let resolved = resolve_ai_endpoint(
-            &mut connection,
-            &self.company_id,
-            &self.env,
-            AiProviderKind::Text,
-            Some(&self.holding_slug),
-            self.credential_keys.as_ref(),
-        )
-        .await
-        .map_err(into_business)?;
-        let provider = url::Url::parse(&resolved.endpoint.base_url)
-            .ok()
-            .and_then(|url| url.host_str().map(ToOwned::to_owned))
-            .unwrap_or_else(|| resolved.endpoint.base_url.clone());
-        self.snapshot = Some(resolved.snapshot.clone());
-        Ok(MenuResolvedEndpoint {
-            snapshot: menu_provider_snapshot(&resolved.snapshot, provider),
-            endpoint: resolved.endpoint,
+impl MenuGenerationTransport for MenuTransport {
+    fn generate<'a>(
+        &'a self,
+        endpoint: &'a AiEndpoint,
+        messages: &'a [AiMessage],
+        max_tokens: i64,
+    ) -> MenuGenerationTransportFuture<'a> {
+        Box::pin(async move {
+            let mut transport = AiTransport::new(self.pool.clone()).map_err(|_| unavailable())?;
+            generate_provider_json(&mut transport, endpoint, messages, max_tokens)
+                .await
+                .map_err(into_business)
         })
     }
+}
 
-    async fn snapshot_holds(
-        &mut self,
-        snapshot: &MenuProviderSnapshot,
-    ) -> Result<bool, BusinessError> {
-        let Some(stored) = self.snapshot.as_ref() else {
-            return Ok(false);
-        };
-        if menu_snapshot_id(stored) != snapshot.snapshot_id {
-            return Ok(false);
-        }
-        let mut connection = self
-            .pool
-            .raw()
-            .acquire()
-            .await
-            .map_err(|_| unavailable())?;
-        ai_snapshot_holds(&mut connection, stored)
-            .await
-            .map_err(into_business)
-    }
+fn generation_money_read(permissions: &BTreeSet<String>) -> bool {
+    permissions.contains(MENU_MONEY_READ_PERMISSION)
+}
 
-    async fn generate(
-        &mut self,
-        endpoint: &AiEndpoint,
-        messages: &[AiMessage],
-    ) -> Result<GeneratedJson, BusinessError> {
-        if self
-            .snapshot
-            .as_ref()
-            .is_some_and(is_simulation_snapshot)
-        {
-            return Err(BusinessError::new(
-                FailureKind::Unavailable,
-                "MENU_GENERATION_SIMULATION_UNAVAILABLE",
-                "Simulation menu generation is unavailable in the native service.",
-            ));
-        }
-        let mut transport = AiTransport::new(self.pool.clone()).map_err(|_| unavailable())?;
-        generate_provider_json(&mut transport, endpoint, messages, 2_000)
-            .await
-            .map_err(into_business)
+fn generation_field_access(
+    source: &Value,
+    approved_extension_fields: &BTreeSet<String>,
+    company_id: &str,
+    roles: &BTreeSet<String>,
+) -> BTreeMap<String, FieldAccess> {
+    let Ok(definition) = parse_menu_definition(source, approved_extension_fields) else {
+        return BTreeMap::new();
+    };
+    if definition.company_id != company_id {
+        return BTreeMap::new();
     }
+    definition
+        .fields
+        .iter()
+        .filter(|field| field.read_permitted(roles))
+        .map(|field| {
+            (
+                field.name.clone(),
+                FieldAccess {
+                    locked: false,
+                    readable: true,
+                },
+            )
+        })
+        .collect()
 }
 
 struct DeferredTx {
@@ -317,33 +260,36 @@ impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
                 .ok_or_else(unavailable)?
                 .clone();
             let company_id = single_header(request.headers, CONTEXT_COMPANY)?.unwrap_or_default();
+            let permissions = permission_set(request.headers)?;
+            let roles = parse_roles(single_header(request.headers, CONTEXT_ROLES)?)?;
+            let approved = approved_for(
+                &self.approved_extension_fields,
+                request.holding_slug,
+                &company_id,
+            );
             let context = MenuGenerationContext {
                 actor_id: single_header(request.headers, CONTEXT_USER)?,
-                approved_extension_fields: approved_for(
-                    &self.approved_extension_fields,
-                    request.holding_slug,
-                    &company_id,
-                ),
-                company_id,
+                approved_extension_fields: approved.clone(),
+                company_id: company_id.clone(),
                 holding_id: holding_id(&pool).await?,
                 request_id: request.key.to_owned(),
                 branch_id: None,
-                has_publish_permission: single_header(request.headers, CONTEXT_PERMISSIONS)?
-                    .map(|value| {
-                        value
-                            .split(',')
-                            .any(|permission| permission == MENU_PUBLISH_PERMISSION)
-                    })
-                    .unwrap_or(false),
-                field_access: BTreeMap::new(),
-                money_read: false,
+                has_publish_permission: permissions.contains(MENU_PUBLISH_PERMISSION),
+                field_access: generation_field_access(
+                    &request.input.source,
+                    &approved,
+                    &company_id,
+                    &roles,
+                ),
+                money_read: generation_money_read(&permissions),
             };
-            let mut generation = MenuGenerationBackend::new(
+            let mut generation = PgMenuGeneration::new(
                 pool.clone(),
                 context.company_id.clone(),
                 request.holding_slug.to_owned(),
                 self.env.clone(),
                 self.credential_keys.clone(),
+                Arc::new(MenuTransport { pool: pool.clone() }),
             );
             let mut store = DeferredPgSupplementaryMenu::new(pool);
             generate_http(&mut generation, &mut store, &context, &request.input)
@@ -368,4 +314,76 @@ pub fn supplementary_menu_generation_router(
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{generation_field_access, generation_money_read};
+    use erpx_agent_server::public::supplementary_menu::project_schema;
+    use serde_json::{Value, json};
+    use std::collections::BTreeSet;
+
+    fn set(values: &[&str]) -> BTreeSet<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    fn approved() -> BTreeSet<String> {
+        set(&["shift.note", "shift.cost", "shift.audit"])
+    }
+
+    fn source() -> Value {
+        json!({
+            "id": "menu-shift",
+            "companyId": "co-1",
+            "title": "Shift",
+            "version": 1,
+            "state": "draft",
+            "storage": {"collection": "ext_shift"},
+            "fields": [
+                {"name": "note", "label": "Note", "kind": "text", "required": true, "extensionField": "shift.note"},
+                {"name": "cost", "label": "Cost", "kind": "money", "required": false, "readAudience": ["managers"], "extensionField": "shift.cost"},
+                {"name": "audit", "label": "Audit", "kind": "text", "required": false, "readAudience": ["auditors"], "extensionField": "shift.audit"}
+            ]
+        })
+    }
+
+    #[test]
+    fn field_access_grants_only_read_permitted_fields() {
+        let managers = generation_field_access(&source(), &approved(), "co-1", &set(&["managers"]));
+        assert_eq!(managers.keys().cloned().collect::<BTreeSet<_>>(), set(&["cost", "note"]));
+        assert!(managers.values().all(|access| !access.locked && access.readable));
+        let anonymous = generation_field_access(&source(), &approved(), "co-1", &BTreeSet::new());
+        assert_eq!(anonymous.keys().cloned().collect::<BTreeSet<_>>(), set(&["note"]));
+        let auditors = generation_field_access(&source(), &approved(), "co-1", &set(&["auditors"]));
+        assert_eq!(auditors.keys().cloned().collect::<BTreeSet<_>>(), set(&["audit", "note"]));
+    }
+
+    #[test]
+    fn field_access_fails_closed_for_foreign_or_invalid_source() {
+        assert!(generation_field_access(&source(), &approved(), "co-2", &set(&["managers"])).is_empty());
+        let mut executable = source();
+        executable["fields"][0]["script"] = json!("alert(1)");
+        assert!(generation_field_access(&executable, &approved(), "co-1", &set(&["managers"])).is_empty());
+        assert!(generation_field_access(&source(), &BTreeSet::new(), "co-1", &set(&["managers"])).is_empty());
+    }
+
+    #[test]
+    fn money_read_requires_the_money_permission() {
+        assert!(generation_money_read(&set(&["agent.menu.money.read"])));
+        assert!(!generation_money_read(&set(&["agent.menu.publish"])));
+        assert!(!generation_money_read(&BTreeSet::new()));
+    }
+
+    #[test]
+    fn projected_schema_honours_derived_access_and_money_gate() {
+        use erpx_agent_server::public::supplementary_menu::parse_menu_definition;
+        let definition = parse_menu_definition(&source(), &approved()).unwrap();
+        let access = generation_field_access(&source(), &approved(), "co-1", &set(&["managers"]));
+        let without_money = project_schema(&definition, &access, false).unwrap();
+        let names: Vec<_> = without_money.fields.iter().map(|field| field.name.as_str()).collect();
+        assert_eq!(names, vec!["note"]);
+        let with_money = project_schema(&definition, &access, true).unwrap();
+        let names: Vec<_> = with_money.fields.iter().map(|field| field.name.as_str()).collect();
+        assert_eq!(names, vec!["note", "cost"]);
+    }
 }

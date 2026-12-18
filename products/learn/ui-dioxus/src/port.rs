@@ -19,6 +19,8 @@ pub struct Course {
     pub state: String,
     pub version: i64,
     pub created_by: String,
+    pub can_read_documents: bool,
+    pub can_manage_documents: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +80,8 @@ pub struct AssignmentDetail {
     pub learner_eligible: bool,
     pub can_write: bool,
     pub can_review: bool,
+    pub can_read_documents: bool,
+    pub can_manage_documents: bool,
     pub actor_id: String,
 }
 
@@ -834,6 +838,10 @@ pub trait LearnPort: Send + Sync {
         Box::pin(async move { Ok(false) })
     }
 
+    fn document_href(&self, _link_id: &str, _preview: bool) -> Option<String> {
+        None
+    }
+
     fn add_course_document<'a>(
         &'a self,
         _file: &'a UploadFile,
@@ -1099,13 +1107,15 @@ pub trait LearnPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 6] = [
+const CTX_HEADERS: [&str; 8] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
     "x-erpx-context-assignment-version",
     "x-erpx-workspace-branch",
     "x-erpx-workspace-department",
+    "x-erpx-context-branch",
+    "x-erpx-context-department",
 ];
 
 pub struct HttpLearnPort<T: Transport> {
@@ -1555,17 +1565,6 @@ impl<T: Transport> HttpLearnPort<T> {
         }
         let mut headers = self.send_headers();
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
-        if let Some(context) = &self.context {
-            if let Some(branch) = context.branch() {
-                headers.push(("x-erpx-context-branch".to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                headers.push((
-                    "x-erpx-context-department".to_owned(),
-                    department.to_owned(),
-                ));
-            }
-        }
         let url = self.url(suffix);
         let reply = self
             .transport
@@ -1951,7 +1950,7 @@ fn course_create_body(request: &CourseRequest) -> Result<String, LearnError> {
 }
 
 fn course_change_body(change: &CourseChange) -> Result<String, LearnError> {
-    if change.expected_version < 1 {
+    if !(1..=MAX_SAFE_VERSION).contains(&change.expected_version) {
         return Err(LearnError::Invalid(
             "Refresh the course before continuing.".into(),
         ));
@@ -2504,6 +2503,8 @@ fn course_of(row: &Value) -> Option<Course> {
             .and_then(Value::as_i64)
             .filter(|value| *value >= 1)?,
         created_by: req_text(row, "created_by").filter(|value| !value.is_empty())?,
+        can_read_documents: row.get("can_read_documents").and_then(Value::as_bool)?,
+        can_manage_documents: row.get("can_manage_documents").and_then(Value::as_bool)?,
     })
 }
 
@@ -2513,6 +2514,10 @@ fn assignment_of(row: &Value) -> Option<Assignment> {
     if id.is_empty() || course_title.is_empty() {
         return None;
     }
+    let score_bps = req_nullable_int(row, "score_bps")?;
+    if score_bps.is_some_and(|value| !(0..=10_000).contains(&value)) {
+        return None;
+    }
     Some(Assignment {
         id,
         course_id: req_text(row, "course_id")?,
@@ -2520,7 +2525,7 @@ fn assignment_of(row: &Value) -> Option<Assignment> {
         learner_name: req_nullable_text(row, "learner_name")?,
         due_date: req_text(row, "due_date")?,
         state: req_text(row, "status")?,
-        score_bps: req_nullable_int(row, "score_bps")?,
+        score_bps,
     })
 }
 
@@ -3034,8 +3039,8 @@ fn worker_prepare_body(request: &WorkerPrepare) -> Result<String, LearnError> {
             };
             if !valid_worker_id(account)
                 || !valid_worker_id(person)
-                || *expected_version < 1
-                || *expected_engagement_version < 1
+                || !(1..=MAX_SAFE_VERSION).contains(expected_version)
+                || !(1..=MAX_SAFE_VERSION).contains(expected_engagement_version)
                 || !valid_context_key(context_key.trim())
             {
                 return Err(invalid());
@@ -3588,6 +3593,18 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                 .ok_or_else(|| {
                     LearnError::Unavailable("missing canReview in Learning detail".into())
                 })?;
+            let can_read_documents = data
+                .get("canReadDocuments")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| {
+                    LearnError::Unavailable("missing canReadDocuments in Learning detail".into())
+                })?;
+            let can_manage_documents = data
+                .get("canManageDocuments")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| {
+                    LearnError::Unavailable("missing canManageDocuments in Learning detail".into())
+                })?;
             let actor_id = req_text(&data, "actorId")
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| {
@@ -3660,6 +3677,8 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                 learner_eligible,
                 can_write,
                 can_review,
+                can_read_documents,
+                can_manage_documents,
                 actor_id,
             }))
         })
@@ -3709,6 +3728,18 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
 
     fn document_upload_available<'a>(&'a self) -> Fut<'a, bool> {
         Box::pin(async move { Ok(self.documents.is_some()) })
+    }
+
+    fn document_href(&self, link_id: &str, preview: bool) -> Option<String> {
+        let link_id = link_id.trim();
+        if !doc_id(link_id) {
+            return None;
+        }
+        let variant = if preview { "preview" } else { "original" };
+        Some(self.files_url(&format!(
+            "/attachment-links/{}/content?variant={variant}",
+            escape(link_id)
+        )))
     }
 
     fn add_course_document<'a>(
@@ -4452,6 +4483,65 @@ mod tests {
         assert_eq!(controls.len(), 1);
     }
 
+    #[test]
+    fn assignment_of_bounds_score_bps() {
+        let row = |score: Value| {
+            serde_json::json!({
+                "id": "a1",
+                "course_id": "c1",
+                "course_title": "Safety",
+                "learner_name": "Niran",
+                "due_date": "2026-01-15",
+                "status": "completed",
+                "score_bps": score,
+            })
+        };
+        assert_eq!(assignment_of(&row(serde_json::json!(0))).expect("zero").score_bps, Some(0));
+        assert_eq!(
+            assignment_of(&row(serde_json::json!(10_000))).expect("max").score_bps,
+            Some(10_000)
+        );
+        assert_eq!(assignment_of(&row(Value::Null)).expect("null").score_bps, None);
+        assert!(assignment_of(&row(serde_json::json!(-1))).is_none());
+        assert!(assignment_of(&row(serde_json::json!(10_001))).is_none());
+        assert!(assignment_of(&row(serde_json::json!(i64::MAX))).is_none());
+    }
+
+    #[test]
+    fn expected_version_bounds_reject_overflow_versions() {
+        let change = |expected_version: i64| CourseChange {
+            action: CourseAction::Publish,
+            expected_version,
+            reason: "Ready to publish now".to_owned(),
+        };
+        assert!(course_change_body(&change(MAX_SAFE_VERSION)).is_ok());
+        assert!(matches!(
+            course_change_body(&change(MAX_SAFE_VERSION + 1)),
+            Err(LearnError::Invalid(_))
+        ));
+        assert!(matches!(
+            course_change_body(&change(i64::MAX)),
+            Err(LearnError::Invalid(_))
+        ));
+        let link = |expected_version: i64, engagement: i64| WorkerPrepare::Link {
+            account_id: "acct-1".to_owned(),
+            person_id: "p-1".to_owned(),
+            expected_version,
+            expected_engagement_version: engagement,
+            context_key: "a".repeat(64),
+            reason: "Link the prepared worker".to_owned(),
+        };
+        assert!(worker_prepare_body(&link(MAX_SAFE_VERSION, 1)).is_ok());
+        assert!(matches!(
+            worker_prepare_body(&link(MAX_SAFE_VERSION + 1, 1)),
+            Err(LearnError::Invalid(_))
+        ));
+        assert!(matches!(
+            worker_prepare_body(&link(1, MAX_SAFE_VERSION + 1)),
+            Err(LearnError::Invalid(_))
+        ));
+    }
+
     fn ev_run<T>(future: impl Future<Output = T>) -> T {
         let mut future = Box::pin(future);
         let waker = std::task::Waker::noop();
@@ -4620,6 +4710,60 @@ mod tests {
     }
 
     #[test]
+    fn http_evidence_sends_workspace_slugs_without_context_id_headers() {
+        let rec = EvRec::new(
+            200,
+            &format!(r#"{{"row":{}}}"#, completion_row()),
+        );
+        let context = Context::new(
+            "co1",
+            "asg1",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("slugged context");
+        let port = HttpLearnPort::new(
+            "https://acme.test",
+            "acme",
+            vec![
+                ("x-erpx-context-branch".to_owned(), "branch-real-id".to_owned()),
+                (
+                    "x-erpx-context-department".to_owned(),
+                    "department-real-id".to_owned(),
+                ),
+            ],
+            rec.clone(),
+        )
+        .with_context(context);
+        let query = EvidenceQuery {
+            kind: ExecutiveMetricKind::Completions,
+            id: "event-1".to_owned(),
+            from_ms: Some(100),
+            to_ms: Some(200),
+        };
+        let row = ev_run(port.get_evidence(&query))
+            .expect("detail read")
+            .expect("row present");
+        assert_eq!(row.id, "event-1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let headers = &calls[0].1;
+        let sent = |name: &str| -> Vec<String> {
+            headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        assert_eq!(sent("x-erpx-workspace-branch"), vec!["bkk".to_owned()]);
+        assert_eq!(sent("x-erpx-workspace-department"), vec!["ops".to_owned()]);
+        assert!(sent("x-erpx-context-branch").is_empty());
+        assert!(sent("x-erpx-context-department").is_empty());
+    }
+
+    #[test]
     fn http_evidence_validation_stays_local() {
         let rec = EvRec::new(200, r#"{"rows":[]}"#);
         let port = ev_port(rec.clone());
@@ -4685,6 +4829,42 @@ mod tests {
         fn get_assignment<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Assignment>> {
             Box::pin(async { Ok(None) })
         }
+    }
+
+    #[test]
+    fn http_document_href_builds_content_urls_without_transport() {
+        let rec = EvRec::new(200, "{}");
+        let port = ev_port(rec.clone());
+        assert_eq!(
+            port.document_href("link-1", true),
+            Some(
+                "https://acme.test/api/v1/holdings/acme/attachment-links/link-1/content?variant=preview"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            port.document_href("link-1", false),
+            Some(
+                "https://acme.test/api/v1/holdings/acme/attachment-links/link-1/content?variant=original"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            port.document_href("a/b c", true),
+            Some(
+                "https://acme.test/api/v1/holdings/acme/attachment-links/a%2Fb%20c/content?variant=preview"
+                    .to_owned()
+            )
+        );
+        assert_eq!(port.document_href(" link-1 ", true), port.document_href("link-1", true));
+        for bad in ["", "   ", "a\tb"] {
+            assert_eq!(port.document_href(bad, true), None, "{bad:?}");
+            assert_eq!(port.document_href(bad, false), None, "{bad:?}");
+        }
+        assert_eq!(port.document_href(&"x".repeat(201), true), None);
+        assert!(rec.calls().is_empty());
+        assert_eq!(BarePort.document_href("link-1", true), None);
+        assert_eq!(BarePort.document_href("link-1", false), None);
     }
 
     #[test]

@@ -4,7 +4,8 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Application, ApplicationAction, ApplicationDetail, ApplicationEvent, ApplicationPage,
-    ApplicationReceipt, Candidate, CandidateReceipt, CandidatePrivacy, HireHandoff, OfferAction,
+    ApplicationReceipt, Candidate, CandidateReceipt, CandidatePrivacy, HireHandoff,
+    HireHandoffDetail, HireHandoffQueueRow, OfferAction,
     OfferReceipt, Owner, PrivacyAction, PrivacyEvent, PrivacyReceipt, ProposalAction,
     ProposalReceipt, Recommendation, RecruitError, RecruitPort, Requisition, RequisitionAction,
     RequisitionDetail, RequisitionEvent, RequisitionPage, RequisitionReceipt, Workspace,
@@ -640,6 +641,14 @@ pub fn application_record_section_ok(section: &str) -> bool {
     section.is_empty() || section == "overview"
 }
 
+pub fn hire_handoff_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
+pub fn candidate_privacy_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
 pub fn privacy_ok(reason: &str) -> bool {
     (8..=2000).contains(&reason.trim().chars().count())
 }
@@ -683,6 +692,30 @@ pub fn handoff_line(handoff: &HireHandoff) -> String {
         handoff.source_offer_version,
         handoff_status_label(&handoff.status)
     )
+}
+
+pub fn hire_handoff_consumed_label(consumed: bool) -> &'static str {
+    if consumed {
+        "Consumed by People"
+    } else {
+        "Waiting for People"
+    }
+}
+
+pub fn hire_handoff_row(row: &HireHandoffQueueRow) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.legal_name.clone(),
+        sub: join_bits(&[
+            &row.job_title,
+            &hire_handoff_consumed_label(row.consumed).to_owned(),
+        ]),
+        amount: amount_label(row.base_amount_minor, &row.currency),
+    }
+}
+
+pub fn hire_handoff_rows(rows: &[HireHandoffQueueRow]) -> Vec<Row> {
+    rows.iter().map(hire_handoff_row).collect()
 }
 
 pub fn privacy_change_key() -> Option<String> {
@@ -1149,6 +1182,27 @@ fn candidate_privacy_detail(view: &CandidatePrivacy) -> Element {
                 }
             }
         }
+    }
+}
+
+fn hire_handoff_detail_view(detail: &HireHandoffDetail) -> Element {
+    rsx! {
+        dl { class: "rec-fields",
+            div { class: "rec-field", dt { "Candidate" } dd { "{detail.legal_name}" } }
+            div { class: "rec-field", dt { "Email" } dd { "{detail.email}" } }
+            if let Some(phone) = &detail.phone {
+                div { class: "rec-field", dt { "Phone" } dd { "{phone}" } }
+            }
+            div { class: "rec-field", dt { "Job title" } dd { "{detail.job_title}" } }
+            div { class: "rec-field", dt { "Start date" } dd { "{detail.start_date}" } }
+            div { class: "rec-field", dt { "Base amount" } dd { "{amount_label(detail.base_amount_minor, &detail.currency)}" } }
+            div { class: "rec-field", dt { "Offer" } dd { "{detail.offer_id} · version {detail.offer_version} · {offer_status_label(&detail.offer_status)}" } }
+            div { class: "rec-field", dt { "Candidate status" } dd { "{detail.candidate_status}" } }
+            div { class: "rec-field", dt { "Candidate version" } dd { "{detail.candidate_version}" } }
+            div { class: "rec-field", dt { "Retention until" } dd { "{detail.retention_until}" } }
+            div { class: "rec-field", dt { "State" } dd { "{handoff_status_label(&detail.status)}" } }
+        }
+        p { class: "rec-muted", "Company HR completes onboarding in People. Recruit does not change this handoff." }
     }
 }
 
@@ -3065,6 +3119,37 @@ pub fn RequisitionRecordSection(
     if requisition_record_section_ok(&section) {
         rsx! {
             { RequisitionRecord(port, holding_slug, id) }
+        }
+    } else {
+        rsx! {
+            div { class: "rec-root",
+                style { "{CSS}" }
+                {head("Requisition", &holding_slug)}
+                section { class: "rec-card", aria_label: "Requisition record",
+                    {not_found("Requisition not found")}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RequisitionRecordPane(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
+    rsx! {
+        { RequisitionRecord(port, holding_slug, id) }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RequisitionRecordPaneSection(
+    port: Arc<dyn RecruitPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if requisition_record_section_ok(&section) {
+        rsx! {
+            { RequisitionRecordPane(port, holding_slug, id) }
         }
     } else {
         rsx! {
@@ -5413,13 +5498,230 @@ pub fn CandidatePrivacyRecord(port: Arc<dyn RecruitPort>, holding_slug: String, 
     }
 }
 
+#[allow(non_snake_case)]
+pub fn CandidatePrivacyRecordPane(
+    port: Arc<dyn RecruitPort>,
+    holding_slug: String,
+    candidate_id: String,
+) -> Element {
+    rsx! {
+        { CandidatePrivacyRecord(port, holding_slug, candidate_id) }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CandidatePrivacyRecordPaneSection(
+    port: Arc<dyn RecruitPort>,
+    holding_slug: String,
+    candidate_id: String,
+    section: String,
+) -> Element {
+    if candidate_privacy_record_section_ok(&section) {
+        rsx! {
+            { CandidatePrivacyRecordPane(port, holding_slug, candidate_id) }
+        }
+    } else {
+        rsx! {
+            div { class: "rec-root",
+                style { "{CSS}" }
+                {head("Candidate privacy", &holding_slug)}
+                section { class: "rec-card", aria_label: "Candidate privacy",
+                    {not_found("Candidate not found")}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn HireHandoffQueue(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_hire_handoffs().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_hire_handoff(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let (rows, list_error) = match view((*got).as_ref()) {
+        View::Ready(items) => (hire_handoff_rows(items), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "rec-root",
+            style { "{CSS}" }
+            {head("Hire handoffs", &holding_slug)}
+            section { class: "rec-card", aria_label: "Hire handoffs",
+                h2 { class: "rec-h2", "Hire handoffs" }
+                if waiting {
+                    p { class: "rec-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "rec-empty",
+                        p { class: "rec-empty-title", "No hire handoffs yet" }
+                        p { class: "rec-muted", "Accepted offers appear here once their handoff is recorded." }
+                    }
+                }
+                div { class: "rec-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "rec-row rec-row-active" } else { "rec-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "rec-row-title", "{row.title}" }
+                                span { class: "rec-row-sub", "{row.sub}" }
+                            }
+                            span { class: "rec-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "rec-card", aria_label: "Hire handoff",
+                    h2 { class: "rec-h2", "Hire handoff {id}" }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(detail)) => rsx! {
+                            { hire_handoff_detail_view(detail) }
+                        },
+                        View::Ready(None) => not_found("Hire handoff not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn HireHandoffRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                p.get_hire_handoff(&want).await
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "rec-root",
+            style { "{CSS}" }
+            {head("Hire handoff", &holding_slug)}
+            section { class: "rec-card", aria_label: "Hire handoff",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(detail)) => rsx! {
+                        { hire_handoff_detail_view(detail) }
+                    },
+                    View::Ready(None) => not_found("Hire handoff not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn HireHandoffRecordSection(
+    port: Arc<dyn RecruitPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if hire_handoff_record_section_ok(&section) {
+        rsx! {
+            { HireHandoffRecord(port, holding_slug, id) }
+        }
+    } else {
+        rsx! {
+            div { class: "rec-root",
+                style { "{CSS}" }
+                {head("Hire handoff", &holding_slug)}
+                section { class: "rec-card", aria_label: "Hire handoff",
+                    {not_found("Hire handoff not found")}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn HireHandoffRecordPane(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
+    rsx! {
+        { HireHandoffRecord(port, holding_slug, id) }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn HireHandoffRecordPaneSection(
+    port: Arc<dyn RecruitPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if hire_handoff_record_section_ok(&section) {
+        rsx! {
+            { HireHandoffRecordPane(port, holding_slug, id) }
+        }
+    } else {
+        rsx! {
+            div { class: "rec-root",
+                style { "{CSS}" }
+                {head("Hire handoff", &holding_slug)}
+                section { class: "rec-card", aria_label: "Hire handoff",
+                    {not_found("Hire handoff not found")}
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         amount_label, amount_minor_of, application_change_key, application_event_line,
         can_draft_offer, can_reject,
         can_review_proposal, can_submit_proposal, change_ok, currency_of, date_ok,
-        filter_applications, handoff_line, handoff_status_label, legal_actions,
+        candidate_privacy_record_section_ok, filter_applications, handoff_line,
+        handoff_status_label, hire_handoff_consumed_label, hire_handoff_record_section_ok,
+        hire_handoff_row, hire_handoff_rows, legal_actions,
         legal_actions_for, legal_offer_actions,
         legal_privacy_actions, legal_requisition_actions, next_step, offer_action_label,
         offer_change_ok, offer_draft_ok, privacy_action_label, privacy_action_note,
@@ -5431,7 +5733,8 @@ mod tests {
     };
     use crate::port::{
         Application, ApplicationAction, ApplicationDetail, ApplicationEvent, ApplicationPage,
-        CandidatePrivacy, HireHandoff, Offer, OfferAction, Owner, PrivacyAction, PrivacyEvent,
+        CandidatePrivacy, HireHandoff, HireHandoffQueueRow, Offer, OfferAction, Owner,
+        PrivacyAction, PrivacyEvent,
         PrivacyPurchase, Proposal, Recommendation, Requisition, RequisitionAction,
     };
 
@@ -5680,7 +5983,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn history_and_handoff_lines_follow_owner_facts() {
         let event = ApplicationEvent {
             id: "talent-app-event-k2".to_owned(),
@@ -5707,6 +6009,48 @@ mod tests {
         assert_eq!(handoff_status_label("open"), "Open");
         assert_eq!(handoff_status_label("other"), "other");
         assert_eq!(handoff_line(&handoff), "Accepted offer version 5 · Open");
+    }
+
+    #[test]
+    fn hire_handoff_queue_rows_follow_owner_facts() {
+        let row = HireHandoffQueueRow {
+            id: "hire1".to_owned(),
+            offer_id: "offer1".to_owned(),
+            application_id: "app1".to_owned(),
+            candidate_id: "cand1".to_owned(),
+            candidate_version: 3,
+            offer_version: 4,
+            currency: "THB".to_owned(),
+            base_amount_minor: 6500000,
+            start_date: "2027-03-01".to_owned(),
+            job_title: "Engineer".to_owned(),
+            legal_name: "Jane Doe".to_owned(),
+            candidate_status: "accepted".to_owned(),
+            consumed: false,
+            created_at: 42,
+        };
+        let rendered = hire_handoff_row(&row);
+        assert_eq!(rendered.id, "hire1");
+        assert_eq!(rendered.title, "Jane Doe");
+        assert_eq!(rendered.sub, "Engineer · Waiting for People");
+        assert_eq!(rendered.amount, "THB 65000.00");
+        assert_eq!(hire_handoff_rows(&[row]).len(), 1);
+        assert_eq!(hire_handoff_consumed_label(true), "Consumed by People");
+        assert_eq!(hire_handoff_consumed_label(false), "Waiting for People");
+    }
+
+    #[test]
+    fn hire_handoff_and_privacy_section_gates_allow_overview_only() {
+        for gate in [
+            hire_handoff_record_section_ok as fn(&str) -> bool,
+            candidate_privacy_record_section_ok,
+        ] {
+            assert!(gate(""));
+            assert!(gate("overview"));
+            assert!(!gate("history"));
+            assert!(!gate("Overview"));
+            assert!(!gate(" overview"));
+        }
     }
 
     fn next_steps_follow_pipeline() {

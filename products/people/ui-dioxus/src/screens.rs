@@ -40,11 +40,11 @@ use crate::port::{
     HirePayGroupCreate, HirePayGroupOption, HirePersonMatch, HirePurchase, HireWorkspace,
     CountryPack, CountryPackCreate, CountryPackTransition, PAYMENT_FORMATS, PaymentApprove,
     PaymentBatch, PaymentBatchView, PaymentConfirm, PaymentConfirmRow, PaymentCreate,
-    PaymentExport, PaymentItem, PaymentRetry, PayslipDetail, PayslipItem,
+    PaymentExport, PaymentImport, PaymentItem, PaymentRetry, PayslipDetail, PayslipItem,
     TimeEntryApprove, TimeEntryCreate, TimeEntryReview, TimeEntryUpdate,
     PayslipPage, ThaiConfiguration, ThaiEmployeeRow, ThaiProfileCreate, ThaiProfileDecision,
     ThaiProfileRow, clock_ok, country_pack_allowed_transition, date_span, key_ok,
-    mapping_required_category, org_definition_ok, run_digest_ok,
+    mapping_required_category, org_definition_ok, parse_payment_import_csv, run_digest_ok,
     person_email_ok, record_id_ok, segment_ok, valid_date, valid_local_time, valid_monday,
 };
 
@@ -20912,6 +20912,57 @@ pub fn plan_payment_confirm(
     Some(PaymentConfirmDraft { req, key })
 }
 
+pub fn can_import_payment(view: &PaymentBatchView) -> bool {
+    can_confirm_payment(view)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentImportDraft {
+    pub req: PaymentImport,
+    pub rows: Vec<PaymentConfirmRow>,
+    pub key: String,
+}
+
+pub fn payment_import_rows(csv: &str) -> Result<Vec<PaymentConfirmRow>, String> {
+    parse_payment_import_csv(csv).map_err(|error| match error {
+        PeopleError::Invalid(message) => message,
+        _ => "Review the bank-result CSV.".to_owned(),
+    })
+}
+
+pub fn plan_payment_import(
+    current: &Option<PaymentImportDraft>,
+    view: &PaymentBatchView,
+    csv: &str,
+) -> Option<PaymentImportDraft> {
+    if !can_import_payment(view) {
+        return None;
+    }
+    let batch = view.batch.as_ref()?;
+    let rows = payment_import_rows(csv).ok()?;
+    let outstanding: Vec<String> = payment_outstanding(view)
+        .iter()
+        .map(|item| item.reference.clone())
+        .collect();
+    if rows
+        .iter()
+        .any(|row| !outstanding.contains(&row.reference))
+    {
+        return None;
+    }
+    let req = PaymentImport {
+        id: batch.id.clone(),
+        csv: csv.to_owned(),
+    };
+    if let Some(held) = current {
+        if held.req.id == req.id && held.rows == rows && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payment-import")?;
+    Some(PaymentImportDraft { req, rows, key })
+}
+
 fn payment_lines_match(lines: &[PaymentConfirmLine], view: &PaymentBatchView) -> bool {
     let wants: Vec<String> = payment_outstanding(view)
         .iter()
@@ -21014,6 +21065,22 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
             match confirm_held.read().clone() {
                 Some(draft) => {
                     let result = p.confirm_payment_batch(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut import_held = use_signal(|| None::<PaymentImportDraft>);
+    let mut import_error = use_signal(String::new);
+    let mut import_text = use_signal(String::new);
+    let eighth = port.clone();
+    let import_res = use_resource(move || {
+        let p = eighth.clone();
+        async move {
+            match import_held.read().clone() {
+                Some(draft) => {
+                    let result = p.import_payment_batch(&draft.req, &draft.key).await;
                     Some((draft, result))
                 }
                 None => None,
@@ -21126,6 +21193,22 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
         _ => None,
     };
     let confirming = confirm_held_now.is_some() && confirm_result.is_none();
+    let import_held_now = import_held.read().clone();
+    let got_import = import_res.read();
+    let import_paired = (*got_import).clone().flatten();
+    let import_result = match (&import_paired, &import_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let import_done = match &import_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let import_call_error = match &import_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let importing = import_held_now.is_some() && import_result.is_none();
     let file_asked = file_for.read().clone();
     let got_file = file_res.read();
     let file_paired = (*got_file).clone().flatten();
@@ -21261,6 +21344,38 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
             }
         })
     };
+    let submit_import = {
+        let view_c = view_now.clone();
+        let res = import_res;
+        Callback::new(move |_: ()| {
+            if import_held.read().is_some() && (*res.read()).is_none() {
+                return;
+            }
+            import_error.set(String::new());
+            let Some(found) = view_c.clone() else {
+                return;
+            };
+            let text = import_text.read().clone();
+            if let Err(message) = payment_import_rows(&text) {
+                import_error.set(message);
+                return;
+            }
+            let held_now = import_held.read().clone();
+            match plan_payment_import(&held_now, &found, &text) {
+                Some(draft) => {
+                    import_held.set(Some(draft));
+                    let mut r = res;
+                    r.restart();
+                }
+                None => {
+                    import_error.set(
+                        "Review the bank-result rows against the outstanding payees, then try again."
+                            .to_owned(),
+                    );
+                }
+            }
+        })
+    };
     let fetch_file = {
         let view_c = view_now.clone();
         let res = file_res;
@@ -21302,6 +21417,10 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
         let mut r = confirm_res;
         r.restart();
     });
+    let retry_import = Callback::new(move |_: ()| {
+        let mut r = import_res;
+        r.restart();
+    });
     let retry_file = Callback::new(move |_: ()| {
         let mut r = file_res;
         r.restart();
@@ -21312,23 +21431,28 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
         retry_held.set(None);
         export_held.set(None);
         confirm_held.set(None);
+        import_held.set(None);
         file_for.set(None);
         confirm_lines.set(Vec::new());
+        import_text.set(String::new());
         create_error.set(String::new());
         approve_error.set(String::new());
         retry_error.set(String::new());
         export_error.set(String::new());
         confirm_error.set(String::new());
+        import_error.set(String::new());
         let mut r = view_res;
         r.restart();
     });
     let format_now = format_text.read().clone();
     let bank_now = bank_text.read().clone();
+    let import_now = import_text.read().clone();
     let create_note = create_error.read().clone();
     let approve_note = approve_error.read().clone();
     let retry_note = retry_error.read().clone();
     let export_note = export_error.read().clone();
     let confirm_note = confirm_error.read().clone();
+    let import_note = import_error.read().clone();
     rsx! {
         section { class: "ppl-card", aria_label: "Payment batch",
             p { class: "ppl-label ppl-section-label", "Payment batch" }
@@ -21584,6 +21708,37 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
                                                     }
                                                     if let Some(error) = &confirm_call_error {
                                                         {fail_block(error, retry_confirm)}
+                                                    }
+                                                    p { class: "ppl-label ppl-section-label", "Import bank-result file" }
+                                                    p { class: "ppl-muted", "Paste synthetic bank results with header reference,status,confirmation_ref,bank_transaction_id,bank_version. Only outstanding or failed payees can be imported." }
+                                                    div { class: "ppl-fields",
+                                                        div { class: "ppl-field",
+                                                            label { class: "ppl-label", r#for: "ppl-pay-import", "Bank-result CSV" }
+                                                            textarea {
+                                                                id: "ppl-pay-import",
+                                                                class: "ppl-input ppl-textarea",
+                                                                value: "{import_now}",
+                                                                placeholder: "reference,status,confirmation_ref,bank_transaction_id,bank_version",
+                                                                oninput: move |event| import_text.set(event.value()),
+                                                            }
+                                                        }
+                                                    }
+                                                    div { class: "ppl-form-actions",
+                                                        button {
+                                                            class: "ppl-btn ppl-btn-ghost",
+                                                            disabled: importing,
+                                                            onclick: move |_| submit_import.call(()),
+                                                            if importing { "Importing…" } else { "Import results" }
+                                                        }
+                                                    }
+                                                    if !import_note.is_empty() {
+                                                        p { class: "ppl-error", role: "alert", "{import_note}" }
+                                                    }
+                                                    if let Some(done) = &import_done {
+                                                        p { class: "ppl-muted", aria_live: "polite", "Imported — confirmed {done.confirmed}, failed {done.failed} — {done.status}. Reload to review remaining items." }
+                                                    }
+                                                    if let Some(error) = &import_call_error {
+                                                        {fail_block(error, retry_import)}
                                                     }
                                                 }
                                             }
@@ -22947,6 +23102,95 @@ mod payment_tests {
         let mut bad_version = ready.clone();
         bad_version[0].bank_version = "0".to_owned();
         assert!(plan_payment_confirm(&None, &exported, &bad_version).is_none());
+    }
+
+    #[test]
+    fn payment_import_gate_matches_confirm() {
+        let exported = view(
+            Some(batch("exported", 3, "user-1", None)),
+            sample_items("outstanding", "failed"),
+        );
+        assert!(can_import_payment(&exported));
+        assert_eq!(can_import_payment(&exported), can_confirm_payment(&exported));
+
+        let draft = view(
+            Some(batch("draft", 1, "user-1", None)),
+            sample_items("outstanding", "outstanding"),
+        );
+        assert!(!can_import_payment(&draft));
+
+        let mut no_perm = exported.clone();
+        no_perm.permissions.retain(|held| held != "finance.pay");
+        assert!(!can_import_payment(&no_perm));
+
+        let mut scoped = exported.clone();
+        scoped.branch_id = Some("branch-1".to_owned());
+        assert!(!can_import_payment(&scoped));
+
+        let settled = view(
+            Some(batch("settled", 5, "user-1", None)),
+            sample_items("settled", "settled"),
+        );
+        assert!(!can_import_payment(&settled));
+
+        let empty = view(None, Vec::new());
+        assert!(!can_import_payment(&empty));
+    }
+
+    #[test]
+    fn payment_import_plan_gates_and_key_replay() {
+        let exported = view(
+            Some(batch("exported", 3, "user-1", None)),
+            sample_items("outstanding", "failed"),
+        );
+        let header = "reference,status,confirmation_ref,bank_transaction_id,bank_version\n";
+        let csv = format!(
+            "{header}PAY-run-1-item-1,confirmed,bank-ref-1,btx-1,2\nPAY-run-1-item-2,failed,,,\n"
+        );
+        let rows = payment_import_rows(&csv).expect("import rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].bank_version, Some(2));
+        assert!(rows[1].confirmation_ref.is_none());
+
+        let first = plan_payment_import(&None, &exported, &csv).expect("import plan");
+        assert_eq!(first.req.id, "batch-1");
+        assert_eq!(first.rows, rows);
+        let replay = plan_payment_import(&Some(first.clone()), &exported, &csv).expect("replay");
+        assert_eq!(replay, first);
+
+        let reformatted = format!(
+            "{header}PAY-run-1-item-1,confirmed,\"bank-ref-1\",btx-1,2\r\nPAY-run-1-item-2,failed,,,\r\n"
+        );
+        let reused = plan_payment_import(&Some(first.clone()), &exported, &reformatted)
+            .expect("reformatted replay");
+        assert_eq!(reused.key, first.key);
+
+        let subset = format!("{header}PAY-run-1-item-2,failed,,,\n");
+        let partial = plan_payment_import(&None, &exported, &subset).expect("subset import");
+        assert_eq!(partial.rows.len(), 1);
+
+        let changed = format!(
+            "{header}PAY-run-1-item-1,confirmed,bank-ref-1,btx-1,3\nPAY-run-1-item-2,failed,,,\n"
+        );
+        let reminted =
+            plan_payment_import(&Some(first.clone()), &exported, &changed).expect("remint");
+        assert_ne!(reminted.key, first.key);
+
+        let unknown_ref = format!("{header}PAY-other,failed,,,\n");
+        assert!(plan_payment_import(&None, &exported, &unknown_ref).is_none());
+
+        let failed_evidence = format!("{header}PAY-run-1-item-2,failed,REF-2,,\n");
+        assert!(plan_payment_import(&None, &exported, &failed_evidence).is_none());
+
+        let duplicate =
+            format!("{header}PAY-run-1-item-1,failed,,,\nPAY-run-1-item-1,failed,,,\n");
+        assert!(plan_payment_import(&None, &exported, &duplicate).is_none());
+        let message = payment_import_rows(&duplicate).expect_err("duplicate message");
+        assert!(message.contains("Duplicate payment reference on row 3"));
+
+        let mut draft_view = exported.clone();
+        draft_view.batch = Some(batch("draft", 1, "user-1", None));
+        assert!(plan_payment_import(&None, &draft_view, &csv).is_none());
     }
 }
 

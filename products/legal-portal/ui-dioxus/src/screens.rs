@@ -96,6 +96,27 @@ pub fn toggle_pin(pinned: &Option<Vec<String>>, share_id: &str) -> Option<Vec<St
     }
 }
 
+pub fn move_pin(pinned: &Option<Vec<String>>, share_id: &str, up: bool) -> Option<Vec<String>> {
+    let list = pinned.as_ref()?;
+    let pin = pin_id(share_id);
+    let at = list.iter().position(|seen| seen == &pin)?;
+    if up {
+        if at == 0 {
+            return None;
+        }
+        let mut next = list.clone();
+        next.swap(at, at - 1);
+        Some(next)
+    } else {
+        if at + 1 >= list.len() {
+            return None;
+        }
+        let mut next = list.clone();
+        next.swap(at, at + 1);
+        Some(next)
+    }
+}
+
 pub fn quick_items(slug: &str, shares: &[Share]) -> Vec<QuickItem> {
     shares
         .iter()
@@ -422,8 +443,16 @@ enum Intent {
     },
 }
 
-fn picked_is(want: &Option<String>, id: &str) -> bool {
-    want.as_deref() == Some(id)
+fn scope_or<'a>(fresh: &'a str, fallback: &'a str) -> &'a str {
+    if fresh.len() == 64
+        && fresh
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        fresh
+    } else {
+        fallback
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -1183,7 +1212,13 @@ pub fn ShareRecord(
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_share(&want).await }
+        async move {
+            if continue_ready(&want) {
+                p.snapshot(Some(&want)).await
+            } else {
+                Err(LegalPortalError::NotFound)
+            }
+        }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -1207,14 +1242,20 @@ pub fn ShareRecord(
             {head("Shared document", &holding_slug)}
             match view((*got).as_ref()) {
                 View::Wait => rsx! { p { class: "lp-muted", "Loading…" } },
+                View::Fail(LegalPortalError::NotFound) => not_found(),
                 View::Fail(error) => fail_block(error, retry),
-                View::Ready(Some(detail)) if detail_matches(detail, &id) => {
-                    detail_block(port.clone(), detail, &command_scope, retry, Some(home_href(&holding_slug)), draft, ask_leave)
+                View::Ready(snapshot) => {
+                    match &snapshot.detail {
+                        Some(detail) if detail_matches(detail, &id) => {
+                            let scope = scope_or(&snapshot.command_scope, &command_scope).to_owned();
+                            detail_block(port.clone(), detail, &scope, retry, Some(home_href(&holding_slug)), draft, ask_leave)
+                        }
+                        Some(_) => rsx! {
+                            p { class: "lp-error", role: "alert", "The shared-document source changed." }
+                        },
+                        None => not_found(),
+                    }
                 }
-                View::Ready(Some(_)) => rsx! {
-                    p { class: "lp-error", role: "alert", "The shared-document source changed." }
-                },
-                View::Ready(None) => not_found(),
             }
             if leave.read().is_some() {
                 { leave_dialog(stay, go) }
@@ -1448,7 +1489,8 @@ fn portal_home(
         let p = second.clone();
         async move {
             match picked.read().clone() {
-                Some(id) => p.get_share(&id).await,
+                Some(id) if continue_ready(&id) => p.snapshot(Some(&id)).await.map(Some),
+                Some(_) => Err(LegalPortalError::NotFound),
                 None => Ok(None),
             }
         }
@@ -1470,6 +1512,18 @@ fn portal_home(
     use_effect(move || {
         let fresh = match &*home.read() {
             Some(Ok(snapshot)) => Some(snapshot.preferences.clone()),
+            _ => None,
+        };
+        if let Some(fresh) = fresh {
+            let cur_version = pref.read().as_ref().map(|cur| cur.version);
+            if cur_version.is_none_or(|version| fresh.version > version) {
+                pref.set(Some(fresh));
+            }
+        }
+    });
+    use_effect(move || {
+        let fresh = match &*record.read() {
+            Some(Ok(Some(snapshot))) => Some(snapshot.preferences.clone()),
             _ => None,
         };
         if let Some(fresh) = fresh {
@@ -1543,6 +1597,27 @@ fn portal_home(
         let mut s = saved;
         s.restart();
     });
+    let reorder = Callback::new(move |(id, up): (String, bool)| {
+        if pin_intent.read().is_some() {
+            return;
+        }
+        let Some(cur) = pref.read().clone() else {
+            return;
+        };
+        let Some(next) = move_pin(&cur.pinned_ids, &id, up) else {
+            return;
+        };
+        pin_error.set(String::new());
+        pin_notice.set(String::new());
+        pin_intent.set(Some(PreferenceInput {
+            pinned_ids: Some(next),
+            expected_version: cur.version,
+        }));
+        let mut s = saved;
+        s.restart();
+    });
+    let move_up = Callback::new(move |id: String| reorder.call((id, true)));
+    let move_down = Callback::new(move |id: String| reorder.call((id, false)));
     let pin_saving = pin_intent.read().is_some() && (*saved.read()).is_none();
     let got = home.read();
     let retry_home = Callback::new(move |_: ()| {
@@ -1575,17 +1650,34 @@ fn portal_home(
                 View::Wait => rsx! { p { class: "lp-muted", "Loading…" } },
                 View::Fail(error) => fail_block(error, retry_home),
                 View::Ready(snapshot) => rsx! {
-                    {home_block(snapshot, &slug_now, want.clone(), open, pref_now.as_ref().unwrap_or(&snapshot.preferences), pin_saving, pin_notice_now, pin_error_now, toggle, draft, ask_leave)}
+                    {home_block(snapshot, &slug_now, want.clone(), open, pref_now.as_ref().unwrap_or(&snapshot.preferences), pin_saving, pin_notice_now, pin_error_now, toggle, move_up, move_down, draft, ask_leave)}
                     match (&want, (*got_record).as_ref()) {
-                        (Some(id), Some(Ok(Some(detail))))
-                            if picked_is(&want, id) && detail_matches(detail, id) =>
+                        (Some(id), Some(Ok(Some(picked_snapshot))))
+                            if picked_snapshot
+                                .detail
+                                .as_ref()
+                                .is_some_and(|detail| detail_matches(detail, id)) =>
                         {
-                            detail_block(port.clone(), detail, &snapshot.command_scope, retry_both, None, draft, ask_leave)
+                            let detail_scope = scope_or(
+                                &picked_snapshot.command_scope,
+                                &snapshot.command_scope,
+                            )
+                            .to_owned();
+                            match &picked_snapshot.detail {
+                                Some(detail) => detail_block(port.clone(), detail, &detail_scope, retry_both, None, draft, ask_leave),
+                                None => not_found(),
+                            }
+                        }
+                        (Some(_), Some(Ok(Some(picked_snapshot))))
+                            if picked_snapshot.detail.is_none() =>
+                        {
+                            not_found()
                         }
                         (Some(_), Some(Ok(Some(_)))) => rsx! {
                             p { class: "lp-error", role: "alert", "The shared-document source changed." }
                         },
                         (Some(_), Some(Ok(None))) => not_found(),
+                        (Some(_), Some(Err(LegalPortalError::NotFound))) => not_found(),
                         (Some(_), Some(Err(error))) => fail_block(error, retry_record),
                         (Some(_), None) => rsx! { p { class: "lp-muted", "Opening shared document…" } },
                         (None, _) => rsx! {},
@@ -1609,6 +1701,8 @@ fn home_block(
     notice: String,
     error: String,
     toggle: Callback<String>,
+    move_up: Callback<String>,
+    move_down: Callback<String>,
     draft: Signal<bool>,
     leave: Callback<Leave>,
 ) -> Element {
@@ -1631,11 +1725,15 @@ fn home_block(
                     {
                         let open_id = row.id.clone();
                         let pin_share = row.id.clone();
+                        let move_up_share = row.id.clone();
+                        let move_down_share = row.id.clone();
                         let pressed = preference
                             .pinned_ids
                             .as_ref()
                             .is_some_and(|list| list.contains(&pin_id(&row.id)));
                         let can_toggle = toggle_pin(&preference.pinned_ids, &row.id).is_some();
+                        let can_up = move_pin(&preference.pinned_ids, &row.id, true).is_some();
+                        let can_down = move_pin(&preference.pinned_ids, &row.id, false).is_some();
                         let pin_label = if pressed {
                             format!("Unpin {}", row.title)
                         } else {
@@ -1657,13 +1755,29 @@ fn home_block(
                                     onclick: move |_| toggle.call(pin_share.clone()),
                                     if pressed { "Unpin" } else { "Pin" }
                                 }
+                                if pressed {
+                                    button {
+                                        class: "lp-btn lp-btn-ghost lp-pin",
+                                        disabled: saving || !can_up,
+                                        aria_label: "Move up: {row.title}",
+                                        onclick: move |_| move_up.call(move_up_share.clone()),
+                                        "Move up"
+                                    }
+                                    button {
+                                        class: "lp-btn lp-btn-ghost lp-pin",
+                                        disabled: saving || !can_down,
+                                        aria_label: "Move down: {row.title}",
+                                        onclick: move |_| move_down.call(move_down_share.clone()),
+                                        "Move down"
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
             if !snapshot.shares.is_empty() {
-                p { class: "lp-meta", "Pin a document to keep it first in quick access." }
+                p { class: "lp-meta", "Pin a document to keep it first in quick access. Use Move up and Move down to arrange pinned shortcuts." }
             }
             if !items.is_empty() {
                 div { class: "lp-list", aria_label: "Quick access",
@@ -1697,7 +1811,9 @@ fn home_block(
 
 #[cfg(test)]
 mod tests {
-    use super::{Leave, billing_is_dirty, draft_dirty, guarded_leave, needs_leave_confirm};
+    use super::{
+        Leave, billing_is_dirty, draft_dirty, guarded_leave, move_pin, needs_leave_confirm, pin_id,
+    };
 
     #[test]
     fn draft_dirty_mirrors_legacy_truthiness() {
@@ -1734,5 +1850,23 @@ mod tests {
         assert!(!needs_leave_confirm(true, Some("s1"), "s1"));
         assert!(needs_leave_confirm(true, Some("s1"), "s2"));
         assert!(needs_leave_confirm(true, None, "s1"));
+    }
+
+    #[test]
+    fn move_pin_swaps_neighbours_and_stops_at_ends() {
+        let pins = Some(vec![pin_id("s1"), pin_id("s2"), pin_id("s3")]);
+        assert_eq!(
+            move_pin(&pins, "s2", true),
+            Some(vec![pin_id("s2"), pin_id("s1"), pin_id("s3")])
+        );
+        assert_eq!(
+            move_pin(&pins, "s2", false),
+            Some(vec![pin_id("s1"), pin_id("s3"), pin_id("s2")])
+        );
+        assert_eq!(move_pin(&pins, "s1", true), None);
+        assert_eq!(move_pin(&pins, "s3", false), None);
+        assert_eq!(move_pin(&pins, "missing", true), None);
+        assert_eq!(move_pin(&None, "s1", true), None);
+        assert_eq!(move_pin(&Some(vec![pin_id("s1")]), "s1", false), None);
     }
 }

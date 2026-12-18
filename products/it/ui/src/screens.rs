@@ -33,8 +33,9 @@ use crate::readiness::{
     pending_gate_count,
 };
 use crate::directory::{
-    DirCase, DirChange, DirConnection, DirFut, DirJob, DirPreview, DirReceipt, DirRefresh,
-    DirSubmit, DirectoryData, DirectoryList, DirectoryPort, directory_grant,
+    DirCase, DirChange, DirConnection, DirConnectionInput, DirFut, DirJob, DirPreview,
+    DirReceipt, DirRefresh, DirSaveReceipt, DirSubmit, DirTestReceipt, DirectoryData,
+    DirectoryList, DirectoryPort, directory_grant,
 };
 use crate::resources::{
     ResApply, ResFut, ResOperation, ResPackage, ResPreview, ResProvisioning, ResReceipt,
@@ -1767,6 +1768,38 @@ impl DirectoryPort for DirectoryBridge {
         key: &'a str,
     ) -> DirFut<'a, DirReceipt> {
         self.0.apply_directory_review(job, decision, key)
+    }
+
+    fn save_connection<'a>(
+        &'a self,
+        input: &'a DirConnectionInput,
+        key: &'a str,
+    ) -> DirFut<'a, DirSaveReceipt> {
+        self.0.save_directory_connection(input, key)
+    }
+
+    fn test_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirTestReceipt> {
+        self.0.test_directory_connection(connection, key)
+    }
+
+    fn activate_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirReceipt> {
+        self.0.activate_directory_connection(connection, key)
+    }
+
+    fn disable_connection<'a>(
+        &'a self,
+        connection: &'a DirConnection,
+        key: &'a str,
+    ) -> DirFut<'a, DirReceipt> {
+        self.0.disable_directory_connection(connection, key)
     }
 
     fn scope_stamp(&self) -> String {

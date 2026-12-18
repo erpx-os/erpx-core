@@ -477,6 +477,50 @@ pub struct PromiseDetail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseHistoryEntry {
+    pub id: String,
+    pub order_id: String,
+    pub order_version: i64,
+    pub kind: String,
+    pub confirmation_date: String,
+    pub supplier_reference: String,
+    pub evidence: String,
+    pub recorded_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseScheduleLine {
+    pub id: String,
+    pub promise_id: String,
+    pub order_line_id: String,
+    pub ordinal: i64,
+    pub quantity_milli: i64,
+    pub fulfilled_snapshot_milli: i64,
+    pub promised_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseOpenLine {
+    pub id: String,
+    pub promise_id: String,
+    pub order_line_id: String,
+    pub ordinal: i64,
+    pub quantity_milli: i64,
+    pub fulfilled_snapshot_milli: i64,
+    pub promised_date: String,
+    pub description: String,
+    pub remaining_milli: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseHistory {
+    pub order_id: String,
+    pub history: Vec<PromiseHistoryEntry>,
+    pub schedule: Vec<PromiseScheduleLine>,
+    pub open: Vec<PromiseOpenLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromiseRecordLine {
     pub order_line_id: String,
     pub quantity: String,
@@ -924,6 +968,31 @@ pub struct PurchaseOrderTransitionReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseOrderSaveLine {
+    pub product_id: String,
+    pub quantity: String,
+    pub price: String,
+    pub tax_bps: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseOrderSaveInput {
+    pub party_id: String,
+    pub warehouse_id: Option<String>,
+    pub order_date: String,
+    pub due_date: String,
+    pub note: String,
+    pub lines: Vec<PurchaseOrderSaveLine>,
+    pub expected_version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseOrderSaveReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReceiptSourceOrder {
     pub id: String,
     pub number: String,
@@ -1299,6 +1368,22 @@ pub struct QualityCancelInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityDispositionInput {
+    pub expected_version: i64,
+    pub disposition_date: String,
+    pub quantity: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualityDispositionReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub count_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QualityReceipt {
     pub id: String,
     pub status: String,
@@ -1638,6 +1723,13 @@ pub trait SupplyPort: Send + Sync {
             ))
         })
     }
+    fn get_promise_history<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<PromiseHistory>> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "supplier promise history is not supported by this port".to_owned(),
+            ))
+        })
+    }
     fn list_transfers<'a>(&'a self) -> Fut<'a, TransferPage> {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
@@ -1781,6 +1873,18 @@ pub trait SupplyPort: Send + Sync {
             ))
         })
     }
+    fn save_purchase_order<'a>(
+        &'a self,
+        _id: Option<&'a str>,
+        _input: &'a PurchaseOrderSaveInput,
+        _key: &'a str,
+    ) -> Fut<'a, PurchaseOrderSaveReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "saving purchase orders is not supported by this port".to_owned(),
+            ))
+        })
+    }
     fn get_receipt_source<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<ReceiptSource>> {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
@@ -1915,6 +2019,18 @@ pub trait SupplyPort: Send + Sync {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
                 "cancelling quality holds is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn dispose_quality_hold<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a QualityDispositionInput,
+        _key: &'a str,
+    ) -> Fut<'a, QualityDispositionReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "requesting quality disposition is not supported by this port".to_owned(),
             ))
         })
     }
@@ -3104,6 +3220,207 @@ fn promise_line_of(row: &Value, order_id: &str) -> Option<PromiseLine> {
         return None;
     }
     Some(item)
+}
+
+fn promise_history_entry_of(row: &Value, want: &str) -> Option<PromiseHistoryEntry> {
+    let id = req_text(row, "id")?;
+    let supplier_id = req_text(row, "supplier_id")?;
+    let recorded_by = req_text(row, "recorded_by")?;
+    let currency = req_text(row, "currency")?;
+    let required_date = req_text(row, "required_date")?;
+    let kind = req_text(row, "kind")?;
+    let confirmation_date = req_text(row, "confirmation_date")?;
+    let supplier_reference = req_text(row, "supplier_reference")?;
+    let evidence = req_text(row, "evidence")?;
+    let entry = PromiseHistoryEntry {
+        id,
+        order_id: req_text(row, "order_id")?,
+        order_version: req_minor(row, "order_version")?,
+        kind,
+        confirmation_date,
+        supplier_reference,
+        evidence,
+        recorded_by,
+    };
+    if entry.order_id != want
+        || !promise_id_ok(&entry.id)
+        || !promise_id_ok(&supplier_id)
+        || !promise_id_ok(&entry.recorded_by)
+        || !(1..=MAX_SAFE).contains(&entry.order_version)
+        || !bounded_at_least_zero(req_minor(row, "created_at")?)
+        || currency.len() != 3
+        || !currency.bytes().all(|byte| byte.is_ascii_uppercase())
+        || !valid_date(&required_date)
+        || !matches!(entry.kind.as_str(), "confirmed" | "withdrawn")
+        || !valid_date(&entry.confirmation_date)
+        || !(3..=160).contains(&entry.supplier_reference.chars().count())
+        || entry.supplier_reference.trim() != entry.supplier_reference
+        || !(5..=2000).contains(&entry.evidence.chars().count())
+        || entry.evidence.trim() != entry.evidence
+    {
+        return None;
+    }
+    Some(entry)
+}
+
+fn promise_schedule_line_of(row: &Value) -> Option<PromiseScheduleLine> {
+    let line = PromiseScheduleLine {
+        id: req_text(row, "id")?,
+        promise_id: req_text(row, "promise_id")?,
+        order_line_id: req_text(row, "order_line_id")?,
+        ordinal: req_minor(row, "ordinal")?,
+        quantity_milli: req_minor(row, "quantity_milli")?,
+        fulfilled_snapshot_milli: req_minor(row, "fulfilled_snapshot_milli")?,
+        promised_date: req_text(row, "promised_date")?,
+    };
+    if !promise_id_ok(&line.id)
+        || !promise_id_ok(&line.order_line_id)
+        || !(0..=1_000_000).contains(&line.ordinal)
+        || !(1..=MAX_SAFE).contains(&line.quantity_milli)
+        || !bounded_at_least_zero(line.fulfilled_snapshot_milli)
+        || !valid_date(&line.promised_date)
+    {
+        return None;
+    }
+    Some(line)
+}
+
+fn promise_open_line_of(row: &Value, want: &str) -> Option<PromiseOpenLine> {
+    let id = req_text(row, "id")?;
+    let promise_id = req_text(row, "promise_id")?;
+    let order_line_id = req_text(row, "order_line_id")?;
+    let branch_id = req_text(row, "branch_id")?;
+    let department_id = match row.get("department_id") {
+        Some(Value::Null) => None,
+        Some(Value::String(value)) if promise_id_ok(value) => Some(value.clone()),
+        _ => return None,
+    };
+    let order_number = req_text(row, "order_number")?;
+    let order_state = req_text(row, "order_state")?;
+    let product_id = req_text(row, "product_id")?;
+    let description = req_text(row, "description")?;
+    let line = PromiseOpenLine {
+        id,
+        promise_id,
+        order_line_id,
+        ordinal: req_minor(row, "ordinal")?,
+        quantity_milli: req_minor(row, "quantity_milli")?,
+        fulfilled_snapshot_milli: req_minor(row, "fulfilled_snapshot_milli")?,
+        promised_date: req_text(row, "promised_date")?,
+        description,
+        remaining_milli: req_minor(row, "remaining_milli")?,
+    };
+    if req_text(row, "order_id").as_deref() != Some(want)
+        || !promise_id_ok(&branch_id)
+        || department_id.is_some_and(|value| !promise_id_ok(&value))
+        || order_number.is_empty()
+        || order_number.chars().count() > 200
+        || !matches!(
+            order_state.as_str(),
+            "draft" | "submitted" | "confirmed" | "partially_fulfilled" | "fulfilled"
+                | "converted" | "cancelled"
+        )
+        || !promise_id_ok(&product_id)
+        || line.description.is_empty()
+        || line.description.chars().count() > 2000
+        || !(0..=1_000_000).contains(&line.ordinal)
+        || !(1..=MAX_SAFE).contains(&line.quantity_milli)
+        || !bounded_at_least_zero(line.fulfilled_snapshot_milli)
+        || !valid_date(&line.promised_date)
+        || !bounded_at_least_zero(req_minor(row, "fulfilled_milli")?)
+        || !bounded_at_least_zero(req_minor(row, "prior_quantity")?)
+        || !bounded_at_least_zero(line.remaining_milli)
+        || line.remaining_milli > line.quantity_milli
+    {
+        return None;
+    }
+    Some(line)
+}
+
+fn promise_history_of(data: &Value, want: &str) -> Result<PromiseHistory, SupplyError> {
+    let malformed = || SupplyError::Unavailable("malformed supplier promise history".into());
+    let mut history = Vec::new();
+    for row in data
+        .get("history")
+        .and_then(Value::as_array)
+        .ok_or_else(|| SupplyError::Unavailable("missing history".into()))?
+    {
+        let entry = promise_history_entry_of(row, want).ok_or_else(malformed)?;
+        if history.iter().any(|seen: &PromiseHistoryEntry| seen.id == entry.id) {
+            return Err(malformed());
+        }
+        history.push(entry);
+    }
+    if history.len() > 1000 {
+        return Err(malformed());
+    }
+    let mut schedule = Vec::new();
+    for row in data
+        .get("schedule")
+        .and_then(Value::as_array)
+        .ok_or_else(|| SupplyError::Unavailable("missing schedule".into()))?
+    {
+        let line = promise_schedule_line_of(row).ok_or_else(malformed)?;
+        let header = history
+            .iter()
+            .find(|entry| entry.id == line.promise_id)
+            .ok_or_else(malformed)?;
+        if header.kind != "confirmed" || line.promised_date < header.confirmation_date {
+            return Err(malformed());
+        }
+        if schedule
+            .iter()
+            .any(|seen: &PromiseScheduleLine| seen.id == line.id)
+        {
+            return Err(malformed());
+        }
+        schedule.push(line);
+    }
+    if schedule.len() > 10_000 {
+        return Err(malformed());
+    }
+    let mut open = Vec::new();
+    for row in data
+        .get("open")
+        .and_then(Value::as_array)
+        .ok_or_else(|| SupplyError::Unavailable("missing open".into()))?
+    {
+        let line = promise_open_line_of(row, want).ok_or_else(malformed)?;
+        let header = history
+            .iter()
+            .find(|entry| entry.id == line.promise_id)
+            .ok_or_else(malformed)?;
+        let scheduled = schedule
+            .iter()
+            .find(|seen| seen.id == line.id)
+            .ok_or_else(malformed)?;
+        if header.kind != "confirmed"
+            || scheduled.promise_id != line.promise_id
+            || scheduled.order_line_id != line.order_line_id
+            || scheduled.ordinal != line.ordinal
+            || scheduled.quantity_milli != line.quantity_milli
+            || scheduled.fulfilled_snapshot_milli != line.fulfilled_snapshot_milli
+            || scheduled.promised_date != line.promised_date
+        {
+            return Err(malformed());
+        }
+        if open
+            .iter()
+            .any(|seen: &PromiseOpenLine| seen.id == line.id)
+        {
+            return Err(malformed());
+        }
+        open.push(line);
+    }
+    if open.len() > 10_000 {
+        return Err(malformed());
+    }
+    Ok(PromiseHistory {
+        order_id: want.to_owned(),
+        history,
+        schedule,
+        open,
+    })
 }
 
 fn promise_quantity_ok(value: &str) -> bool {
@@ -5177,6 +5494,151 @@ fn po_transition_receipt_of(
     Ok(PurchaseOrderTransitionReceipt { id: rid, state, version })
 }
 
+fn po_price_minor(value: &str) -> Option<i64> {
+    let (head, tail) = match value.split_once('.') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (value, None),
+    };
+    if head.is_empty()
+        || head.len() > 15
+        || !head.bytes().all(|byte| byte.is_ascii_digit())
+        || tail.is_some_and(|fraction| {
+            fraction.is_empty()
+                || fraction.len() > 2
+                || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
+        return None;
+    }
+    let whole: i64 = head.parse().ok()?;
+    let fraction = tail.unwrap_or("");
+    let scaled: i64 = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse::<i64>().ok()? * 10_i64.pow((2 - fraction.len()) as u32)
+    };
+    let minor = whole.checked_mul(100)?.checked_add(scaled)?;
+    (0..=MAX_SAFE).contains(&minor).then_some(minor)
+}
+
+fn po_save_body(input: &PurchaseOrderSaveInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    let party_id = input.party_id.trim();
+    if !valid_stock_id(party_id) {
+        return Err(invalid("Choose a supplier."));
+    }
+    let warehouse_id = match &input.warehouse_id {
+        Some(value) => {
+            let trimmed = value.trim();
+            if !valid_stock_id(trimmed) {
+                return Err(invalid("Choose a warehouse for stock items."));
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
+    let order_date = input.order_date.trim();
+    if !valid_date(order_date) {
+        return Err(invalid("Order date needs to be YYYY-MM-DD."));
+    }
+    let due_date = input.due_date.trim();
+    if !valid_date(due_date) {
+        return Err(invalid("Due date needs to be YYYY-MM-DD."));
+    }
+    if due_date < order_date {
+        return Err(invalid("Due date must be on or after order date."));
+    }
+    let note = input.note.trim();
+    if note.chars().count() > 2000
+        || note
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+    {
+        return Err(invalid("Note needs at most 2000 characters."));
+    }
+    if input.lines.is_empty() || input.lines.len() > 20 {
+        return Err(invalid("A purchase order needs between 1 and 20 lines."));
+    }
+    if let Some(expected) = input.expected_version {
+        if !(1..=MAX_SAFE).contains(&expected) {
+            return Err(invalid("Refresh the purchase order before saving."));
+        }
+    }
+    let mut seen: Vec<&str> = Vec::with_capacity(input.lines.len());
+    let mut lines = Vec::with_capacity(input.lines.len());
+    for line in &input.lines {
+        let product_id = line.product_id.trim();
+        if !valid_stock_id(product_id) {
+            return Err(invalid("Choose a product for every line."));
+        }
+        if seen.contains(&product_id) {
+            return Err(invalid("Use one line per product."));
+        }
+        seen.push(product_id);
+        let quantity = line.quantity.trim();
+        if receipt_milli(quantity).is_none() {
+            return Err(invalid(
+                "Quantity must be positive with up to three decimal places.",
+            ));
+        }
+        let price = line.price.trim();
+        if po_price_minor(price).is_none() {
+            return Err(invalid("Price needs up to two decimal places."));
+        }
+        if !(0..=10000).contains(&line.tax_bps) {
+            return Err(invalid(
+                "Tax rate must be between 0 and 10000 basis points.",
+            ));
+        }
+        lines.push(serde_json::json!({
+            "productId": product_id,
+            "quantity": quantity,
+            "price": price,
+            "taxBps": line.tax_bps,
+        }));
+    }
+    let mut body = serde_json::json!({
+        "kind": "purchase",
+        "partyId": party_id,
+        "orderDate": order_date,
+        "dueDate": due_date,
+        "note": note,
+        "lines": lines,
+    });
+    if let Some(value) = warehouse_id {
+        body["warehouseId"] = Value::String(value);
+    }
+    if let Some(expected) = input.expected_version {
+        body["expectedVersion"] = serde_json::json!(expected);
+    }
+    Ok(body.to_string())
+}
+
+fn po_save_receipt_of(
+    data: &Value,
+    want_id: &str,
+    want_version: i64,
+) -> Result<PurchaseOrderSaveReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed purchase order receipt".into());
+    let object = data.as_object().ok_or_else(bad)?;
+    if object.len() != 2 {
+        return Err(bad());
+    }
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    if rid != want_id
+        || !valid_stock_id(&rid)
+        || version != want_version
+        || !(1..=MAX_SAFE).contains(&version)
+    {
+        return Err(bad());
+    }
+    Ok(PurchaseOrderSaveReceipt { id: rid, version })
+}
+
 fn po_line_of(row: &Value, order_id: &str) -> Option<PurchaseOrderDetailLine> {
     let item = PurchaseOrderDetailLine {
         id: req_text(row, "id")?,
@@ -6475,6 +6937,69 @@ fn quality_cancel_body(input: &QualityCancelInput, key: &str) -> Result<String, 
     .to_string())
 }
 
+fn quality_disposition_body(
+    input: &QualityDispositionInput,
+    key: &str,
+) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid(
+            "Refresh the quality hold before requesting disposal.",
+        ));
+    }
+    let disposition_date = input.disposition_date.trim();
+    if !valid_date(disposition_date) {
+        return Err(invalid("Choose a valid disposition date."));
+    }
+    let quantity = input.quantity.trim();
+    if !valid_quantity_shape(quantity) || receipt_milli(quantity).is_none() {
+        return Err(invalid("Enter a positive quantity to scrap."));
+    }
+    let reason = quality_reason(&input.reason, 5)
+        .ok_or_else(|| invalid("Enter a scrap reason between 5 and 2000 characters."))?;
+    Ok(serde_json::json!({
+        "expectedVersion": input.expected_version,
+        "attachmentSetIds": Vec::<String>::new(),
+        "dispositionDate": disposition_date,
+        "quantity": quantity,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn quality_disposition_receipt_of(
+    data: &Value,
+    hold_id: &str,
+) -> Result<QualityDispositionReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed quality disposition receipt".into());
+    let object = data.as_object().ok_or_else(bad)?;
+    if object.len() != 4 {
+        return Err(bad());
+    }
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let status = req_text(data, "status").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    let count_id = req_text(data, "countId").ok_or_else(bad)?;
+    if !valid_stock_id(&rid)
+        || rid != hold_id
+        || status.is_empty()
+        || status.len() > 40
+        || !(1..=MAX_SAFE).contains(&version)
+        || !valid_stock_id(&count_id)
+    {
+        return Err(bad());
+    }
+    Ok(QualityDispositionReceipt {
+        id: rid,
+        status,
+        version,
+        count_id,
+    })
+}
+
 fn quality_receipt_of(data: &Value, hold_id: Option<&str>) -> Result<QualityReceipt, SupplyError> {
     let bad = || SupplyError::Unavailable("malformed quality receipt".into());
     let rid = req_text(data, "id").ok_or_else(bad)?;
@@ -7339,6 +7864,25 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
         })
     }
 
+    fn get_promise_history<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PromiseHistory>> {
+        Box::pin(async move {
+            if !promise_id_ok(id) {
+                return Err(SupplyError::Invalid(
+                    "Use a current purchase order.".to_owned(),
+                ));
+            }
+            let suffix = format!(
+                "/procurement/purchase-orders/{}/supplier-promises",
+                escape(id)
+            );
+            let Some(reply) = self.get_opt(&suffix, &["PURCHASE_ORDER_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            Ok(Some(promise_history_of(&data, id)?))
+        })
+    }
+
     fn record_promise<'a>(
         &'a self,
         id: &'a str,
@@ -7819,6 +8363,49 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             po_transition_receipt_of(&data, &id, &input)
         })
     }
+    fn save_purchase_order<'a>(
+        &'a self,
+        id: Option<&'a str>,
+        input: &'a PurchaseOrderSaveInput,
+        key: &'a str,
+    ) -> Fut<'a, PurchaseOrderSaveReceipt> {
+        let id = id.map(str::to_owned);
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if let Some(value) = &id {
+                if !valid_stock_id(value) || input.expected_version.is_none() {
+                    return Err(SupplyError::Invalid(
+                        "Refresh the purchase order before saving.".to_owned(),
+                    ));
+                }
+            } else if input.expected_version.is_some() {
+                return Err(SupplyError::Invalid(
+                    "Refresh the purchase order before saving.".to_owned(),
+                ));
+            }
+            let body = po_save_body(&input, &key)?;
+            let want_version = match input.expected_version {
+                Some(version) => version.checked_add(1).ok_or_else(|| {
+                    SupplyError::Invalid(
+                        "Refresh the purchase order before saving.".to_owned(),
+                    )
+                })?,
+                None => 1,
+            };
+            let want_id = match &id {
+                Some(value) => value.clone(),
+                None => format!("order-{key}"),
+            };
+            let suffix = match &id {
+                Some(value) => format!("/commerce/orders/{}", escape(value)),
+                None => "/commerce/orders".to_owned(),
+            };
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            po_save_receipt_of(&data, &want_id, want_version)
+        })
+    }
     fn get_receipt_source<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ReceiptSource>> {
         Box::pin(async move {
             if !valid_stock_id(id) {
@@ -8130,6 +8717,28 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let reply = self.post(&suffix, &body, &key)?;
             let data = data_of(&reply.body)?;
             quality_receipt_of(&data, Some(&id))
+        })
+    }
+    fn dispose_quality_hold<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a QualityDispositionInput,
+        key: &'a str,
+    ) -> Fut<'a, QualityDispositionReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the quality hold before requesting disposal.".to_owned(),
+                ));
+            }
+            let body = quality_disposition_body(&input, &key)?;
+            let suffix = format!("/quality/{}/disposition", escape(&id));
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            quality_disposition_receipt_of(&data, &id)
         })
     }
     fn get_posting_setup<'a>(&'a self) -> Fut<'a, PostingSetupView> {
@@ -8627,6 +9236,413 @@ mod tests {
         assert!(po_transition_receipt_of(&stale, "order-1", &approve).is_err());
     }
 
+    fn po_save_input() -> PurchaseOrderSaveInput {
+        PurchaseOrderSaveInput {
+            party_id: "party-1".to_owned(),
+            warehouse_id: Some("warehouse-1".to_owned()),
+            order_date: "2026-12-20".to_owned(),
+            due_date: "2026-12-27".to_owned(),
+            note: "Weekly restock".to_owned(),
+            lines: vec![
+                PurchaseOrderSaveLine {
+                    product_id: "product-1".to_owned(),
+                    quantity: "2.5".to_owned(),
+                    price: "12.50".to_owned(),
+                    tax_bps: 700,
+                },
+                PurchaseOrderSaveLine {
+                    product_id: "product-2".to_owned(),
+                    quantity: "1".to_owned(),
+                    price: "0".to_owned(),
+                    tax_bps: 0,
+                },
+            ],
+            expected_version: None,
+        }
+    }
+
+    #[test]
+    fn po_save_body_and_receipt_match() {
+        let key = "supply-po-0123456789abcdef0123456789abcdef-1";
+        let body = po_save_body(&po_save_input(), key).expect("create body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["kind"], "purchase");
+        assert_eq!(value["partyId"], "party-1");
+        assert_eq!(value["warehouseId"], "warehouse-1");
+        assert_eq!(value["orderDate"], "2026-12-20");
+        assert_eq!(value["dueDate"], "2026-12-27");
+        assert_eq!(value["note"], "Weekly restock");
+        assert!(value.get("expectedVersion").is_none());
+        assert!(value.get("priceListId").is_none());
+        assert!(value.get("discountReason").is_none());
+        assert!(value.get("requestId").is_none());
+        assert!(value.get("rfqId").is_none());
+        let lines = value["lines"].as_array().expect("lines");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["productId"], "product-1");
+        assert_eq!(lines[0]["quantity"], "2.5");
+        assert_eq!(lines[0]["price"], "12.50");
+        assert_eq!(lines[0]["taxBps"], 700);
+        assert_eq!(lines[0].as_object().map(|object| object.len()), Some(4));
+        let mut revise = po_save_input();
+        revise.warehouse_id = None;
+        revise.expected_version = Some(2);
+        let body = po_save_body(&revise, key).expect("revise body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value["expectedVersion"], 2);
+        assert!(value.get("warehouseId").is_none());
+        let created = serde_json::json!({ "id": format!("order-{key}"), "version": 1 });
+        let receipt = po_save_receipt_of(&created, &format!("order-{key}"), 1).expect("create receipt");
+        assert_eq!(receipt.version, 1);
+        let updated = serde_json::json!({ "id": "order-1", "version": 3 });
+        let receipt = po_save_receipt_of(&updated, "order-1", 3).expect("revise receipt");
+        assert_eq!(receipt.id, "order-1");
+        let extra = serde_json::json!({ "id": "order-1", "version": 3, "state": "draft" });
+        assert!(matches!(
+            po_save_receipt_of(&extra, "order-1", 3),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let stale = serde_json::json!({ "id": "order-1", "version": 2 });
+        assert!(po_save_receipt_of(&stale, "order-1", 3).is_err());
+        let wrong = serde_json::json!({ "id": "order-9", "version": 3 });
+        assert!(po_save_receipt_of(&wrong, "order-1", 3).is_err());
+    }
+
+    #[test]
+    fn po_save_body_rejects_invalid_shapes_locally() {
+        let key = "supply-po-0123456789abcdef0123456789abcdef-1";
+        assert!(matches!(
+            po_save_body(&po_save_input(), "short"),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut dup = po_save_input();
+        dup.lines[1].product_id = "product-1".to_owned();
+        assert!(matches!(
+            po_save_body(&dup, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut zero_qty = po_save_input();
+        zero_qty.lines[0].quantity = "0".to_owned();
+        assert!(matches!(
+            po_save_body(&zero_qty, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut long_qty = po_save_input();
+        long_qty.lines[0].quantity = "1.2345".to_owned();
+        assert!(matches!(
+            po_save_body(&long_qty, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad_price = po_save_input();
+        bad_price.lines[0].price = "12.345".to_owned();
+        assert!(matches!(
+            po_save_body(&bad_price, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad_tax = po_save_input();
+        bad_tax.lines[0].tax_bps = 10001;
+        assert!(matches!(
+            po_save_body(&bad_tax, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut early_due = po_save_input();
+        early_due.due_date = "2026-12-19".to_owned();
+        assert!(matches!(
+            po_save_body(&early_due, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut empty_warehouse = po_save_input();
+        empty_warehouse.warehouse_id = Some(String::new());
+        assert!(matches!(
+            po_save_body(&empty_warehouse, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut empty_party = po_save_input();
+        empty_party.party_id = String::new();
+        assert!(matches!(
+            po_save_body(&empty_party, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut no_lines = po_save_input();
+        no_lines.lines = Vec::new();
+        assert!(matches!(
+            po_save_body(&no_lines, key),
+            Err(SupplyError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn http_save_purchase_order_create_update_and_errors() {
+        let key = "supply-po-0123456789abcdef0123456789abcdef-1";
+        let create_body = format!("{{\"data\":{{\"id\":\"order-{key}\",\"version\":1}}}}");
+        let rec = PostRec::new(200, &create_body);
+        let port = post_http(rec.clone());
+        let receipt = run(port.save_purchase_order(None, &po_save_input(), key)).expect("create order");
+        assert_eq!(receipt.id, format!("order-{key}"));
+        assert_eq!(receipt.version, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0].1.ends_with("/commerce/orders"), "{}", calls[0].1);
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == key));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["kind"], "purchase");
+        assert_eq!(sent["partyId"], "party-1");
+        assert!(sent.get("expectedVersion").is_none());
+        let mut revise = po_save_input();
+        revise.expected_version = Some(2);
+        revise.note = "Revised restock".to_owned();
+        let rec = PostRec::new(200, "{\"data\":{\"id\":\"order-1\",\"version\":3}}");
+        let port = post_http(rec.clone());
+        let receipt = run(port.save_purchase_order(Some("order-1"), &revise, key)).expect("revise order");
+        assert_eq!(receipt.version, 3);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/commerce/orders/order-1"), "{}", calls[0].1);
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["expectedVersion"], 2);
+        assert_eq!(sent["note"], "Revised restock");
+        let idle = PostRec::new(200, "{}");
+        let port = post_http(idle.clone());
+        let mut versioned_create = po_save_input();
+        versioned_create.expected_version = Some(1);
+        assert!(matches!(
+            run(port.save_purchase_order(None, &versioned_create, key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.save_purchase_order(Some("order-1"), &po_save_input(), key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut dup = po_save_input();
+        dup.lines[1].product_id = "product-1".to_owned();
+        assert!(matches!(
+            run(port.save_purchase_order(None, &dup, key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        assert!(idle.calls().is_empty());
+        let denied = PostRec::new(
+            403,
+            "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"Denied.\"}}",
+        );
+        assert_eq!(
+            run(post_http(denied).save_purchase_order(None, &po_save_input(), key)),
+            Err(SupplyError::Forbidden)
+        );
+        let conflict = PostRec::new(
+            409,
+            "{\"error\":{\"code\":\"ORDER_AMOUNT_INVALID\",\"message\":\"Order total must be positive.\"}}",
+        );
+        assert!(matches!(
+            run(post_http(conflict).save_purchase_order(None, &po_save_input(), key)),
+            Err(SupplyError::Conflict { code: Some(code), .. }) if code == "ORDER_AMOUNT_INVALID"
+        ));
+        let down = PostRec::down("connection refused");
+        assert!(matches!(
+            run(post_http(down).save_purchase_order(None, &po_save_input(), key)),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let wrong_receipt = PostRec::new(
+            200,
+            "{\"data\":{\"id\":\"order-9\",\"version\":1}}",
+        );
+        assert!(matches!(
+            run(post_http(wrong_receipt).save_purchase_order(None, &po_save_input(), key)),
+            Err(SupplyError::Unavailable(_))
+        ));
+    }
+
+    fn quality_disposition_input() -> QualityDispositionInput {
+        QualityDispositionInput {
+            expected_version: 2,
+            disposition_date: "2026-12-20".to_owned(),
+            quantity: "2.5".to_owned(),
+            reason: "Scrap damaged stock".to_owned(),
+        }
+    }
+
+    #[test]
+    fn quality_disposition_body_and_receipt_match() {
+        let key = "supply-quality-0123456789abcdef0123456789abcdef-1";
+        let body = quality_disposition_body(&quality_disposition_input(), key)
+            .expect("disposition body");
+        let value: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(value.as_object().map(|object| object.len()), Some(5));
+        assert_eq!(value["expectedVersion"], 2);
+        assert_eq!(
+            value["attachmentSetIds"],
+            serde_json::json!(Vec::<String>::new())
+        );
+        assert_eq!(value["dispositionDate"], "2026-12-20");
+        assert_eq!(value["quantity"], "2.5");
+        assert_eq!(value["reason"], "Scrap damaged stock");
+        let receipt = serde_json::json!({
+            "id": "hold-1",
+            "status": "disposition_pending",
+            "version": 3,
+            "countId": "count-1",
+        });
+        let parsed = quality_disposition_receipt_of(&receipt, "hold-1").expect("receipt");
+        assert_eq!(parsed.id, "hold-1");
+        assert_eq!(parsed.status, "disposition_pending");
+        assert_eq!(parsed.version, 3);
+        assert_eq!(parsed.count_id, "count-1");
+        let mut extra = receipt.clone();
+        extra["extra"] = serde_json::json!(1);
+        assert!(matches!(
+            quality_disposition_receipt_of(&extra, "hold-1"),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let wrong = serde_json::json!({
+            "id": "hold-9",
+            "status": "disposition_pending",
+            "version": 3,
+            "countId": "count-1",
+        });
+        assert!(matches!(
+            quality_disposition_receipt_of(&wrong, "hold-1"),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let no_count = serde_json::json!({
+            "id": "hold-1",
+            "status": "disposition_pending",
+            "version": 3,
+            "countId": "",
+        });
+        assert!(matches!(
+            quality_disposition_receipt_of(&no_count, "hold-1"),
+            Err(SupplyError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn quality_disposition_body_rejects_invalid_shapes_locally() {
+        let key = "supply-quality-0123456789abcdef0123456789abcdef-1";
+        assert!(matches!(
+            quality_disposition_body(&quality_disposition_input(), "short"),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut stale = quality_disposition_input();
+        stale.expected_version = 0;
+        assert!(matches!(
+            quality_disposition_body(&stale, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut bad_date = quality_disposition_input();
+        bad_date.disposition_date = "2026-02-30".to_owned();
+        assert!(matches!(
+            quality_disposition_body(&bad_date, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        for quantity in ["0", "0.000", "1.2345", "1234567890123", "-1", "1,5", ""] {
+            let mut bad = quality_disposition_input();
+            bad.quantity = quantity.to_owned();
+            assert!(matches!(
+                quality_disposition_body(&bad, key),
+                Err(SupplyError::Invalid(_))
+            ));
+        }
+        let mut short_reason = quality_disposition_input();
+        short_reason.reason = "Nope".to_owned();
+        assert!(matches!(
+            quality_disposition_body(&short_reason, key),
+            Err(SupplyError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn http_dispose_quality_hold_shape_receipt_and_errors() {
+        let key = "supply-quality-0123456789abcdef0123456789abcdef-1";
+        let body = "{\"data\":{\"id\":\"hold-1\",\"status\":\"disposition_pending\",\"version\":3,\"countId\":\"count-1\"}}";
+        let rec = PostRec::new(200, body);
+        let port = post_http(rec.clone());
+        let receipt = run(
+            port.dispose_quality_hold("hold-1", &quality_disposition_input(), key),
+        )
+        .expect("disposition");
+        assert_eq!(receipt.id, "hold-1");
+        assert_eq!(receipt.status, "disposition_pending");
+        assert_eq!(receipt.version, 3);
+        assert_eq!(receipt.count_id, "count-1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(
+            calls[0].1.ends_with("/quality/hold-1/disposition"),
+            "{}",
+            calls[0].1
+        );
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == key));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["expectedVersion"], 2);
+        assert_eq!(sent["quantity"], "2.5");
+        assert_eq!(sent["dispositionDate"], "2026-12-20");
+        let idle = PostRec::new(200, "{}");
+        let port = post_http(idle.clone());
+        assert!(matches!(
+            run(port.dispose_quality_hold("bad id", &quality_disposition_input(), key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut zero_qty = quality_disposition_input();
+        zero_qty.quantity = "0".to_owned();
+        assert!(matches!(
+            run(port.dispose_quality_hold("hold-1", &zero_qty, key)),
+            Err(SupplyError::Invalid(_))
+        ));
+        assert!(idle.calls().is_empty());
+        let denied = PostRec::new(
+            403,
+            "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"Denied.\"}}",
+        );
+        assert_eq!(
+            run(post_http(denied).dispose_quality_hold(
+                "hold-1",
+                &quality_disposition_input(),
+                key
+            )),
+            Err(SupplyError::Forbidden)
+        );
+        let conflict = PostRec::new(
+            409,
+            "{\"error\":{\"code\":\"QUALITY_DISPOSITION_REQUIRED\",\"message\":\"Review the hold.\"}}",
+        );
+        assert!(matches!(
+            run(post_http(conflict).dispose_quality_hold(
+                "hold-1",
+                &quality_disposition_input(),
+                key
+            )),
+            Err(SupplyError::Conflict { code: Some(code), .. }) if code == "QUALITY_DISPOSITION_REQUIRED"
+        ));
+        let down = PostRec::down("connection refused");
+        assert!(matches!(
+            run(post_http(down).dispose_quality_hold(
+                "hold-1",
+                &quality_disposition_input(),
+                key
+            )),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let wrong_receipt = PostRec::new(
+            200,
+            "{\"data\":{\"id\":\"hold-9\",\"status\":\"disposition_pending\",\"version\":3,\"countId\":\"count-1\"}}",
+        );
+        assert!(matches!(
+            run(post_http(wrong_receipt).dispose_quality_hold(
+                "hold-1",
+                &quality_disposition_input(),
+                key
+            )),
+            Err(SupplyError::Unavailable(_))
+        ));
+    }
+
     fn product_save_input() -> ProductSaveInput {
         ProductSaveInput {
             item_type: "stock".to_owned(),
@@ -8952,6 +9968,95 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "GET");
         assert!(calls[0].1.ends_with("/inventory/stock-register"), "{}", calls[0].1);
+    }
+
+    fn promise_history_body() -> String {
+        "{\"data\":{\"history\":[{\"id\":\"prom1\",\"order_id\":\"ord1\",\"company_id\":\"co1\",\"order_version\":4,\"supplier_id\":\"sup1\",\"currency\":\"THB\",\"required_date\":\"2027-03-01\",\"kind\":\"confirmed\",\"confirmation_date\":\"2027-02-01\",\"supplier_reference\":\"SUP-REF-1\",\"evidence\":\"Supplier confirmed by email\",\"recorded_by\":\"user1\",\"created_at\":1734300000},{\"id\":\"prom2\",\"order_id\":\"ord1\",\"company_id\":\"co1\",\"order_version\":5,\"supplier_id\":\"sup1\",\"currency\":\"THB\",\"required_date\":\"2027-03-01\",\"kind\":\"withdrawn\",\"confirmation_date\":\"2027-02-10\",\"supplier_reference\":\"SUP-WD-1\",\"evidence\":\"Supplier withdrew commitment\",\"recorded_by\":\"user1\",\"created_at\":1734400000}],\"schedule\":[{\"id\":\"sched1\",\"promise_id\":\"prom1\",\"order_line_id\":\"line1\",\"ordinal\":0,\"quantity_milli\":10000,\"fulfilled_snapshot_milli\":4000,\"promised_date\":\"2027-02-15\"}],\"open\":[{\"id\":\"sched1\",\"promise_id\":\"prom1\",\"order_id\":\"ord1\",\"company_id\":\"co1\",\"branch_id\":\"br1\",\"department_id\":null,\"order_number\":\"PO-1\",\"order_state\":\"confirmed\",\"order_line_id\":\"line1\",\"ordinal\":0,\"quantity_milli\":10000,\"fulfilled_snapshot_milli\":4000,\"promised_date\":\"2027-02-15\",\"product_id\":\"prod1\",\"description\":\"Chairs\",\"fulfilled_milli\":4000,\"prior_quantity\":6000,\"remaining_milli\":6000}],\"canRecord\":true,\"purchase\":{\"newWork\":true,\"settleExisting\":true,\"history\":true,\"revision\":\"rev-3\"}},\"context\":{}}".to_owned()
+    }
+
+    #[test]
+    fn http_get_promise_history_parse_and_url() {
+        let rec = Rec::new(200, &promise_history_body());
+        let port = http(rec.clone());
+        let got = run(port.get_promise_history("ord1")).expect("history");
+        let history = got.expect("some history");
+        assert_eq!(history.order_id, "ord1");
+        assert_eq!(history.history.len(), 2);
+        assert_eq!(history.history[0].kind, "confirmed");
+        assert_eq!(history.history[0].supplier_reference, "SUP-REF-1");
+        assert_eq!(history.history[1].kind, "withdrawn");
+        assert_eq!(history.schedule.len(), 1);
+        assert_eq!(history.schedule[0].id, "sched1");
+        assert_eq!(history.open.len(), 1);
+        assert_eq!(history.open[0].remaining_milli, 6000);
+        assert_eq!(history.open[0].description, "Chairs");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/procurement/purchase-orders/ord1/supplier-promises"),
+            "{}",
+            calls[0].1
+        );
+    }
+
+    #[test]
+    fn http_promise_history_not_found_denied_and_transport_stay_distinct() {
+        let port = http(Rec::new(
+            404,
+            r#"{"error":{"code":"PURCHASE_ORDER_NOT_FOUND","message":"gone"}}"#,
+        ));
+        assert_eq!(run(port.get_promise_history("ord9")).expect("read"), None);
+        let port = http(Rec::new(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        ));
+        assert!(matches!(
+            run(port.get_promise_history("ord9")),
+            Err(SupplyError::NotFound)
+        ));
+        let port = http(Rec::new(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+        ));
+        assert!(matches!(
+            run(port.get_promise_history("ord1")),
+            Err(SupplyError::Forbidden)
+        ));
+        let rec = Rec::new(200, &promise_history_body());
+        let port = http(rec.clone());
+        let down = run(port.get_promise_history(""));
+        assert!(matches!(down, Err(SupplyError::Invalid(_))));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_promise_history_malformed_variants_fail_closed() {
+        let variants = [
+            promise_history_body().replace("\"kind\":\"confirmed\"", "\"kind\":\"pending\""),
+            promise_history_body().replace("\"promise_id\":\"prom1\"", "\"promise_id\":\"prom2\""),
+            promise_history_body().replace("\"remaining_milli\":6000", "\"remaining_milli\":11000"),
+            promise_history_body().replace("\"id\":\"prom2\"", "\"id\":\"prom1\""),
+            promise_history_body().replace(
+                "\"promised_date\":\"2027-02-15\"",
+                "\"promised_date\":\"2027-01-01\"",
+            ),
+            promise_history_body().replace("\"currency\":\"THB\"", "\"currency\":\"thb\""),
+            promise_history_body().replace("\"supplier_reference\":\"SUP-REF-1\"", "\"supplier_reference\":\"AB\""),
+            promise_history_body().replace("\"order_id\":\"ord1\",\"company_id\":\"co1\",\"order_version\":5", "\"order_id\":\"ordX\",\"company_id\":\"co1\",\"order_version\":5"),
+        ];
+        for body in variants {
+            let port = http(Rec::new(200, &body));
+            assert!(
+                matches!(
+                    run(port.get_promise_history("ord1")),
+                    Err(SupplyError::Unavailable(_))
+                ),
+                "{body}"
+            );
+        }
     }
 
     #[test]

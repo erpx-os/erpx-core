@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
@@ -5,7 +6,7 @@ use dioxus::prelude::{Element, VirtualDom};
 use erpx_legal_portal_product_ui::port::{
     BillingRow, CommandAck, CommandSource, CommentRow, DocSummary, EnrollInput, EnvelopeRow, Fut,
     LegalPortalError, LegalPortalPort, PendingAction, PortalCommandInput, PortalPreference,
-    PreferenceInput, Share, ShareDetail, Snapshot, UploadFile,
+    PortalPurchase, PreferenceInput, Share, ShareDetail, Snapshot, UploadFile,
 };
 use erpx_legal_portal_product_ui::{
     Continue, LegalEnroll, LegalPortalEntry, LegalPortalLaunch, PortalHome, PortalHomePreselected,
@@ -182,6 +183,36 @@ fn settle(dom: &mut VirtualDom) -> String {
     s
 }
 
+fn disabled_count(m: &Mutations) -> usize {
+    m.edits
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                Mutation::SetAttribute {
+                    name,
+                    value: AttributeValue::Bool(true),
+                    ..
+                } if name == "disabled"
+            )
+        })
+        .count()
+}
+
+fn settle_disabled(dom: &mut VirtualDom) -> usize {
+    let mut n = disabled_count(&dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        n += disabled_count(&mutations);
+        if done {
+            break;
+        }
+    }
+    n
+}
+
 fn sh(id: &str, name: &str, version: i64) -> Share {
     Share {
         id: id.to_owned(),
@@ -250,6 +281,7 @@ struct Fake {
     details: Vec<ShareDetail>,
     fail: Option<LegalPortalError>,
     swap: bool,
+    snap_picked: Arc<AtomicUsize>,
 }
 
 impl Fake {
@@ -259,6 +291,7 @@ impl Fake {
             details: vec![counsel(), request()],
             fail: None,
             swap: false,
+            snap_picked: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -268,6 +301,7 @@ impl Fake {
             details: Vec::new(),
             fail: None,
             swap: false,
+            snap_picked: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -299,6 +333,19 @@ impl Fake {
     fn mismatched() -> Self {
         Self {
             swap: true,
+            ..Self::sample()
+        }
+    }
+
+    fn denied() -> Self {
+        let mut frozen = counsel();
+        frozen.purchase = Some(PortalPurchase {
+            settle_existing: false,
+            history: false,
+            revision: "rev-1".to_owned(),
+        });
+        Self {
+            details: vec![frozen, request()],
             ..Self::sample()
         }
     }
@@ -346,12 +393,21 @@ impl LegalPortalPort for Fake {
     }
 
     fn snapshot<'a>(&'a self, share_id: Option<&'a str>) -> Fut<'a, Snapshot> {
+        if share_id.is_some() {
+            self.snap_picked.fetch_add(1, Ordering::SeqCst);
+        }
         let snap = Snapshot {
             shares: self.shares.clone(),
             detail: share_id.and_then(|id| {
                 self.details
                     .iter()
-                    .find(|detail| detail.share_id == id)
+                    .find(|detail| {
+                        if self.swap {
+                            detail.share_id != id
+                        } else {
+                            detail.share_id == id
+                        }
+                    })
                     .cloned()
             }),
             preferences: prefs(),
@@ -569,6 +625,64 @@ fn share_record_renders_request_without_billing_or_signing() {
     lacks(&text, "Submitted time or fees");
     lacks(&text, "Signature ·");
     lacks(&text, "Accept and sign");
+}
+
+#[test]
+fn share_record_loads_detail_through_snapshot_with_purchase() {
+    let picked = Arc::new(AtomicUsize::new(0));
+    let mut fake = Fake::denied();
+    fake.snap_picked = picked.clone();
+    let mut dom = VirtualDom::new_with_props(record, rp(fake.arc(), "s1"));
+    let text = settle(&mut dom);
+    has(&text, "NDA draft · v2");
+    has(&text, "Accept invitation");
+    assert!(
+        picked.load(Ordering::SeqCst) > 0,
+        "detail must load through the selected snapshot"
+    );
+}
+
+#[test]
+fn share_record_denied_purchase_disables_commands_but_keeps_history() {
+    let mut dom = VirtualDom::new_with_props(record, rp(Fake::denied().arc(), "s1"));
+    let denied_text = settle(&mut dom);
+    has(&denied_text, "Accept invitation");
+    has(&denied_text, "Review · draft · 30 minutes · 500 minor units");
+    let denied =
+        settle_disabled(&mut VirtualDom::new_with_props(record, rp(Fake::denied().arc(), "s1")));
+    let allowed = settle_disabled(&mut VirtualDom::new_with_props(
+        record,
+        rp(Fake::sample().arc(), "s1"),
+    ));
+    assert!(
+        denied >= 7,
+        "denied purchase must disable every command: {denied}"
+    );
+    assert!(allowed <= 2, "allowed purchase leaves commands enabled: {allowed}");
+    assert!(denied > allowed + 4);
+}
+
+#[test]
+fn share_record_invalid_id_renders_not_found_without_calling_port() {
+    let picked = Arc::new(AtomicUsize::new(0));
+    let mut fake = Fake::sample();
+    fake.snap_picked = picked.clone();
+    let mut dom = VirtualDom::new_with_props(record, rp(fake.arc(), "a/b"));
+    let text = settle(&mut dom);
+    has(&text, "Shared document not found");
+    assert_eq!(picked.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn home_preselected_invalid_share_keeps_list_and_renders_not_found() {
+    let picked = Arc::new(AtomicUsize::new(0));
+    let mut fake = Fake::sample();
+    fake.snap_picked = picked.clone();
+    let mut dom = VirtualDom::new_with_props(home_picked, hpp(fake.arc(), Some("a/b")));
+    let text = settle(&mut dom);
+    has(&text, "NDA draft · v2");
+    has(&text, "Shared document not found");
+    assert_eq!(picked.load(Ordering::SeqCst), 0);
 }
 
 #[test]

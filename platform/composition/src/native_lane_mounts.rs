@@ -1907,6 +1907,7 @@ pub fn mount(
     );
     let talent_detail_router =
         erpx_talent_server::public::native_talent_detail::router_for_holdings_with_purchases(
+            erpx_talent_server::public::native_talent_detail::TalentDetailBrowserAuthorization::authorized_by_browser_layer(),
             config
                 .holdings
                 .iter()

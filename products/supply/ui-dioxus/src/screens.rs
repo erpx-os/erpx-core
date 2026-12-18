@@ -6,13 +6,16 @@ use crate::port::{
     Availability, Bill, BillAccount, BillCaptureInput, BillCaptureLine, BillDecisionInput,
     BillDetail, BillPage, CaptureReceiptRef, CountStockOption, LandedAccount, LandedCost,
     LandedCostDetail, LandedCreateInput, LandedOptions, LandedTransitionInput, Movement,
-    PostingAccount, PostingSetupInput, PostingSetupView, PromiseDetail, PromiseLine,
+    PostingAccount, PostingSetupInput, PostingSetupView, PromiseDetail, PromiseHistory,
+    PromiseLine, PromiseOpenLine, PromiseScheduleLine,
     PromiseReceipt, PromiseRecordInput, PromiseRecordLine, Product, ProductPage,
     ProductSaveInput, PurchaseOrder, PurchaseOrderDetail,
-    PurchaseOrderPage, PurchaseOrderTransitionInput, ReceiptAllocationInput, ReceiptInput,
+    PurchaseOrderPage, PurchaseOrderSaveInput, PurchaseOrderSaveLine,
+    PurchaseOrderTransitionInput, ReceiptAllocationInput, ReceiptInput,
     ReceiptLineInput, ReceiptSource, ReorderActionInput, ReorderPolicy,
     ReorderSaveInput,
-    QualityCancelInput, QualityDetail, QualityHoldCreateInput, QualityHoldRow,
+    QualityCancelInput, QualityDetail, QualityDispositionInput, QualityHoldCreateInput,
+    QualityHoldRow,
     QualityInspectInput, QualityMeasurementInput, QualityReleaseInput, QualityWorkspace, Rfq,
     RfqActInput, RfqCreateInput, RfqCreateLine, RfqDetail, RfqDetailLine, RfqOfferInput,
     RfqOfferLineInput, RfqPage, RfqSupplierOption, RfqTransitionInput, StockCount,
@@ -1727,6 +1730,31 @@ pub fn promise_line_label(line: &PromiseLine) -> String {
     }
 }
 
+pub fn promise_open_lines(history: &PromiseHistory) -> Vec<PromiseOpenLine> {
+    history
+        .open
+        .iter()
+        .filter(|line| line.remaining_milli > 0)
+        .cloned()
+        .collect()
+}
+
+pub fn promise_schedule_for(
+    history: &PromiseHistory,
+    promise_id: &str,
+) -> Vec<PromiseScheduleLine> {
+    history
+        .schedule
+        .iter()
+        .filter(|line| line.promise_id == promise_id)
+        .cloned()
+        .collect()
+}
+
+pub fn promise_open_late(line: &PromiseOpenLine, due_date: &str) -> bool {
+    line.promised_date.as_str() > due_date
+}
+
 pub fn promise_problems(
     kind: &str,
     version: i64,
@@ -2969,6 +2997,241 @@ pub fn po_transition_input(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseOrderSaveLineDraft {
+    pub product_id: String,
+    pub quantity: String,
+    pub price: String,
+    pub tax_bps: String,
+}
+
+impl PurchaseOrderSaveLineDraft {
+    pub fn empty() -> Self {
+        Self {
+            product_id: String::new(),
+            quantity: "1".to_owned(),
+            price: String::new(),
+            tax_bps: String::new(),
+        }
+    }
+}
+
+pub fn po_save_supplier_options(items: &[Supplier]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for item in items {
+        if item.status != "active" || out.iter().any(|(id, _)| id == &item.id) {
+            continue;
+        }
+        let label = if item.name.trim().is_empty() {
+            item.id.clone()
+        } else {
+            item.name.clone()
+        };
+        out.push((item.id.clone(), label));
+    }
+    out
+}
+
+pub fn po_save_warehouse_options(items: &[Warehouse]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for item in items {
+        if item.status != "active" || out.iter().any(|(id, _)| id == &item.id) {
+            continue;
+        }
+        let label = if item.name.trim().is_empty() {
+            item.id.clone()
+        } else {
+            item.name.clone()
+        };
+        out.push((item.id.clone(), label));
+    }
+    out
+}
+
+pub fn po_save_product_options(items: &[Product]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for item in items {
+        if item.status != "active"
+            || item.item_type != "stock"
+            || out.iter().any(|(id, _)| id == &item.id)
+        {
+            continue;
+        }
+        let label = if !item.sku.trim().is_empty() && !item.name.trim().is_empty() {
+            format!("{} · {}", item.sku, item.name)
+        } else if !item.name.trim().is_empty() {
+            item.name.clone()
+        } else if !item.sku.trim().is_empty() {
+            item.sku.clone()
+        } else {
+            item.id.clone()
+        };
+        out.push((item.id.clone(), label));
+    }
+    out
+}
+
+pub fn po_save_seed_drafts(detail: &PurchaseOrderDetail) -> Vec<PurchaseOrderSaveLineDraft> {
+    detail
+        .lines
+        .iter()
+        .map(|line| PurchaseOrderSaveLineDraft {
+            product_id: line.product_id.clone(),
+            quantity: plain_milli(line.quantity_milli),
+            price: plain_minor(line.price_minor),
+            tax_bps: line.tax_bps.to_string(),
+        })
+        .collect()
+}
+
+pub fn po_save_problems(
+    party_id: &str,
+    warehouse_id: &str,
+    order_date: &str,
+    due_date: &str,
+    note: &str,
+    lines: &[PurchaseOrderSaveLineDraft],
+    products: &[Product],
+    expected: Option<i64>,
+    revising: bool,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if party_id.trim().is_empty() {
+        problems.push("Choose a supplier.".to_owned());
+    }
+    let order_now = order_date.trim();
+    let due_now = due_date.trim();
+    let order_ok = date_ok(order_now);
+    let due_ok = date_ok(due_now);
+    if !order_ok {
+        problems.push("Order date needs to be YYYY-MM-DD.".to_owned());
+    }
+    if !due_ok {
+        problems.push("Due date needs to be YYYY-MM-DD.".to_owned());
+    }
+    if order_ok && due_ok && due_now < order_now {
+        problems.push("Due date must be on or after order date.".to_owned());
+    }
+    let note_now = note.trim();
+    if note_now.chars().count() > 2000
+        || note_now
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+    {
+        problems.push("Note needs at most 2000 characters.".to_owned());
+    }
+    if lines.is_empty() {
+        problems.push("Add at least one product line.".to_owned());
+    }
+    if lines.len() > 20 {
+        problems.push("A purchase order needs at most 20 lines.".to_owned());
+    }
+    if !lines.is_empty() && warehouse_id.trim().is_empty() {
+        problems.push("Choose a warehouse for stock items.".to_owned());
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let mut any_positive = false;
+    let mut every_line_priced = !lines.is_empty();
+    for (index, line) in lines.iter().enumerate() {
+        let label = index + 1;
+        let product_id = line.product_id.trim();
+        if product_id.is_empty() {
+            problems.push(format!("Line {label}: choose a product."));
+        } else {
+            match products.iter().find(|item| item.id == product_id) {
+                Some(item) if item.item_type == "service" => {
+                    problems
+                        .push("Record purchased services through supplier bills.".to_owned());
+                }
+                Some(item) if item.status != "active" => {
+                    problems.push("Choose an active product.".to_owned());
+                }
+                Some(_) => {}
+                None => problems.push("Choose an active product.".to_owned()),
+            }
+            if seen.contains(&product_id) {
+                problems.push("Use one line per product.".to_owned());
+            } else {
+                seen.push(product_id);
+            }
+        }
+        let quantity_ok_now = parse_milli(line.quantity.trim()).is_some_and(|value| value > 0);
+        if !quantity_ok_now {
+            problems.push(format!(
+                "Line {label}: quantity must be positive with up to three decimal places."
+            ));
+        }
+        let price_minor = parse_minor(line.price.trim());
+        if price_minor.is_none() {
+            problems.push(format!("Line {label}: price needs up to two decimal places."));
+        }
+        if quantity_ok_now && price_minor.is_some_and(|value| value > 0) {
+            any_positive = true;
+        }
+        if !quantity_ok_now || price_minor.is_none() {
+            every_line_priced = false;
+        }
+        if !line
+            .tax_bps
+            .trim()
+            .parse::<i64>()
+            .is_ok_and(|value| (0..=10000).contains(&value))
+        {
+            problems.push(format!(
+                "Line {label}: tax rate must be between 0 and 10000 basis points."
+            ));
+        }
+    }
+    if every_line_priced && !any_positive {
+        problems.push("Order total must be positive and within supported limits.".to_owned());
+    }
+    if revising && expected.is_none_or(|version| version < 1) {
+        problems.push("Refresh the purchase order before saving.".to_owned());
+    }
+    problems
+}
+
+pub fn po_save_input(
+    party_id: &str,
+    warehouse_id: &str,
+    order_date: &str,
+    due_date: &str,
+    note: &str,
+    lines: &[PurchaseOrderSaveLineDraft],
+    expected: Option<i64>,
+) -> PurchaseOrderSaveInput {
+    let warehouse_now = warehouse_id.trim();
+    PurchaseOrderSaveInput {
+        party_id: party_id.trim().to_owned(),
+        warehouse_id: if warehouse_now.is_empty() {
+            None
+        } else {
+            Some(warehouse_now.to_owned())
+        },
+        order_date: order_date.trim().to_owned(),
+        due_date: due_date.trim().to_owned(),
+        note: note.trim().to_owned(),
+        lines: lines
+            .iter()
+            .map(|line| PurchaseOrderSaveLine {
+                product_id: line.product_id.trim().to_owned(),
+                quantity: line.quantity.trim().to_owned(),
+                price: line.price.trim().to_owned(),
+                tax_bps: line.tax_bps.trim().parse().unwrap_or(0),
+            })
+            .collect(),
+        expected_version: expected,
+    }
+}
+
+pub fn po_save_replay_held(
+    held_id: Option<&str>,
+    order_id: &str,
+    error: Option<&SupplyError>,
+) -> bool {
+    held_id == Some(order_id) && error.is_some_and(retryable)
+}
+
 fn mint_po_key(attempt: u64) -> Option<String> {
     let nonce = erpx_client::new_intent_nonce()?;
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -3942,6 +4205,48 @@ pub fn quality_cancel_problems(action: &str, version: i64, reason: &str) -> Vec<
         problems.push("Enter a cancellation reason between 3 and 2000 characters.".to_owned());
     }
     problems
+}
+
+pub fn quality_disposition_problems(
+    version: i64,
+    disposition_date: &str,
+    quantity: &str,
+    reason: &str,
+    held_milli: Option<i64>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if version < 1 {
+        problems.push("Refresh the quality hold before requesting disposal.".to_owned());
+    }
+    if !date_ok(disposition_date.trim()) {
+        problems.push("Choose a valid disposition date.".to_owned());
+    }
+    match parse_milli(quantity.trim()) {
+        Some(milli) if milli > 0 => {
+            if held_milli.is_some_and(|held| milli > held) {
+                problems.push("Quantity cannot exceed the held quantity.".to_owned());
+            }
+        }
+        _ => problems.push("Enter a positive quantity to scrap.".to_owned()),
+    }
+    if !(5..=2000).contains(&reason.trim().chars().count()) {
+        problems.push("Enter a scrap reason between 5 and 2000 characters.".to_owned());
+    }
+    problems
+}
+
+pub fn quality_disposition_input(
+    version: i64,
+    disposition_date: &str,
+    quantity: &str,
+    reason: &str,
+) -> QualityDispositionInput {
+    QualityDispositionInput {
+        expected_version: version,
+        disposition_date: disposition_date.trim().to_owned(),
+        quantity: quantity.trim().to_owned(),
+        reason: reason.trim().to_owned(),
+    }
 }
 
 pub fn quality_cancel_input(action: &str, version: i64, reason: &str) -> QualityCancelInput {
@@ -6090,6 +6395,66 @@ fn promise_lines_view(lines: &[PromiseLine]) -> Element {
                         div { class: "sup-field", dt { "Fulfilled" } dd { "{plain_milli(line.fulfilled_milli)}" } }
                         div { class: "sup-field", dt { "Outstanding" } dd { "{plain_milli(line.outstanding_milli)}" } }
                         div { class: "sup-field", dt { "Unconfirmed" } dd { "{plain_milli(line.unconfirmed_milli)}" } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn promise_open_view(open: &[PromiseOpenLine], due_date: &str) -> Element {
+    let visible: Vec<PromiseOpenLine> = open
+        .iter()
+        .filter(|line| line.remaining_milli > 0)
+        .cloned()
+        .collect();
+    if visible.is_empty() {
+        return rsx! {
+            p { class: "sup-muted", "No outstanding supplier-confirmed quantities." }
+        };
+    }
+    rsx! {
+        for line in visible {
+            {
+                let late = if promise_open_late(&line, due_date) {
+                    " · Later than the purchase order requirement"
+                } else {
+                    ""
+                };
+                let qty = plain_milli(line.remaining_milli);
+                rsx! {
+                    p { class: "sup-field", key: "{line.id}",
+                        "{line.description} · {qty} remaining · {line.promised_date}{late}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn promise_history_view(history: &PromiseHistory, lines: &[PromiseLine]) -> Element {
+    if history.history.is_empty() {
+        return rsx! {
+            p { class: "sup-muted", "No supplier evidence recorded." }
+        };
+    }
+    rsx! {
+        for entry in history.history.clone() {
+            div { class: "sup-card", key: "{entry.id}",
+                h4 { class: "sup-h4", "{entry.kind} · {entry.confirmation_date} · {entry.supplier_reference}" }
+                p { class: "sup-body", "{entry.evidence}" }
+                p { class: "sup-muted", "Recorded against PO version {entry.order_version} · {entry.recorded_by}" }
+                for line in promise_schedule_for(history, &entry.id) {
+                    {
+                        let label = lines
+                            .iter()
+                            .find(|order_line| order_line.id == line.order_line_id)
+                            .map(promise_line_label)
+                            .unwrap_or_else(|| line.order_line_id.clone());
+                        let qty = plain_milli(line.quantity_milli);
+                        rsx! {
+                            p { class: "sup-field", key: "{line.id}", "{label} · {qty} · {line.promised_date}" }
+                        }
                     }
                 }
             }
@@ -9179,6 +9544,18 @@ pub fn SupplierPromiseJourney(port: Arc<dyn SupplyPort>) -> Element {
             }
         }
     });
+    let third = port.clone();
+    let history_src = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let _load = load_no.read().clone();
+            let want = wanted.read().clone();
+            match want {
+                Some(id) => p.get_promise_history(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
     let mut draft = use_signal(|| None::<(String, PromiseRecordInput, String)>);
     let second = port.clone();
     let made = use_resource(move || {
@@ -9242,6 +9619,8 @@ pub fn SupplierPromiseJourney(port: Arc<dyn SupplyPort>) -> Element {
                 dates.set(Vec::new());
                 let mut r = detail_src;
                 r.restart();
+                let mut h = history_src;
+                h.restart();
             }
         }
     });
@@ -9363,6 +9742,11 @@ pub fn SupplierPromiseJourney(port: Arc<dyn SupplyPort>) -> Element {
     let problems_now = problems.read().clone();
     let search_problem_now = search_problem.read().clone();
     let done_now = done.read().clone();
+    let got_history = history_src.read();
+    let retry_history = Callback::new(move |_: ()| {
+        let mut r = history_src;
+        r.restart();
+    });
     let recorded = match (&done_now, &detail_now) {
         (Some(receipt), Some(detail))
             if receipt.id == detail.order.id && receipt.version == detail.order.version =>
@@ -9374,7 +9758,7 @@ pub fn SupplierPromiseJourney(port: Arc<dyn SupplyPort>) -> Element {
     rsx! {
         section { class: "sup-card", aria_label: "Supplier promises",
             h2 { class: "sup-h2", "Supplier promises" }
-            p { class: "sup-muted", "Enter a purchase order reference to see the quantities still to confirm, then record the supplier's promise." }
+            p { class: "sup-muted", "Enter a purchase order reference to see the quantities still to confirm, current promised deliveries and the supplier evidence history, then record the supplier's promise." }
             div { class: "sup-form-field",
                 label { class: "sup-search-label", r#for: "sup-promise-order", "Purchase order reference" }
                 input {
@@ -9415,6 +9799,24 @@ pub fn SupplierPromiseJourney(port: Arc<dyn SupplyPort>) -> Element {
                             p { class: "sup-muted", "This purchase order has no lines." }
                         } else {
                             {promise_lines_view(&detail.lines)}
+                        }
+                        h3 { class: "sup-h3", "Current promised deliveries" }
+                        match view((*got_history).as_ref()) {
+                            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                            View::Fail(error) => fail_block(error, retry_history.clone()),
+                            View::Ready(None) => not_found("Purchase order not found"),
+                            View::Ready(Some(hist)) => rsx! {
+                                {promise_open_view(&hist.open, &detail.order.due_date)}
+                            },
+                        }
+                        h3 { class: "sup-h3", "Immutable confirmation history" }
+                        match view((*got_history).as_ref()) {
+                            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                            View::Fail(error) => fail_block(error, retry_history),
+                            View::Ready(None) => not_found("Purchase order not found"),
+                            View::Ready(Some(hist)) => rsx! {
+                                {promise_history_view(hist, &detail.lines)}
+                            },
                         }
                         if let Some(receipt) = &recorded {
                             div { class: "sup-created", role: "status",
@@ -10504,6 +10906,424 @@ pub fn GoodsReceiptJourney(
     }
 }
 
+#[allow(non_snake_case)]
+pub fn PurchaseOrderReviseJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: PurchaseOrderDetail,
+    on_saved: Callback<String>,
+) -> Element {
+    if detail.state != "draft" {
+        return rsx! {
+            div {
+                h3 { class: "sup-h3", "Edit purchase order" }
+                p { class: "sup-muted", "This purchase order cannot be edited from its current status." }
+            }
+        };
+    }
+    let ready_now = detail.version >= 1;
+    let order_id = detail.id.clone();
+    let order_version = detail.version;
+    let first = port.clone();
+    let suppliers = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_suppliers().await }
+    });
+    let second_port = port.clone();
+    let products = use_resource(move || {
+        let p = second_port.clone();
+        async move { p.list_products().await }
+    });
+    let third_port = port.clone();
+    let warehouses = use_resource(move || {
+        let p = third_port.clone();
+        async move { p.list_warehouses().await }
+    });
+    let mut draft = use_signal(|| None::<(PurchaseOrderSaveInput, String)>);
+    let fourth_port = port.clone();
+    let held_id = order_id.clone();
+    let made = use_resource(move || {
+        let p = fourth_port.clone();
+        let want = held_id.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => {
+                    p.save_purchase_order(Some(&want), &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut party = use_signal(|| detail.party_id.clone());
+    let mut warehouse = use_signal(|| detail.warehouse_id.clone().unwrap_or_default());
+    let mut order_date = use_signal(|| detail.order_date.clone());
+    let mut due_date = use_signal(|| detail.due_date.clone());
+    let mut note = use_signal(|| detail.note.clone());
+    let mut form_lines = use_signal(|| po_save_seed_drafts(&detail));
+    let suppliers_got = suppliers.read();
+    let (supplier_items, suppliers_error) = match view((*suppliers_got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let products_got = products.read();
+    let (product_items, products_error) = match view((*products_got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let warehouses_got = warehouses.read();
+    let (warehouse_items, warehouses_error) = match view((*warehouses_got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let options_waiting = (*suppliers_got).is_none()
+        || (*products_got).is_none()
+        || (*warehouses_got).is_none();
+    let options_error = suppliers_error
+        .clone()
+        .or_else(|| products_error.clone())
+        .or_else(|| warehouses_error.clone());
+    let supplier_options_now = po_save_supplier_options(&supplier_items);
+    let warehouse_options_now = po_save_warehouse_options(&warehouse_items);
+    let product_options_now = po_save_product_options(&product_items);
+    let party_raw = party.read().clone();
+    let party_effective = if supplier_options_now
+        .iter()
+        .any(|(value, _)| value == &party_raw)
+    {
+        party_raw.clone()
+    } else {
+        String::new()
+    };
+    let warehouse_raw = warehouse.read().clone();
+    let warehouse_effective = if warehouse_options_now
+        .iter()
+        .any(|(value, _)| value == &warehouse_raw)
+    {
+        warehouse_raw.clone()
+    } else {
+        String::new()
+    };
+    let got_made = made.read();
+    let saved = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if receipt.version == order_version + 1 => {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    let save_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && saved.is_none();
+    let held_now = if draft.read().is_some() {
+        Some(order_id.clone())
+    } else {
+        None
+    };
+    let replay_held = po_save_replay_held(held_now.as_deref(), &order_id, save_error.as_ref());
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_saved.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let retry_options = Callback::new(move |_: ()| {
+        let mut s = suppliers;
+        s.restart();
+        let mut p = products;
+        p.restart();
+        let mut w = warehouses;
+        w.restart();
+    });
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving || !ready_now {
+            return;
+        }
+        let suppliers_now = (*suppliers.read()).clone();
+        let products_got_now = (*products.read()).clone();
+        let warehouses_now = (*warehouses.read()).clone();
+        let options_blocked = suppliers_now.is_none()
+            || products_got_now.is_none()
+            || warehouses_now.is_none()
+            || matches!(view(suppliers_now.as_ref()), View::Fail(_))
+            || matches!(view(products_got_now.as_ref()), View::Fail(_))
+            || matches!(view(warehouses_now.as_ref()), View::Fail(_));
+        if options_blocked {
+            return;
+        }
+        let products_now = match view(products_got_now.as_ref()) {
+            View::Ready(page) => page.items.clone(),
+            _ => Vec::new(),
+        };
+        let input = po_save_input(
+            &party.read().clone(),
+            &warehouse.read().clone(),
+            &order_date.read().clone(),
+            &due_date.read().clone(),
+            &note.read().clone(),
+            &form_lines.read().clone(),
+            Some(order_version),
+        );
+        let found = po_save_problems(
+            &input.party_id,
+            input.warehouse_id.as_deref().unwrap_or_default(),
+            &input.order_date,
+            &input.due_date,
+            &input.note,
+            &form_lines.read().clone(),
+            &products_now,
+            input.expected_version,
+            true,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_input, _)) = &draft.read().clone() {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_po_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let order_date_now = order_date.read().clone();
+    let due_date_now = due_date.read().clone();
+    let note_now = note.read().clone();
+    let form_lines_now = form_lines.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Edit purchase order" }
+            if let Some(receipt) = &saved {
+                div { class: "sup-created", role: "status",
+                    p { "Purchase order saved — version {receipt.version}." }
+                }
+            } else {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-po-edit-party", "Supplier" }
+                    select {
+                        id: "sup-po-edit-party",
+                        class: "sup-search-input",
+                        value: "{party_effective}",
+                        disabled: saving || options_waiting || options_error.is_some(),
+                        onchange: move |evt| party.set(evt.value()),
+                        option { value: "", "Choose a supplier" }
+                        for (value, label) in supplier_options_now.clone() {
+                            option { key: "{value}", value: "{value}", "{label}" }
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-po-edit-warehouse", "Warehouse" }
+                    select {
+                        id: "sup-po-edit-warehouse",
+                        class: "sup-search-input",
+                        value: "{warehouse_effective}",
+                        disabled: saving || options_waiting || options_error.is_some(),
+                        onchange: move |evt| warehouse.set(evt.value()),
+                        option { value: "", "Choose a warehouse" }
+                        for (value, label) in warehouse_options_now.clone() {
+                            option { key: "{value}", value: "{value}", "{label}" }
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-po-edit-order-date", "Order date" }
+                    input {
+                        id: "sup-po-edit-order-date",
+                        class: "sup-search-input",
+                        r#type: "text",
+                        value: "{order_date_now}",
+                        disabled: saving,
+                        placeholder: "YYYY-MM-DD",
+                        oninput: move |evt| order_date.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-po-edit-due-date", "Due date" }
+                    input {
+                        id: "sup-po-edit-due-date",
+                        class: "sup-search-input",
+                        r#type: "text",
+                        value: "{due_date_now}",
+                        disabled: saving,
+                        placeholder: "YYYY-MM-DD",
+                        oninput: move |evt| due_date.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-po-edit-note", "Note" }
+                    textarea {
+                        id: "sup-po-edit-note",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{note_now}",
+                        disabled: saving,
+                        placeholder: "Anything the supplier should know",
+                        oninput: move |evt| note.set(evt.value()),
+                    }
+                }
+                for (index, line) in form_lines_now.iter().enumerate() {
+                    {
+                        let label = index + 1;
+                        let effective_product = if product_options_now
+                            .iter()
+                            .any(|(value, _)| value == &line.product_id)
+                        {
+                            line.product_id.clone()
+                        } else {
+                            String::new()
+                        };
+                        rsx! {
+                            div { class: "sup-form-field",
+                                label { class: "sup-search-label", "Line {label}" }
+                                select {
+                                    class: "sup-search-input",
+                                    value: "{effective_product}",
+                                    disabled: saving || options_waiting || options_error.is_some(),
+                                    aria_label: "Product",
+                                    onchange: move |evt| {
+                                        let mut next = form_lines.read().clone();
+                                        next[index].product_id = evt.value();
+                                        form_lines.set(next);
+                                    },
+                                    option { value: "", "Choose a product" }
+                                    for (value, text) in product_options_now.clone() {
+                                        option { key: "{value}", value: "{value}", "{text}" }
+                                    }
+                                }
+                                input {
+                                    class: "sup-search-input",
+                                    r#type: "text",
+                                    inputmode: "decimal",
+                                    value: "{line.quantity}",
+                                    disabled: saving,
+                                    placeholder: "Quantity",
+                                    aria_label: "Quantity",
+                                    oninput: move |evt| {
+                                        let mut next = form_lines.read().clone();
+                                        next[index].quantity = evt.value();
+                                        form_lines.set(next);
+                                    },
+                                }
+                                input {
+                                    class: "sup-search-input",
+                                    r#type: "text",
+                                    inputmode: "decimal",
+                                    value: "{line.price}",
+                                    disabled: saving,
+                                    placeholder: "Price",
+                                    aria_label: "Price",
+                                    oninput: move |evt| {
+                                        let mut next = form_lines.read().clone();
+                                        next[index].price = evt.value();
+                                        form_lines.set(next);
+                                    },
+                                }
+                                input {
+                                    class: "sup-search-input",
+                                    r#type: "text",
+                                    inputmode: "numeric",
+                                    value: "{line.tax_bps}",
+                                    disabled: saving,
+                                    placeholder: "Tax bps",
+                                    aria_label: "Tax bps",
+                                    oninput: move |evt| {
+                                        let mut next = form_lines.read().clone();
+                                        next[index].tax_bps = evt.value();
+                                        form_lines.set(next);
+                                    },
+                                }
+                                if form_lines_now.len() > 1 {
+                                    button {
+                                        class: "sup-btn sup-btn-ghost",
+                                        disabled: saving,
+                                        aria_label: "Remove line",
+                                        onclick: move |_| {
+                                            let mut next = form_lines.read().clone();
+                                            next.remove(index);
+                                            form_lines.set(next);
+                                        },
+                                        "Remove"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        disabled: saving || form_lines_now.len() >= 20,
+                        onclick: move |_| {
+                            let mut next = form_lines.read().clone();
+                            if next.len() < 20 {
+                                next.push(PurchaseOrderSaveLineDraft::empty());
+                                form_lines.set(next);
+                            }
+                        },
+                        "Add product line"
+                    }
+                    button {
+                        class: "sup-btn",
+                        disabled: saving || options_waiting || options_error.is_some(),
+                        onclick: move |_| submit.call(()),
+                        if saving { "Saving…" } else { "Save purchase order" }
+                    }
+                }
+                if options_waiting {
+                    p { class: "sup-muted", "Loading suppliers, products and warehouses…" }
+                }
+                if let Some(error) = &options_error {
+                    {fail_block(error, retry_options)}
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Saving your purchase order…" }
+                }
+                if let Some(error) = &save_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
 fn po_record_sections(
     port: Arc<dyn SupplyPort>,
     detail: PurchaseOrderDetail,
@@ -10563,6 +11383,7 @@ fn po_record_sections(
                 }
             }
         }
+        {PurchaseOrderReviseJourney(port.clone(), detail.clone(), on_transitioned.clone())}
         {PurchaseOrderTransitionJourney(port.clone(), detail.clone(), on_transitioned.clone())}
         if matches!(detail.state.as_str(), "confirmed" | "partially_fulfilled") {
             {GoodsReceiptJourney(port.clone(), detail.id.clone(), on_transitioned)}
@@ -10571,6 +11392,416 @@ fn po_record_sections(
 }
 
 #[allow(non_snake_case)]
+#[allow(non_snake_case)]
+pub fn PurchaseOrderCreateJourney(
+    port: Arc<dyn SupplyPort>,
+    on_created: Callback<String>,
+) -> Element {
+    let first = port.clone();
+    let suppliers = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_suppliers().await }
+    });
+    let second_port = port.clone();
+    let products = use_resource(move || {
+        let p = second_port.clone();
+        async move { p.list_products().await }
+    });
+    let third_port = port.clone();
+    let warehouses = use_resource(move || {
+        let p = third_port.clone();
+        async move { p.list_warehouses().await }
+    });
+    let mut draft = use_signal(|| None::<(PurchaseOrderSaveInput, String)>);
+    let fourth_port = port.clone();
+    let made = use_resource(move || {
+        let p = fourth_port.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => p.save_purchase_order(None, &input, &key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut party = use_signal(String::new);
+    let mut warehouse = use_signal(String::new);
+    let mut order_date = use_signal(String::new);
+    let mut due_date = use_signal(String::new);
+    let mut note = use_signal(String::new);
+    let mut form_lines = use_signal(|| vec![PurchaseOrderSaveLineDraft::empty()]);
+    let suppliers_got = suppliers.read();
+    let (supplier_items, suppliers_error) = match view((*suppliers_got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let products_got = products.read();
+    let (product_items, products_error) = match view((*products_got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let warehouses_got = warehouses.read();
+    let (warehouse_items, warehouses_error) = match view((*warehouses_got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let options_waiting = (*suppliers_got).is_none()
+        || (*products_got).is_none()
+        || (*warehouses_got).is_none();
+    let options_error = suppliers_error
+        .clone()
+        .or_else(|| products_error.clone())
+        .or_else(|| warehouses_error.clone());
+    let supplier_options_now = po_save_supplier_options(&supplier_items);
+    let warehouse_options_now = po_save_warehouse_options(&warehouse_items);
+    let product_options_now = po_save_product_options(&product_items);
+    let party_raw = party.read().clone();
+    let party_effective = if supplier_options_now
+        .iter()
+        .any(|(value, _)| value == &party_raw)
+    {
+        party_raw.clone()
+    } else {
+        String::new()
+    };
+    let warehouse_raw = warehouse.read().clone();
+    let warehouse_effective = if warehouse_options_now
+        .iter()
+        .any(|(value, _)| value == &warehouse_raw)
+    {
+        warehouse_raw.clone()
+    } else {
+        String::new()
+    };
+    let got_made = made.read();
+    let created = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if receipt.version == 1 => Some(receipt.clone()),
+        _ => None,
+    };
+    let create_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && created.is_none();
+    let replay_held = draft.read().is_some() && create_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_created.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let retry_options = Callback::new(move |_: ()| {
+        let mut s = suppliers;
+        s.restart();
+        let mut p = products;
+        p.restart();
+        let mut w = warehouses;
+        w.restart();
+    });
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let suppliers_now = (*suppliers.read()).clone();
+        let products_got_now = (*products.read()).clone();
+        let warehouses_now = (*warehouses.read()).clone();
+        let options_blocked = suppliers_now.is_none()
+            || products_got_now.is_none()
+            || warehouses_now.is_none()
+            || matches!(view(suppliers_now.as_ref()), View::Fail(_))
+            || matches!(view(products_got_now.as_ref()), View::Fail(_))
+            || matches!(view(warehouses_now.as_ref()), View::Fail(_));
+        if options_blocked {
+            return;
+        }
+        let products_now = match view(products_got_now.as_ref()) {
+            View::Ready(page) => page.items.clone(),
+            _ => Vec::new(),
+        };
+        let input = po_save_input(
+            &party.read().clone(),
+            &warehouse.read().clone(),
+            &order_date.read().clone(),
+            &due_date.read().clone(),
+            &note.read().clone(),
+            &form_lines.read().clone(),
+            None,
+        );
+        let found = po_save_problems(
+            &input.party_id,
+            input.warehouse_id.as_deref().unwrap_or_default(),
+            &input.order_date,
+            &input.due_date,
+            &input.note,
+            &form_lines.read().clone(),
+            &products_now,
+            input.expected_version,
+            false,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_input, _)) = &draft.read().clone() {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_po_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| draft.set(None));
+    let order_date_now = order_date.read().clone();
+    let due_date_now = due_date.read().clone();
+    let note_now = note.read().clone();
+    let form_lines_now = form_lines.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        section { class: "sup-card", aria_label: "New purchase order",
+            h2 { class: "sup-h2", "New purchase order" }
+            p { class: "sup-muted", "Draft a purchase order for a supplier. Stock items need a warehouse." }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-po-new-party", "Supplier" }
+                select {
+                    id: "sup-po-new-party",
+                    class: "sup-search-input",
+                    value: "{party_effective}",
+                    disabled: saving || options_waiting || options_error.is_some(),
+                    onchange: move |evt| party.set(evt.value()),
+                    option { value: "", "Choose a supplier" }
+                    for (value, label) in supplier_options_now.clone() {
+                        option { key: "{value}", value: "{value}", "{label}" }
+                    }
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-po-new-warehouse", "Warehouse" }
+                select {
+                    id: "sup-po-new-warehouse",
+                    class: "sup-search-input",
+                    value: "{warehouse_effective}",
+                    disabled: saving || options_waiting || options_error.is_some(),
+                    onchange: move |evt| warehouse.set(evt.value()),
+                    option { value: "", "Choose a warehouse" }
+                    for (value, label) in warehouse_options_now.clone() {
+                        option { key: "{value}", value: "{value}", "{label}" }
+                    }
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-po-new-order-date", "Order date" }
+                input {
+                    id: "sup-po-new-order-date",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{order_date_now}",
+                    disabled: saving,
+                    placeholder: "YYYY-MM-DD",
+                    oninput: move |evt| order_date.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-po-new-due-date", "Due date" }
+                input {
+                    id: "sup-po-new-due-date",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{due_date_now}",
+                    disabled: saving,
+                    placeholder: "YYYY-MM-DD",
+                    oninput: move |evt| due_date.set(evt.value()),
+                }
+            }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-po-new-note", "Note" }
+                textarea {
+                    id: "sup-po-new-note",
+                    class: "sup-search-input",
+                    rows: "3",
+                    value: "{note_now}",
+                    disabled: saving,
+                    placeholder: "Anything the supplier should know",
+                    oninput: move |evt| note.set(evt.value()),
+                }
+            }
+            for (index, line) in form_lines_now.iter().enumerate() {
+                {
+                    let label = index + 1;
+                    let effective_product = if product_options_now
+                        .iter()
+                        .any(|(value, _)| value == &line.product_id)
+                    {
+                        line.product_id.clone()
+                    } else {
+                        String::new()
+                    };
+                    rsx! {
+                        div { class: "sup-form-field",
+                            label { class: "sup-search-label", "Line {label}" }
+                            select {
+                                class: "sup-search-input",
+                                value: "{effective_product}",
+                                disabled: saving || options_waiting || options_error.is_some(),
+                                aria_label: "Product",
+                                onchange: move |evt| {
+                                    let mut next = form_lines.read().clone();
+                                    next[index].product_id = evt.value();
+                                    form_lines.set(next);
+                                },
+                                option { value: "", "Choose a product" }
+                                for (value, text) in product_options_now.clone() {
+                                    option { key: "{value}", value: "{value}", "{text}" }
+                                }
+                            }
+                            input {
+                                class: "sup-search-input",
+                                r#type: "text",
+                                inputmode: "decimal",
+                                value: "{line.quantity}",
+                                disabled: saving,
+                                placeholder: "Quantity",
+                                aria_label: "Quantity",
+                                oninput: move |evt| {
+                                    let mut next = form_lines.read().clone();
+                                    next[index].quantity = evt.value();
+                                    form_lines.set(next);
+                                },
+                            }
+                            input {
+                                class: "sup-search-input",
+                                r#type: "text",
+                                inputmode: "decimal",
+                                value: "{line.price}",
+                                disabled: saving,
+                                placeholder: "Price",
+                                aria_label: "Price",
+                                oninput: move |evt| {
+                                    let mut next = form_lines.read().clone();
+                                    next[index].price = evt.value();
+                                    form_lines.set(next);
+                                },
+                            }
+                            input {
+                                class: "sup-search-input",
+                                r#type: "text",
+                                inputmode: "numeric",
+                                value: "{line.tax_bps}",
+                                disabled: saving,
+                                placeholder: "Tax bps",
+                                aria_label: "Tax bps",
+                                oninput: move |evt| {
+                                    let mut next = form_lines.read().clone();
+                                    next[index].tax_bps = evt.value();
+                                    form_lines.set(next);
+                                },
+                            }
+                            if form_lines_now.len() > 1 {
+                                button {
+                                    class: "sup-btn sup-btn-ghost",
+                                    disabled: saving,
+                                    aria_label: "Remove line",
+                                    onclick: move |_| {
+                                        let mut next = form_lines.read().clone();
+                                        next.remove(index);
+                                        form_lines.set(next);
+                                    },
+                                    "Remove"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn sup-btn-ghost",
+                    disabled: saving || form_lines_now.len() >= 20,
+                    onclick: move |_| {
+                        let mut next = form_lines.read().clone();
+                        if next.len() < 20 {
+                            next.push(PurchaseOrderSaveLineDraft::empty());
+                            form_lines.set(next);
+                        }
+                    },
+                    "Add product line"
+                }
+                button {
+                    class: "sup-btn",
+                    disabled: saving || options_waiting || options_error.is_some(),
+                    onclick: move |_| submit.call(()),
+                    if saving { "Creating…" } else { "Create purchase order" }
+                }
+            }
+            if options_waiting {
+                p { class: "sup-muted", "Loading suppliers, products and warehouses…" }
+            }
+            if let Some(error) = &options_error {
+                {fail_block(error, retry_options)}
+            }
+            if !options_waiting && options_error.is_none() && supplier_options_now.is_empty() {
+                p { class: "sup-muted", "No active suppliers yet. Add a supplier before ordering." }
+            }
+            if !options_waiting && options_error.is_none() && product_options_now.is_empty() {
+                p { class: "sup-muted", "No active stock products yet. Add a product before ordering." }
+            }
+            if !options_waiting && options_error.is_none() && warehouse_options_now.is_empty() {
+                p { class: "sup-muted", "No active warehouses yet. Add a warehouse before ordering." }
+            }
+            if !problems_now.is_empty() {
+                div { class: "sup-problems", role: "alert",
+                    for problem in problems_now.clone() {
+                        p { class: "sup-error", "{problem}" }
+                    }
+                }
+            }
+            if saving {
+                p { class: "sup-muted", "Creating your purchase order…" }
+            }
+            if let Some(error) = &create_error {
+                {fail_block(error, retry_made)}
+            }
+            if let Some(receipt) = &created {
+                div { class: "sup-created", role: "status",
+                    p { "Purchase order created — {receipt.id} (version {receipt.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        onclick: move |_| dismiss.call(()),
+                        "Dismiss"
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn PurchaseOrderListJourney(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let orders = use_resource(move || {
@@ -10605,9 +11836,17 @@ pub fn PurchaseOrderListJourney(port: Arc<dyn SupplyPort>) -> Element {
         let mut list = orders;
         list.restart();
     });
+    let on_created = Callback::new(move |id: String| {
+        wanted.set(Some(id));
+        let mut r = record;
+        r.restart();
+        let mut list = orders;
+        list.restart();
+    });
     let selected_now = wanted.read().clone();
     let search_text = query.read().clone();
     rsx! {
+        {PurchaseOrderCreateJourney(port.clone(), on_created)}
         section { class: "sup-card", aria_label: "Purchase orders",
             h2 { class: "sup-h2", "Purchase orders" }
             div { class: "sup-search",
@@ -13317,6 +14556,201 @@ pub fn QualityReleaseJourney(
 }
 
 #[allow(non_snake_case)]
+pub fn QualityDispositionJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: QualityDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, QualityDispositionInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((hold_id, input, key)) => {
+                    p.dispose_quality_hold(&hold_id, &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut disposition_date = use_signal(String::new);
+    let initial_quantity = detail
+        .hold
+        .held_quantity_milli
+        .map(plain_milli)
+        .unwrap_or_default();
+    let mut quantity = use_signal(move || initial_quantity.clone());
+    let mut reason = use_signal(String::new);
+    let hold_id_now = detail.hold.id.clone();
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_for_hold = held_now.as_ref().map(|(held_id, _, _)| held_id.clone()) == Some(hold_id_now.clone());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if held_for_hold => {
+            if receipt.id == hold_id_now && receipt.version == detail.hold.version + 1 {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let act_error = if held_for_hold {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_hold && (*got_made).is_none() && decided.is_none();
+    let replay_held = held_for_hold && act_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_acted.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let detail_now = detail.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let input = quality_disposition_input(
+            detail_now.hold.version,
+            &disposition_date.read().clone(),
+            &quantity.read().clone(),
+            &reason.read().clone(),
+        );
+        let found = quality_disposition_problems(
+            input.expected_version,
+            &input.disposition_date,
+            &input.quantity,
+            &input.reason,
+            detail_now.hold.held_quantity_milli,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        if let Some((held_id, held_input, _)) = &draft.read().clone() {
+            if *held_id == detail_now.hold.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_quality_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((detail_now.hold.id.clone(), input, key)));
+    });
+    let date_now = disposition_date.read().clone();
+    let quantity_now = quantity.read().clone();
+    let reason_now = reason.read().clone();
+    let problems_now = problems.read().clone();
+    let unit_now = if detail.hold.product_unit.trim().is_empty() {
+        "units".to_owned()
+    } else {
+        detail.hold.product_unit.clone()
+    };
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Request controlled scrap" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Controlled scrap requested — {receipt.status} (version {receipt.version}). Finance will review and post the inventory and accounting adjustment; the stock stays quarantined until approval." }
+                }
+            } else if !detail.hold.decision.can_disposition {
+                p { class: "sup-muted", "This hold cannot be sent for controlled scrap from your current assignment. {detail.hold.next_action}" }
+            } else {
+                p { class: "sup-muted", "Finance will review and post the inventory and accounting adjustment. The stock stays quarantined until approval. Any quantity not included in this request remains quarantined in a linked hold." }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-quality-disposition-date", "Scrap date" }
+                    input {
+                        id: "sup-quality-disposition-date",
+                        class: "sup-search-input",
+                        r#type: "date",
+                        value: "{date_now}",
+                        disabled: saving,
+                        onchange: move |evt| disposition_date.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-quality-disposition-quantity", "Quantity to scrap · {unit_now}" }
+                    input {
+                        id: "sup-quality-disposition-quantity",
+                        class: "sup-search-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        value: "{quantity_now}",
+                        disabled: saving,
+                        placeholder: "0.001",
+                        oninput: move |evt| quantity.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-quality-disposition-reason", "Disposition evidence and reason" }
+                    textarea {
+                        id: "sup-quality-disposition-reason",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{reason_now}",
+                        disabled: saving,
+                        placeholder: "Destruction, scrap, return-to-supplier, or other controlled disposition records.",
+                        oninput: move |evt| reason.set(evt.value()),
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Sending…" } else { "Send scrap request to Finance" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Sending your scrap request…" }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn QualityCancelJourney(
     port: Arc<dyn SupplyPort>,
     detail: QualityDetail,
@@ -13523,6 +14957,7 @@ fn quality_record_sections(
         }
         {QualityInspectJourney(port.clone(), detail.clone(), on_acted.clone())}
         {QualityReleaseJourney(port.clone(), detail.clone(), on_acted.clone())}
+        {QualityDispositionJourney(port.clone(), detail.clone(), on_acted.clone())}
         {QualityCancelJourney(port.clone(), detail.clone(), on_acted)}
     }
 }
@@ -15137,7 +16572,8 @@ pub fn PostingSetupPage(port: Arc<dyn SupplyPort>, holding_slug: String) -> Elem
 mod tests {
     use super::*;
     use crate::port::{
-        LandedCost, PostingAccount, PostingChart, PurchaseOrderDetailLine, QualityDecision,
+        LandedCost, PostingAccount, PostingChart, PromiseHistory, PromiseHistoryEntry,
+        PromiseOpenLine, PromiseScheduleLine, PurchaseOrderDetailLine, QualityDecision,
         QualityLotOption, QualityMetric, QualityStockOption,
     };
 
@@ -15159,6 +16595,91 @@ mod tests {
             credit_account_id: "acct-1".to_owned(),
             warehouse_name: "Main".to_owned(),
         }
+    }
+
+    #[test]
+    fn quality_disposition_helpers_cover_server_rules() {
+        let ok = quality_disposition_problems(
+            2,
+            "2026-12-20",
+            "2.5",
+            "Scrap damaged stock",
+            Some(2500),
+        );
+        assert!(ok.is_empty(), "{ok:?}");
+        let partial = quality_disposition_problems(
+            2,
+            "2026-12-20",
+            "1",
+            "Scrap damaged stock",
+            Some(2500),
+        );
+        assert!(partial.is_empty(), "{partial:?}");
+        let unknown_held = quality_disposition_problems(
+            2,
+            "2026-12-20",
+            "99",
+            "Scrap damaged stock",
+            None,
+        );
+        assert!(unknown_held.is_empty(), "{unknown_held:?}");
+        assert!(!quality_disposition_problems(
+            0,
+            "2026-12-20",
+            "1",
+            "Scrap damaged stock",
+            Some(2500),
+        )
+        .is_empty());
+        assert!(!quality_disposition_problems(
+            2,
+            "2026-02-30",
+            "1",
+            "Scrap damaged stock",
+            Some(2500),
+        )
+        .is_empty());
+        for quantity in ["0", "0.000", "-1", "1.2345", "abc", ""] {
+            assert!(
+                !quality_disposition_problems(
+                    2,
+                    "2026-12-20",
+                    quantity,
+                    "Scrap damaged stock",
+                    Some(250000),
+                )
+                .is_empty(),
+                "{quantity}"
+            );
+        }
+        let over_held = quality_disposition_problems(
+            2,
+            "2026-12-20",
+            "2.501",
+            "Scrap damaged stock",
+            Some(2500),
+        );
+        assert!(over_held
+            .iter()
+            .any(|problem| problem.contains("cannot exceed")));
+        assert!(!quality_disposition_problems(
+            2,
+            "2026-12-20",
+            "1",
+            "Nope",
+            Some(2500),
+        )
+        .is_empty());
+        let built = quality_disposition_input(
+            2,
+            " 2026-12-20 ",
+            " 2.5 ",
+            " Scrap damaged stock ",
+        );
+        assert_eq!(built.expected_version, 2);
+        assert_eq!(built.disposition_date, "2026-12-20");
+        assert_eq!(built.quantity, "2.5");
+        assert_eq!(built.reason, "Scrap damaged stock");
     }
 
     #[test]
@@ -15274,6 +16795,464 @@ mod tests {
             None, None,
         );
         assert!(zero.iter().any(|p| p.contains("positive")));
+    }
+
+    #[test]
+    fn po_save_helpers_cover_server_rules() {
+        let products = vec![
+            Product {
+                id: "product-1".to_owned(),
+                sku: "AB-1".to_owned(),
+                name: "Widget".to_owned(),
+                unit: "pcs".to_owned(),
+                tracking_mode: "none".to_owned(),
+                item_type: "stock".to_owned(),
+                price_minor: 1250,
+                tax_bps: 700,
+                status: "active".to_owned(),
+                version: 1,
+            },
+            Product {
+                id: "product-2".to_owned(),
+                sku: "SV-1".to_owned(),
+                name: "Service".to_owned(),
+                unit: "hrs".to_owned(),
+                tracking_mode: "none".to_owned(),
+                item_type: "service".to_owned(),
+                price_minor: 5000,
+                tax_bps: 700,
+                status: "active".to_owned(),
+                version: 1,
+            },
+            Product {
+                id: "product-3".to_owned(),
+                sku: "AB-3".to_owned(),
+                name: "Old widget".to_owned(),
+                unit: "pcs".to_owned(),
+                tracking_mode: "none".to_owned(),
+                item_type: "stock".to_owned(),
+                price_minor: 900,
+                tax_bps: 700,
+                status: "archived".to_owned(),
+                version: 1,
+            },
+        ];
+        let ok_line = PurchaseOrderSaveLineDraft {
+            product_id: "product-1".to_owned(),
+            quantity: "2.5".to_owned(),
+            price: "12.50".to_owned(),
+            tax_bps: "700".to_owned(),
+        };
+        let ok_lines = vec![ok_line.clone()];
+        let check = |party: &str,
+                     warehouse: &str,
+                     order: &str,
+                     due: &str,
+                     note: &str,
+                     lines: &[PurchaseOrderSaveLineDraft],
+                     expected: Option<i64>,
+                     revising: bool| {
+            po_save_problems(party, warehouse, order, due, note, lines, &products, expected, revising)
+        };
+        let ok = check(
+            "party-1",
+            "warehouse-1",
+            "2026-12-20",
+            "2026-12-27",
+            "Weekly restock",
+            &ok_lines,
+            None,
+            false,
+        );
+        assert!(ok.is_empty(), "{ok:?}");
+        assert!(check(
+            "",
+            "warehouse-1",
+            "2026-12-20",
+            "2026-12-27",
+            "Weekly restock",
+            &ok_lines,
+            None,
+            false,
+        )
+        .iter()
+        .any(|p| p.contains("supplier")));
+        assert!(check(
+            "party-1",
+            "",
+            "2026-12-20",
+            "2026-12-27",
+            "Weekly restock",
+            &ok_lines,
+            None,
+            false,
+        )
+        .iter()
+        .any(|p| p.contains("warehouse")));
+        assert!(check(
+            "party-1",
+            "warehouse-1",
+            "2026-13-01",
+            "2026-12-27",
+            "Weekly restock",
+            &ok_lines,
+            None,
+            false,
+        )
+        .iter()
+        .any(|p| p.contains("Order date")));
+        assert!(check(
+            "party-1",
+            "warehouse-1",
+            "2026-12-20",
+            "2026-12-19",
+            "Weekly restock",
+            &ok_lines,
+            None,
+            false,
+        )
+        .iter()
+        .any(|p| p.contains("on or after")));
+        assert!(check(
+            "party-1",
+            "warehouse-1",
+            "2026-12-20",
+            "2026-12-27",
+            &"a".repeat(2001),
+            &ok_lines,
+            None,
+            false,
+        )
+        .iter()
+        .any(|p| p.contains("2000")));
+        assert!(check(
+            "party-1",
+            "warehouse-1",
+            "2026-12-20",
+            "2026-12-27",
+            "Weekly restock",
+            &[],
+            None,
+            false,
+        )
+        .iter()
+        .any(|p| p.contains("at least one")));
+        let many: Vec<PurchaseOrderSaveLineDraft> = (0..21)
+            .map(|index| PurchaseOrderSaveLineDraft {
+                product_id: format!("product-{index}"),
+                ..ok_line.clone()
+            })
+            .collect();
+        assert!(check(
+            "party-1",
+            "warehouse-1",
+            "2026-12-20",
+            "2026-12-27",
+            "Weekly restock",
+            &many,
+            None,
+            false,
+        )
+        .iter()
+        .any(|p| p.contains("20 lines")));
+        assert!(check(
+            "party-1",
+            "warehouse-1",
+            "2026-12-20",
+            "2026-12-27",
+            "Weekly restock",
+            &[ok_line.clone(), ok_line.clone()],
+            None,
+            false,
+        )
+        .iter()
+        .any(|p| p.contains("one line per product")));
+        for quantity in ["0", "1.2345", "", "-1"] {
+            let lines = vec![PurchaseOrderSaveLineDraft {
+                quantity: quantity.to_owned(),
+                ..ok_line.clone()
+            }];
+            assert!(check(
+                "party-1",
+                "warehouse-1",
+                "2026-12-20",
+                "2026-12-27",
+                "Weekly restock",
+                &lines,
+                None,
+                false,
+            )
+            .iter()
+            .any(|p| p.contains("quantity")), "{quantity}");
+        }
+        for price in ["12.345", "-1", ""] {
+            let lines = vec![PurchaseOrderSaveLineDraft {
+                price: price.to_owned(),
+                ..ok_line.clone()
+            }];
+            assert!(check(
+                "party-1",
+                "warehouse-1",
+                "2026-12-20",
+                "2026-12-27",
+                "Weekly restock",
+                &lines,
+                None,
+                false,
+            )
+            .iter()
+            .any(|p| p.contains("price")), "{price}");
+        }
+        for tax in ["10001", "-1", "abc", ""] {
+            let lines = vec![PurchaseOrderSaveLineDraft {
+                tax_bps: tax.to_owned(),
+                ..ok_line.clone()
+            }];
+            assert!(check(
+                "party-1",
+                "warehouse-1",
+                "2026-12-20",
+                "2026-12-27",
+                "Weekly restock",
+                &lines,
+                None,
+                false,
+            )
+            .iter()
+            .any(|p| p.contains("tax rate")), "{tax}");
+        }
+        let no_product = vec![PurchaseOrderSaveLineDraft {
+            product_id: String::new(),
+            ..ok_line.clone()
+        }];
+        assert!(check(
+            "party-1",
+            "warehouse-1",
+            "2026-12-20",
+            "2026-12-27",
+            "Weekly restock",
+            &no_product,
+            None,
+            false,
+        )
+        .iter()
+        .any(|p| p.contains("choose a product")));
+        let service = vec![PurchaseOrderSaveLineDraft {
+            product_id: "product-2".to_owned(),
+            ..ok_line.clone()
+        }];
+        assert!(check(
+            "party-1",
+            "warehouse-1",
+            "2026-12-20",
+            "2026-12-27",
+            "Weekly restock",
+            &service,
+            None,
+            false,
+        )
+        .iter()
+        .any(|p| p.contains("supplier bills")));
+        let archived = vec![PurchaseOrderSaveLineDraft {
+            product_id: "product-3".to_owned(),
+            ..ok_line.clone()
+        }];
+        assert!(check(
+            "party-1",
+            "warehouse-1",
+            "2026-12-20",
+            "2026-12-27",
+            "Weekly restock",
+            &archived,
+            None,
+            false,
+        )
+        .iter()
+        .any(|p| p.contains("active product")));
+        let unknown = vec![PurchaseOrderSaveLineDraft {
+            product_id: "product-9".to_owned(),
+            ..ok_line.clone()
+        }];
+        assert!(check(
+            "party-1",
+            "warehouse-1",
+            "2026-12-20",
+            "2026-12-27",
+            "Weekly restock",
+            &unknown,
+            None,
+            false,
+        )
+        .iter()
+        .any(|p| p.contains("active product")));
+        let free = vec![PurchaseOrderSaveLineDraft {
+            quantity: "1".to_owned(),
+            price: "0.00".to_owned(),
+            tax_bps: "0".to_owned(),
+            ..ok_line.clone()
+        }];
+        assert!(check(
+            "party-1",
+            "warehouse-1",
+            "2026-12-20",
+            "2026-12-27",
+            "Weekly restock",
+            &free,
+            None,
+            false,
+        )
+        .iter()
+        .any(|p| p.contains("Order total")));
+        assert!(check(
+            "party-1",
+            "warehouse-1",
+            "2026-12-20",
+            "2026-12-27",
+            "Weekly restock",
+            &ok_lines,
+            None,
+            true,
+        )
+        .iter()
+        .any(|p| p.contains("Refresh the purchase order")));
+        assert!(check(
+            "party-1",
+            "warehouse-1",
+            "2026-12-20",
+            "2026-12-27",
+            "Weekly restock",
+            &ok_lines,
+            Some(2),
+            true,
+        )
+        .is_empty());
+        let built = po_save_input(
+            " party-1 ",
+            " warehouse-1 ",
+            " 2026-12-20 ",
+            "2026-12-27",
+            " Weekly restock ",
+            &ok_lines,
+            Some(2),
+        );
+        assert_eq!(built.party_id, "party-1");
+        assert_eq!(built.warehouse_id.as_deref(), Some("warehouse-1"));
+        assert_eq!(built.order_date, "2026-12-20");
+        assert_eq!(built.note, "Weekly restock");
+        assert_eq!(built.expected_version, Some(2));
+        assert_eq!(built.lines[0].product_id, "product-1");
+        assert_eq!(built.lines[0].quantity, "2.5");
+        assert_eq!(built.lines[0].price, "12.50");
+        assert_eq!(built.lines[0].tax_bps, 700);
+        let no_warehouse = po_save_input(
+            "party-1",
+            " ",
+            "2026-12-20",
+            "2026-12-27",
+            "Weekly restock",
+            &ok_lines,
+            None,
+        );
+        assert!(no_warehouse.warehouse_id.is_none());
+        let suppliers = vec![
+            Supplier {
+                id: "party-1".to_owned(),
+                code: "SUP-1".to_owned(),
+                name: "Acme".to_owned(),
+                currency: "THB".to_owned(),
+                status: "active".to_owned(),
+                version: 1,
+                payment_terms_days: 30,
+                credit_limit_minor: 0,
+                notification_email: String::new(),
+                notification_consent: "unknown".to_owned(),
+            },
+            Supplier {
+                id: "party-2".to_owned(),
+                code: "SUP-2".to_owned(),
+                name: "Blocked".to_owned(),
+                currency: "THB".to_owned(),
+                status: "blocked".to_owned(),
+                version: 1,
+                payment_terms_days: 30,
+                credit_limit_minor: 0,
+                notification_email: String::new(),
+                notification_consent: "unknown".to_owned(),
+            },
+        ];
+        assert_eq!(
+            po_save_supplier_options(&suppliers),
+            vec![("party-1".to_owned(), "Acme".to_owned())]
+        );
+        let warehouses = vec![
+            Warehouse {
+                id: "warehouse-1".to_owned(),
+                branch_id: "branch-1".to_owned(),
+                code: "WH1".to_owned(),
+                name: "Main".to_owned(),
+                status: "active".to_owned(),
+                version: 1,
+            },
+            Warehouse {
+                id: "warehouse-2".to_owned(),
+                branch_id: "branch-1".to_owned(),
+                code: "WH2".to_owned(),
+                name: "Spare".to_owned(),
+                status: "archived".to_owned(),
+                version: 1,
+            },
+        ];
+        assert_eq!(
+            po_save_warehouse_options(&warehouses),
+            vec![("warehouse-1".to_owned(), "Main".to_owned())]
+        );
+        assert_eq!(
+            po_save_product_options(&products),
+            vec![("product-1".to_owned(), "AB-1 · Widget".to_owned())]
+        );
+        let detail = PurchaseOrderDetail {
+            id: "order-1".to_owned(),
+            number: "PO-1".to_owned(),
+            state: "draft".to_owned(),
+            version: 2,
+            party_id: "party-1".to_owned(),
+            party_name: "Acme".to_owned(),
+            warehouse_id: Some("warehouse-1".to_owned()),
+            currency: "THB".to_owned(),
+            order_date: "2026-12-20".to_owned(),
+            due_date: "2026-12-27".to_owned(),
+            note: "Weekly restock".to_owned(),
+            subtotal_minor: 3125,
+            tax_minor: 219,
+            discount_approval_required: false,
+            lines: vec![PurchaseOrderDetailLine {
+                id: "order-1-line-0".to_owned(),
+                product_id: "product-1".to_owned(),
+                description: "Widget".to_owned(),
+                sku: "AB-1".to_owned(),
+                unit: "pcs".to_owned(),
+                tracking_mode: "none".to_owned(),
+                item_type: "stock".to_owned(),
+                quantity_milli: 2500,
+                fulfilled_milli: 0,
+                price_minor: 1250,
+                tax_bps: 700,
+                subtotal_minor: 3125,
+                tax_minor: 219,
+                ordinal: 0,
+            }],
+        };
+        let seeds = po_save_seed_drafts(&detail);
+        assert_eq!(seeds.len(), 1);
+        assert_eq!(seeds[0].product_id, "product-1");
+        assert_eq!(seeds[0].quantity, "2.5");
+        assert_eq!(seeds[0].price, "12.5");
+        assert_eq!(seeds[0].tax_bps, "700");
+        let denied = SupplyError::Forbidden;
+        assert!(po_save_replay_held(Some("order-1"), "order-1", Some(&denied)));
+        assert!(!po_save_replay_held(Some("order-1"), "order-2", Some(&denied)));
+        assert!(!po_save_replay_held(None, "order-1", Some(&denied)));
+        assert!(!po_save_replay_held(Some("order-1"), "order-1", None));
     }
 
     #[test]
@@ -16109,5 +18088,95 @@ mod tests {
             input.lines[0].allocations[1].quarantine_reason.as_deref(),
             Some("Damaged carton")
         );
+    }
+
+    #[test]
+    fn promise_history_helpers_follow_server_rules() {
+        let history = PromiseHistory {
+            order_id: "ord1".to_owned(),
+            history: vec![
+                PromiseHistoryEntry {
+                    id: "prom1".to_owned(),
+                    order_id: "ord1".to_owned(),
+                    order_version: 4,
+                    kind: "confirmed".to_owned(),
+                    confirmation_date: "2027-02-01".to_owned(),
+                    supplier_reference: "SUP-REF-1".to_owned(),
+                    evidence: "Supplier confirmed by email".to_owned(),
+                    recorded_by: "user1".to_owned(),
+                },
+                PromiseHistoryEntry {
+                    id: "prom2".to_owned(),
+                    order_id: "ord1".to_owned(),
+                    order_version: 5,
+                    kind: "withdrawn".to_owned(),
+                    confirmation_date: "2027-02-10".to_owned(),
+                    supplier_reference: "SUP-WD-1".to_owned(),
+                    evidence: "Supplier withdrew commitment".to_owned(),
+                    recorded_by: "user1".to_owned(),
+                },
+            ],
+            schedule: vec![
+                PromiseScheduleLine {
+                    id: "sched1".to_owned(),
+                    promise_id: "prom1".to_owned(),
+                    order_line_id: "line1".to_owned(),
+                    ordinal: 0,
+                    quantity_milli: 10_000,
+                    fulfilled_snapshot_milli: 4_000,
+                    promised_date: "2027-02-15".to_owned(),
+                },
+                PromiseScheduleLine {
+                    id: "sched2".to_owned(),
+                    promise_id: "prom1".to_owned(),
+                    order_line_id: "line2".to_owned(),
+                    ordinal: 1,
+                    quantity_milli: 5_000,
+                    fulfilled_snapshot_milli: 0,
+                    promised_date: "2027-03-05".to_owned(),
+                },
+            ],
+            open: vec![
+                PromiseOpenLine {
+                    id: "sched1".to_owned(),
+                    promise_id: "prom1".to_owned(),
+                    order_line_id: "line1".to_owned(),
+                    ordinal: 0,
+                    quantity_milli: 10_000,
+                    fulfilled_snapshot_milli: 4_000,
+                    promised_date: "2027-02-15".to_owned(),
+                    description: "Chairs".to_owned(),
+                    remaining_milli: 6_000,
+                },
+                PromiseOpenLine {
+                    id: "sched2".to_owned(),
+                    promise_id: "prom1".to_owned(),
+                    order_line_id: "line2".to_owned(),
+                    ordinal: 1,
+                    quantity_milli: 5_000,
+                    fulfilled_snapshot_milli: 0,
+                    promised_date: "2027-03-05".to_owned(),
+                    description: "Desks".to_owned(),
+                    remaining_milli: 0,
+                },
+            ],
+        };
+        let open = promise_open_lines(&history);
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].id, "sched1");
+        assert!(!promise_open_late(&open[0], "2027-03-01"));
+        assert!(!promise_open_late(&open[0], "2027-02-15"));
+        assert!(promise_open_late(&open[0], "2027-02-14"));
+        let scheduled = promise_schedule_for(&history, "prom1");
+        assert_eq!(scheduled.len(), 2);
+        assert!(promise_schedule_for(&history, "prom2").is_empty());
+        assert!(promise_schedule_for(&history, "missing").is_empty());
+        let empty = PromiseHistory {
+            order_id: "ord9".to_owned(),
+            history: Vec::new(),
+            schedule: Vec::new(),
+            open: Vec::new(),
+        };
+        assert!(promise_open_lines(&empty).is_empty());
     }
 }

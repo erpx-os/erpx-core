@@ -59,6 +59,25 @@ pub fn lead_record_ready(value: Option<&Result<Option<Lead>, CrmError>>) -> bool
     matches!(value, Some(Ok(Some(_))))
 }
 
+pub fn build_home_tab(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if matches!(value, "overview" | "leads" | "work" | "activity-work") {
+        Ok(value.to_owned())
+    } else {
+        Err("Choose Overview, Leads, Work or Activity work for CRM home.".to_owned())
+    }
+}
+
+pub fn home_tab_label(tab: &str) -> String {
+    match tab {
+        "overview" => "Overview".to_owned(),
+        "leads" => "Leads".to_owned(),
+        "work" => "Work".to_owned(),
+        "activity-work" => "Activity work".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 pub fn money(minor: i64, currency: &str) -> String {
     let sign = if minor < 0 { "-" } else { "" };
     let abs = minor.unsigned_abs();
@@ -5810,6 +5829,7 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
 
 #[allow(non_snake_case)]
 pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let mut tab = use_signal(|| "overview".to_owned());
     let first = port.clone();
     let leads = use_resource(move || {
         let p = first.clone();
@@ -5825,10 +5845,87 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let (open_value, open_caption) = tile(view((*got).as_ref()), |page: &LeadPage| {
         (open_opportunity_count(page), false)
     });
+    let tab_now = tab.read().clone();
+    let overview_label = home_tab_label("overview");
+    let leads_label = home_tab_label("leads");
+    let work_label = home_tab_label("work");
+    let activity_work_label = home_tab_label("activity-work");
     rsx! {
         div { class: "crm-root",
             style { "{CSS}" }
             {head("CRM home", &holding_slug)}
+            nav { class: "crm-tabs", aria_label: "CRM home screens",
+                button {
+                    class: if tab_now == "overview" { "crm-btn" } else { "crm-btn crm-btn-ghost" },
+                    r#type: "button",
+                    aria_pressed: if tab_now == "overview" { "true" } else { "false" },
+                    aria_label: "Open CRM overview",
+                    onclick: move |_| {
+                        if let Ok(found) = build_home_tab("overview") {
+                            tab.set(found);
+                        }
+                    },
+                    "{overview_label}"
+                }
+                button {
+                    class: if tab_now == "leads" { "crm-btn" } else { "crm-btn crm-btn-ghost" },
+                    r#type: "button",
+                    aria_pressed: if tab_now == "leads" { "true" } else { "false" },
+                    aria_label: "Open CRM leads",
+                    onclick: move |_| {
+                        if let Ok(found) = build_home_tab("leads") {
+                            tab.set(found);
+                        }
+                    },
+                    "{leads_label}"
+                }
+                button {
+                    class: if tab_now == "work" { "crm-btn" } else { "crm-btn crm-btn-ghost" },
+                    r#type: "button",
+                    aria_pressed: if tab_now == "work" { "true" } else { "false" },
+                    aria_label: "Open CRM work queues",
+                    onclick: move |_| {
+                        if let Ok(found) = build_home_tab("work") {
+                            tab.set(found);
+                        }
+                    },
+                    "{work_label}"
+                }
+                button {
+                    class: if tab_now == "activity-work" { "crm-btn" } else { "crm-btn crm-btn-ghost" },
+                    r#type: "button",
+                    aria_pressed: if tab_now == "activity-work" { "true" } else { "false" },
+                    aria_label: "Open CRM activity work queues",
+                    onclick: move |_| {
+                        if let Ok(found) = build_home_tab("activity-work") {
+                            tab.set(found);
+                        }
+                    },
+                    "{activity_work_label}"
+                }
+            }
+            if tab_now == "leads" {
+                HomeLeads {
+                    key: "home-leads-{holding_slug}",
+                    port: HomePort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                }
+            }
+            if tab_now == "work" {
+                HomeWork {
+                    key: "home-work-{holding_slug}",
+                    port: HomePort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                }
+            }
+            if tab_now == "activity-work" {
+                HomeActivityWork {
+                    key: "home-activity-work-{holding_slug}",
+                    port: HomePort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                }
+            }
+            if tab_now == "overview" {
             section { class: "crm-tiles", aria_label: "CRM summary",
                 div { class: "crm-tile",
                     span { class: "crm-tile-label", "Leads" }
@@ -5848,8 +5945,33 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                     }
                 }
             }
+            }
         }
     }
+}
+
+#[derive(Clone)]
+struct HomePort(Arc<dyn CrmPort>);
+
+impl PartialEq for HomePort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn HomeLeads(port: HomePort, holding_slug: String) -> Element {
+    LeadList(port.0, holding_slug)
+}
+
+#[component]
+fn HomeWork(port: HomePort, holding_slug: String) -> Element {
+    WorkPanel(port.0, holding_slug)
+}
+
+#[component]
+fn HomeActivityWork(port: HomePort, holding_slug: String) -> Element {
+    ActivityWorkPanel(port.0, holding_slug)
 }
 
 #[derive(Clone)]
@@ -6489,6 +6611,13 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                 LeadGuestLink {
                     key: "guest-{id}",
                     port: ActPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    lead_id: id.clone(),
+                }
+            }
+            if let Some(id) = &activities_id {
+                LeadCaseHistory {
+                    port: HistPort(port.clone()),
                     holding_slug: holding_slug.clone(),
                     lead_id: id.clone(),
                 }
@@ -8104,7 +8233,8 @@ mod tests {
         report_rows, marketing_report_rows, marketing_touch_row, marketing_touch_rows,
         marketing_touch_title, marketing_unattributed_text, MarketingReportView, MarketingTouch,
         reviewed_customers, stage_actions, stage_filter_label, unlinked_accounts,
-        definitive_error, forget_intent, held_locked, intent_bound, lead_record_ready,
+        build_home_tab, definitive_error, forget_intent, held_locked, home_tab_label,
+        intent_bound, lead_record_ready,
         opp_matches_held, remember_intent, restore_intent, stored_intent,
     };
     use crate::port::{
@@ -8157,6 +8287,29 @@ mod tests {
         assert!(lead_record_ready(
             Some(Ok(Some(sample_lead("lead-1")))).as_ref()
         ));
+    }
+
+    #[test]
+    fn home_tab_builder_accepts_known_tabs_only() {
+        assert_eq!(build_home_tab(" overview ").unwrap(), "overview");
+        assert_eq!(build_home_tab(" leads ").unwrap(), "leads");
+        assert_eq!(build_home_tab("work").unwrap(), "work");
+        assert_eq!(build_home_tab("activity-work").unwrap(), "activity-work");
+        assert!(build_home_tab("").is_err());
+        assert!(build_home_tab("inbox").is_err());
+        assert!(build_home_tab("WORK").is_err());
+        assert!(build_home_tab("LEADS").is_err());
+        assert!(build_home_tab("lead").is_err());
+        assert!(build_home_tab("activity_work").is_err());
+    }
+
+    #[test]
+    fn home_tab_labels_cover_tabs_and_unknowns() {
+        assert_eq!(home_tab_label("overview"), "Overview");
+        assert_eq!(home_tab_label("leads"), "Leads");
+        assert_eq!(home_tab_label("work"), "Work");
+        assert_eq!(home_tab_label("activity-work"), "Activity work");
+        assert_eq!(home_tab_label("other"), "other");
     }
 
     #[test]

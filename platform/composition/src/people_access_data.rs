@@ -281,9 +281,8 @@ impl PeopleAccessDataPort for PeopleAccessData {
                 let account = user_id.as_ref().and_then(|uid| {
                     users.iter().find(|u| text_field(u, "id").as_deref() == Some(uid.as_str()))
                 });
-                let email = account
-                    .and_then(|u| text_field(u, "email"))
-                    .or_else(|| text_field(p, "email"));
+                let email = text_field(p, "email")
+                    .or_else(|| account.and_then(|u| text_field(u, "email")));
                 entries.push(json!({
                     "id": key("person", &[&person_id]),
                     "kind": "person",
@@ -298,27 +297,6 @@ impl PeopleAccessDataPort for PeopleAccessData {
                     "account": if text_field(p, "user_id").is_some() { "ERPX account" } else { "No ERPX account" },
                     "sync": "Local record",
                     "nodes": if nodes.is_empty() { vec![root.clone()] } else { nodes }.into_iter().map(Value::String).collect::<Vec<_>>(),
-                }).as_object().cloned().unwrap_or_default());
-            }
-            for u in &users {
-                let uid = text_field(u, "id").unwrap_or_default();
-                if entries.iter().any(|e| e.get("userId") == Some(&Value::String(uid.clone()))) {
-                    continue;
-                }
-                entries.push(json!({
-                    "id": key("account", &[&uid]),
-                    "kind": "person",
-                    "label": text_field(u, "name").unwrap_or_default(),
-                    "email": text_field(u, "email"),
-                    "userId": uid,
-                    "personId": Value::Null,
-                    "connectionId": Value::Null,
-                    "externalId": Value::Null,
-                    "source": "ERPX",
-                    "status": "Profile not linked",
-                    "account": "ERPX account",
-                    "sync": "Local record",
-                    "nodes": [root.clone()],
                 }).as_object().cloned().unwrap_or_default());
             }
             let visible_users: HashSet<String> = entries

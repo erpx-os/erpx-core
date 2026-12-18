@@ -142,7 +142,10 @@ pub fn effective_view(
 }
 
 pub fn fail_reload(error: &FormError) -> bool {
-    matches!(error, FormError::Conflict(_))
+    matches!(
+        error,
+        FormError::Conflict(_) | FormError::NotReady(_) | FormError::PresentationInvalid(_)
+    )
 }
 
 pub fn fail_hint(error: &FormError) -> Option<&'static str> {
@@ -155,6 +158,12 @@ pub fn fail_hint(error: &FormError) -> Option<&'static str> {
         ),
         FormError::NoBranch(_) => Some(
             "This form is not accepting requests right now. Your details are still here.",
+        ),
+        FormError::NotReady(_) => Some(
+            "This form is not ready to receive requests right now. Your details are still here.",
+        ),
+        FormError::PresentationInvalid(_) => Some(
+            "This form is unavailable right now. Your details are still here.",
         ),
         _ => None,
     }
@@ -1420,6 +1429,34 @@ mod tests {
             fail_hint(&branch),
             Some("This form is not accepting requests right now. Your details are still here.")
         );
+        let not_ready = FormError::NotReady(
+            "The approved form presentation is currently unavailable.".into(),
+        );
+        assert!(fail_reload(&not_ready));
+        assert!(!fail_campaign(&not_ready));
+        assert_eq!(
+            fail_hint(&not_ready),
+            Some("This form is not ready to receive requests right now. Your details are still here.")
+        );
+        assert!(!not_ready.retryable());
+        assert_eq!(
+            attempt_plan(&View::Failed(not_ready), true),
+            AttemptPlan::Mint
+        );
+        let broken =
+            FormError::PresentationInvalid("Review the saved form presentation.".into());
+        assert!(fail_reload(&broken));
+        assert!(!fail_campaign(&broken));
+        assert_eq!(
+            fail_hint(&broken),
+            Some("This form is unavailable right now. Your details are still here.")
+        );
+        assert!(!broken.retryable());
+        assert!(broken.load_retryable());
+        assert_eq!(
+            attempt_plan(&View::Failed(broken), true),
+            AttemptPlan::Mint
+        );
     }
 
     fn draft(config: Config, edits: u64) -> Draft {
@@ -2527,6 +2564,174 @@ mod tests {
         assert_eq!(sent[0].version, 2);
         assert_eq!(sent[1].version, 3);
         assert_ne!(sent[1].key, sent[0].key);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_not_ready_submit_reload_recovers_with_new_version() {
+        let mut next = ready();
+        next.version = 3;
+        let fake = Fake::new(
+            vec![Ok(ready()), Ok(next)],
+            vec![
+                Err(FormError::NotReady(
+                    "The approved form presentation is currently unavailable.".into(),
+                )),
+                Ok(receipt()),
+            ],
+        );
+        let mut live = live(fake.clone());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 1);
+        assert!(
+            live.has("The approved form presentation is currently unavailable."),
+            "{:?}",
+            live.texts
+        );
+        assert!(
+            live.has("This form is not ready to receive requests right now. Your details are still here."),
+            "{:?}",
+            live.texts
+        );
+        assert!(live.has("Reload form"), "{:?}", live.texts);
+        assert!(!live.has("Retry submitted request"), "{:?}", live.texts);
+        assert!(!live.has("Send without campaign"), "{:?}", live.texts);
+        assert_eq!(
+            live.attr("frm-name", "value").as_deref(),
+            Some("  Ada Lovelace  ")
+        );
+        assert_eq!(
+            live.attr("frm-brief", "value").as_deref(),
+            Some("Please help with delivery")
+        );
+        live.click_button("Reload form");
+        assert_eq!(*fake.load_count.lock().unwrap(), 2);
+        assert_eq!(
+            live.attr("frm-name", "value").as_deref(),
+            Some("  Ada Lovelace  ")
+        );
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].version, 2);
+        assert_eq!(sent[1].version, 3);
+        assert_ne!(sent[1].key, sent[0].key);
+        assert_eq!(sent[1].body, sent[0].body);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_not_ready_load_retry_then_form() {
+        let fake = Fake::new(
+            vec![
+                Err(FormError::NotReady(
+                    "The approved form presentation is currently unavailable.".into(),
+                )),
+                Ok(ready()),
+            ],
+            vec![Ok(receipt())],
+        );
+        let mut live = live(fake.clone());
+        assert!(
+            live.has("The approved form presentation is currently unavailable."),
+            "{:?}",
+            live.texts
+        );
+        assert!(live.has("Try again"), "{:?}", live.texts);
+        assert!(!live.has("Send request"), "{:?}", live.texts);
+        live.click_button("Try again");
+        assert_eq!(*fake.load_count.lock().unwrap(), 2);
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert_eq!(fake.sent().len(), 1);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_presentation_invalid_submit_reload_recovers_with_new_version() {
+        let mut next = ready();
+        next.version = 3;
+        let fake = Fake::new(
+            vec![Ok(ready()), Ok(next)],
+            vec![
+                Err(FormError::PresentationInvalid(
+                    "Review the saved form presentation.".into(),
+                )),
+                Ok(receipt()),
+            ],
+        );
+        let mut live = live(fake.clone());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 1);
+        assert!(
+            live.has("Review the saved form presentation."),
+            "{:?}",
+            live.texts
+        );
+        assert!(
+            live.has("This form is unavailable right now. Your details are still here."),
+            "{:?}",
+            live.texts
+        );
+        assert!(live.has("Reload form"), "{:?}", live.texts);
+        assert!(!live.has("Retry submitted request"), "{:?}", live.texts);
+        assert!(!live.has("Send without campaign"), "{:?}", live.texts);
+        assert_eq!(
+            live.attr("frm-name", "value").as_deref(),
+            Some("  Ada Lovelace  ")
+        );
+        assert_eq!(
+            live.attr("frm-brief", "value").as_deref(),
+            Some("Please help with delivery")
+        );
+        live.click_button("Reload form");
+        assert_eq!(*fake.load_count.lock().unwrap(), 2);
+        assert_eq!(
+            live.attr("frm-name", "value").as_deref(),
+            Some("  Ada Lovelace  ")
+        );
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].version, 2);
+        assert_eq!(sent[1].version, 3);
+        assert_ne!(sent[1].key, sent[0].key);
+        assert_eq!(sent[1].body, sent[0].body);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_presentation_invalid_load_retry_then_form() {
+        let fake = Fake::new(
+            vec![
+                Err(FormError::PresentationInvalid(
+                    "Review the saved form presentation.".into(),
+                )),
+                Ok(ready()),
+            ],
+            vec![Ok(receipt())],
+        );
+        let mut live = live(fake.clone());
+        assert!(
+            live.has("Review the saved form presentation."),
+            "{:?}",
+            live.texts
+        );
+        assert!(live.has("Try again"), "{:?}", live.texts);
+        assert!(!live.has("Send request"), "{:?}", live.texts);
+        live.click_button("Try again");
+        assert_eq!(*fake.load_count.lock().unwrap(), 2);
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert_eq!(fake.sent().len(), 1);
         assert!(live.has("Thank you"), "{:?}", live.texts);
     }
 

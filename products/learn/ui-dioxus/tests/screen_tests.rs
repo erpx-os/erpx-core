@@ -167,6 +167,8 @@ impl Mock {
                     state: "published".to_owned(),
                     version: 1,
                     created_by: "u1".to_owned(),
+                    can_read_documents: true,
+                    can_manage_documents: true,
                 },
                 Course {
                     id: "c2".to_owned(),
@@ -178,6 +180,8 @@ impl Mock {
                     state: "draft".to_owned(),
                     version: 1,
                     created_by: "u1".to_owned(),
+                    can_read_documents: true,
+                    can_manage_documents: true,
                 },
             ],
             assignments: vec![
@@ -372,11 +376,11 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
-const WS_BODY: &str = r#"{"data":{"courses":[{"id":"c1","company_id":"co1","title":"Safety basics","description":"Shop floor safety","provider":"Acme Learn","duration_minutes":45,"required_for":"All staff","status":"published","created_by":"u1","reviewed_by":"u2","reviewed_at":1,"version":1,"created_at":1,"updated_at":1},{"id":"c2","company_id":"co1","title":"Privacy","description":"Data handling","provider":"Northstar","duration_minutes":30,"required_for":null,"status":"draft","created_by":"u1","reviewed_by":null,"reviewed_at":null,"version":1,"created_at":1,"updated_at":1}],"assignments":[{"id":"a1","company_id":"co1","branch_id":"b1","department_id":null,"course_id":"c1","course_version":1,"learner_id":"p1","due_date":"2026-01-15","status":"in_progress","attendance":null,"score_bps":9000,"result_evidence":null,"completion_reason":null,"created_by":"u2","version":2,"created_at":1,"updated_at":2,"course_title":"Safety basics","required_for":"All staff","learner_name":"Niran","learner_eligible":1}],"people":[],"canWrite":true,"canReview":false,"actorId":"u1"},"context":{}}"#;
+const WS_BODY: &str = r#"{"data":{"courses":[{"id":"c1","company_id":"co1","title":"Safety basics","description":"Shop floor safety","provider":"Acme Learn","duration_minutes":45,"required_for":"All staff","status":"published","created_by":"u1","reviewed_by":"u2","reviewed_at":1,"version":1,"created_at":1,"updated_at":1,"can_read_documents":true,"can_manage_documents":true},{"id":"c2","company_id":"co1","title":"Privacy","description":"Data handling","provider":"Northstar","duration_minutes":30,"required_for":null,"status":"draft","created_by":"u1","reviewed_by":null,"reviewed_at":null,"version":1,"created_at":1,"updated_at":1,"can_read_documents":true,"can_manage_documents":true}],"assignments":[{"id":"a1","company_id":"co1","branch_id":"b1","department_id":null,"course_id":"c1","course_version":1,"learner_id":"p1","due_date":"2026-01-15","status":"in_progress","attendance":null,"score_bps":9000,"result_evidence":null,"completion_reason":null,"created_by":"u2","version":2,"created_at":1,"updated_at":2,"course_title":"Safety basics","required_for":"All staff","learner_name":"Niran","learner_eligible":1}],"people":[],"canWrite":true,"canReview":false,"actorId":"u1"},"context":{}}"#;
 
-const COURSE_BODY: &str = r#"{"data":{"id":"c2","company_id":"co1","title":"Privacy","description":"Data handling","provider":"Northstar","duration_minutes":30,"required_for":null,"status":"draft","created_by":"u1","reviewed_by":null,"reviewed_at":null,"version":1,"created_at":1,"updated_at":1},"context":{}}"#;
+const COURSE_BODY: &str = r#"{"data":{"id":"c2","company_id":"co1","title":"Privacy","description":"Data handling","provider":"Northstar","duration_minutes":30,"required_for":null,"status":"draft","created_by":"u1","reviewed_by":null,"reviewed_at":null,"version":1,"created_at":1,"updated_at":1,"can_read_documents":true,"can_manage_documents":true},"context":{}}"#;
 
-const DETAIL_BODY: &str = r#"{"data":{"courses":[],"assignments":[],"people":[],"canWrite":true,"canReview":false,"actorId":"u1","assignment":{"id":"a1","company_id":"co1","branch_id":"b1","department_id":null,"course_id":"c1","course_version":2,"learner_id":"p1","due_date":"2026-01-15","status":"completed","attendance":"attended","score_bps":9050,"result_evidence":"sheet","completion_reason":"done","created_by":"u2","version":3,"created_at":1,"updated_at":3,"course_title":"Safety basics","required_for":"All staff","learner_name":"Niran","learner_eligible":1},"history":[],"handoff":null,"certificate":null,"benefitContinuation":null},"context":{}}"#;
+const DETAIL_BODY: &str = r#"{"data":{"courses":[],"assignments":[],"people":[],"canWrite":true,"canReview":false,"actorId":"u1","assignment":{"id":"a1","company_id":"co1","branch_id":"b1","department_id":null,"course_id":"c1","course_version":2,"learner_id":"p1","due_date":"2026-01-15","status":"completed","attendance":"attended","score_bps":9050,"result_evidence":"sheet","completion_reason":"done","created_by":"u2","version":3,"created_at":1,"updated_at":3,"course_title":"Safety basics","required_for":"All staff","learner_name":"Niran","learner_eligible":1},"history":[],"handoff":null,"certificate":null,"canReadDocuments":true,"canManageDocuments":true,"benefitContinuation":null},"context":{}}"#;
 
 #[test]
 fn http_list_courses_request_shape() {
@@ -734,7 +738,7 @@ fn http_denied_list_is_package_required_not_empty() {
     );
 }
 
-const DETAIL_FULL_BODY: &str = r#"{"data":{"courses":[],"assignments":[],"people":[],"canWrite":true,"canReview":false,"actorId":"u1","assignment":{"id":"a1","company_id":"co1","branch_id":"b1","department_id":null,"course_id":"c1","course_version":2,"learner_id":"p1","due_date":"2026-01-15","status":"completed","attendance":"attended","score_bps":9050,"result_evidence":"sheet","completion_reason":"done","created_by":"u2","version":3,"created_at":1,"updated_at":3,"course_title":"Safety basics","required_for":"All staff","learner_name":"Niran","learner_eligible":1},"history":[{"id":"ev1","assignment_id":"a1","version":2,"action":"complete","actor_id":"u2","reason":"done","status":"completed","created_at":10}],"handoff":{"id":"h1","assignment_id":"a1","company_id":"co1","person_id":"p1","eligibility_code":"BC1","source_assignment_version":3,"status":"open","created_at":9},"certificate":{"id":"cert1","handoff_id":"h1","company_id":"co1","branch_id":"b1","department_id":null,"person_id":"p1","assignment_id":"a1","source_assignment_version":3,"eligibility_code":"BC1","valid_from":"2026-01-15","expires_on":null,"completion_kind":"completed","evidence_ref":"sheet-1","issued_by":"u2","created_at":11,"revocation_id":null},"benefitContinuation":{"eligibilityCode":"BC1"}},"context":{}}"#;
+const DETAIL_FULL_BODY: &str = r#"{"data":{"courses":[],"assignments":[],"people":[],"canWrite":true,"canReview":false,"actorId":"u1","assignment":{"id":"a1","company_id":"co1","branch_id":"b1","department_id":null,"course_id":"c1","course_version":2,"learner_id":"p1","due_date":"2026-01-15","status":"completed","attendance":"attended","score_bps":9050,"result_evidence":"sheet","completion_reason":"done","created_by":"u2","version":3,"created_at":1,"updated_at":3,"course_title":"Safety basics","required_for":"All staff","learner_name":"Niran","learner_eligible":1},"history":[{"id":"ev1","assignment_id":"a1","version":2,"action":"complete","actor_id":"u2","reason":"done","status":"completed","created_at":10}],"handoff":{"id":"h1","assignment_id":"a1","company_id":"co1","person_id":"p1","eligibility_code":"BC1","source_assignment_version":3,"status":"open","created_at":9},"certificate":{"id":"cert1","handoff_id":"h1","company_id":"co1","branch_id":"b1","department_id":null,"person_id":"p1","assignment_id":"a1","source_assignment_version":3,"eligibility_code":"BC1","valid_from":"2026-01-15","expires_on":null,"completion_kind":"completed","evidence_ref":"sheet-1","issued_by":"u2","created_at":11,"revocation_id":null},"canReadDocuments":true,"canManageDocuments":true,"benefitContinuation":{"eligibilityCode":"BC1"}},"context":{}}"#;
 
 #[test]
 fn http_get_assignment_detail_full_fidelity() {
@@ -755,6 +759,8 @@ fn http_get_assignment_detail_full_fidelity() {
     assert!(detail.learner_eligible);
     assert!(detail.can_write);
     assert!(!detail.can_review);
+    assert!(detail.can_read_documents);
+    assert!(detail.can_manage_documents);
     assert_eq!(detail.actor_id, "u1");
     assert_eq!(detail.history.len(), 1);
     assert_eq!(detail.history[0].id, "ev1");
@@ -858,6 +864,14 @@ fn http_get_assignment_detail_missing_fields_are_unavailable_not_fabricated() {
         (
             DETAIL_FULL_BODY.replace(r#""canWrite":true,"#, ""),
             LearnError::Unavailable("missing canWrite in Learning detail".to_owned()),
+        ),
+        (
+            DETAIL_FULL_BODY.replace(r#""canReadDocuments":true,"#, ""),
+            LearnError::Unavailable("missing canReadDocuments in Learning detail".to_owned()),
+        ),
+        (
+            DETAIL_FULL_BODY.replace(r#""canManageDocuments":true,"#, ""),
+            LearnError::Unavailable("missing canManageDocuments in Learning detail".to_owned()),
         ),
         (
             DETAIL_FULL_BODY.replace(r#""reason":"done","#, ""),
@@ -1212,6 +1226,8 @@ fn detail(state: &str, learner: &str, actor: &str, eligible: bool, write: bool, 
         learner_eligible: eligible,
         can_write: write,
         can_review: review,
+        can_read_documents: true,
+        can_manage_documents: true,
         actor_id: actor.to_owned(),
     }
 }
@@ -4278,15 +4294,21 @@ fn document_gates_match_record_state() {
     course.id = "c1".to_owned();
     course.version = 0;
     assert!(!can_read_course_documents(&course));
+    course.version = 1;
+    course.can_read_documents = false;
+    assert!(!can_read_course_documents(&course));
 
     let own_completed = detail("completed", "p1", "p1", true, true, false);
     assert!(can_read_certificate_documents(&own_completed));
     let other_completed = detail("completed", "p1", "u1", true, true, true);
-    assert!(!can_read_certificate_documents(&other_completed));
+    assert!(can_read_certificate_documents(&other_completed));
     let own_progress = detail("in_progress", "p1", "p1", true, true, false);
-    assert!(!can_read_certificate_documents(&own_progress));
+    assert!(can_read_certificate_documents(&own_progress));
     let own_assigned = detail("assigned", "p1", "p1", true, true, false);
-    assert!(!can_read_certificate_documents(&own_assigned));
+    assert!(can_read_certificate_documents(&own_assigned));
+    let mut no_read = detail("completed", "p1", "p1", true, true, false);
+    no_read.can_read_documents = false;
+    assert!(!can_read_certificate_documents(&no_read));
     let mut stale = detail("completed", "p1", "p1", true, true, false);
     stale.version = 0;
     assert!(!can_read_certificate_documents(&stale));
@@ -4303,6 +4325,8 @@ fn sample_course() -> Course {
         state: "published".to_owned(),
         version: 1,
         created_by: "u1".to_owned(),
+        can_read_documents: true,
+        can_manage_documents: true,
     }
 }
 
@@ -4317,6 +4341,7 @@ fn document_size_text_bounds() {
     assert_eq!(size_text(Some(1536)), "2 KB");
     assert_eq!(size_text(Some(1_048_576)), "1 MB");
     assert_eq!(size_text(Some(1_572_864)), "2 MB");
+    assert_eq!(size_text(Some(i64::MAX)), "8796093022207 MB");
 }
 
 #[test]
