@@ -1183,7 +1183,8 @@
    "evidence": "delivery/p05-customer.md",
    "resources": [
     "platform/ui/src/foundation.rs"
-   ]
+   ],
+   "integrated": true
   },
   {
    "id": "P05-CUSTOMER-04",
