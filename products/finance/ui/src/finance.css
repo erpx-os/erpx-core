@@ -60,3 +60,4 @@
 .fin-tab{background:none;color:var(--ui-muted,#586577);border:1px solid var(--ui-line,#dce2e9);border-radius:var(--ui-radius-md,9px);padding:10px 16px;cursor:pointer;font-size:14px;font-weight:600;min-height:var(--ui-control-height,44px)}
 .fin-tab-active{background:var(--ui-brand,#2f69f5);color:var(--ui-on-brand,#fff);border-color:var(--ui-brand,#2f69f5)}
 @media (max-width:640px){.fin-tab{flex:1 1 auto}}
+.fin-export-content{white-space:pre-wrap;word-break:break-all;font-size:12px;line-height:1.5;background:var(--ui-card,#fff);border:1px solid var(--ui-line,#dce2e9);border-radius:var(--ui-radius-md,9px);padding:12px;margin:12px 0;max-height:240px;overflow:auto}
