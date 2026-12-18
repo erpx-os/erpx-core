@@ -69,7 +69,10 @@ impl Screen {
 }
 
 fn lookup_ready(value: &str) -> bool {
-    !value.trim().is_empty()
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= 200
+        && !trimmed.chars().any(char::is_control)
 }
 
 #[component]
@@ -327,10 +330,14 @@ mod tests {
     }
 
     #[test]
-    fn lookup_ready_needs_nonblank_text() {
+    fn lookup_ready_needs_bounded_nonblank_text() {
         assert!(!lookup_ready(""));
         assert!(!lookup_ready("  "));
         assert!(lookup_ready(" c1 "));
         assert!(lookup_ready("a1"));
+        assert!(lookup_ready("  a1  "));
+        assert!(!lookup_ready("a\n1"));
+        assert!(!lookup_ready(&"x".repeat(201)));
+        assert!(lookup_ready(&"x".repeat(200)));
     }
 }

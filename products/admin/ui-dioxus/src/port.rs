@@ -162,6 +162,53 @@ pub struct GovernanceWorkspace {
     pub versions: Vec<AgentVersion>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IamAssignment {
+    pub id: String,
+    pub user_id: String,
+    pub role: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub valid_from: i64,
+    pub valid_until: i64,
+    pub revoked_at: Option<i64>,
+    pub version: i64,
+    pub scope_kind: String,
+    pub scope_node_id: Option<String>,
+    pub source: String,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IamRole {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IamWorkspace {
+    pub assignments: Vec<IamAssignment>,
+    pub roles: Vec<IamRole>,
+    pub evaluated_at: i64,
+    pub current_assignment_id: String,
+    pub current_user_id: String,
+    pub scope_kind: String,
+    pub scope_node_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IamChange {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+pub const IAM_LIMIT: usize = 1000;
+pub const IAM_REASON_LIMIT: usize = 1000;
+pub const IAM_VERSION_LIMIT: i64 = 1_000_000_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoolAction {
     ReplaceMembers,
@@ -398,6 +445,7 @@ pub enum RecordDetail {
     Pool(Pool),
     Assignment(Assignment),
     Version(AgentVersion),
+    IamAssignment(IamAssignment),
 }
 
 impl RecordDetail {
@@ -408,6 +456,7 @@ impl RecordDetail {
             Self::Pool(row) => &row.id,
             Self::Assignment(row) => &row.id,
             Self::Version(row) => &row.id,
+            Self::IamAssignment(row) => &row.id,
         }
     }
 }
@@ -619,6 +668,40 @@ pub trait AdminPort: Send + Sync {
             ))
         })
     }
+
+    fn get_iam_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<IamAssignment>> {
+        Box::pin(async move {
+            match self.get_record(RecordKind::IamAssignment, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::IamAssignment(row)) => Ok(Some(row)),
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in IAM assignment response".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_iam_workspace<'a>(&'a self) -> Fut<'a, IamWorkspace> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "iam assignment workspace read is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn revoke_iam_assignment<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, IamChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "iam assignment revoke is not available in this workspace.".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -705,13 +788,26 @@ impl<T: Transport> HttpAdminPort<T> {
         )
     }
 
+    fn iam_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/iam/assignments{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
     fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
+        self.send_url(&self.url(suffix))
+    }
+
+    fn send_url(&self, url: &str) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
             return Err(FetchError::Invalid("holding slug is required".into()));
         }
         let reply = self
             .transport
-            .get(&self.url(suffix), &self.send_headers())
+            .get(url, &self.send_headers())
             .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
             self.capture_access(&reply.body);
@@ -771,21 +867,44 @@ impl<T: Transport> HttpAdminPort<T> {
         governance_of(&data)
     }
 
+    fn iam_workspace(&self) -> Result<IamWorkspace, AdminError> {
+        if self.slug.is_empty() {
+            return Err(AdminError::Invalid("holding slug is required".into()));
+        }
+        let reply = match self.send_url(&self.iam_url("")) {
+            Ok(reply) => reply,
+            Err(error) => return Err(error.into_error()),
+        };
+        let data = data_of(&reply.body)?;
+        iam_workspace_of(&data)
+    }
+
     fn post_command(&self, body: &Value, key: &str) -> Result<Value, AdminError> {
+        self.post_to(&self.url(""), body, key, false)
+    }
+
+    fn post_to(
+        &self,
+        url: &str,
+        body: &Value,
+        key: &str,
+        json_body: bool,
+    ) -> Result<Value, AdminError> {
         let mut headers: Vec<(String, String)> = self
             .send_headers()
             .into_iter()
-            .filter(|(name, _)| !name.eq_ignore_ascii_case("idempotency-key"))
+            .filter(|(name, _)| {
+                !name.eq_ignore_ascii_case("idempotency-key")
+                    && (!json_body || !name.eq_ignore_ascii_case("content-type"))
+            })
             .collect();
         headers.push(("idempotency-key".to_owned(), key.to_owned()));
-        let url = format!(
-            "{}/api/v1/holdings/{}/agents",
-            self.base,
-            escape(&self.slug)
-        );
+        if json_body {
+            headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        }
         let reply = self
             .transport
-            .post(&url, &headers, &body.to_string())
+            .post(url, &headers, &body.to_string())
             .map_err(FetchError::Transport)
             .map_err(|error| error.into_error())?;
         if !(200..300).contains(&reply.status) {
@@ -834,6 +953,15 @@ impl FetchError {
 impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
     fn get_record<'a>(&'a self, kind: RecordKind, id: &'a str) -> Fut<'a, Option<RecordDetail>> {
         Box::pin(async move {
+            if kind == RecordKind::IamAssignment {
+                self.check_record(id, "record id is required")?;
+                let workspace = self.iam_workspace()?;
+                return Ok(workspace
+                    .assignments
+                    .into_iter()
+                    .find(|row| row.id == id)
+                    .map(RecordDetail::IamAssignment));
+            }
             if kind.governance_kind() {
                 self.check_record(id, "record id is required")?;
                 let workspace = self.governance_workspace()?;
@@ -1212,6 +1340,50 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
             agent_change_of(&data, id, action.status(), expected_version.saturating_add(1))
         })
     }
+
+    fn get_iam_workspace<'a>(&'a self) -> Fut<'a, IamWorkspace> {
+        Box::pin(async move { self.iam_workspace() })
+    }
+
+    fn revoke_iam_assignment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, IamChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            if id.is_empty() {
+                return Err(AdminError::Invalid("assignment id is required".into()));
+            }
+            if !(1..=IAM_VERSION_LIMIT).contains(&expected_version) {
+                return Err(AdminError::Invalid(
+                    "assignment version must be positive".into(),
+                ));
+            }
+            let reason = reason.trim();
+            if !(3..=IAM_REASON_LIMIT).contains(&reason.encode_utf16().count())
+                || reason.chars().any(char::is_control)
+            {
+                return Err(AdminError::Invalid(
+                    "Provide an IAM assignment revoke reason.".into(),
+                ));
+            }
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": expected_version,
+                "reason": reason,
+            });
+            let url = self.iam_url(&format!("/{}/revoke", escape(id)));
+            let data = self.post_to(&url, &body, key, true)?;
+            iam_change_of(&data, id, expected_version)
+        })
+    }
 }
 
 fn access_of_body(body: &str) -> Option<Access> {
@@ -1220,8 +1392,8 @@ fn access_of_body(body: &str) -> Option<Access> {
     let permissions = context.get("permissions")?.as_array()?;
     let has = |name: &str| permissions.iter().any(|item| item.as_str() == Some(name));
     Some(Access {
-        read: has("records.read"),
-        manage: has("ai.manage"),
+        read: has("records.read") || has("iam.read"),
+        manage: has("ai.manage") || has("iam.manage"),
         role: req_text(context, "role", 200).filter(|value| !value.is_empty()),
     })
 }
@@ -1721,6 +1893,197 @@ fn agent_change_of(
         ));
     }
     Ok(AgentChange {
+        id: got_id,
+        status,
+        version,
+    })
+}
+
+fn iam_assignment_of(row: &Value) -> Option<IamAssignment> {
+    let scope_kind = req_text(row, "scope_kind", 16)?;
+    if !matches!(scope_kind.as_str(), "holding" | "branch" | "department") {
+        return None;
+    }
+    let source = req_text(row, "source", 32)?;
+    if !matches!(
+        source.as_str(),
+        "legacy"
+            | "manual"
+            | "directory"
+            | "emergency"
+            | "policy"
+            | "lifecycle"
+            | "provisioning"
+    ) {
+        return None;
+    }
+    let modules = row.get("modules_json")?.as_str()?;
+    if modules.chars().count() > 100_000 || serde_json::from_str::<Value>(modules).is_err() {
+        return None;
+    }
+    if let Some(value) = opt_text(row, "identity_status", 16)? {
+        if !matches!(value.as_str(), "active" | "suspended" | "superseded") {
+            return None;
+        }
+    }
+    if let Some(value) = opt_text(row, "login_policy", 16)? {
+        if !matches!(value.as_str(), "local" | "directory" | "emergency") {
+            return None;
+        }
+    }
+    opt_text(row, "parent_id", 200)?;
+    opt_text(row, "source_id", 200)?;
+    opt_text(row, "person_id", 200)?;
+    opt_text(row, "connection_id", 200)?;
+    opt_text(row, "mapping_connection_id", 200)?;
+    opt_text(row, "group_name", 300)?;
+    opt_int(row, "identity_version")?;
+    opt_int(row, "observed_at")?;
+    match row.get("directory_enabled")? {
+        Value::Null | Value::Bool(_) => {}
+        _ => return None,
+    }
+    let valid_from = req_int(row, "valid_from", 0)?;
+    let valid_until = req_int(row, "valid_until", 0)?;
+    if valid_until <= valid_from {
+        return None;
+    }
+    let revoked_at = opt_int(row, "revoked_at")?;
+    if revoked_at.is_some_and(|revoked| revoked < valid_from) {
+        return None;
+    }
+    let version = req_int(row, "version", 1)?;
+    if version > IAM_VERSION_LIMIT {
+        return None;
+    }
+    let active = row.get("active")?.as_bool()?;
+    if active && revoked_at.is_some() {
+        return None;
+    }
+    Some(IamAssignment {
+        id: req_text(row, "id", 200)?,
+        user_id: req_text(row, "user_id", 200)?,
+        role: req_text(row, "role", 200)?,
+        company_id: req_text(row, "company_id", 200)?,
+        branch_id: opt_text(row, "branch_id", 200)?,
+        valid_from,
+        valid_until,
+        revoked_at,
+        version,
+        scope_kind,
+        scope_node_id: opt_text(row, "scope_node_id", 200)?,
+        source,
+        active,
+    })
+}
+
+fn iam_role_of(row: &Value) -> Option<IamRole> {
+    let status = req_text(row, "status", 16)?;
+    if !matches!(status.as_str(), "active" | "archived") {
+        return None;
+    }
+    req_text(row, "companyId", 200)?;
+    row.get("builtIn")?.as_bool()?;
+    for key in ["permissions", "grantablePermissions", "scopes"] {
+        let values = row.get(key)?.as_array()?;
+        if values.len() > 1000 {
+            return None;
+        }
+        for value in values {
+            if !text(value.as_str()?, 200) {
+                return None;
+            }
+        }
+    }
+    Some(IamRole {
+        id: req_text(row, "id", 200)?,
+        name: req_text(row, "name", 300)?,
+        status,
+        revision: req_int(row, "revision", 1)?,
+    })
+}
+
+fn iam_workspace_of(data: &Value) -> Result<IamWorkspace, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed iam assignment workspace".into());
+    let evaluated_at = data
+        .get("evaluatedAt")
+        .and_then(Value::as_i64)
+        .filter(|value| *value >= 0)
+        .ok_or_else(malformed)?;
+    let scope_kind = req_text(data, "scopeKind", 16).ok_or_else(malformed)?;
+    if !matches!(scope_kind.as_str(), "holding" | "branch" | "department") {
+        return Err(malformed());
+    }
+    let raw_assignments = data
+        .get("assignments")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_roles = data
+        .get("roles")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if raw_assignments.len() > IAM_LIMIT || raw_roles.len() > IAM_LIMIT {
+        return Err(malformed());
+    }
+    let mut assignments = Vec::with_capacity(raw_assignments.len());
+    for row in raw_assignments {
+        assignments.push(
+            iam_assignment_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed iam assignment row".into()))?,
+        );
+    }
+    let mut roles = Vec::with_capacity(raw_roles.len());
+    for row in raw_roles {
+        roles.push(
+            iam_role_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed iam role row".into()))?,
+        );
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !assignments.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !roles.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    Ok(IamWorkspace {
+        assignments,
+        roles,
+        evaluated_at,
+        current_assignment_id: req_text(data, "currentAssignmentId", 200)
+            .ok_or_else(malformed)?,
+        current_user_id: req_text(data, "currentUserId", 200).ok_or_else(malformed)?,
+        scope_kind,
+        scope_node_id: opt_text(data, "scopeNodeId", 200).ok_or_else(malformed)?,
+    })
+}
+
+fn iam_change_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+) -> Result<IamChange, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed iam assignment change row".into());
+    let got_id = req_text(data, "id", 200).ok_or_else(malformed)?;
+    if got_id != id {
+        return Err(AdminError::Unavailable(
+            "iam assignment change id mismatch".into(),
+        ));
+    }
+    let status = req_text(data, "status", 16).ok_or_else(malformed)?;
+    if status != "revoked" {
+        return Err(AdminError::Unavailable(
+            "iam assignment change status mismatch".into(),
+        ));
+    }
+    let version = req_int(data, "version", 1).ok_or_else(malformed)?;
+    if version != expected_version.saturating_add(1) {
+        return Err(AdminError::Unavailable(
+            "iam assignment change version mismatch".into(),
+        ));
+    }
+    Ok(IamChange {
         id: got_id,
         status,
         version,

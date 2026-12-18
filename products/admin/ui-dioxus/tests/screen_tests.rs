@@ -4,16 +4,17 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_admin_product_ui::port::{
     Access, AdminError, AdminPort, Agent, AgentAction, AgentChange, AgentVersion, Assignment,
-    AssignmentChange, EvidenceWorkspace, Fut, GovernanceWorkspace, HttpAdminPort, Invocation,
-    KINDS, Pool, PoolAction, PoolChange, RecordDetail, RecordKind, Session, SessionAction,
-    SessionChange, VersionAction, VersionChange,
+    AssignmentChange, EvidenceWorkspace, Fut, GovernanceWorkspace, HttpAdminPort, IamAssignment,
+    IamChange, IamRole, IamWorkspace, Invocation, KINDS, Pool, PoolAction, PoolChange,
+    RecordDetail, RecordKind, Session, SessionAction, SessionChange, VersionAction, VersionChange,
 };
 use erpx_admin_product_ui::screens::{
     agent_action_key, agent_action_note, agent_create_key, agent_create_ready, agent_row,
-    assignment_action_key, assignment_action_note, assignment_row, error_line, governance_rows,
+    assignment_action_key, assignment_action_note, error_line, governance_rows,
+    iam_assignment_row, iam_reason_ready, iam_revoke_key, iam_revoke_note, iam_role_row, iam_rows,
     invocation_row, pool_action_key, pool_action_note, pool_members, pool_row, replay_held,
     retryable, session_action_key, session_action_note, session_reason_ready, session_row,
-    version_action_key, version_action_note, version_row, workspace_rows,
+    version_action_key, version_action_note, workspace_rows,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 
@@ -385,7 +386,10 @@ fn http_unsupported_kinds_fail_closed_without_transport() {
     let rec = Rec::new(200, INVOCATION_BODY);
     let port = http(rec.clone());
     for kind in KINDS {
-        if kind.evidence_kind().is_some() || kind.governance_kind() {
+        if kind.evidence_kind().is_some()
+            || kind.governance_kind()
+            || kind == RecordKind::IamAssignment
+        {
             continue;
         }
         let err = run(port.get_record(kind, "any-1")).expect_err("unsupported kind must fail");
@@ -2858,4 +2862,472 @@ fn agent_create_ready_key_and_row() {
     assert_eq!(row.title, "Desk assistant");
     assert_eq!(row.sub, "draft · agent-1");
     assert!(row.amount.is_empty());
+}
+
+const IAM_ASSIGNMENT_ROW: &str = r#"{"id":"iam-asg-1","user_id":"u-target","role":"employee","modules_json":"{}","company_id":"co1","branch_id":null,"valid_from":1730000000000,"valid_until":1730003600000,"revoked_at":null,"version":1,"scope_kind":"branch","scope_node_id":"branch-9","parent_id":null,"source":"manual","source_id":null,"identity_status":"active","login_policy":"local","person_id":null,"connection_id":null,"identity_version":null,"group_name":null,"mapping_connection_id":null,"directory_enabled":null,"observed_at":null,"connection_status":null,"active":true}"#;
+
+const IAM_REVOKED_ROW: &str = r#"{"id":"iam-asg-2","user_id":"u-old","role":"viewer","modules_json":"{}","company_id":"co1","branch_id":null,"valid_from":1730000000000,"valid_until":1730003600000,"revoked_at":1730001000000,"version":2,"scope_kind":"holding","scope_node_id":null,"parent_id":null,"source":"manual","source_id":null,"identity_status":null,"login_policy":null,"person_id":null,"connection_id":null,"identity_version":null,"group_name":null,"mapping_connection_id":null,"directory_enabled":null,"observed_at":null,"connection_status":null,"active":false}"#;
+
+const IAM_ROLE_ROW: &str = r#"{"id":"employee","name":"Employee","companyId":"co1","revision":3,"builtIn":false,"permissions":["records.read"],"grantablePermissions":[],"scopes":["branch"],"status":"active"}"#;
+
+fn iam_workspace_body() -> String {
+    format!(
+        "{{\"data\":{{\"assignments\":[{IAM_ASSIGNMENT_ROW},{IAM_REVOKED_ROW}],\"roles\":[{IAM_ROLE_ROW}],\"evaluatedAt\":1730002000000,\"currentAssignmentId\":\"asg-admin\",\"currentUserId\":\"admin-1\",\"scopeKind\":\"holding\",\"scopeNodeId\":null}},\"context\":{{\"permissions\":[\"iam.read\",\"iam.manage\"],\"role\":\"it_admin\"}}}}"
+    )
+}
+
+fn sample_iam_assignment() -> IamAssignment {
+    IamAssignment {
+        id: "iam-asg-1".into(),
+        user_id: "u-target".into(),
+        role: "employee".into(),
+        company_id: "co1".into(),
+        branch_id: None,
+        valid_from: 1730000000000,
+        valid_until: 1730003600000,
+        revoked_at: None,
+        version: 1,
+        scope_kind: "branch".into(),
+        scope_node_id: Some("branch-9".into()),
+        source: "manual".into(),
+        active: true,
+    }
+}
+
+fn sample_iam_workspace() -> IamWorkspace {
+    let mut revoked = sample_iam_assignment();
+    revoked.id = "iam-asg-2".into();
+    revoked.user_id = "u-old".into();
+    revoked.role = "viewer".into();
+    revoked.revoked_at = Some(1730001000000);
+    revoked.version = 2;
+    revoked.scope_kind = "holding".into();
+    revoked.scope_node_id = None;
+    revoked.active = false;
+    IamWorkspace {
+        assignments: vec![sample_iam_assignment(), revoked],
+        roles: vec![IamRole {
+            id: "employee".into(),
+            name: "Employee".into(),
+            status: "active".into(),
+            revision: 3,
+        }],
+        evaluated_at: 1730002000000,
+        current_assignment_id: "asg-admin".into(),
+        current_user_id: "admin-1".into(),
+        scope_kind: "holding".into(),
+        scope_node_id: None,
+    }
+}
+
+#[test]
+fn http_get_iam_workspace_reads_assignments_and_roles() {
+    let body = iam_workspace_body();
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone()).with_context(ctx());
+    let got = run(port.get_iam_workspace()).expect("iam workspace read");
+    assert_eq!(got, sample_iam_workspace());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/assignments"
+    );
+    assert_eq!(
+        run(port.access()).expect("access"),
+        Access {
+            read: true,
+            manage: true,
+            role: Some("it_admin".to_owned()),
+        }
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_iam_assignment("iam-asg-1")).expect("iam assignment read"),
+        Some(sample_iam_assignment())
+    );
+    assert_eq!(
+        run(port.get_record(RecordKind::IamAssignment, "iam-asg-1")).expect("record read"),
+        Some(RecordDetail::IamAssignment(sample_iam_assignment()))
+    );
+    assert_eq!(
+        run(port.get_iam_assignment("iam-missing")).expect("missing assignment"),
+        None
+    );
+}
+
+#[test]
+fn http_iam_workspace_empty_lists_are_ready() {
+    let body = r#"{"data":{"assignments":[],"roles":[],"evaluatedAt":1730002000000,"currentAssignmentId":"asg-admin","currentUserId":"admin-1","scopeKind":"holding","scopeNodeId":null},"context":{"permissions":["iam.read"],"role":"viewer"}}"#;
+    let port = http(Rec::new(200, body));
+    let got = run(port.get_iam_workspace()).expect("empty iam workspace");
+    assert!(got.assignments.is_empty());
+    assert!(got.roles.is_empty());
+    assert_eq!(got.current_user_id, "admin-1");
+}
+
+#[test]
+fn http_iam_workspace_rejects_bad_shapes_without_fabricating_rows() {
+    let body = iam_workspace_body();
+    let row_err = AdminError::Unavailable("malformed iam assignment row".into());
+    let workspace_err = AdminError::Unavailable("malformed iam assignment workspace".into());
+    let cases: Vec<(String, AdminError)> = vec![
+        (
+            body.replace(r#""scope_kind":"branch""#, r#""scope_kind":"nowhere""#),
+            row_err.clone(),
+        ),
+        (
+            body.replace(
+                r#""valid_until":1730003600000"#,
+                r#""valid_until":1730000000000"#,
+            ),
+            row_err.clone(),
+        ),
+        (
+            body.replace(r#""source":"manual""#, r#""source":"unknown""#),
+            row_err.clone(),
+        ),
+        (
+            body.replace(r#""modules_json":"{}""#, r#""modules_json":"not-json""#),
+            row_err.clone(),
+        ),
+        (
+            body.replace(r#""revoked_at":null,"version":1"#, r#""revoked_at":1730001000000,"version":1"#),
+            row_err.clone(),
+        ),
+        (
+            body.replace(r#""id":"iam-asg-2""#, r#""id":"iam-asg-1""#),
+            workspace_err.clone(),
+        ),
+        (
+            body.replace(r#""status":"active""#, r#""status":"draft""#),
+            AdminError::Unavailable("malformed iam role row".into()),
+        ),
+        (
+            body.replace(r#""permissions":["records.read"]"#, r#""permissions":"records.read""#),
+            AdminError::Unavailable("malformed iam role row".into()),
+        ),
+        (
+            body.replace(r#""evaluatedAt":1730002000000,"#, ""),
+            workspace_err.clone(),
+        ),
+        (
+            body.replace(r#""scopeKind":"holding""#, r#""scopeKind":"platform""#),
+            workspace_err,
+        ),
+    ];
+    for (mutated, want) in cases {
+        assert_ne!(mutated, body);
+        let port = http(Rec::new(200, &mutated));
+        assert_eq!(
+            run(port.get_iam_workspace()).expect_err("bad iam workspace must fail"),
+            want
+        );
+    }
+}
+
+#[test]
+fn http_iam_workspace_errors_are_not_an_empty_workspace() {
+    let port = http(Rec::new(403, DENIED_BODY));
+    assert_eq!(
+        run(port.get_iam_workspace()).expect_err("denied workspace must fail"),
+        AdminError::Forbidden
+    );
+    let port = http(Rec::new(401, DENIED_BODY));
+    assert_eq!(
+        run(port.get_iam_workspace()).expect_err("unauthorized workspace must fail"),
+        AdminError::Unauthorized
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_iam_workspace()).expect_err("down workspace must fail"),
+        AdminError::Unavailable("connection refused".into())
+    );
+    let rec = Rec::new(200, &iam_workspace_body());
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone());
+    assert_eq!(
+        run(port.get_iam_workspace()).expect_err("empty slug must fail"),
+        AdminError::Invalid("holding slug is required".into())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+const IAM_REVOKE_BODY: &str =
+    r#"{"data":{"id":"iam-asg-1","status":"revoked","version":2},"context":{"permissions":["iam.read","iam.manage"],"role":"it_admin"}}"#;
+
+#[test]
+fn http_revoke_iam_assignment_posts_and_parses() {
+    let rec = Rec::posting(200, IAM_REVOKE_BODY);
+    let port = http(rec.clone()).with_context(ctx());
+    let got = run(port.revoke_iam_assignment(
+        "iam-asg-1",
+        1,
+        "  no longer needed  ",
+        "iam-revoke-key-1",
+    ))
+    .expect("iam revoke");
+    assert_eq!(
+        got,
+        IamChange {
+            id: "iam-asg-1".into(),
+            status: "revoked".into(),
+            version: 2,
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/assignments/iam-asg-1/revoke"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""expectedVersion":1"#), "{sent}");
+    assert!(sent.contains(r#""reason":"no longer needed""#), "{sent}");
+    assert!(!sent.contains("entity"), "{sent}");
+    assert!(!sent.contains("  no longer needed  "), "{sent}");
+    let headers = &calls[0].2;
+    assert!(headers
+        .iter()
+        .any(|(name, value)| name == "idempotency-key" && value == "iam-revoke-key-1"));
+    assert!(headers
+        .iter()
+        .any(|(name, value)| name == "content-type" && value == "application/json"));
+    assert!(headers
+        .iter()
+        .any(|(name, value)| name == "x-erpx-context-company" && value == "co1"));
+}
+
+#[test]
+fn http_revoke_iam_assignment_replay_returns_same_receipt() {
+    let rec = Rec::posting(200, IAM_REVOKE_BODY);
+    let port = http(rec.clone());
+    let first = run(port.revoke_iam_assignment(
+        "iam-asg-1",
+        1,
+        "no longer needed",
+        "iam-revoke-key-1",
+    ))
+    .expect("first revoke");
+    let replay = run(port.revoke_iam_assignment(
+        "iam-asg-1",
+        1,
+        "no longer needed",
+        "iam-revoke-key-1",
+    ))
+    .expect("replayed revoke");
+    assert_eq!(first, replay);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+}
+
+#[test]
+fn http_revoke_iam_assignment_validation_fails_without_transport() {
+    let long_reason = "r".repeat(1001);
+    let cases: Vec<(&str, i64, &str, &str, AdminError)> = vec![
+        (
+            "",
+            1,
+            "no longer needed",
+            "iam-revoke-key-1",
+            AdminError::Invalid("assignment id is required".into()),
+        ),
+        (
+            "iam-asg-1",
+            0,
+            "no longer needed",
+            "iam-revoke-key-1",
+            AdminError::Invalid("assignment version must be positive".into()),
+        ),
+        (
+            "iam-asg-1",
+            1_000_000_001,
+            "no longer needed",
+            "iam-revoke-key-1",
+            AdminError::Invalid("assignment version must be positive".into()),
+        ),
+        (
+            "iam-asg-1",
+            1,
+            "ab",
+            "iam-revoke-key-1",
+            AdminError::Invalid("Provide an IAM assignment revoke reason.".into()),
+        ),
+        (
+            "iam-asg-1",
+            1,
+            &long_reason,
+            "iam-revoke-key-1",
+            AdminError::Invalid("Provide an IAM assignment revoke reason.".into()),
+        ),
+        (
+            "iam-asg-1",
+            1,
+            "bad\u{0007}reason",
+            "iam-revoke-key-1",
+            AdminError::Invalid("Provide an IAM assignment revoke reason.".into()),
+        ),
+        (
+            "iam-asg-1",
+            1,
+            "no longer needed",
+            "bad key 1234",
+            AdminError::Invalid("valid command key is required".into()),
+        ),
+    ];
+    for (id, version, reason, key, want) in cases {
+        let rec = Rec::posting(200, IAM_REVOKE_BODY);
+        let port = http(rec.clone());
+        let err = run(port.revoke_iam_assignment(id, version, reason, key))
+            .expect_err("invalid iam revoke must fail");
+        assert_eq!(err, want);
+        assert!(rec.calls().is_empty());
+    }
+    let rec = Rec::posting(200, IAM_REVOKE_BODY);
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone());
+    assert_eq!(
+        run(port.revoke_iam_assignment("iam-asg-1", 1, "no longer needed", "iam-revoke-key-1"))
+            .expect_err("empty slug must fail"),
+        AdminError::Invalid("holding slug is required".into())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_revoke_iam_assignment_errors_and_mismatches_fail_closed() {
+    let port = http(Rec::posting(403, DENIED_BODY));
+    assert_eq!(
+        run(port.revoke_iam_assignment("iam-asg-1", 1, "no longer needed", "iam-revoke-key-1"))
+            .expect_err("forbidden revoke must fail"),
+        AdminError::Forbidden
+    );
+    let port = http(Rec::posting(409, CONFLICT_BODY));
+    assert_eq!(
+        run(port.revoke_iam_assignment("iam-asg-1", 1, "no longer needed", "iam-revoke-key-1"))
+            .expect_err("stale revoke must fail"),
+        AdminError::Conflict("Use the current session version.".into())
+    );
+    let wrong_status = r#"{"data":{"id":"iam-asg-1","status":"active","version":2}}"#;
+    let port = http(Rec::posting(200, wrong_status));
+    assert_eq!(
+        run(port.revoke_iam_assignment("iam-asg-1", 1, "no longer needed", "iam-revoke-key-1"))
+            .expect_err("status mismatch must fail"),
+        AdminError::Unavailable("iam assignment change status mismatch".into())
+    );
+    let wrong_version = r#"{"data":{"id":"iam-asg-1","status":"revoked","version":7}}"#;
+    let port = http(Rec::posting(200, wrong_version));
+    assert_eq!(
+        run(port.revoke_iam_assignment("iam-asg-1", 1, "no longer needed", "iam-revoke-key-1"))
+            .expect_err("version mismatch must fail"),
+        AdminError::Unavailable("iam assignment change version mismatch".into())
+    );
+    let wrong_id = r#"{"data":{"id":"iam-asg-9","status":"revoked","version":2}}"#;
+    let port = http(Rec::posting(200, wrong_id));
+    assert_eq!(
+        run(port.revoke_iam_assignment("iam-asg-1", 1, "no longer needed", "iam-revoke-key-1"))
+            .expect_err("id mismatch must fail"),
+        AdminError::Unavailable("iam assignment change id mismatch".into())
+    );
+    let short = r#"{"data":{"id":"iam-asg-1"}}"#;
+    let port = http(Rec::posting(200, short));
+    assert_eq!(
+        run(port.revoke_iam_assignment("iam-asg-1", 1, "no longer needed", "iam-revoke-key-1"))
+            .expect_err("short reply must fail"),
+        AdminError::Unavailable("malformed iam assignment change row".into())
+    );
+}
+
+#[test]
+fn iam_helpers_gate_by_role_and_state_and_key_is_deterministic() {
+    let perm = "Your role can view IAM assignments but cannot revoke them. Revoking an assignment needs the iam.manage permission.";
+    let active = sample_iam_assignment();
+    assert_eq!(
+        iam_revoke_note(&Access::none(), &active).as_deref(),
+        Some(perm)
+    );
+    assert_eq!(
+        iam_revoke_note(
+            &Access {
+                read: true,
+                manage: false,
+                role: Some("viewer".to_owned()),
+            },
+            &active,
+        )
+        .as_deref(),
+        Some(perm)
+    );
+    let manage = manage_access();
+    assert_eq!(iam_revoke_note(&manage, &active), None);
+    let mut revoked = active.clone();
+    revoked.revoked_at = Some(1730001000000);
+    revoked.active = false;
+    assert_eq!(
+        iam_revoke_note(&manage, &revoked).as_deref(),
+        Some("This assignment has already been revoked.")
+    );
+    assert!(!iam_reason_ready("ab"));
+    assert!(iam_reason_ready("abc"));
+    assert!(iam_reason_ready("  abc  "));
+    assert!(iam_reason_ready(&"r".repeat(1000)));
+    assert!(!iam_reason_ready(&"r".repeat(1001)));
+    assert!(!iam_reason_ready("bad\u{0007}reason"));
+    let key = iam_revoke_key("iam-asg-1", 1, "no longer needed");
+    assert!(erpx_client::wire::valid_command_key(&key));
+    assert_eq!(key, iam_revoke_key("iam-asg-1", 1, "  no longer needed  "));
+    assert_ne!(key, iam_revoke_key("iam-asg-1", 2, "no longer needed"));
+    assert_ne!(key, iam_revoke_key("iam-asg-2", 1, "no longer needed"));
+    assert_ne!(key, iam_revoke_key("iam-asg-1", 1, "different reason"));
+    let row = iam_assignment_row(&active);
+    assert_eq!(row.id, "iam-asg-1");
+    assert_eq!(row.title, "employee");
+    assert_eq!(row.sub, "active · u-target");
+    let role = iam_role_row(&sample_iam_workspace().roles[0]);
+    assert_eq!(role.title, "Employee");
+    assert_eq!(role.sub, "active · employee");
+    let (assignments, roles) = iam_rows(&sample_iam_workspace());
+    assert_eq!(assignments.len(), 2);
+    assert_eq!(assignments[1].sub, "revoked · u-old");
+    assert_eq!(roles.len(), 1);
+    let empty = IamWorkspace {
+        assignments: Vec::new(),
+        roles: Vec::new(),
+        evaluated_at: 0,
+        current_assignment_id: "asg-admin".into(),
+        current_user_id: "admin-1".into(),
+        scope_kind: "holding".into(),
+        scope_node_id: None,
+    };
+    let (assignments, roles) = iam_rows(&empty);
+    assert!(assignments.is_empty());
+    assert!(roles.is_empty());
+}
+
+#[test]
+fn mock_iam_reads_and_revoke_fail_closed() {
+    assert_eq!(
+        run(Mock.get_iam_workspace()).expect_err("mock iam workspace must fail closed"),
+        AdminError::Unavailable(
+            "iam assignment workspace read is not available in this workspace.".into()
+        )
+    );
+    assert_eq!(
+        run(Mock.get_iam_assignment("iam-asg-1")).expect_err("mock iam assignment must fail closed"),
+        AdminError::Unavailable(
+            "iam_assignment record read is not available in this workspace.".into()
+        )
+    );
+    assert_eq!(
+        run(Mock.revoke_iam_assignment(
+            "iam-asg-1",
+            1,
+            "no longer needed",
+            "iam-revoke-key-1",
+        ))
+        .expect_err("mock iam revoke must fail closed"),
+        AdminError::Unavailable(
+            "iam assignment revoke is not available in this workspace.".into()
+        )
+    );
 }

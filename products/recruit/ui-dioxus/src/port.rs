@@ -23,6 +23,22 @@ pub struct Requisition {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequisitionEvent {
+    pub version: i64,
+    pub action: String,
+    pub actor_id: String,
+    pub reason: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequisitionDetail {
+    pub requisition: Requisition,
+    pub events: Vec<RequisitionEvent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Application {
     pub id: String,
     pub title: String,
@@ -353,8 +369,12 @@ pub struct ApplicationPage {
 pub struct Candidate {
     pub id: String,
     pub name: String,
+    pub email: String,
+    pub phone: Option<String>,
+    pub retention_until: String,
     pub status: String,
     pub version: i64,
+    pub updated_at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -403,6 +423,16 @@ pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, RecruitError>> + Sen
 pub trait RecruitPort: Send + Sync {
     fn list_requisitions<'a>(&'a self) -> Fut<'a, RequisitionPage>;
     fn get_requisition<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Requisition>>;
+    fn get_requisition_detail<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Fut<'a, Option<RequisitionDetail>> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Requisition detail is unavailable here.".into(),
+            ))
+        })
+    }
     #[allow(clippy::too_many_arguments)]
     fn create_requisition<'a>(
         &'a self,
@@ -512,6 +542,16 @@ pub trait RecruitPort: Send + Sync {
             Err(RecruitError::Unavailable(
                 "Offer changes are unavailable here.".into(),
             ))
+        })
+    }
+    fn get_candidate<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Candidate>> {
+        Box::pin(async move {
+            check_id(id, "candidate id is required")?;
+            let workspace = self.get_workspace().await?;
+            Ok(workspace
+                .candidates
+                .into_iter()
+                .find(|candidate| candidate.id == id))
         })
     }
     fn get_candidate_privacy<'a>(
@@ -800,6 +840,58 @@ fn requisition_of(row: &Value) -> Option<Requisition> {
         can_open: flag_of(row, "canOpen")?,
         can_close: flag_of(row, "canClose")?,
         can_cancel: flag_of(row, "canCancel")?,
+    })
+}
+
+fn requisition_detail_of(data: &Value, id: &str) -> Result<RequisitionDetail, RecruitError> {
+    let malformed = || RecruitError::Unavailable("malformed requisition detail".into());
+    let raw = data.get("requisition").ok_or_else(malformed)?;
+    let requisition = requisition_of(raw).ok_or_else(malformed)?;
+    if requisition.id != id {
+        return Err(RecruitError::Unavailable("requisition id mismatch".into()));
+    }
+    let rows = data
+        .get("events")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if rows.len() > 500 {
+        return Err(malformed());
+    }
+    let mut events = Vec::with_capacity(rows.len());
+    let mut previous = 0;
+    for row in rows {
+        let version = req_int(row, "version")
+            .filter(|seen| *seen >= 1 && *seen <= 1_000_000 && *seen > previous)
+            .ok_or_else(malformed)?;
+        previous = version;
+        let action = req_text(row, "action").ok_or_else(malformed)?;
+        if action.trim().is_empty() || action.chars().count() > 200 {
+            return Err(malformed());
+        }
+        let actor_id = req_text(row, "actor_id").ok_or_else(malformed)?;
+        let reason = req_text(row, "reason").ok_or_else(malformed)?;
+        if reason.trim().is_empty() || reason.chars().count() > 3000 {
+            return Err(malformed());
+        }
+        let status = req_text(row, "status").ok_or_else(malformed)?;
+        if status.trim().is_empty() {
+            return Err(malformed());
+        }
+        let created_at = req_int(row, "created_at")
+            .filter(|seen| *seen >= 0)
+            .ok_or_else(malformed)?;
+        events.push(RequisitionEvent {
+            version,
+            action,
+            actor_id,
+            reason,
+            status,
+            created_at,
+        });
+    }
+    Ok(RequisitionDetail {
+        requisition,
+        events,
     })
 }
 
@@ -1839,14 +1931,28 @@ fn candidate_of(row: &Value) -> Option<Candidate> {
         return None;
     }
     let version = req_int(row, "version")?;
-    if version < 1 {
+    let updated_at = req_int(row, "updated_at")?;
+    if version < 1 || updated_at < 0 {
         return None;
     }
+    let retention_until = req_text(row, "retention_until")?;
+    if !valid_date(&retention_until) {
+        return None;
+    }
+    let phone = match row.get("phone") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        _ => return None,
+    };
     Some(Candidate {
         id: req_text(row, "id")?,
         name: req_text(row, "legal_name")?,
+        email: req_text(row, "email")?,
+        phone,
+        retention_until,
         status,
         version,
+        updated_at,
     })
 }
 
@@ -2142,6 +2248,18 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
         })
     }
 
+    fn get_requisition_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<RequisitionDetail>> {
+        Box::pin(async move {
+            check_id(id, "requisition id is required")?;
+            let suffix = format!("/requisitions/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["TALENT_REQUISITION_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            Ok(Some(requisition_detail_of(&data, id)?))
+        })
+    }
+
     fn create_requisition<'a>(
         &'a self,
         title: &'a str,
@@ -2372,6 +2490,17 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
         })
     }
 
+    fn get_candidate<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Candidate>> {
+        Box::pin(async move {
+            check_id(id, "candidate id is required")?;
+            let workspace = self.get_workspace().await?;
+            Ok(workspace
+                .candidates
+                .into_iter()
+                .find(|candidate| candidate.id == id))
+        })
+    }
+
     fn get_candidate_privacy<'a>(&'a self, id: &'a str) -> Fut<'a, Option<CandidatePrivacy>> {
         Box::pin(async move {
             check_id(id, "candidate id is required")?;
@@ -2479,7 +2608,8 @@ mod tests {
         privacy_of, privacy_receipt_of, proposal_body, proposal_change_body,
         proposal_create_receipt_of, proposal_review_receipt_of, application_change_receipt_of,
         receipt_of, requisition_body, requisition_change_body, requisition_change_receipt_of,
-        requisition_create_receipt_of, requisition_of, valid_command_key, workspace_of,
+        requisition_create_receipt_of, requisition_detail_of, requisition_of, valid_command_key,
+        workspace_of,
     };
 
     #[test]
@@ -2901,6 +3031,93 @@ mod tests {
             );
             assert!(requisition_of(&seen).is_none(), "row: {seen}");
         }
+    }
+
+    #[test]
+    fn requisition_detail_parses_events_in_order() {
+        let data = json!({
+            "requisition": {
+                "id": "req1",
+                "job_title": "Engineer",
+                "openings": 2,
+                "target_start_date": "2027-01-15",
+                "status": "approved",
+                "version": 2,
+                "created_by": "user-1"
+            },
+            "events": [
+                {"version": 1, "action": "create", "actor_id": "user-1", "reason": "Headcount opened", "status": "draft", "created_at": 10},
+                {"version": 2, "action": "approve", "actor_id": "user-2", "reason": "Independent review complete", "status": "approved", "created_at": 20}
+            ]
+        });
+        let detail = requisition_detail_of(&data, "req1").expect("detail");
+        assert_eq!(detail.requisition.id, "req1");
+        assert_eq!(detail.requisition.version, 2);
+        assert_eq!(detail.events.len(), 2);
+        assert_eq!(detail.events[0].action, "create");
+        assert_eq!(detail.events[0].actor_id, "user-1");
+        assert_eq!(detail.events[1].action, "approve");
+        assert_eq!(detail.events[1].status, "approved");
+        assert_eq!(detail.events[1].created_at, 20);
+        let empty = requisition_detail_of(
+            &json!({"requisition": data["requisition"], "events": []}),
+            "req1",
+        )
+        .expect("empty events detail");
+        assert!(empty.events.is_empty());
+    }
+
+    #[test]
+    fn requisition_detail_fails_closed_on_malformed_events() {
+        let requisition = json!({
+            "id": "req1",
+            "job_title": "Engineer",
+            "openings": 2,
+            "target_start_date": "2027-01-15",
+            "status": "approved",
+            "version": 2
+        });
+        let event = |patch: Value| {
+            let mut row = json!({
+                "version": 1,
+                "action": "create",
+                "actor_id": "user-1",
+                "reason": "Headcount opened",
+                "status": "draft",
+                "created_at": 10
+            });
+            row.as_object_mut()
+                .expect("object")
+                .extend(patch.as_object().expect("object").clone());
+            row
+        };
+        let payloads = [
+            json!({"requisition": requisition}),
+            json!({"requisition": requisition, "events": {}}),
+            json!({"requisition": requisition, "events": [event(json!({"version": 0}))]}),
+            json!({"requisition": requisition, "events": [event(json!({"version": 1_000_001}))]}),
+            json!({"requisition": requisition, "events": [event(json!({})), event(json!({"version": 1}))]}),
+            json!({"requisition": requisition, "events": [event(json!({"action": "  "}))]}),
+            json!({"requisition": requisition, "events": [event(json!({"action": "a".repeat(201)}))]}),
+            json!({"requisition": requisition, "events": [event(json!({"actor_id": ""}))]}),
+            json!({"requisition": requisition, "events": [event(json!({"reason": " "}))]}),
+            json!({"requisition": requisition, "events": [event(json!({"reason": "a".repeat(3001)}))]}),
+            json!({"requisition": requisition, "events": [event(json!({"status": ""}))]}),
+            json!({"requisition": requisition, "events": [event(json!({"created_at": -1}))]}),
+            json!({"requisition": requisition, "events": [event(json!({"version": "1"}))]}),
+        ];
+        for payload in payloads {
+            let err = requisition_detail_of(&payload, "req1").expect_err("malformed detail");
+            assert!(
+                matches!(err, RecruitError::Unavailable(_)),
+                "payload: {payload}"
+            );
+        }
+        let other = json!({"requisition": requisition, "events": []});
+        assert_eq!(
+            requisition_detail_of(&other, "req-other").expect_err("id mismatch"),
+            RecruitError::Unavailable("requisition id mismatch".into())
+        );
     }
 
     #[test]
@@ -3502,7 +3719,12 @@ mod tests {
         assert_eq!(workspace.requisitions.len(), 1);
         assert_eq!(workspace.candidates.len(), 2);
         assert_eq!(workspace.candidates[0].name, "Jane Doe");
+        assert_eq!(workspace.candidates[0].email, "jane@example.test");
+        assert_eq!(workspace.candidates[0].phone, None);
+        assert_eq!(workspace.candidates[0].retention_until, "2028-01-01");
+        assert_eq!(workspace.candidates[0].updated_at, 5);
         assert_eq!(workspace.candidates[1].status, "withdrawn");
+        assert_eq!(workspace.candidates[1].phone.as_deref(), Some("081"));
         assert_eq!(workspace.people.len(), 1);
         assert_eq!(workspace.people[0].name, "Recruiter One");
         assert_eq!(workspace.can_write, Some(true));

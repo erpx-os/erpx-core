@@ -7,11 +7,13 @@ use erpx_recruit_product_ui::port::{
     Application, ApplicationAction, ApplicationDetail, ApplicationPage, Candidate,
     CandidatePrivacy, Fut, HttpRecruitPort, OfferAction, Owner, PrivacyAction, PrivacyReceipt,
     ProposalAction, Recommendation, RecruitError, RecruitPort, Requisition, RequisitionAction,
-    RequisitionPage, RequisitionReceipt, Workspace,
+    RequisitionDetail, RequisitionEvent, RequisitionPage, RequisitionReceipt, Workspace,
 };
 use erpx_recruit_product_ui::screens::{
-    application_create_ok, application_rows, can_create_application, can_create_candidate,
-    candidate_draft_ok, error_line, held_locked, held_uncertain, requisition_rows, retryable,
+    application_create_ok, application_record_section_ok, application_rows,
+    can_create_application, can_create_candidate,
+    candidate_draft_ok, candidate_record_section_ok, error_line, held_locked, held_uncertain,
+    requisition_event_line, requisition_record_section_ok, requisition_rows, retryable,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -106,6 +108,7 @@ impl Transport for Rec {
 struct Mock {
     requisitions: Vec<Requisition>,
     applications: Vec<Application>,
+    candidates: Vec<Candidate>,
     privacy: Option<CandidatePrivacy>,
     fail: Option<RecruitError>,
 }
@@ -157,6 +160,16 @@ impl Mock {
                     state: "applied".to_owned(),
                 },
             ],
+            candidates: vec![Candidate {
+                id: "cand1".to_owned(),
+                name: "Jane Doe".to_owned(),
+                email: "jane@example.test".to_owned(),
+                phone: Some("081-555-0100".to_owned()),
+                retention_until: "2028-01-01".to_owned(),
+                status: "active".to_owned(),
+                version: 3,
+                updated_at: 5,
+            }],
             privacy: Some(CandidatePrivacy {
                 id: "cand1".to_owned(),
                 status: "active".to_owned(),
@@ -196,6 +209,27 @@ impl RecruitPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn get_requisition_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<RequisitionDetail>> {
+        let found = self.requisitions.iter().find(|req| req.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found.map(|requisition| RequisitionDetail {
+                    events: vec![RequisitionEvent {
+                        version: 1,
+                        action: "create".to_owned(),
+                        actor_id: "user-1".to_owned(),
+                        reason: "Headcount opened".to_owned(),
+                        status: "draft".to_owned(),
+                        created_at: 10,
+                    }],
+                    requisition,
+                })),
             }
         })
     }
@@ -290,6 +324,25 @@ impl RecruitPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(receipt),
+            }
+        })
+    }
+
+    fn get_workspace<'a>(&'a self) -> Fut<'a, Workspace> {
+        let workspace = Workspace {
+            requisitions: self.requisitions.clone(),
+            candidates: self.candidates.clone(),
+            people: Vec::new(),
+            can_write: Some(true),
+            purchases_present: false,
+            candidate_new_work: true,
+            application_new_work: true,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(workspace),
             }
         })
     }
@@ -1499,14 +1552,22 @@ fn workspace_fixture() -> Workspace {
             Candidate {
                 id: "cand1".to_owned(),
                 name: "Jane Doe".to_owned(),
+                email: "jane@example.test".to_owned(),
+                phone: None,
+                retention_until: "2028-01-01".to_owned(),
                 status: "active".to_owned(),
                 version: 1,
+                updated_at: 5,
             },
             Candidate {
                 id: "cand2".to_owned(),
                 name: "John Smith".to_owned(),
+                email: "john@example.test".to_owned(),
+                phone: Some("081".to_owned()),
+                retention_until: "2029-01-01".to_owned(),
                 status: "withdrawn".to_owned(),
                 version: 3,
+                updated_at: 6,
             },
         ],
         people: vec![Owner {
@@ -2979,4 +3040,412 @@ fn http_create_application_unknown_result_locks_held_draft() {
         RecruitError::Unavailable("malformed application receipt".to_owned())
     );
     assert_locks(&err);
+}
+
+#[test]
+fn mock_candidate_by_id_read() {
+    let mock = Mock::sample();
+    let got = run(mock.get_candidate("cand1")).expect("candidate read");
+    let candidate = got.expect("candidate present");
+    assert_eq!(candidate.name, "Jane Doe");
+    assert_eq!(candidate.email, "jane@example.test");
+    assert_eq!(candidate.phone.as_deref(), Some("081-555-0100"));
+    assert_eq!(candidate.retention_until, "2028-01-01");
+    assert_eq!(candidate.status, "active");
+    assert_eq!(candidate.version, 3);
+    assert_eq!(candidate.updated_at, 5);
+    assert_eq!(run(mock.get_candidate("gone")).expect("missing read"), None);
+    let denied = Mock {
+        fail: Some(RecruitError::Unauthorized),
+        ..Mock::sample()
+    };
+    assert_eq!(
+        run(denied.get_candidate("cand1")).expect_err("denied candidate must fail"),
+        RecruitError::Unauthorized
+    );
+}
+
+#[test]
+fn http_get_candidate_request_and_parse() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"requisitions":[],"candidates":[{"id":"cand1","legal_name":"Jane Doe","email":"jane@example.test","phone":"081-555-0100","retention_until":"2028-01-01","status":"active","version":3,"updated_at":5},{"id":"cand2","legal_name":"John Smith","email":"john@example.test","phone":null,"retention_until":"2029-01-01","status":"withdrawn","version":1,"updated_at":6}],"applications":[],"people":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_candidate("cand1")).expect("candidate read");
+    let candidate = got.expect("candidate present");
+    assert_eq!(candidate.id, "cand1");
+    assert_eq!(candidate.name, "Jane Doe");
+    assert_eq!(candidate.email, "jane@example.test");
+    assert_eq!(candidate.phone.as_deref(), Some("081-555-0100"));
+    assert_eq!(candidate.retention_until, "2028-01-01");
+    assert_eq!(candidate.status, "active");
+    assert_eq!(candidate.version, 3);
+    assert_eq!(candidate.updated_at, 5);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/workspace"
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_candidate_absent_is_none() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"requisitions":[],"candidates":[{"id":"cand1","legal_name":"Jane Doe","email":"jane@example.test","phone":null,"retention_until":"2028-01-01","status":"active","version":3,"updated_at":5}],"applications":[],"people":[]},"context":{}}"#,
+    );
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_candidate("other-holding-candidate")).expect("missing candidate"),
+        None
+    );
+}
+
+#[test]
+fn http_get_candidate_denied_and_transport_are_errors() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_candidate("cand1")).expect_err("denied candidate must fail"),
+        RecruitError::Unauthorized
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_candidate("cand1")).expect_err("transport candidate must fail"),
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_get_candidate_malformed_payloads_are_unavailable() {
+    let rows = [
+        r#"{"id":"cand1","legal_name":"Jane Doe","email":"jane@example.test","phone":null,"retention_until":"2028-01-01","status":"pending","version":3,"updated_at":5}"#,
+        r#"{"id":"cand1","legal_name":"Jane Doe","email":"jane@example.test","phone":null,"retention_until":"2028-01-01","status":"active","version":0,"updated_at":5}"#,
+        r#"{"id":"cand1","legal_name":"Jane Doe","email":"jane@example.test","phone":null,"retention_until":"2028-01-01","status":"active","version":3,"updated_at":-1}"#,
+        r#"{"id":"cand1","legal_name":"Jane Doe","email":"jane@example.test","phone":null,"retention_until":"2028-02-30","status":"active","version":3,"updated_at":5}"#,
+        r#"{"id":"cand1","legal_name":"Jane Doe","email":"","phone":null,"retention_until":"2028-01-01","status":"active","version":3,"updated_at":5}"#,
+        r#"{"id":"cand1","legal_name":"Jane Doe","email":"jane@example.test","phone":"","retention_until":"2028-01-01","status":"active","version":3,"updated_at":5}"#,
+        r#"{"id":"cand1","legal_name":"Jane Doe","email":"jane@example.test","phone":42,"retention_until":"2028-01-01","status":"active","version":3,"updated_at":5}"#,
+        r#"{"id":"cand1","email":"jane@example.test","phone":null,"retention_until":"2028-01-01","status":"active","version":3,"updated_at":5}"#,
+    ];
+    for row in rows {
+        let body = format!(
+            r#"{{"data":{{"requisitions":[],"candidates":[{row}],"applications":[],"people":[]}},"context":{{}}}}"#
+        );
+        let port = http(Rec::new(200, &body));
+        let err = run(port.get_candidate("cand1")).expect_err("malformed candidate must fail");
+        assert!(
+            matches!(err, RecruitError::Unavailable(_)),
+            "malformed row {row} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_get_candidate_validation_stays_local() {
+    let rec = Rec::new(200, r#"{"data":{},"context":{}}"#);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_candidate("")).expect_err("empty candidate id must fail"),
+        RecruitError::Invalid("candidate id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn candidate_record_section_gates() {
+    assert!(candidate_record_section_ok(""));
+    assert!(candidate_record_section_ok("overview"));
+    assert!(!candidate_record_section_ok("history"));
+    assert!(!candidate_record_section_ok("documents"));
+    assert!(!candidate_record_section_ok("Overview"));
+    assert!(!candidate_record_section_ok(" overview"));
+}
+
+#[test]
+fn mock_requisition_detail_read() {
+    let mock = Mock::sample();
+    let got = run(mock.get_requisition_detail("req2")).expect("detail read");
+    let detail = got.expect("detail present");
+    assert_eq!(detail.requisition.id, "req2");
+    assert_eq!(detail.requisition.title, "Designer");
+    assert_eq!(detail.requisition.state, "draft");
+    assert_eq!(detail.requisition.version, 1);
+    assert_eq!(detail.events.len(), 1);
+    assert_eq!(detail.events[0].version, 1);
+    assert_eq!(detail.events[0].action, "create");
+    assert_eq!(detail.events[0].actor_id, "user-1");
+    assert_eq!(detail.events[0].reason, "Headcount opened");
+    assert_eq!(detail.events[0].status, "draft");
+    assert_eq!(detail.events[0].created_at, 10);
+    assert_eq!(
+        run(mock.get_requisition_detail("gone")).expect("missing detail"),
+        None
+    );
+    let denied = Mock {
+        fail: Some(RecruitError::Unauthorized),
+        ..Mock::sample()
+    };
+    assert_eq!(
+        run(denied.get_requisition_detail("req2")).expect_err("denied detail must fail"),
+        RecruitError::Unauthorized
+    );
+}
+
+#[test]
+fn http_get_requisition_detail_request_and_parse() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"requisition":{"id":"req1","job_title":"Engineer","openings":3,"target_start_date":"2027-01-15","status":"open","version":2,"created_by":"user-1","canClose":true},"events":[{"version":1,"action":"create","actor_id":"user-1","reason":"Headcount opened","status":"draft","created_at":10},{"version":2,"action":"approve","actor_id":"user-2","reason":"Independent review complete","status":"approved","created_at":20}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_requisition_detail("req1")).expect("detail read");
+    let detail = got.expect("detail present");
+    assert_eq!(detail.requisition.title, "Engineer");
+    assert_eq!(detail.requisition.state, "open");
+    assert_eq!(detail.requisition.can_close, Some(true));
+    assert_eq!(detail.events.len(), 2);
+    assert_eq!(detail.events[0].action, "create");
+    assert_eq!(detail.events[1].action, "approve");
+    assert_eq!(detail.events[1].actor_id, "user-2");
+    assert_eq!(detail.events[1].status, "approved");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/requisitions/req1"
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_requisition_detail_not_found_and_denied() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"TALENT_REQUISITION_NOT_FOUND","message":"Requisition not found in this workspace."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_requisition_detail("req9")).expect("missing detail"),
+        None
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_requisition_detail("req1")).expect_err("denied detail must fail"),
+        RecruitError::Unauthorized
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_requisition_detail("req1")).expect_err("transport detail must fail"),
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_get_requisition_detail_malformed_payloads_are_unavailable() {
+    let requisition = r#"{"id":"req1","job_title":"Engineer","openings":3,"target_start_date":"2027-01-15","status":"open","version":2}"#;
+    let bodies = [
+        format!(r#"{{"data":{{"requisition":{requisition}}},"context":{{}}}}"#),
+        format!(r#"{{"data":{{"requisition":{requisition},"events":{{}}}},"context":{{}}}}"#),
+        format!(r#"{{"data":{{"requisition":{requisition},"events":[{{"version":0,"action":"create","actor_id":"user-1","reason":"Headcount opened","status":"draft","created_at":10}}]}},"context":{{}}}}"#),
+        format!(r#"{{"data":{{"requisition":{requisition},"events":[{{"version":1,"action":"create","actor_id":"user-1","reason":"Headcount opened","status":"draft","created_at":10}},{{"version":1,"action":"approve","actor_id":"user-2","reason":"Independent review complete","status":"approved","created_at":20}}]}},"context":{{}}}}"#),
+        format!(r#"{{"data":{{"requisition":{requisition},"events":[{{"version":1,"action":"  ","actor_id":"user-1","reason":"Headcount opened","status":"draft","created_at":10}}]}},"context":{{}}}}"#),
+        format!(r#"{{"data":{{"requisition":{requisition},"events":[{{"version":1,"action":"create","actor_id":"","reason":"Headcount opened","status":"draft","created_at":10}}]}},"context":{{}}}}"#),
+        format!(r#"{{"data":{{"requisition":{requisition},"events":[{{"version":1,"action":"create","actor_id":"user-1","reason":" ","status":"draft","created_at":10}}]}},"context":{{}}}}"#),
+        format!(r#"{{"data":{{"requisition":{requisition},"events":[{{"version":1,"action":"create","actor_id":"user-1","reason":"Headcount opened","status":"","created_at":10}}]}},"context":{{}}}}"#),
+        format!(r#"{{"data":{{"requisition":{requisition},"events":[{{"version":1,"action":"create","actor_id":"user-1","reason":"Headcount opened","status":"draft","created_at":-1}}]}},"context":{{}}}}"#),
+        format!(r#"{{"data":{{"requisition":{{"id":"other","job_title":"Engineer","openings":3,"target_start_date":"2027-01-15","status":"open","version":2}},"events":[]}},"context":{{}}}}"#),
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.get_requisition_detail("req1"))
+            .expect_err("malformed detail must fail");
+        assert!(
+            matches!(err, RecruitError::Unavailable(_)),
+            "malformed body {body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_get_requisition_detail_validation_stays_local() {
+    let rec = Rec::new(200, r#"{"data":{},"context":{}}"#);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_requisition_detail("")).expect_err("empty requisition id must fail"),
+        RecruitError::Invalid("requisition id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_change_requisition_replay_same_key_same_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"req1","status":"approved","version":3},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    for _ in 0..2 {
+        let receipt = run(port.change_requisition(
+            "req1",
+            RequisitionAction::Approve,
+            2,
+            "Independent review complete",
+            "rec-requisition-change-test1",
+        ))
+        .expect("receipt");
+        assert_eq!(receipt.id, "req1");
+        assert_eq!(receipt.status, "approved");
+        assert_eq!(receipt.version, 3);
+    }
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        header(&calls[1].2, "idempotency-key"),
+        Some("rec-requisition-change-test1")
+    );
+}
+
+#[test]
+fn requisition_record_section_gates() {
+    assert!(requisition_record_section_ok(""));
+    assert!(requisition_record_section_ok("overview"));
+    assert!(!requisition_record_section_ok("history"));
+    assert!(!requisition_record_section_ok("documents"));
+    assert!(!requisition_record_section_ok("Overview"));
+    assert!(!requisition_record_section_ok(" overview"));
+}
+
+#[test]
+fn requisition_event_line_follows_owner_facts() {
+    let event = RequisitionEvent {
+        version: 2,
+        action: "approve".to_owned(),
+        actor_id: "user-2".to_owned(),
+        reason: "Independent review complete".to_owned(),
+        status: "approved".to_owned(),
+        created_at: 20,
+    };
+    assert_eq!(
+        requisition_event_line(&event),
+        "Version 2 · approve · Independent review complete"
+    );
+}
+
+#[test]
+fn application_record_section_gates() {
+    assert!(application_record_section_ok(""));
+    assert!(application_record_section_ok("overview"));
+    assert!(!application_record_section_ok("history"));
+    assert!(!application_record_section_ok("documents"));
+    assert!(!application_record_section_ok("Overview"));
+    assert!(!application_record_section_ok(" overview"));
+}
+
+#[test]
+fn http_change_application_replay_same_key_same_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"app1","status":"interview","version":3},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    for _ in 0..2 {
+        let receipt = run(port.change_application(
+            "app1",
+            ApplicationAction::Interview,
+            2,
+            "Panel scheduled for Tuesday",
+            None,
+            "rec-application-change-test1",
+        ))
+        .expect("receipt");
+        assert_eq!(receipt.id, "app1");
+        assert_eq!(receipt.status, "interview");
+        assert_eq!(receipt.version, 3);
+    }
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        header(&calls[1].2, "idempotency-key"),
+        Some("rec-application-change-test1")
+    );
+}
+
+#[test]
+fn http_candidate_record_pane_populated_read_replays_without_writes() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"requisitions":[],"candidates":[{"id":"cand1","legal_name":"Jane Doe","email":"jane@example.test","phone":"081-555-0100","retention_until":"2028-01-01","status":"erased","version":4,"updated_at":9}],"applications":[],"people":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    for _ in 0..2 {
+        let candidate = run(port.get_candidate("cand1"))
+            .expect("pane candidate read")
+            .expect("pane candidate present");
+        assert_eq!(candidate.id, "cand1");
+        assert_eq!(candidate.name, "Jane Doe");
+        assert_eq!(candidate.email, "jane@example.test");
+        assert_eq!(candidate.phone.as_deref(), Some("081-555-0100"));
+        assert_eq!(candidate.status, "erased");
+        assert_eq!(candidate.version, 4);
+        assert_eq!(candidate.updated_at, 9);
+    }
+    assert_eq!(run(port.get_candidate("gone")).expect("absent pane read"), None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|call| call.0 == "GET"));
+    assert!(calls
+        .iter()
+        .all(|call| call.1.ends_with("/talent/workspace")));
+}
+
+#[test]
+fn http_candidate_record_pane_validation_and_forbidden_fail_closed() {
+    let rec = Rec::new(200, r#"{"data":{},"context":{}}"#);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_candidate("")).expect_err("empty pane candidate id must fail"),
+        RecruitError::Invalid("candidate id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    for status in [401, 403] {
+        let port = http(Rec::new(
+            status,
+            r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+        ));
+        assert_eq!(
+            run(port.get_candidate("cand1")).expect_err("denied pane candidate must fail"),
+            RecruitError::Unauthorized
+        );
+    }
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"requisitions":[],"candidates":[{"id":"cand1","legal_name":"Jane Doe","email":"jane@example.test","phone":null,"retention_until":"2028-01-01","status":"active","version":3,"updated_at":5},{"id":"cand2","legal_name":"Bad Row","email":"bad@example.test","phone":null,"retention_until":"2028-02-30","status":"active","version":1,"updated_at":1}],"applications":[],"people":[]},"context":{}}"#,
+    ));
+    let err = run(port.get_candidate("cand1")).expect_err("malformed sibling row must fail closed");
+    assert!(matches!(err, RecruitError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn candidate_record_pane_section_gates() {
+    assert!(candidate_record_section_ok(""));
+    assert!(candidate_record_section_ok("overview"));
+    assert!(!candidate_record_section_ok("privacy"));
+    assert!(!candidate_record_section_ok("history"));
+    assert!(!candidate_record_section_ok("documents"));
+    assert!(!candidate_record_section_ok("Overview"));
+    assert!(!candidate_record_section_ok(" overview"));
 }

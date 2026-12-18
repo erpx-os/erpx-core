@@ -4,10 +4,10 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Application, ApplicationAction, ApplicationDetail, ApplicationEvent, ApplicationPage,
-    ApplicationReceipt, CandidateReceipt, CandidatePrivacy, HireHandoff, OfferAction,
+    ApplicationReceipt, Candidate, CandidateReceipt, CandidatePrivacy, HireHandoff, OfferAction,
     OfferReceipt, Owner, PrivacyAction, PrivacyEvent, PrivacyReceipt, ProposalAction,
     ProposalReceipt, Recommendation, RecruitError, RecruitPort, Requisition, RequisitionAction,
-    RequisitionPage, RequisitionReceipt, Workspace,
+    RequisitionDetail, RequisitionEvent, RequisitionPage, RequisitionReceipt, Workspace,
 };
 
 const CSS: &str = include_str!("recruit.css");
@@ -606,6 +606,18 @@ pub fn legal_privacy_actions(view: &CandidatePrivacy) -> Vec<PrivacyAction> {
     .collect()
 }
 
+pub fn candidate_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
+pub fn requisition_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
+pub fn application_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
 pub fn privacy_ok(reason: &str) -> bool {
     (8..=2000).contains(&reason.trim().chars().count())
 }
@@ -623,6 +635,13 @@ pub fn privacy_event_line(event: &PrivacyEvent) -> String {
 }
 
 pub fn application_event_line(event: &ApplicationEvent) -> String {
+    format!(
+        "Version {} · {} · {}",
+        event.version, event.action, event.reason
+    )
+}
+
+pub fn requisition_event_line(event: &RequisitionEvent) -> String {
     format!(
         "Version {} · {} · {}",
         event.version, event.action, event.reason
@@ -975,7 +994,7 @@ pub fn filter_applications<'a>(
     page.items
         .iter()
         .filter(|app| stage.is_none_or(|stage| app.state == stage))
-        .filter(|app| job.is_none_or(|job| !job.is_empty() && app.title == job))
+        .filter(|app| job.is_none_or(|job| job.is_empty() || app.title == job))
         .filter(|app| {
             needle.is_empty()
                 || app.candidate.to_lowercase().contains(&needle)
@@ -1041,6 +1060,41 @@ fn requisition_detail(req: &Requisition) -> Element {
             if let Some(created_by) = &req.created_by {
                 div { class: "rec-field", dt { "Created by" } dd { "{created_by}" } }
             }
+        }
+    }
+}
+
+fn requisition_history_view(detail: &RequisitionDetail) -> Element {
+    rsx! {
+        section { class: "rec-actions", aria_label: "Requisition history",
+            h3 { class: "rec-h3", "Requisition history" }
+            if detail.events.is_empty() {
+                p { class: "rec-muted", "No requisition history has been recorded." }
+            } else {
+                for event in detail.events.clone() {
+                    p { class: "rec-muted", "{requisition_event_line(&event)}" }
+                }
+            }
+        }
+    }
+}
+
+fn candidate_detail(candidate: &Candidate) -> Element {
+    rsx! {
+        if candidate.status == "erased" {
+            p { class: "rec-blocker", role: "alert",
+                "This candidate contact has been erased. Original decisions and audit evidence remain."
+            }
+        }
+        dl { class: "rec-fields",
+            div { class: "rec-field", dt { "Candidate" } dd { "{candidate.name}" } }
+            div { class: "rec-field", dt { "Email" } dd { "{candidate.email}" } }
+            if let Some(phone) = &candidate.phone {
+                div { class: "rec-field", dt { "Phone" } dd { "{phone}" } }
+            }
+            div { class: "rec-field", dt { "Status" } dd { "{privacy_status_label(&candidate.status)}" } }
+            div { class: "rec-field", dt { "Retained until" } dd { "{candidate.retention_until}" } }
+            div { class: "rec-field", dt { "Version" } dd { "{candidate.version}" } }
         }
     }
 }
@@ -2804,7 +2858,7 @@ pub fn RequisitionRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             if want.is_empty() {
                 Ok(None)
             } else {
-                p.get_requisition(&want).await
+                p.get_requisition_detail(&want).await
             }
         }
     });
@@ -2837,7 +2891,7 @@ pub fn RequisitionRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         }
     });
     let req_now = match view((*got).as_ref()) {
-        View::Ready(Some(req)) => Some(req.clone()),
+        View::Ready(Some(detail)) => Some(detail.requisition.clone()),
         _ => None,
     };
     let change_draft_now = change_draft.read().clone();
@@ -2926,11 +2980,36 @@ pub fn RequisitionRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(req)) => rsx! {
-                        { requisition_detail(req) }
-                        { requisition_change_view(req, action_now, &reason_now, change_saving, change_saved.as_ref(), change_error.as_ref(), change_handlers) }
+                    View::Ready(Some(detail)) => rsx! {
+                        { requisition_detail(&detail.requisition) }
+                        { requisition_history_view(detail) }
+                        { requisition_change_view(&detail.requisition, action_now, &reason_now, change_saving, change_saved.as_ref(), change_error.as_ref(), change_handlers) }
                     },
                     View::Ready(None) => not_found("Requisition not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RequisitionRecordSection(
+    port: Arc<dyn RecruitPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if requisition_record_section_ok(&section) {
+        rsx! {
+            { RequisitionRecord(port, holding_slug, id) }
+        }
+    } else {
+        rsx! {
+            div { class: "rec-root",
+                style { "{CSS}" }
+                {head("Requisition", &holding_slug)}
+                section { class: "rec-card", aria_label: "Requisition record",
+                    {not_found("Requisition not found")}
                 }
             }
         }
@@ -4750,6 +4829,154 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
 }
 
 #[allow(non_snake_case)]
+pub fn ApplicationRecordSection(
+    port: Arc<dyn RecruitPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if application_record_section_ok(&section) {
+        rsx! {
+            { ApplicationRecord(port, holding_slug, id) }
+        }
+    } else {
+        rsx! {
+            div { class: "rec-root",
+                style { "{CSS}" }
+                {head("Application", &holding_slug)}
+                section { class: "rec-card", aria_label: "Application record",
+                    {not_found("Application not found")}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ApplicationRecordPane(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
+    rsx! {
+        { ApplicationRecord(port, holding_slug, id) }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ApplicationRecordPaneSection(
+    port: Arc<dyn RecruitPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if application_record_section_ok(&section) {
+        rsx! {
+            { ApplicationRecordPane(port, holding_slug, id) }
+        }
+    } else {
+        rsx! {
+            div { class: "rec-root",
+                style { "{CSS}" }
+                {head("Application", &holding_slug)}
+                section { class: "rec-card", aria_label: "Application record",
+                    {not_found("Application not found")}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CandidateRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                p.get_candidate(&want).await
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "rec-root",
+            style { "{CSS}" }
+            {head("Candidate", &holding_slug)}
+            section { class: "rec-card", aria_label: "Candidate record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(candidate)) => rsx! {
+                        { candidate_detail(candidate) }
+                    },
+                    View::Ready(None) => not_found("Candidate not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CandidateRecordSection(
+    port: Arc<dyn RecruitPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if candidate_record_section_ok(&section) {
+        rsx! {
+            { CandidateRecord(port, holding_slug, id) }
+        }
+    } else {
+        rsx! {
+            div { class: "rec-root",
+                style { "{CSS}" }
+                {head("Candidate", &holding_slug)}
+                section { class: "rec-card", aria_label: "Candidate record",
+                    {not_found("Candidate not found")}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CandidateRecordPane(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
+    rsx! {
+        { CandidateRecord(port, holding_slug, id) }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CandidateRecordPaneSection(
+    port: Arc<dyn RecruitPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if candidate_record_section_ok(&section) {
+        rsx! {
+            { CandidateRecordPane(port, holding_slug, id) }
+        }
+    } else {
+        rsx! {
+            div { class: "rec-root",
+                style { "{CSS}" }
+                {head("Candidate", &holding_slug)}
+                section { class: "rec-card", aria_label: "Candidate record",
+                    {not_found("Candidate not found")}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn CandidatePrivacyRecord(port: Arc<dyn RecruitPort>, holding_slug: String, candidate_id: String) -> Element {
     let first = port.clone();
     let want = candidate_id.clone();
@@ -4959,6 +5186,7 @@ mod tests {
         assert_eq!(combined.len(), 1);
         assert_eq!(combined[0].id, "a3");
         assert!(filter_applications(&page, None, None, "nobody").is_empty());
+        assert_eq!(filter_applications(&page, None, Some(""), "").len(), 4);
     }
 
     #[test]

@@ -5,11 +5,14 @@ use dioxus::prelude::*;
 use erpx_recruit_product_ui::port::{
     Application, ApplicationDetail, ApplicationEvent, ApplicationPage, Candidate,
     CandidatePrivacy, Fut, Offer, Owner, PrivacyEvent, Proposal, RecruitError, RecruitPort,
-    Requisition, RequisitionPage, Workspace,
+    Requisition, RequisitionDetail, RequisitionEvent, RequisitionPage, Workspace,
 };
 use erpx_recruit_product_ui::screens::{
-    ApplicationList, ApplicationRecord, CandidatePipeline, CandidatePrivacyRecord, RecruitHome,
+    ApplicationList, ApplicationRecord, ApplicationRecordPane, ApplicationRecordPaneSection,
+    ApplicationRecordSection, CandidatePipeline, CandidatePrivacyRecord, CandidateRecord,
+    CandidateRecordPane, CandidateRecordPaneSection, CandidateRecordSection, RecruitHome,
     RequisitionList, RequisitionRecord,
+    RequisitionRecordSection,
 };
 
 #[derive(Clone)]
@@ -26,6 +29,7 @@ struct RootProps {
     port: Port,
     holding_slug: String,
     id: String,
+    section: String,
 }
 
 fn home_root(props: RootProps) -> Element {
@@ -52,8 +56,40 @@ fn application_record_root(props: RootProps) -> Element {
     ApplicationRecord(props.port.0, props.holding_slug, props.id)
 }
 
+fn application_record_section_root(props: RootProps) -> Element {
+    ApplicationRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn application_record_pane_root(props: RootProps) -> Element {
+    ApplicationRecordPane(props.port.0, props.holding_slug, props.id)
+}
+
+fn application_record_pane_section_root(props: RootProps) -> Element {
+    ApplicationRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
 fn privacy_record_root(props: RootProps) -> Element {
     CandidatePrivacyRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn candidate_record_root(props: RootProps) -> Element {
+    CandidateRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn candidate_record_section_root(props: RootProps) -> Element {
+    CandidateRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn candidate_record_pane_root(props: RootProps) -> Element {
+    CandidateRecordPane(props.port.0, props.holding_slug, props.id)
+}
+
+fn candidate_record_pane_section_root(props: RootProps) -> Element {
+    CandidateRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn requisition_record_section_root(props: RootProps) -> Element {
+    RequisitionRecordSection(props.port.0, props.holding_slug, props.id, props.section)
 }
 
 #[derive(Default)]
@@ -131,6 +167,7 @@ fn props(fake: Fake, id: &str) -> RootProps {
         port: Port(Arc::new(fake)),
         holding_slug: "acme".to_owned(),
         id: id.to_owned(),
+        section: String::new(),
     }
 }
 
@@ -273,8 +310,12 @@ impl Fake {
                 candidates: vec![Candidate {
                     id: "cand1".to_owned(),
                     name: "Jane Doe".to_owned(),
+                    email: "jane.doe@example.com".to_owned(),
+                    phone: Some("081-555-0100".to_owned()),
+                    retention_until: "2028-01-01".to_owned(),
                     status: "active".to_owned(),
                     version: 3,
+                    updated_at: 5,
                 }],
                 people: vec![Owner {
                     id: "user-1".to_owned(),
@@ -333,6 +374,27 @@ impl RecruitPort for Fake {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn get_requisition_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<RequisitionDetail>> {
+        let found = self.requisitions.iter().find(|req| req.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found.map(|requisition| RequisitionDetail {
+                    events: vec![RequisitionEvent {
+                        version: 1,
+                        action: "create".to_owned(),
+                        actor_id: "user-1".to_owned(),
+                        reason: "Headcount opened".to_owned(),
+                        status: "draft".to_owned(),
+                        created_at: 10,
+                    }],
+                    requisition,
+                })),
             }
         })
     }
@@ -583,4 +645,227 @@ fn candidate_privacy_record_unauthorized_shows_sign_in() {
     assert_has(&rendered, "Sign-in required");
     assert_has(&rendered, "session has expired");
     assert_lacks(&rendered, "2028-01-01");
+}
+
+#[test]
+fn candidate_record_renders_facts() {
+    let rendered = render(candidate_record_root, props(Fake::sample(), "cand1"));
+    assert_has(&rendered, "Recruit · acme");
+    assert_has(&rendered, "Candidate");
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "jane.doe@example.com");
+    assert_has(&rendered, "081-555-0100");
+    assert_has(&rendered, "Active");
+    assert_has(&rendered, "2028-01-01");
+    assert_lacks(&rendered, "Candidate not found");
+}
+
+#[test]
+fn candidate_record_missing_shows_not_found() {
+    let rendered = render(candidate_record_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Candidate not found");
+    assert_lacks(&rendered, "jane.doe@example.com");
+}
+
+#[test]
+fn candidate_record_unauthorized_shows_sign_in() {
+    let rendered = render(
+        candidate_record_root,
+        props(Fake::failing(RecruitError::Unauthorized), "cand1"),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "jane.doe@example.com");
+}
+
+#[test]
+fn candidate_record_section_overview_renders_facts() {
+    let mut root_props = props(Fake::sample(), "cand1");
+    root_props.section = "overview".to_owned();
+    let rendered = render(candidate_record_section_root, root_props);
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "jane.doe@example.com");
+    assert_lacks(&rendered, "Candidate not found");
+}
+
+#[test]
+fn candidate_record_section_unknown_hides_record() {
+    let mut root_props = props(Fake::sample(), "cand1");
+    root_props.section = "history".to_owned();
+    let rendered = render(candidate_record_section_root, root_props);
+    assert_has(&rendered, "Candidate not found");
+    assert_lacks(&rendered, "Jane Doe");
+    assert_lacks(&rendered, "jane.doe@example.com");
+}
+
+#[test]
+fn requisition_record_renders_history() {
+    let rendered = render(requisition_record_root, props(Fake::sample(), "req2"));
+    assert_has(&rendered, "Designer");
+    assert_has(&rendered, "Requisition history");
+    assert_has(&rendered, "Headcount opened");
+    assert_has(&rendered, "create");
+    assert_lacks(&rendered, "No requisition history has been recorded.");
+    assert_lacks(&rendered, "Requisition not found");
+}
+
+#[test]
+fn requisition_record_section_overview_renders_facts() {
+    let mut root_props = props(Fake::sample(), "req2");
+    root_props.section = "overview".to_owned();
+    let rendered = render(requisition_record_section_root, root_props);
+    assert_has(&rendered, "Designer");
+    assert_has(&rendered, "Headcount opened");
+    assert_lacks(&rendered, "Requisition not found");
+}
+
+#[test]
+fn requisition_record_section_unknown_hides_record() {
+    let mut root_props = props(Fake::sample(), "req2");
+    root_props.section = "history".to_owned();
+    let rendered = render(requisition_record_section_root, root_props);
+    assert_has(&rendered, "Requisition not found");
+    assert_lacks(&rendered, "Designer");
+    assert_lacks(&rendered, "Headcount opened");
+}
+
+#[test]
+fn requisition_record_unauthorized_shows_sign_in() {
+    let rendered = render(
+        requisition_record_root,
+        props(Fake::failing(RecruitError::Unauthorized), "req2"),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "Designer");
+    assert_lacks(&rendered, "Headcount opened");
+}
+
+#[test]
+fn application_record_section_overview_renders_facts() {
+    let mut root_props = props(Fake::sample(), "app1");
+    root_props.section = "overview".to_owned();
+    let rendered = render(application_record_section_root, root_props);
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "jane.doe@example.com");
+    assert_has(&rendered, "Strong panel evidence");
+    assert_lacks(&rendered, "Application not found");
+}
+
+#[test]
+fn application_record_section_unknown_hides_record() {
+    let mut root_props = props(Fake::sample(), "app1");
+    root_props.section = "history".to_owned();
+    let rendered = render(application_record_section_root, root_props);
+    assert_has(&rendered, "Application not found");
+    assert_lacks(&rendered, "Jane Doe");
+    assert_lacks(&rendered, "jane.doe@example.com");
+    assert_lacks(&rendered, "Strong panel evidence");
+}
+
+#[test]
+fn application_record_pane_renders_detail_and_writes() {
+    let rendered = render(application_record_pane_root, props(Fake::sample(), "app1"));
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "jane.doe@example.com");
+    assert_has(&rendered, "2028-01-01");
+    assert_has(&rendered, "Interview feedback");
+    assert_has(&rendered, "Strong panel evidence");
+    assert_has(&rendered, "Accept proposal");
+    assert_has(&rendered, "Withdraw candidate");
+    assert_has(&rendered, "Version 2 · interview · Scheduled panel");
+    assert_lacks(&rendered, "Application not found");
+}
+
+#[test]
+fn application_record_pane_missing_shows_not_found() {
+    let rendered = render(application_record_pane_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Application not found");
+    assert_lacks(&rendered, "jane.doe@example.com");
+    assert_lacks(&rendered, "Strong panel evidence");
+}
+
+#[test]
+fn application_record_pane_unauthorized_shows_sign_in() {
+    let rendered = render(
+        application_record_pane_root,
+        props(Fake::failing(RecruitError::Unauthorized), "app1"),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "jane.doe@example.com");
+    assert_lacks(&rendered, "Strong panel evidence");
+}
+
+#[test]
+fn application_record_pane_section_overview_renders_facts() {
+    let mut root_props = props(Fake::sample(), "app1");
+    root_props.section = "overview".to_owned();
+    let rendered = render(application_record_pane_section_root, root_props);
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "jane.doe@example.com");
+    assert_has(&rendered, "Strong panel evidence");
+    assert_lacks(&rendered, "Application not found");
+}
+
+#[test]
+fn application_record_pane_section_unknown_hides_record() {
+    let mut root_props = props(Fake::sample(), "app1");
+    root_props.section = "documents".to_owned();
+    let rendered = render(application_record_pane_section_root, root_props);
+    assert_has(&rendered, "Application not found");
+    assert_lacks(&rendered, "Jane Doe");
+    assert_lacks(&rendered, "jane.doe@example.com");
+    assert_lacks(&rendered, "Strong panel evidence");
+}
+
+#[test]
+fn candidate_record_pane_renders_facts() {
+    let rendered = render(candidate_record_pane_root, props(Fake::sample(), "cand1"));
+    assert_has(&rendered, "Recruit · acme");
+    assert_has(&rendered, "Candidate");
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "jane.doe@example.com");
+    assert_has(&rendered, "081-555-0100");
+    assert_has(&rendered, "Active");
+    assert_has(&rendered, "2028-01-01");
+    assert_lacks(&rendered, "Candidate not found");
+}
+
+#[test]
+fn candidate_record_pane_missing_shows_not_found() {
+    let rendered = render(candidate_record_pane_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Candidate not found");
+    assert_lacks(&rendered, "jane.doe@example.com");
+}
+
+#[test]
+fn candidate_record_pane_unauthorized_shows_sign_in() {
+    let rendered = render(
+        candidate_record_pane_root,
+        props(Fake::failing(RecruitError::Unauthorized), "cand1"),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "jane.doe@example.com");
+}
+
+#[test]
+fn candidate_record_pane_section_overview_renders_facts() {
+    let mut root_props = props(Fake::sample(), "cand1");
+    root_props.section = "overview".to_owned();
+    let rendered = render(candidate_record_pane_section_root, root_props);
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "jane.doe@example.com");
+    assert_lacks(&rendered, "Candidate not found");
+}
+
+#[test]
+fn candidate_record_pane_section_unknown_hides_record() {
+    let mut root_props = props(Fake::sample(), "cand1");
+    root_props.section = "privacy".to_owned();
+    let rendered = render(candidate_record_pane_section_root, root_props);
+    assert_has(&rendered, "Candidate not found");
+    assert_lacks(&rendered, "Jane Doe");
+    assert_lacks(&rendered, "jane.doe@example.com");
 }

@@ -6,8 +6,9 @@ use erpx_client::wire::command_key as wire_command_key;
 
 use crate::port::{
     Access, AdminError, AdminPort, Agent, AgentAction, AgentChange, AgentVersion, Assignment,
-    AssignmentChange, EvidenceWorkspace, GovernanceWorkspace, Invocation, Pool, PoolAction,
-    PoolChange, Session, SessionAction, SessionChange, VersionAction, VersionChange,
+    AssignmentChange, EvidenceWorkspace, GovernanceWorkspace, IAM_REASON_LIMIT, IamAssignment,
+    IamChange, IamRole, IamWorkspace, Invocation, Pool, PoolAction, PoolChange, Session,
+    SessionAction, SessionChange, VersionAction, VersionChange,
 };
 
 const CSS: &str = include_str!("admin.css");
@@ -383,6 +384,67 @@ pub fn assignment_action_key(id: &str, expected_version: i64, reason: &str) -> S
     )
 }
 
+pub fn iam_reason_ready(reason: &str) -> bool {
+    let reason = reason.trim();
+    (3..=IAM_REASON_LIMIT).contains(&reason.encode_utf16().count())
+        && !reason.chars().any(char::is_control)
+}
+
+fn iam_status(row: &IamAssignment) -> &'static str {
+    if row.revoked_at.is_some() {
+        "revoked"
+    } else if row.active {
+        "active"
+    } else {
+        "inactive"
+    }
+}
+
+pub fn iam_assignment_row(row: &IamAssignment) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.role.clone(),
+        sub: join_bits(&[iam_status(row), &row.user_id]),
+        amount: String::new(),
+    }
+}
+
+pub fn iam_role_row(row: &IamRole) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.name.clone(),
+        sub: join_bits(&[&row.status, &row.id]),
+        amount: String::new(),
+    }
+}
+
+pub fn iam_rows(workspace: &IamWorkspace) -> (Vec<Row>, Vec<Row>) {
+    (
+        workspace.assignments.iter().map(iam_assignment_row).collect(),
+        workspace.roles.iter().map(iam_role_row).collect(),
+    )
+}
+
+pub fn iam_revoke_note(access: &Access, row: &IamAssignment) -> Option<String> {
+    if !access.can_manage() {
+        return Some(
+            "Your role can view IAM assignments but cannot revoke them. Revoking an assignment needs the iam.manage permission."
+                .to_owned(),
+        );
+    }
+    if row.revoked_at.is_some() {
+        return Some("This assignment has already been revoked.".to_owned());
+    }
+    None
+}
+
+pub fn iam_revoke_key(id: &str, expected_version: i64, reason: &str) -> String {
+    wire_command_key(
+        "admin-iam-assignment-revoke",
+        &[id, "revoke", &expected_version.to_string(), reason.trim()],
+    )
+}
+
 fn head(title: &str, slug: &str) -> Element {
     rsx! {
         header { class: "ad-head",
@@ -517,6 +579,51 @@ fn assignment_view(row: &Assignment) -> Element {
             {field("Created by", &row.created_by)}
             {field("Revoked by", revoked_by)}
             {field("Record version", &row.version.to_string())}
+        }
+    }
+}
+
+fn iam_assignment_view(row: &IamAssignment) -> Element {
+    let branch = row.branch_id.as_deref().unwrap_or("");
+    let revoked = row.revoked_at.map(|value| value.to_string());
+    let revoked = revoked.as_deref().unwrap_or("");
+    let scope = match &row.scope_node_id {
+        Some(node) => format!("{} · {}", row.scope_kind, node),
+        None => row.scope_kind.clone(),
+    };
+    rsx! {
+        dl { class: "ad-fields",
+            {field("User", &row.user_id)}
+            {field("Role", &row.role)}
+            {field("Status", iam_status(row))}
+            {field("Company", &row.company_id)}
+            {field("Branch", branch)}
+            {field("Scope", &scope)}
+            {field("Source", &row.source)}
+            {field("Valid from", &row.valid_from.to_string())}
+            {field("Valid until", &row.valid_until.to_string())}
+            {field("Revoked at", revoked)}
+            {field("Version", &row.version.to_string())}
+        }
+    }
+}
+
+fn iam_workspace_view(workspace: &IamWorkspace) -> Element {
+    let (assignments, roles) = iam_rows(workspace);
+    rsx! {
+        div {
+            h2 { class: "ad-h2", "Assignments" }
+            if assignments.is_empty() {
+                p { class: "ad-muted", "No IAM assignments in this workspace." }
+            } else {
+                {row_list(&assignments)}
+            }
+            h2 { class: "ad-h2", "Roles" }
+            if roles.is_empty() {
+                p { class: "ad-muted", "No IAM roles in this workspace." }
+            } else {
+                {row_list(&roles)}
+            }
         }
     }
 }
@@ -1988,6 +2095,230 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
                             }
                         }
                     },
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct IamAssignmentDraft {
+    id: String,
+    expected_version: i64,
+    reason: String,
+    key: String,
+}
+
+#[allow(non_snake_case)]
+pub fn IamAssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let row = p.get_iam_assignment(&want).await?;
+            let access = p.access().await?;
+            Ok((row, access))
+        }
+    });
+    let reason = use_signal(String::new);
+    let draft = use_signal(|| None::<IamAssignmentDraft>);
+    let receipt = use_signal(|| None::<IamChange>);
+    let failed = use_signal(|| None::<String>);
+    let applied = use_signal(|| None::<String>);
+    let second = port.clone();
+    let write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.revoke_iam_assignment(
+                        &want.id,
+                        want.expected_version,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut draft = draft;
+        let mut receipt = receipt;
+        let mut failed = failed;
+        let mut applied = applied;
+        if draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error_line(error))),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!(
+                    "{}:{}:{}",
+                    change.id,
+                    change.status,
+                    change.version
+                );
+                if applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied.set(Some(fingerprint));
+                receipt.set(Some(change));
+                failed.set(None);
+                draft.set(None);
+                let mut r = record;
+                r.restart();
+            }
+            Ok(None) => {}
+            Err(line) => {
+                failed.set(Some(line));
+                draft.set(None);
+            }
+        }
+    });
+    let on_revoke = {
+        let draft = draft;
+        let receipt = receipt;
+        let failed = failed;
+        let reason = reason;
+        Callback::new(move |_: MouseEvent| {
+            let mut draft = draft;
+            let mut receipt = receipt;
+            let mut failed = failed;
+            let reason = reason;
+            if draft.read().is_some() {
+                return;
+            }
+            let reason_now = reason.read().clone();
+            if !iam_reason_ready(&reason_now) {
+                return;
+            }
+            let held = {
+                let got = record.read();
+                match (*got).as_ref() {
+                    Some(Ok((Some(row), access))) => Some((row.clone(), access.clone())),
+                    _ => None,
+                }
+            };
+            let Some((row, access)) = held else {
+                return;
+            };
+            if iam_revoke_note(&access, &row).is_some() {
+                return;
+            }
+            let key = iam_revoke_key(&row.id, row.version, &reason_now);
+            receipt.set(None);
+            failed.set(None);
+            draft.set(Some(IamAssignmentDraft {
+                id: row.id.clone(),
+                expected_version: row.version,
+                reason: reason_now.trim().to_owned(),
+                key,
+            }));
+        })
+    };
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let reason_now = reason.read().clone();
+    let busy = draft.read().is_some();
+    let receipt_now = receipt.read().clone();
+    let failed_now = failed.read().clone();
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("IAM assignment", &holding_slug)}
+            section { class: "ad-card", aria_label: "IAM assignment record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready((Some(row), access)) => {
+                        let ready = iam_reason_ready(&reason_now);
+                        let note = iam_revoke_note(access, row);
+                        rsx! {
+                            {iam_assignment_view(row)}
+                            div { class: "ad-actions",
+                                label { class: "ad-label", for: "ad-iam-assignment-reason", "Reason" }
+                                input {
+                                    id: "ad-iam-assignment-reason",
+                                    class: "ad-input",
+                                    value: "{reason_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if let Some(note) = &note {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || !ready || note.is_some(),
+                                        onclick: on_revoke,
+                                        "Revoke assignment"
+                                    }
+                                }
+                                if busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(line) = &failed_now {
+                                    p { class: "ad-error", role: "alert", "{line}" }
+                                }
+                                if let Some(change) = &receipt_now {
+                                    p { class: "ad-muted", role: "status",
+                                        "Assignment {change.status} saved — version {change.version}."
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    View::Ready((None, _)) => not_found("IAM assignment not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_iam_workspace().await }
+    });
+    let got = workspace.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("IAM assignments", &holding_slug)}
+            section { class: "ad-card", aria_label: "IAM assignment workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(page) => iam_workspace_view(page),
                 }
             }
         }

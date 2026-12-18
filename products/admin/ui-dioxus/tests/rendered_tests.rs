@@ -4,11 +4,13 @@ use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::*;
 use erpx_admin_product_ui::port::{
     Access, AdminError, AdminPort, Agent, AgentVersion, Assignment, EvidenceWorkspace, Fut,
-    GovernanceWorkspace, Invocation, Pool, RecordDetail, RecordKind, Session,
+    GovernanceWorkspace, IamAssignment, IamRole, IamWorkspace, Invocation, Pool, RecordDetail,
+    RecordKind, Session,
 };
 use erpx_admin_product_ui::screens::{
     AgentRecord, AssignmentRecord, EvidenceWorkspaceScreen, GovernanceWorkspaceScreen,
-    InvocationRecord, PoolRecord, SessionRecord, VersionRecord,
+    IamAssignmentRecord, IamWorkspaceScreen, InvocationRecord, PoolRecord, SessionRecord,
+    VersionRecord,
 };
 
 #[derive(Clone)]
@@ -57,6 +59,14 @@ fn agent_root(props: RootProps) -> Element {
 
 fn governance_root(props: RootProps) -> Element {
     GovernanceWorkspaceScreen(props.port.0, props.holding_slug)
+}
+
+fn iam_assignment_root(props: RootProps) -> Element {
+    IamAssignmentRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn iam_workspace_root(props: RootProps) -> Element {
+    IamWorkspaceScreen(props.port.0, props.holding_slug)
 }
 
 #[derive(Default)]
@@ -247,6 +257,41 @@ fn sample_evidence() -> EvidenceWorkspace {
     }
 }
 
+fn sample_iam_assignment() -> IamAssignment {
+    IamAssignment {
+        id: "iam-asg-1".into(),
+        user_id: "u-target".into(),
+        role: "employee".into(),
+        company_id: "co1".into(),
+        branch_id: None,
+        valid_from: 1730000000000,
+        valid_until: 1730003600000,
+        revoked_at: None,
+        version: 1,
+        scope_kind: "branch".into(),
+        scope_node_id: Some("branch-9".into()),
+        source: "manual".into(),
+        active: true,
+    }
+}
+
+fn sample_iam_workspace() -> IamWorkspace {
+    IamWorkspace {
+        assignments: vec![sample_iam_assignment()],
+        roles: vec![IamRole {
+            id: "employee".into(),
+            name: "Employee".into(),
+            status: "active".into(),
+            revision: 3,
+        }],
+        evaluated_at: 1730002000000,
+        current_assignment_id: "asg-admin".into(),
+        current_user_id: "admin-1".into(),
+        scope_kind: "holding".into(),
+        scope_node_id: None,
+    }
+}
+
 fn sample_governance() -> GovernanceWorkspace {
     GovernanceWorkspace {
         agents: vec![sample_agent()],
@@ -260,6 +305,7 @@ fn sample_governance() -> GovernanceWorkspace {
 struct Fake {
     evidence: Option<EvidenceWorkspace>,
     governance: Option<GovernanceWorkspace>,
+    iam: Option<IamWorkspace>,
     access: Access,
     fail: Option<AdminError>,
     pending: bool,
@@ -270,6 +316,7 @@ impl Fake {
         Self {
             evidence: Some(sample_evidence()),
             governance: Some(sample_governance()),
+            iam: Some(sample_iam_workspace()),
             access: Access {
                 read: true,
                 manage: true,
@@ -308,6 +355,15 @@ impl Fake {
                 pools: Vec::new(),
                 assignments: Vec::new(),
                 versions: Vec::new(),
+            }),
+            iam: Some(IamWorkspace {
+                assignments: Vec::new(),
+                roles: Vec::new(),
+                evaluated_at: 1730002000000,
+                current_assignment_id: "asg-admin".into(),
+                current_user_id: "admin-1".into(),
+                scope_kind: "holding".into(),
+                scope_node_id: None,
             }),
             access: Access {
                 read: true,
@@ -361,6 +417,11 @@ impl AdminPort for Fake {
                 .as_ref()
                 .and_then(|page| page.versions.iter().find(|row| row.id == id).cloned())
                 .map(RecordDetail::Version),
+            RecordKind::IamAssignment => self
+                .iam
+                .as_ref()
+                .and_then(|page| page.assignments.iter().find(|row| row.id == id).cloned())
+                .map(RecordDetail::IamAssignment),
             _ => None,
         };
         let supported = matches!(
@@ -370,6 +431,7 @@ impl AdminPort for Fake {
                 | RecordKind::AgentPool
                 | RecordKind::AgentAssignment
                 | RecordKind::AgentVersion
+                | RecordKind::IamAssignment
         );
         Box::pin(async move {
             if !supported {
@@ -415,6 +477,25 @@ impl AdminPort for Fake {
                 Some(page) => Ok(page),
                 None => Err(AdminError::Unavailable(
                     "agent governance workspace read is not available in this workspace.".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_iam_workspace<'a>(&'a self) -> Fut<'a, IamWorkspace> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let fail = self.fail.clone();
+        let found = self.iam.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match found {
+                Some(page) => Ok(page),
+                None => Err(AdminError::Unavailable(
+                    "iam assignment workspace read is not available in this workspace.".into(),
                 )),
             }
         })
@@ -713,4 +794,52 @@ fn governance_workspace_pending_shows_loading() {
     assert_has(&rendered, "Agent governance");
     assert_has(&rendered, "Loading…");
     assert_lacks(&rendered, "New agent");
+}
+
+#[test]
+fn iam_assignment_record_renders_detail_and_revoke() {
+    let rendered = render(iam_assignment_root, props(Fake::sample(), "iam-asg-1"));
+    assert_has(&rendered, "IAM assignment");
+    assert_has(&rendered, "u-target");
+    assert_has(&rendered, "employee");
+    assert_has(&rendered, "branch · branch-9");
+    assert_has(&rendered, "Revoke assignment");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+    assert!(rendered.tags.iter().any(|tag| tag == "input"));
+}
+
+#[test]
+fn iam_assignment_record_view_only_shows_permission_note() {
+    let rendered = render(iam_assignment_root, props(Fake::view_only(), "iam-asg-1"));
+    assert_has(&rendered, "IAM assignment");
+    assert_has(&rendered, "iam.manage permission");
+    assert_has(&rendered, "Revoke assignment");
+}
+
+#[test]
+fn iam_assignment_record_not_found_shows_empty_state() {
+    let rendered = render(iam_assignment_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "IAM assignment not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Revoke assignment");
+}
+
+#[test]
+fn iam_workspace_renders_assignments_and_roles() {
+    let rendered = render(iam_workspace_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "IAM assignments");
+    assert_has(&rendered, "Assignments");
+    assert_has(&rendered, "employee");
+    assert_has(&rendered, "active · u-target");
+    assert_has(&rendered, "Roles");
+    assert_has(&rendered, "Employee");
+    assert_has(&rendered, "active · employee");
+}
+
+#[test]
+fn iam_workspace_empty_shows_empty_states() {
+    let rendered = render(iam_workspace_root, props(Fake::empty(), ""));
+    assert_has(&rendered, "IAM assignments");
+    assert_has(&rendered, "No IAM assignments in this workspace.");
+    assert_has(&rendered, "No IAM roles in this workspace.");
 }
