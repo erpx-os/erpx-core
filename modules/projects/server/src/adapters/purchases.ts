@@ -49,7 +49,7 @@ async function current(database:SqlDatabase,actor:StaffActor,key:string,permissi
   if(!found?.allowed)throw new ApiError(403,"PROJECT_ACCESS_CHANGED","Choose a current Project assignment.");
   const guards=[...workContextGuards(unit,actor,key),...iamMutationGuards(unit,actor,key)];
   for(const guard of guards){
-   if(isNativeWorkflowWrite(guard))await guard.withContext({db:unit,companyId:actor.companyId,key,now:Date.now()}).run();
+   if(isNativeWorkflowWrite(guard))await guard.withContext({db:unit,companyId:actor.companyId,userId:actor.userId,assignmentId:actor.assignmentId,key,now:Date.now()}).run();
    else await guard.run();
   }
   await clearWorkflowCommandAssertions(unit,key).run();

@@ -1117,8 +1117,9 @@ export function planIdentityAssertion(
   step: string,
   kind: string,
   values: readonly unknown[],
+  actor?: Readonly<{ userId?: string; assignmentId?: string }>,
 ): SqlStatement {
-  let context: { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number } | undefined;
+  let context: { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number } | undefined;
   const bound = [...values];
   const planStatement = async (): Promise<SqlStatement> => {
     const plan = await planIdentityControlRead(kind, bound);
@@ -1127,6 +1128,8 @@ export function planIdentityAssertion(
       ...context,
       db,
       companyId: context?.companyId ?? '',
+      userId: context?.userId ?? actor?.userId,
+      assignmentId: context?.assignmentId ?? actor?.assignmentId,
       key: context?.key ?? key,
       now: context?.now ?? Date.now(),
     });
@@ -1135,20 +1138,23 @@ export function planIdentityAssertion(
   const execute = async (): Promise<SqlResult<Record<string, unknown>>> => {
     const plan = await planIdentityControlRead(kind, bound);
     const guard = assertionPlan(context?.db ?? database, context?.key ?? key, step, plan);
-    if (!context) return guard.run();
+    if (!context && !actor) return guard.run();
     return guard.withContext({
       ...context,
-      db: context.db ?? database,
-      key: context.key ?? key,
-      now: context.now ?? Date.now(),
+      db: context?.db ?? database,
+      userId: context?.userId ?? actor?.userId,
+      assignmentId: context?.assignmentId ?? actor?.assignmentId,
+      key: context?.key ?? key,
+      now: context?.now ?? Date.now(),
     }).run();
   };
   const descriptor = {
     __nativeWrite: true as const,
+    __nativeGuard: true as const,
     kind,
     values: bound,
     bind(...extra: unknown[]) { bound.push(...extra); return descriptor; },
-    withContext(next: { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number }) { context = { ...context, ...next }; return descriptor; },
+    withContext(next: { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number }) { context = { ...context, ...next }; return descriptor; },
     planStatement,
     run() { return execute(); },
     async first() { await execute(); return null; },
