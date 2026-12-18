@@ -23,12 +23,38 @@ impl MemorySessions {
     }
 }
 
+fn check_revoke(plan: &RevokePlan) -> Result<(), BusinessError> {
+    if !valid_id(&plan.id)
+        || validate_actor(&plan.user_id).is_err()
+        || !(2..=MAX_VERSION).contains(&plan.version)
+        || plan.revoked_at < 1
+    {
+        return Err(session_invalid());
+    }
+    Ok(())
+}
+
+fn check_renewal(plan: &RenewPlan) -> Result<(), BusinessError> {
+    if !valid_id(&plan.id)
+        || validate_actor(&plan.user_id).is_err()
+        || !(2..=MAX_VERSION).contains(&plan.version)
+        || plan.expires_at < 1
+        || plan.updated_at < 1
+    {
+        return Err(session_invalid());
+    }
+    Ok(())
+}
+
 impl SessionRepository for MemorySessions {
     fn save_new<'a>(&'a self, row: &'a SessionRow) -> SessionFuture<'a, SessionRow> {
         Box::pin(async move {
             validate_row(row)?;
             let mut rows = self.lock()?;
-            if rows.iter().any(|value| value.id == row.id) {
+            if let Some(existing) = rows.iter().find(|value| value.id == row.id) {
+                if existing.user_id == row.user_id {
+                    return Ok(existing.clone());
+                }
                 return Err(source_invalid());
             }
             rows.push(row.clone());
@@ -36,43 +62,60 @@ impl SessionRepository for MemorySessions {
         })
     }
 
-    fn list_by_user<'a>(&'a self, user_id: &'a str) -> SessionFuture<'a, Vec<SessionRow>> {
+    fn list_by_user<'a>(
+        &'a self,
+        user_id: &'a str,
+        limit: usize,
+    ) -> SessionFuture<'a, Vec<SessionRow>> {
+        Box::pin(async move {
+            let actor = validate_actor(user_id)?;
+            let rows = self.lock()?;
+            let mut mine: Vec<SessionRow> = rows
+                .iter()
+                .filter(|row| row.user_id == actor)
+                .cloned()
+                .collect();
+            mine.sort_by(|left, right| {
+                right
+                    .created_at
+                    .cmp(&left.created_at)
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+            mine.truncate(limit);
+            Ok(mine)
+        })
+    }
+
+    fn load_for_user<'a>(
+        &'a self,
+        user_id: &'a str,
+        id: &'a str,
+    ) -> SessionFuture<'a, Option<SessionRow>> {
         Box::pin(async move {
             let actor = validate_actor(user_id)?;
             let rows = self.lock()?;
             Ok(rows
                 .iter()
-                .filter(|row| row.user_id == actor)
-                .cloned()
-                .collect())
-        })
-    }
-
-    fn load_by_id<'a>(&'a self, id: &'a str) -> SessionFuture<'a, Option<SessionRow>> {
-        Box::pin(async move {
-            let rows = self.lock()?;
-            Ok(rows.iter().find(|row| row.id == id).cloned())
+                .find(|row| row.id == id && row.user_id == actor)
+                .cloned())
         })
     }
 
     fn save_revoke<'a>(&'a self, plan: &'a RevokePlan) -> SessionFuture<'a, SessionRow> {
         Box::pin(async move {
-            if !valid_id(&plan.id)
-                || validate_actor(&plan.user_id).is_err()
-                || !(2..=MAX_VERSION).contains(&plan.version)
-                || plan.revoked_at < 1
-            {
-                return Err(session_invalid());
-            }
+            check_revoke(plan)?;
             let mut rows = self.lock()?;
             let row = rows
                 .iter_mut()
                 .find(|row| row.id == plan.id)
                 .ok_or_else(session_changed)?;
-            if row.user_id != plan.user_id
-                || row.version.checked_add(1) != Some(plan.version)
-                || row.revoked_at.is_some()
-            {
+            if row.user_id != plan.user_id {
+                return Err(session_changed());
+            }
+            if row.revoked_at.is_some() && row.version == plan.version {
+                return Ok(row.clone());
+            }
+            if row.version.checked_add(1) != Some(plan.version) || row.revoked_at.is_some() {
                 return Err(session_changed());
             }
             row.revoked_at = Some(plan.revoked_at);
@@ -87,13 +130,7 @@ impl SessionRepository for MemorySessions {
     ) -> SessionFuture<'a, Vec<SessionRow>> {
         Box::pin(async move {
             for plan in plans {
-                if !valid_id(&plan.id)
-                    || validate_actor(&plan.user_id).is_err()
-                    || !(2..=MAX_VERSION).contains(&plan.version)
-                    || plan.revoked_at < 1
-                {
-                    return Err(session_invalid());
-                }
+                check_revoke(plan)?;
             }
             let mut rows = self.lock()?;
             let mut seen = BTreeSet::new();
@@ -105,10 +142,13 @@ impl SessionRepository for MemorySessions {
                     .iter()
                     .find(|row| row.id == plan.id)
                     .ok_or_else(session_changed)?;
-                if row.user_id != plan.user_id
-                    || row.version.checked_add(1) != Some(plan.version)
-                    || row.revoked_at.is_some()
-                {
+                if row.user_id != plan.user_id {
+                    return Err(session_changed());
+                }
+                if row.revoked_at.is_some() && row.version == plan.version {
+                    continue;
+                }
+                if row.version.checked_add(1) != Some(plan.version) || row.revoked_at.is_some() {
                     return Err(session_changed());
                 }
             }
@@ -118,8 +158,10 @@ impl SessionRepository for MemorySessions {
                     .iter_mut()
                     .find(|row| row.id == plan.id)
                     .ok_or_else(session_changed)?;
-                row.revoked_at = Some(plan.revoked_at);
-                row.version = plan.version;
+                if row.revoked_at.is_none() {
+                    row.revoked_at = Some(plan.revoked_at);
+                    row.version = plan.version;
+                }
                 saved.push(row.clone());
             }
             Ok(saved)
@@ -128,19 +170,16 @@ impl SessionRepository for MemorySessions {
 
     fn save_renewal<'a>(&'a self, plan: &'a RenewPlan) -> SessionFuture<'a, SessionRow> {
         Box::pin(async move {
-            if !valid_id(&plan.id)
-                || !(2..=MAX_VERSION).contains(&plan.version)
-                || plan.expires_at < 1
-                || plan.updated_at < 1
-            {
-                return Err(session_invalid());
-            }
+            check_renewal(plan)?;
             let mut rows = self.lock()?;
             let row = rows
                 .iter_mut()
                 .find(|row| row.id == plan.id)
                 .ok_or_else(session_changed)?;
-            if row.version.checked_add(1) != Some(plan.version) || row.revoked_at.is_some() {
+            if row.user_id != plan.user_id
+                || row.version.checked_add(1) != Some(plan.version)
+                || row.revoked_at.is_some()
+            {
                 return Err(session_changed());
             }
             row.expires_at = plan.expires_at;

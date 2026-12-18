@@ -14,7 +14,7 @@ pub const COLUMNS: &str =
     "id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent";
 pub const SCHEMA_SQL: &str = "\
 CREATE TABLE IF NOT EXISTS sessions (\
-id TEXT PRIMARY KEY CHECK(id<>'' AND char_length(id)<=200 AND id~'^[A-Za-z0-9._:-]+$'),\
+id TEXT PRIMARY KEY CHECK(id~'^[0-9a-f]{64}$'),\
 user_id TEXT NOT NULL CHECK(user_id<>''),\
 created_at BIGINT NOT NULL CHECK(created_at>0),\
 updated_at BIGINT NOT NULL CHECK(updated_at>0),\
@@ -24,11 +24,11 @@ revoked_at BIGINT CHECK(revoked_at IS NULL OR revoked_at>0),\
 version BIGINT NOT NULL CHECK(version>=1 AND version<=9007199254740991),\
 user_agent TEXT CHECK(user_agent IS NULL OR char_length(user_agent)<=1024));\
 CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id,created_at DESC,id)";
-pub const SQL_LIST: &str = "SELECT id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent FROM sessions WHERE user_id=$1 ORDER BY created_at DESC,id ASC";
-pub const SQL_LOAD: &str = "SELECT id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent FROM sessions WHERE id=$1";
-pub const SQL_INSERT: &str = "INSERT INTO sessions(id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent";
+pub const SQL_LIST: &str = "SELECT id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent FROM sessions WHERE user_id=$1 ORDER BY created_at DESC,id ASC LIMIT $2";
+pub const SQL_LOAD: &str = "SELECT id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent FROM sessions WHERE id=$1 AND user_id=$2";
+pub const SQL_INSERT: &str = "INSERT INTO sessions(id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO NOTHING RETURNING id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent";
 pub const SQL_REVOKE: &str = "UPDATE sessions SET revoked_at=$3,version=$4 WHERE id=$1 AND user_id=$2 AND version=$5 AND revoked_at IS NULL RETURNING id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent";
-pub const SQL_RENEW: &str = "UPDATE sessions SET expires_at=$2,updated_at=$3,version=$4 WHERE id=$1 AND version=$5 AND revoked_at IS NULL RETURNING id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent";
+pub const SQL_RENEW: &str = "UPDATE sessions SET expires_at=$3,updated_at=$4,version=$5 WHERE id=$1 AND user_id=$2 AND version=$6 AND revoked_at IS NULL RETURNING id,user_id,created_at,updated_at,expires_at,absolute_expires_at,revoked_at,version,user_agent";
 
 pub struct PgSessions {
     unit: PgUnitOfWork,
@@ -107,6 +107,7 @@ fn check_revokes(plans: &[RevokePlan]) -> Result<(), BusinessError> {
 
 fn check_renewal(plan: &RenewPlan) -> Result<(), BusinessError> {
     if !valid_id(&plan.id)
+        || validate_actor(&plan.user_id).is_err()
         || !(2..=MAX_VERSION).contains(&plan.version)
         || plan.expires_at < 1
         || plan.updated_at < 1
@@ -114,6 +115,16 @@ fn check_renewal(plan: &RenewPlan) -> Result<(), BusinessError> {
         return Err(session_invalid());
     }
     Ok(())
+}
+
+fn revoke_applied_row(existing: Option<&SessionRow>, plan: &RevokePlan) -> Option<SessionRow> {
+    existing.and_then(|row| {
+        if row.user_id == plan.user_id && row.revoked_at.is_some() && row.version == plan.version {
+            Some(row.clone())
+        } else {
+            None
+        }
+    })
 }
 
 impl SessionRepository for PgSessions {
@@ -135,9 +146,22 @@ impl SessionRepository for PgSessions {
                             .bind(row.revoked_at)
                             .bind(row.version)
                             .bind(&row.user_agent)
-                            .fetch_one(&mut *connection)
+                            .fetch_optional(&mut *connection)
                             .await?;
-                        from_row(&stored)
+                        match stored {
+                            Some(stored) => from_row(&stored),
+                            None => {
+                                let existing = sqlx::query(SQL_LOAD)
+                                    .bind(&row.id)
+                                    .bind(&row.user_id)
+                                    .fetch_optional(&mut *connection)
+                                    .await?;
+                                match existing {
+                                    Some(existing) => from_row(&existing),
+                                    None => Err(source_invalid())?,
+                                }
+                            }
+                        }
                     })
                 })
                 .await
@@ -145,16 +169,22 @@ impl SessionRepository for PgSessions {
         })
     }
 
-    fn list_by_user<'a>(&'a self, user_id: &'a str) -> SessionFuture<'a, Vec<SessionRow>> {
+    fn list_by_user<'a>(
+        &'a self,
+        user_id: &'a str,
+        limit: usize,
+    ) -> SessionFuture<'a, Vec<SessionRow>> {
         let actor = validate_actor(user_id);
         Box::pin(async move {
             let actor = actor?;
+            let limit = i64::try_from(limit).map_err(|_| session_invalid())?;
             self.unit
                 .run(TransactionOptions::default(), |connection| {
                     let actor = actor.clone();
                     Box::pin(async move {
                         let rows = sqlx::query(SQL_LIST)
                             .bind(actor.as_str())
+                            .bind(limit)
                             .fetch_all(&mut *connection)
                             .await?;
                         rows.iter().map(from_row).collect()
@@ -165,15 +195,23 @@ impl SessionRepository for PgSessions {
         })
     }
 
-    fn load_by_id<'a>(&'a self, id: &'a str) -> SessionFuture<'a, Option<SessionRow>> {
+    fn load_for_user<'a>(
+        &'a self,
+        user_id: &'a str,
+        id: &'a str,
+    ) -> SessionFuture<'a, Option<SessionRow>> {
+        let actor = validate_actor(user_id);
         let id = id.to_owned();
         Box::pin(async move {
+            let actor = actor?;
             self.unit
                 .run(TransactionOptions::default(), |connection| {
+                    let actor = actor.clone();
                     let id = id.clone();
                     Box::pin(async move {
                         let row = sqlx::query(SQL_LOAD)
                             .bind(id.as_str())
+                            .bind(actor.as_str())
                             .fetch_optional(&mut *connection)
                             .await?;
                         row.as_ref().map(from_row).transpose()
@@ -208,8 +246,21 @@ impl SessionRepository for PgSessions {
                                 .bind(plan.version - 1)
                                 .fetch_optional(&mut *connection)
                                 .await?;
-                            let row = row.ok_or_else(session_changed)?;
-                            from_row(&row)
+                            if let Some(row) = row {
+                                return from_row(&row);
+                            }
+                            let existing = sqlx::query(SQL_LOAD)
+                                .bind(&plan.id)
+                                .bind(&plan.user_id)
+                                .fetch_optional(&mut *connection)
+                                .await?;
+                            let existing = existing
+                                .as_ref()
+                                .map(from_row)
+                                .transpose()?
+                                .ok_or_else(session_changed)?;
+                            Ok(revoke_applied_row(Some(&existing), &plan)
+                                .ok_or_else(session_changed)?)
                         })
                     },
                 )
@@ -242,8 +293,24 @@ impl SessionRepository for PgSessions {
                                 .bind(plan.version - 1)
                                 .fetch_optional(&mut *connection)
                                 .await?;
-                            let row = row.ok_or_else(session_changed)?;
-                            saved.push(from_row(&row)?);
+                            if let Some(row) = row {
+                                saved.push(from_row(&row)?);
+                                continue;
+                            }
+                            let existing = sqlx::query(SQL_LOAD)
+                                .bind(&plan.id)
+                                .bind(&plan.user_id)
+                                .fetch_optional(&mut *connection)
+                                .await?;
+                            let existing = existing
+                                .as_ref()
+                                .map(from_row)
+                                .transpose()?
+                                .ok_or_else(session_changed)?;
+                            saved.push(
+                                revoke_applied_row(Some(&existing), plan)
+                                    .ok_or_else(session_changed)?,
+                            );
                         }
                         Ok(saved)
                     })
@@ -271,6 +338,7 @@ impl SessionRepository for PgSessions {
                         Box::pin(async move {
                             let row = sqlx::query(SQL_RENEW)
                                 .bind(&plan.id)
+                                .bind(&plan.user_id)
                                 .bind(plan.expires_at)
                                 .bind(plan.updated_at)
                                 .bind(plan.version)
@@ -291,10 +359,11 @@ impl SessionRepository for PgSessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::session::digest_token;
 
     fn revoke_plan() -> RevokePlan {
         RevokePlan {
-            id: "s-1".to_owned(),
+            id: digest_token("s-1"),
             user_id: "user-1".to_owned(),
             version: 2,
             revoked_at: 1_700_000_000_000,
@@ -303,7 +372,8 @@ mod tests {
 
     fn renew_plan() -> RenewPlan {
         RenewPlan {
-            id: "s-1".to_owned(),
+            id: digest_token("s-1"),
+            user_id: "user-1".to_owned(),
             expires_at: 1_700_003_600_000,
             updated_at: 1_700_000_000_000,
             version: 2,
@@ -313,7 +383,7 @@ mod tests {
     #[test]
     fn schema_pins_domain_bounds() {
         assert!(SCHEMA_SQL.contains("CREATE TABLE IF NOT EXISTS sessions"));
-        assert!(SCHEMA_SQL.contains("id~'^[A-Za-z0-9._:-]+$'"));
+        assert!(SCHEMA_SQL.contains("id~'^[0-9a-f]{64}$'"));
         assert!(SCHEMA_SQL.contains("version>=1 AND version<=9007199254740991"));
         assert!(SCHEMA_SQL.contains("char_length(user_agent)<=1024"));
         assert!(SCHEMA_SQL.contains("sessions_user_idx ON sessions(user_id,created_at DESC,id)"));
@@ -345,15 +415,16 @@ mod tests {
         assert!(SQL_INSERT.contains(COLUMNS));
         assert!(SQL_REVOKE.contains(COLUMNS));
         assert!(SQL_RENEW.contains(COLUMNS));
-        assert_eq!(SQL_LIST.matches('$').count(), 1);
+        assert_eq!(SQL_LIST.matches('$').count(), 2);
         assert!(SQL_LIST.contains("WHERE user_id=$1"));
         assert!(SQL_LIST.contains("ORDER BY created_at DESC,id ASC"));
+        assert!(SQL_LIST.contains("LIMIT $2"));
     }
 
     #[test]
-    fn load_sql_selects_by_id_only() {
-        assert_eq!(SQL_LOAD.matches('$').count(), 1);
-        assert!(SQL_LOAD.contains("WHERE id=$1"));
+    fn load_sql_selects_by_id_and_owner() {
+        assert_eq!(SQL_LOAD.matches('$').count(), 2);
+        assert!(SQL_LOAD.contains("WHERE id=$1 AND user_id=$2"));
     }
 
     #[test]
@@ -367,15 +438,15 @@ mod tests {
     }
 
     #[test]
-    fn renew_sql_guards_expected_version_and_revoked_without_owner() {
-        assert_eq!(SQL_RENEW.matches('$').count(), 5);
-        assert!(SQL_RENEW.contains("expires_at=$2"));
-        assert!(SQL_RENEW.contains("updated_at=$3"));
-        assert!(SQL_RENEW.contains("version=$4"));
+    fn renew_sql_guards_owner_expected_version_and_revoked() {
+        assert_eq!(SQL_RENEW.matches('$').count(), 6);
+        assert!(SQL_RENEW.contains("expires_at=$3"));
+        assert!(SQL_RENEW.contains("updated_at=$4"));
+        assert!(SQL_RENEW.contains("version=$5"));
         assert!(SQL_REVOKE.contains("WHERE id=$1 AND user_id=$2"));
-        assert!(SQL_RENEW.contains("WHERE id=$1 AND version=$5"));
+        assert!(SQL_RENEW.contains("WHERE id=$1 AND user_id=$2 AND version=$6"));
         assert!(SQL_RENEW.contains("revoked_at IS NULL"));
-        assert!(!SQL_RENEW.contains("user_id=$"));
+        assert!(SQL_RENEW.contains("user_id=$2"));
     }
 
     #[test]
@@ -383,6 +454,7 @@ mod tests {
         assert_eq!(SQL_INSERT.matches('$').count(), 9);
         assert!(SQL_INSERT.contains("INSERT INTO sessions("));
         assert!(SQL_INSERT.contains("VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)"));
+        assert!(SQL_INSERT.contains("ON CONFLICT (id) DO NOTHING"));
         assert!(SQL_INSERT.contains("RETURNING "));
     }
 
@@ -414,7 +486,7 @@ mod tests {
             "SESSION_CHANGED"
         );
         let mut bad = RevokePlan {
-            id: "s-2".to_owned(),
+            id: digest_token("s-2"),
             user_id: "user-1".to_owned(),
             version: 1,
             revoked_at: 1_700_000_000_000,
@@ -445,6 +517,9 @@ mod tests {
         assert_eq!(check_renewal(&bad).unwrap_err().code, "SESSION_INVALID");
         let mut bad = renew_plan();
         bad.id = String::new();
+        assert_eq!(check_renewal(&bad).unwrap_err().code, "SESSION_INVALID");
+        let mut bad = renew_plan();
+        bad.user_id = String::new();
         assert_eq!(check_renewal(&bad).unwrap_err().code, "SESSION_INVALID");
     }
 }

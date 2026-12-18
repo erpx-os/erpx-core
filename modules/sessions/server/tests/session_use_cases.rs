@@ -1,17 +1,24 @@
 use erpx_sessions_server::public::session::{
     ABSOLUTE_LIFETIME_MS, FRESH_AGE_MS, LIFETIME_MS, MAX_ROWS, MAX_VERSION, MemorySessions,
-    RenewPlan,
-    RevokePlan, SessionRepository, SessionRow, UPDATE_AGE_MS, create_session, list_sessions,
-    plan_create, renew_session_if_due, renewal_due, renewed_expiry, revoke_other_sessions,
-    revoke_session,
+    RenewPlan, RevokePlan, SessionRepository, SessionRow, UPDATE_AGE_MS, create_session,
+    digest_token, list_sessions, plan_create, project, renew_session_if_due, renewal_due,
+    renewed_expiry, revoke_other_sessions, revoke_session,
 };
 
 const NOW: i64 = 1_700_000_000_000;
 const USER: &str = "user-1";
 
+fn tok(label: &str) -> String {
+    digest_token(label)
+}
+
+fn dig(label: &str) -> String {
+    digest_token(&tok(label))
+}
+
 fn row(id: &str) -> SessionRow {
     SessionRow {
-        id: id.to_owned(),
+        id: dig(id),
         user_id: USER.to_owned(),
         created_at: NOW - 1_000,
         updated_at: NOW,
@@ -30,10 +37,14 @@ fn repo(rows: Vec<SessionRow>) -> MemorySessions {
 #[tokio::test]
 async fn create_starts_active_fresh_and_visible_only_to_owner() {
     let store = repo(vec![]);
-    let view = create_session(&store, USER, "s-1", Some("agent".to_owned()), NOW)
+    let view = create_session(&store, USER, Some("agent".to_owned()), NOW)
         .await
         .unwrap();
-    assert_eq!(view.id, "s-1");
+    let token = view.token.clone().unwrap();
+    assert_eq!(token.len(), 64);
+    assert_ne!(view.id, token);
+    assert_eq!(view.id, digest_token(&token));
+    assert_eq!(view.version, 1);
     assert_eq!(view.status, "active");
     assert!(view.current);
     assert!(view.fresh);
@@ -42,24 +53,37 @@ async fn create_starts_active_fresh_and_visible_only_to_owner() {
     assert_eq!(view.created_at, NOW);
     let mine = list_sessions(&store, USER, None, NOW).await.unwrap();
     assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0].id, view.id);
+    assert_eq!(mine[0].token, None);
+    assert_eq!(mine[0].version, 1);
     let theirs = list_sessions(&store, "user-2", None, NOW).await.unwrap();
     assert!(theirs.is_empty());
 }
 
 #[tokio::test]
-async fn create_duplicate_id_fails_closed_for_any_owner() {
+async fn create_generates_distinct_server_tokens_per_call() {
     let store = repo(vec![]);
-    create_session(&store, USER, "s-1", None, NOW).await.unwrap();
-    let same_owner = create_session(&store, USER, "s-1", None, NOW)
-        .await
-        .unwrap_err();
-    assert_eq!(same_owner.code, "SESSION_SOURCE_INVALID");
-    let other_owner = create_session(&store, "user-2", "s-1", None, NOW)
-        .await
-        .unwrap_err();
-    assert_eq!(other_owner.code, "SESSION_SOURCE_INVALID");
+    let first = create_session(&store, USER, None, NOW).await.unwrap();
+    let second = create_session(&store, USER, None, NOW).await.unwrap();
+    assert_ne!(first.token, second.token);
+    assert_ne!(first.id, second.id);
+    let mine = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(mine.len(), 2);
+}
+
+#[tokio::test]
+async fn repo_duplicate_create_same_owner_is_idempotent_other_owner_fails_closed() {
+    let store = repo(vec![]);
+    let saved = store.save_new(&row("s-1")).await.unwrap();
+    let again = store.save_new(&row("s-1")).await.unwrap();
+    assert_eq!(again.id, saved.id);
+    assert_eq!(again.version, 1);
     let mine = list_sessions(&store, USER, None, NOW).await.unwrap();
     assert_eq!(mine.len(), 1);
+    let mut foreign = row("s-1");
+    foreign.user_id = "user-2".to_owned();
+    let error = store.save_new(&foreign).await.unwrap_err();
+    assert_eq!(error.code, "SESSION_SOURCE_INVALID");
     let theirs = list_sessions(&store, "user-2", None, NOW).await.unwrap();
     assert!(theirs.is_empty());
 }
@@ -67,32 +91,36 @@ async fn create_duplicate_id_fails_closed_for_any_owner() {
 #[tokio::test]
 async fn create_invalid_actor_rejected() {
     let store = repo(vec![]);
-    let error = create_session(&store, "", "s-1", None, NOW)
-        .await
-        .unwrap_err();
+    let error = create_session(&store, "", None, NOW).await.unwrap_err();
     assert_eq!(error.code, "SESSION_ACTOR_INVALID");
 }
 
 #[test]
-fn plan_create_bounds_id_agent_now_and_lifetimes() {
-    let created = plan_create(USER, "s-1", Some("agent".to_owned()), NOW).unwrap();
+fn plan_create_bounds_token_agent_now_and_lifetimes() {
+    let created = plan_create(USER, &tok("s-1"), Some("agent".to_owned()), NOW).unwrap();
+    assert_eq!(created.id, dig("s-1"));
+    assert_ne!(created.id, tok("s-1"));
     assert_eq!(created.user_id, USER);
     assert_eq!(created.version, 1);
     assert_eq!(created.revoked_at, None);
     assert_eq!(created.expires_at, NOW + LIFETIME_MS);
     assert_eq!(created.absolute_expires_at, NOW + ABSOLUTE_LIFETIME_MS);
-    for (id, agent, now) in [
-        ("bad id", None, NOW),
-        ("", None, NOW),
-        ("s-1", Some("x".repeat(1025)), NOW),
-        ("s-1", None, 0),
-        ("s-1", None, i64::MAX),
+    for (token, agent, now) in [
+        ("s-1".to_owned(), None, NOW),
+        ("".to_owned(), None, NOW),
+        ("bad id".to_owned(), None, NOW),
+        ("A".repeat(64), None, NOW),
+        ("a".repeat(63), None, NOW),
+        ("a".repeat(65), None, NOW),
+        (tok("s-1"), Some("x".repeat(1025)), NOW),
+        (tok("s-1"), None, 0),
+        (tok("s-1"), None, i64::MAX),
     ] {
-        let error = plan_create(USER, id, agent, now).unwrap_err();
+        let error = plan_create(USER, &token, agent, now).unwrap_err();
         assert_eq!(error.code, "SESSION_INVALID");
     }
     assert_eq!(
-        plan_create("", "s-1", None, NOW).unwrap_err().code,
+        plan_create("", &tok("s-1"), None, NOW).unwrap_err().code,
         "SESSION_ACTOR_INVALID"
     );
 }
@@ -108,12 +136,16 @@ async fn list_only_active_sorted_and_marks_current() {
     let mut other_user = row("s-other");
     other_user.user_id = "user-2".to_owned();
     let store = repo(vec![older, row("s-new"), expired, revoked, other_user]);
-    let views = list_sessions(&store, USER, Some("s-new"), NOW).await.unwrap();
+    let views = list_sessions(&store, USER, Some(&tok("s-new")), NOW)
+        .await
+        .unwrap();
     let ids: Vec<&str> = views.iter().map(|view| view.id.as_str()).collect();
-    assert_eq!(ids, vec!["s-new", "s-old"]);
+    assert_eq!(ids, vec![dig("s-new").as_str(), dig("s-old").as_str()]);
     assert!(views[0].current);
     assert!(!views[1].current);
     assert!(views[0].fresh);
+    assert_eq!(views[0].version, 1);
+    assert_eq!(views[0].token, None);
     assert_eq!(views[0].expires_at, NOW + 3_600_000);
     assert_eq!(views[0].status, "active");
 }
@@ -126,13 +158,35 @@ async fn list_duplicate_ids_fail_closed() {
 }
 
 #[tokio::test]
-async fn list_over_row_cap_fails_closed() {
+async fn list_over_row_cap_applies_limit_in_repository() {
     let rows: Vec<SessionRow> = (0..=MAX_ROWS)
         .map(|index| row(&format!("s-{index}")))
         .collect();
     let store = repo(rows);
-    let error = list_sessions(&store, USER, None, NOW).await.unwrap_err();
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(views.len(), MAX_ROWS);
+}
+
+#[test]
+fn project_over_row_cap_fails_closed() {
+    let rows: Vec<SessionRow> = (0..=MAX_ROWS)
+        .map(|index| row(&format!("s-{index}")))
+        .collect();
+    let error = project(&rows, None, NOW).unwrap_err();
     assert_eq!(error.code, "SESSION_SOURCE_INVALID");
+}
+
+#[tokio::test]
+async fn list_by_user_limit_truncates_in_repository_order() {
+    let mut older = row("s-old");
+    older.created_at = NOW - 5_000;
+    let mut oldest = row("s-oldest");
+    oldest.created_at = NOW - 9_000;
+    let store = repo(vec![oldest, older, row("s-new")]);
+    let rows = store.list_by_user(USER, 2).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, dig("s-new"));
+    assert_eq!(rows[1].id, dig("s-old"));
 }
 
 #[tokio::test]
@@ -180,33 +234,46 @@ fn effective_expiry_prefers_earlier_absolute() {
     value.absolute_expires_at = NOW + 60_000;
     let view = erpx_sessions_server::public::session::view(&value, None, NOW);
     assert_eq!(view.expires_at, NOW + 60_000);
+    assert_eq!(view.version, 1);
 }
 
 #[tokio::test]
-async fn revoke_happy_path_bumps_version() {
+async fn revoke_happy_path_bumps_version_and_repeat_is_idempotent() {
     let store = repo(vec![row("s-1")]);
-    let view = revoke_session(&store, USER, "s-1", 1, NOW).await.unwrap();
+    let view = revoke_session(&store, USER, &tok("s-1"), 1, NOW)
+        .await
+        .unwrap();
     assert_eq!(view.status, "revoked");
+    assert_eq!(view.version, 2);
     assert!(view.current);
     let after = list_sessions(&store, USER, None, NOW).await.unwrap();
     assert!(after.is_empty());
-    let error = revoke_session(&store, USER, "s-1", 2, NOW).await.unwrap_err();
-    assert_eq!(error.code, "SESSION_CHANGED");
+    let retry = revoke_session(&store, USER, &tok("s-1"), 1, NOW)
+        .await
+        .unwrap();
+    assert_eq!(retry.status, "revoked");
+    assert_eq!(retry.version, 2);
+    let current = revoke_session(&store, USER, &tok("s-1"), 2, NOW)
+        .await
+        .unwrap();
+    assert_eq!(current.version, 2);
 }
 
 #[tokio::test]
 async fn revoke_wrong_owner_is_not_found() {
     let store = repo(vec![row("s-1")]);
-    let error = revoke_session(&store, "user-2", "s-1", 1, NOW)
+    let error = revoke_session(&store, "user-2", &tok("s-1"), 1, NOW)
         .await
         .unwrap_err();
     assert_eq!(error.code, "SESSION_NOT_FOUND");
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(views.len(), 1);
 }
 
 #[tokio::test]
 async fn revoke_stale_version_conflicts() {
     let store = repo(vec![row("s-1")]);
-    let error = revoke_session(&store, USER, "s-1", 99, NOW)
+    let error = revoke_session(&store, USER, &tok("s-1"), 99, NOW)
         .await
         .unwrap_err();
     assert_eq!(error.code, "SESSION_CHANGED");
@@ -215,15 +282,38 @@ async fn revoke_stale_version_conflicts() {
 }
 
 #[tokio::test]
-async fn revoke_already_revoked_conflicts() {
+async fn revoke_already_revoked_with_applied_version_is_idempotent() {
     let mut value = row("s-1");
     value.revoked_at = Some(NOW - 10);
     value.version = 2;
     let store = repo(vec![value]);
-    let error = revoke_session(&store, USER, "s-1", 2, NOW)
+    let view = revoke_session(&store, USER, &tok("s-1"), 2, NOW)
+        .await
+        .unwrap();
+    assert_eq!(view.status, "revoked");
+    assert_eq!(view.version, 2);
+    let retry = revoke_session(&store, USER, &tok("s-1"), 1, NOW)
+        .await
+        .unwrap();
+    assert_eq!(retry.version, 2);
+    let error = revoke_session(&store, USER, &tok("s-1"), 99, NOW)
         .await
         .unwrap_err();
     assert_eq!(error.code, "SESSION_CHANGED");
+    let foreign = revoke_session(&store, "user-2", &tok("s-1"), 2, NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(foreign.code, "SESSION_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn revoke_accepts_stored_digest_id_from_list() {
+    let store = repo(vec![row("s-1")]);
+    let listed = list_sessions(&store, USER, None, NOW).await.unwrap();
+    let view = revoke_session(&store, USER, &listed[0].id.clone(), 1, NOW)
+        .await
+        .unwrap();
+    assert_eq!(view.status, "revoked");
 }
 
 #[tokio::test]
@@ -233,21 +323,21 @@ async fn revoke_others_skips_current_expired_and_revoked() {
     let mut revoked = row("s-revoked");
     revoked.revoked_at = Some(NOW - 10);
     let store = repo(vec![row("s-current"), row("s-b"), row("s-a"), expired, revoked]);
-    let ids = revoke_other_sessions(&store, USER, "s-current", NOW)
+    let ids = revoke_other_sessions(&store, USER, &tok("s-current"), NOW)
         .await
         .unwrap();
-    assert_eq!(ids, vec!["s-a".to_owned(), "s-b".to_owned()]);
-    let views = list_sessions(&store, USER, Some("s-current"), NOW)
+    assert_eq!(ids, vec![dig("s-a"), dig("s-b")]);
+    let views = list_sessions(&store, USER, Some(&tok("s-current")), NOW)
         .await
         .unwrap();
     assert_eq!(views.len(), 1);
-    assert_eq!(views[0].id, "s-current");
+    assert_eq!(views[0].id, dig("s-current"));
 }
 
 #[tokio::test]
 async fn revoke_others_missing_current_is_not_found() {
     let store = repo(vec![row("s-1")]);
-    let error = revoke_other_sessions(&store, USER, "s-missing", NOW)
+    let error = revoke_other_sessions(&store, USER, &tok("s-missing"), NOW)
         .await
         .unwrap_err();
     assert_eq!(error.code, "SESSION_NOT_FOUND");
@@ -259,8 +349,12 @@ async fn renew_caps_at_absolute_expiry() {
     value.updated_at = NOW - UPDATE_AGE_MS;
     value.absolute_expires_at = NOW + 60_000;
     let store = repo(vec![value]);
-    let view = renew_session_if_due(&store, "s-1", NOW).await.unwrap().unwrap();
+    let view = renew_session_if_due(&store, USER, &tok("s-1"), NOW)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(view.expires_at, NOW + 60_000);
+    assert_eq!(view.version, 2);
     assert!(!view.renewal_due);
     assert_eq!(view.status, "active");
 }
@@ -268,7 +362,7 @@ async fn renew_caps_at_absolute_expiry() {
 #[tokio::test]
 async fn renew_not_due_returns_none() {
     let store = repo(vec![row("s-1")]);
-    let result = renew_session_if_due(&store, "s-1", NOW).await.unwrap();
+    let result = renew_session_if_due(&store, USER, &tok("s-1"), NOW).await.unwrap();
     assert!(result.is_none());
 }
 
@@ -279,22 +373,54 @@ async fn renew_expired_returns_none() {
     value.expires_at = NOW - 1;
     value.absolute_expires_at = NOW - 1;
     let store = repo(vec![value]);
-    let result = renew_session_if_due(&store, "s-1", NOW).await.unwrap();
+    let result = renew_session_if_due(&store, USER, &tok("s-1"), NOW).await.unwrap();
     assert!(result.is_none());
 }
 
 #[tokio::test]
 async fn renew_unknown_session_is_not_found() {
     let store = repo(vec![row("s-1")]);
-    let error = renew_session_if_due(&store, "s-missing", NOW)
+    let error = renew_session_if_due(&store, USER, &tok("s-missing"), NOW)
         .await
         .unwrap_err();
     assert_eq!(error.code, "SESSION_NOT_FOUND");
 }
 
+#[tokio::test]
+async fn renew_wrong_owner_is_not_found_and_does_not_mutate() {
+    let mut value = row("s-1");
+    value.updated_at = NOW - UPDATE_AGE_MS;
+    let store = repo(vec![value]);
+    let error = renew_session_if_due(&store, "user-2", &tok("s-1"), NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "SESSION_NOT_FOUND");
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].version, 1);
+    assert!(views[0].renewal_due);
+}
+
+#[tokio::test]
+async fn load_for_user_requires_owner_and_stored_digest() {
+    let store = repo(vec![row("s-1")]);
+    let loaded = store.load_for_user(USER, &dig("s-1")).await.unwrap();
+    assert!(loaded.is_some());
+    assert!(store
+        .load_for_user("user-2", &dig("s-1"))
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .load_for_user(USER, &tok("s-1"))
+        .await
+        .unwrap()
+        .is_none());
+}
+
 fn revoke_plan(id: &str) -> RevokePlan {
     RevokePlan {
-        id: id.to_owned(),
+        id: dig(id),
         user_id: USER.to_owned(),
         version: 2,
         revoked_at: NOW,
@@ -313,6 +439,11 @@ async fn revoke_others_batch_revokes_all_atomically() {
     assert!(saved.iter().all(|value| value.version == 2));
     let views = list_sessions(&store, USER, None, NOW).await.unwrap();
     assert!(views.is_empty());
+    let again = store
+        .save_revoke_others(&[revoke_plan("s-a"), revoke_plan("s-b")])
+        .await
+        .unwrap();
+    assert_eq!(again.len(), 2);
 }
 
 #[tokio::test]
@@ -371,7 +502,7 @@ async fn revoke_others_batch_empty_is_noop_and_current_only_ok() {
     let store = repo(vec![row("s-current")]);
     let saved = store.save_revoke_others(&[]).await.unwrap();
     assert!(saved.is_empty());
-    let ids = revoke_other_sessions(&store, USER, "s-current", NOW)
+    let ids = revoke_other_sessions(&store, USER, &tok("s-current"), NOW)
         .await
         .unwrap();
     assert!(ids.is_empty());
@@ -380,7 +511,7 @@ async fn revoke_others_batch_empty_is_noop_and_current_only_ok() {
 }
 
 #[test]
-fn renew_plan_carries_next_version() {
+fn renew_plan_carries_next_version_and_owner() {
     let mut value = row("s-1");
     value.updated_at = NOW - UPDATE_AGE_MS;
     value.version = 7;
@@ -388,6 +519,8 @@ fn renew_plan_carries_next_version() {
         erpx_sessions_server::public::session::plan_renewal(&value, NOW).unwrap();
     assert_eq!(plan.version, 8);
     assert_eq!(plan.updated_at, NOW);
+    assert_eq!(plan.user_id, USER);
+    assert_eq!(plan.id, dig("s-1"));
 }
 
 #[tokio::test]
@@ -411,7 +544,8 @@ async fn revoke_invalid_plan_shape_never_mutates() {
         store.save_revoke(&bad).await.unwrap_err().code,
         "SESSION_INVALID"
     );
-    let bad = revoke_plan("bad id");
+    let mut bad = revoke_plan("s-1");
+    bad.id = "bad id".to_owned();
     assert_eq!(
         store.save_revoke(&bad).await.unwrap_err().code,
         "SESSION_INVALID"
@@ -424,8 +558,10 @@ async fn revoke_invalid_plan_shape_never_mutates() {
     );
     let views = list_sessions(&store, USER, None, NOW).await.unwrap();
     assert_eq!(views.len(), 1);
-    let view = revoke_session(&store, USER, "s-1", 1, NOW).await.unwrap();
+    let view = revoke_session(&store, USER, &tok("s-1"), 1, NOW).await.unwrap();
     assert_eq!(view.status, "revoked");
+    let repeat = store.save_revoke(&revoke_plan("s-1")).await.unwrap();
+    assert_eq!(repeat.version, 2);
 }
 
 #[tokio::test]
@@ -447,7 +583,8 @@ async fn revoke_at_max_version_plan_overflow_never_mutates() {
 async fn renew_invalid_plan_shape_never_mutates() {
     let store = repo(vec![row("s-1")]);
     let base = RenewPlan {
-        id: "s-1".to_owned(),
+        id: dig("s-1"),
+        user_id: USER.to_owned(),
         expires_at: NOW + 3_600_000,
         updated_at: NOW,
         version: 2,
@@ -476,6 +613,18 @@ async fn renew_invalid_plan_shape_never_mutates() {
         store.save_renewal(&bad).await.unwrap_err().code,
         "SESSION_INVALID"
     );
+    let mut bad = base.clone();
+    bad.user_id = String::new();
+    assert_eq!(
+        store.save_renewal(&bad).await.unwrap_err().code,
+        "SESSION_INVALID"
+    );
+    let mut bad = base.clone();
+    bad.user_id = "user-2".to_owned();
+    assert_eq!(
+        store.save_renewal(&bad).await.unwrap_err().code,
+        "SESSION_CHANGED"
+    );
     let saved = store.save_renewal(&base).await.unwrap();
     assert_eq!(saved.version, 2);
     assert_eq!(saved.expires_at, NOW + 3_600_000);
@@ -487,7 +636,8 @@ async fn renew_at_max_version_plan_overflow_never_mutates() {
     value.version = MAX_VERSION;
     let store = repo(vec![value]);
     let plan = RenewPlan {
-        id: "s-max".to_owned(),
+        id: dig("s-max"),
+        user_id: USER.to_owned(),
         expires_at: NOW + 3_600_000,
         updated_at: NOW,
         version: MAX_VERSION + 1,
@@ -503,6 +653,6 @@ async fn renew_at_max_version_plan_overflow_never_mutates() {
 #[tokio::test]
 async fn list_by_user_invalid_actor_rejected() {
     let store = repo(vec![row("s-1")]);
-    let error = store.list_by_user("").await.unwrap_err();
+    let error = store.list_by_user("", MAX_ROWS).await.unwrap_err();
     assert_eq!(error.code, "SESSION_ACTOR_INVALID");
 }

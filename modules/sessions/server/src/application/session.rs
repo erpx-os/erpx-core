@@ -1,6 +1,7 @@
 use crate::domain::session::{
-    RenewPlan, RevokePlan, SessionRow, SessionView, plan_create, plan_renewal, plan_revoke,
-    plan_revoke_others, project, session_not_found, validate_actor, view,
+    MAX_ROWS, RenewPlan, RevokePlan, SessionRow, SessionView, digest_token, generate_token,
+    plan_create, plan_renewal, plan_revoke, plan_revoke_others, project, revoke_applied,
+    session_not_found, validate_actor, view,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use std::future::Future;
@@ -10,8 +11,12 @@ pub type SessionFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessEr
 
 pub trait SessionRepository: Send + Sync {
     fn save_new<'a>(&'a self, row: &'a SessionRow) -> SessionFuture<'a, SessionRow>;
-    fn list_by_user<'a>(&'a self, user_id: &'a str) -> SessionFuture<'a, Vec<SessionRow>>;
-    fn load_by_id<'a>(&'a self, id: &'a str) -> SessionFuture<'a, Option<SessionRow>>;
+    fn list_by_user<'a>(&'a self, user_id: &'a str, limit: usize) -> SessionFuture<'a, Vec<SessionRow>>;
+    fn load_for_user<'a>(
+        &'a self,
+        user_id: &'a str,
+        id: &'a str,
+    ) -> SessionFuture<'a, Option<SessionRow>>;
     fn save_revoke<'a>(&'a self, plan: &'a RevokePlan) -> SessionFuture<'a, SessionRow>;
     fn save_revoke_others<'a>(
         &'a self,
@@ -20,16 +25,34 @@ pub trait SessionRepository: Send + Sync {
     fn save_renewal<'a>(&'a self, plan: &'a RenewPlan) -> SessionFuture<'a, SessionRow>;
 }
 
+async fn load_presented(
+    repo: &dyn SessionRepository,
+    actor: &str,
+    presented: &str,
+) -> Result<Option<SessionRow>, BusinessError> {
+    if let Some(row) = repo.load_for_user(actor, presented).await? {
+        return Ok(Some(row));
+    }
+    let digest = digest_token(presented);
+    if digest == presented {
+        return Ok(None);
+    }
+    repo.load_for_user(actor, &digest).await
+}
+
 pub async fn create_session(
     repo: &dyn SessionRepository,
     user_id: &str,
-    session_id: &str,
     user_agent: Option<String>,
     now: i64,
 ) -> Result<SessionView, BusinessError> {
-    let row = plan_create(user_id, session_id, user_agent, now)?;
+    let actor = validate_actor(user_id)?;
+    let token = generate_token()?;
+    let row = plan_create(&actor, &token, user_agent, now)?;
     let saved = repo.save_new(&row).await?;
-    Ok(view(&saved, Some(session_id), now))
+    let mut outcome = view(&saved, Some(token.as_str()), now);
+    outcome.token = Some(token);
+    Ok(outcome)
 }
 
 pub async fn list_sessions(
@@ -39,7 +62,7 @@ pub async fn list_sessions(
     now: i64,
 ) -> Result<Vec<SessionView>, BusinessError> {
     let actor = validate_actor(user_id)?;
-    let rows = repo.list_by_user(&actor).await?;
+    let rows = repo.list_by_user(&actor, MAX_ROWS).await?;
     project(&rows, current_id, now)
 }
 
@@ -51,13 +74,30 @@ pub async fn revoke_session(
     now: i64,
 ) -> Result<SessionView, BusinessError> {
     let actor = validate_actor(user_id)?;
-    let rows = repo.list_by_user(&actor).await?;
-    let row = rows
-        .iter()
-        .find(|value| value.id == session_id)
+    let row = load_presented(repo, &actor, session_id)
+        .await?
         .ok_or_else(session_not_found)?;
-    let plan = plan_revoke(&actor, row, expected_version, now)?;
-    let saved = repo.save_revoke(&plan).await?;
+    if row.user_id != actor {
+        return Err(session_not_found());
+    }
+    if revoke_applied(&row, expected_version) {
+        return Ok(view(&row, Some(session_id), now));
+    }
+    let plan = plan_revoke(&actor, &row, expected_version, now)?;
+    let saved = match repo.save_revoke(&plan).await {
+        Ok(saved) => saved,
+        Err(error) if error.code == "SESSION_CHANGED" => {
+            let current = load_presented(repo, &actor, session_id)
+                .await?
+                .ok_or_else(session_not_found)?;
+            if current.user_id == actor && revoke_applied(&current, expected_version) {
+                current
+            } else {
+                return Err(error);
+            }
+        }
+        Err(error) => return Err(error),
+    };
     Ok(view(&saved, Some(session_id), now))
 }
 
@@ -68,7 +108,7 @@ pub async fn revoke_other_sessions(
     now: i64,
 ) -> Result<Vec<String>, BusinessError> {
     let actor = validate_actor(user_id)?;
-    let rows = repo.list_by_user(&actor).await?;
+    let rows = repo.list_by_user(&actor, MAX_ROWS).await?;
     let plans = plan_revoke_others(&actor, &rows, current_id, now)?;
     repo.save_revoke_others(&plans).await?;
     Ok(plans.into_iter().map(|plan| plan.id).collect())
@@ -76,15 +116,21 @@ pub async fn revoke_other_sessions(
 
 pub async fn renew_session_if_due(
     repo: &dyn SessionRepository,
-    session_id: &str,
+    user_id: &str,
+    token: &str,
     now: i64,
 ) -> Result<Option<SessionView>, BusinessError> {
-    let Some(row) = repo.load_by_id(session_id).await? else {
+    let actor = validate_actor(user_id)?;
+    let digest = digest_token(token);
+    let Some(row) = repo.load_for_user(&actor, &digest).await? else {
         return Err(session_not_found());
     };
+    if row.user_id != actor {
+        return Err(session_not_found());
+    }
     let Some(plan) = plan_renewal(&row, now) else {
         return Ok(None);
     };
     let saved = repo.save_renewal(&plan).await?;
-    Ok(Some(view(&saved, Some(session_id), now)))
+    Ok(Some(view(&saved, Some(token), now)))
 }

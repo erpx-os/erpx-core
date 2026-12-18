@@ -8,11 +8,11 @@ pub use crate::application::session::{
 };
 pub use crate::domain::session::{
     ABSOLUTE_LIFETIME_MS, FRESH_AGE_MS, LIFETIME_MS, MAX_ROWS, MAX_USER_AGENT_BYTES, MAX_VERSION,
-    RenewPlan, RevokePlan, SessionRow, SessionStatus, SessionView, UPDATE_AGE_MS,
-    effective_expiry, is_fresh, plan_create, plan_renewal, plan_revoke, plan_revoke_others,
-    project, renewal_due, renewed_expiry,
-    session_changed, session_invalid, session_not_found, source_invalid, status, validate_actor,
-    validate_row, view,
+    RenewPlan, RevokePlan, SessionRow, SessionStatus, SessionView, TOKEN_BYTES, UPDATE_AGE_MS,
+    digest_token, effective_expiry, generate_token, is_fresh, matches_presented, plan_create,
+    plan_renewal, plan_revoke, plan_revoke_others, project, renewal_due, renewed_expiry,
+    revoke_applied, session_changed, session_invalid, session_not_found, source_invalid, status,
+    validate_actor, validate_row, view,
 };
 pub use erpx_platform_runtime_server::public::postgres::{
     DatabaseConfig, DatabasePool, PoolLimits, connect_pool_lazy,
