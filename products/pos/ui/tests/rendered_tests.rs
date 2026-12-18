@@ -4,14 +4,24 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId, VirtualDom};
-use dioxus::html::{MouseData, SerializedMouseData};
+use dioxus::html::geometry::{ClientPoint, ElementPoint, PagePoint, ScreenPoint};
+use dioxus::html::input_data::{MouseButton, MouseButtonSet};
+use dioxus::html::{
+    AnimationData, BeforeInputData, CancelData, ClipboardData, CompositionData, DragData,
+    FocusData, FormData, HasMouseData, HtmlEventConverter, ImageData, InteractionElementOffset,
+    InteractionLocation, KeyboardData, MediaData, Modifiers, ModifiersInteraction, MountedData,
+    MouseData, PlatformEventData, PointerData, PointerInteraction, ResizeData, ScrollData,
+    SelectionData, ToggleData, TouchData, TransitionData, VisibleData, WheelData,
+    set_event_converter,
+};
 use dioxus::prelude::Element;
 use erpx_pos_product_ui::port::{
     Fut, KitchenItem, KitchenPage, Line, Pay, PosError, PosPort, Register, Sale, SalePage, Shift,
     ShiftPage, Ticket,
 };
 use erpx_pos_product_ui::screens::{
-    CashTicket, HistoryList, KitchenList, PosHome, SaleList, SaleRecord, ShiftList, ShiftRecord,
+    CashTicket, DayCloseList, HistoryList, KitchenList, PosHome, SaleList, SaleRecord, ShiftList,
+    ShiftRecord,
 };
 
 const PERMISSION_TEXT: &str =
@@ -63,6 +73,10 @@ fn shift_rec_missing(port: Arc<dyn PosPort>) -> Element {
 
 fn history(port: Arc<dyn PosPort>) -> Element {
     HistoryList(port, "acme".to_owned())
+}
+
+fn day_close(port: Arc<dyn PosPort>) -> Element {
+    DayCloseList(port, "acme".to_owned())
 }
 
 fn collect(texts: &mut Vec<String>, mutations: Mutations) {
@@ -1030,7 +1044,7 @@ impl Tree {
                         AttributeValue::Int(found) => Some(found.to_string()),
                         AttributeValue::Float(found) => Some(found.to_string()),
                         AttributeValue::Bool(found) => Some(found.to_string()),
-                        AttributeValue::None | AttributeValue::Any(_) => None,
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
                     };
                     self.els[node].attrs.retain(|(key, _)| *key != name);
                     if let Some(text) = text {
@@ -1125,10 +1139,154 @@ fn input_disabled(tree: &Tree, label: &str) -> bool {
     let idx = live_els(tree)
         .into_iter()
         .find(|idx| {
-            tree.els[*idx].tag == "input" && tree.attr(*idx, "aria_label") == Some(label)
+            tree.els[*idx].tag == "input" && tree.attr(*idx, "aria-label") == Some(label)
         })
         .expect("input not found");
     tree.attr(idx, "disabled") == Some("true")
+}
+
+struct ClickData;
+
+impl InteractionLocation for ClickData {
+    fn client_coordinates(&self) -> ClientPoint {
+        ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> ScreenPoint {
+        ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> PagePoint {
+        PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl InteractionElementOffset for ClickData {
+    fn element_coordinates(&self) -> ElementPoint {
+        ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl ModifiersInteraction for ClickData {
+    fn modifiers(&self) -> Modifiers {
+        Modifiers::empty()
+    }
+}
+
+impl PointerInteraction for ClickData {
+    fn trigger_button(&self) -> Option<MouseButton> {
+        Some(MouseButton::Primary)
+    }
+
+    fn held_buttons(&self) -> MouseButtonSet {
+        MouseButtonSet::new()
+    }
+}
+
+impl HasMouseData for ClickData {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct TestConverter;
+
+impl HtmlEventConverter for TestConverter {
+    fn convert_animation_data(&self, _event: &PlatformEventData) -> AnimationData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_before_input_data(&self, _event: &PlatformEventData) -> BeforeInputData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_cancel_data(&self, _event: &PlatformEventData) -> CancelData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_clipboard_data(&self, _event: &PlatformEventData) -> ClipboardData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_composition_data(&self, _event: &PlatformEventData) -> CompositionData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_drag_data(&self, _event: &PlatformEventData) -> DragData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_focus_data(&self, _event: &PlatformEventData) -> FocusData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_form_data(&self, _event: &PlatformEventData) -> FormData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_image_data(&self, _event: &PlatformEventData) -> ImageData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_keyboard_data(&self, _event: &PlatformEventData) -> KeyboardData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_media_data(&self, _event: &PlatformEventData) -> MediaData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_mounted_data(&self, _event: &PlatformEventData) -> MountedData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_mouse_data(&self, event: &PlatformEventData) -> MouseData {
+        event
+            .downcast::<MouseData>()
+            .expect("test clicks carry mouse data");
+        MouseData::new(ClickData)
+    }
+
+    fn convert_pointer_data(&self, _event: &PlatformEventData) -> PointerData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_resize_data(&self, _event: &PlatformEventData) -> ResizeData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_scroll_data(&self, _event: &PlatformEventData) -> ScrollData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_selection_data(&self, _event: &PlatformEventData) -> SelectionData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_toggle_data(&self, _event: &PlatformEventData) -> ToggleData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_touch_data(&self, _event: &PlatformEventData) -> TouchData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_transition_data(&self, _event: &PlatformEventData) -> TransitionData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_visible_data(&self, _event: &PlatformEventData) -> VisibleData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_wheel_data(&self, _event: &PlatformEventData) -> WheelData {
+        panic!("unsupported test event conversion")
+    }
+}
+
+fn install_converter() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| set_event_converter(Box::new(TestConverter)));
 }
 
 struct Live {
@@ -1139,6 +1297,7 @@ struct Live {
 
 impl Live {
     fn start(port: Arc<dyn PosPort>, root: fn(Arc<dyn PosPort>) -> Element) -> Self {
+        install_converter();
         let mut live = Self {
             dom: VirtualDom::new_with_props(root, port),
             tree: Tree::new(),
@@ -1186,17 +1345,19 @@ impl Live {
     fn click(&mut self, needles: &[&str]) {
         let id = button_id(&self.tree, needles);
         let event = Event::new(
-            Rc::new(MouseData::new(SerializedMouseData::default())) as Rc<dyn Any>,
+            Rc::new(PlatformEventData::new(Box::new(MouseData::new(
+                ClickData,
+            )))) as Rc<dyn Any>,
             true,
         );
         self.dom
             .runtime()
-            .handle_event_for_target(RenderTargetId::ROOT, "onclick", event, id);
+            .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
         self.settle();
     }
 
     fn click_shift(&mut self) {
-        self.click(&["Counter 1", "100.00"]);
+        self.click(&["Counter 1", "2026-12-16"]);
     }
 }
 
@@ -1277,7 +1438,7 @@ fn sales_create_lost_response_locks_then_retry_reuses_nonce() {
         "The connection broke before an answer arrived."
     ));
     assert!(button_disabled(&live.tree, &["Create sale"]));
-    assert!(button_disabled(&live.tree, &["Counter 1", "100.00"]));
+    assert!(button_disabled(&live.tree, &["Counter 1", "2026-12-16"]));
     assert!(button_disabled(&live.tree, &["Retail"]));
     assert!(input_disabled(&live.tree, "Guests"));
     assert!(input_disabled(&live.tree, "Currency"));
@@ -1288,4 +1449,13 @@ fn sales_create_lost_response_locks_then_retry_reuses_nonce() {
     assert!(has(&live.texts, "Sale created."));
     assert!(!button_disabled(&live.tree, &["Create sale"]));
     assert!(!input_disabled(&live.tree, "Guests"));
+}
+
+#[test]
+fn day_close_renders_form_and_unavailable_closes() {
+    let texts = render(Fake::blank().port(), day_close);
+    assert!(has(&texts, "Day close"));
+    assert!(has(&texts, "Day report"));
+    assert!(has(&texts, "Load day report"));
+    assert!(has(&texts, "Day closes are unavailable in this port."));
 }
