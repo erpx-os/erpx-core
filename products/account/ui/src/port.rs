@@ -352,6 +352,12 @@ pub struct SessionReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileImageUpdate {
+    pub image: Option<String>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionInfo {
     pub user_id: String,
     pub name: String,
@@ -618,6 +624,18 @@ pub trait AccountPort: Send + Sync {
         Box::pin(async move {
             Err(AccountError::Unavailable(
                 "Account sign-out is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn update_profile_image<'a>(
+        &'a self,
+        _input: &'a ProfileImageUpdate,
+    ) -> Fut<'a, SessionReceipt> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account profile image update is unavailable in this port.".to_owned(),
             ))
         })
     }
@@ -1187,6 +1205,23 @@ impl<T: Transport> HttpAccountPort<T> {
         let root = root_of(&reply.body)?;
         session_receipt_of(&root).ok_or_else(|| {
             AccountError::Unavailable("malformed sign-out in Account response".into())
+        })
+    }
+
+    fn fetch_update_profile_image(
+        &self,
+        input: &ProfileImageUpdate,
+    ) -> Result<SessionReceipt, AccountError> {
+        checked_profile_image(input)?;
+        let body = serde_json::json!({ "image": input.image }).to_string();
+        let reply = self.post(
+            "/api/auth/update-user",
+            &self.cmd_extra(&input.key),
+            &body,
+        )?;
+        let root = root_of(&reply.body)?;
+        session_receipt_of(&root).ok_or_else(|| {
+            AccountError::Unavailable("malformed profile image in Account response".into())
         })
     }
 
@@ -2031,6 +2066,19 @@ fn checked_session_revoke(input: &SessionRevoke) -> Result<(), AccountError> {
     } else {
         Err(AccountError::Invalid("Review your sign-in request.".into()))
     }
+}
+
+fn checked_profile_image(input: &ProfileImageUpdate) -> Result<(), AccountError> {
+    checked_key(&input.key)?;
+    if let Some(image) = &input.image {
+        let units = image.encode_utf16().count();
+        if !(1..=4096).contains(&units) || image.contains('\0') {
+            return Err(AccountError::Invalid(
+                "Review your profile image.".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn checked_sign_in_body(input: &SignInInput) -> Result<Value, AccountError> {
@@ -2937,6 +2985,13 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
 
     fn sign_out<'a>(&'a self, input: &'a SessionRevoke) -> Fut<'a, SessionReceipt> {
         Box::pin(async move { self.fetch_sign_out(input) })
+    }
+
+    fn update_profile_image<'a>(
+        &'a self,
+        input: &'a ProfileImageUpdate,
+    ) -> Fut<'a, SessionReceipt> {
+        Box::pin(async move { self.fetch_update_profile_image(input) })
     }
 
     fn sign_in_email<'a>(&'a self, input: &'a SignInInput) -> Fut<'a, SignedUser> {
@@ -3915,6 +3970,117 @@ mod tests {
             Err(AccountError::Invalid(
                 "Review your sign-in request.".to_owned()
             ))
+        );
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn profile_image_posts_exact_route_body_and_headers() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        let input = ProfileImageUpdate {
+            image: Some("https://example.test/ada.png".to_owned()),
+            key: key(),
+        };
+        assert_eq!(
+            run(p.update_profile_image(&input)),
+            Ok(SessionReceipt { status: true })
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/auth/update-user"
+        );
+        assert_eq!(calls[0].body, "{\"image\":\"https://example.test/ada.png\"}");
+        assert_eq!(
+            header(&calls[0].headers, "idempotency-key"),
+            Some(key().as_str())
+        );
+        assert_eq!(
+            header(&calls[0].headers, "origin"),
+            Some("https://account.example.test")
+        );
+    }
+
+    #[test]
+    fn profile_image_remove_sends_null_and_reuses_key_on_retry() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        let input = ProfileImageUpdate {
+            image: None,
+            key: key(),
+        };
+        assert!(run(p.update_profile_image(&input)).is_ok());
+        assert!(run(p.update_profile_image(&input)).is_ok());
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].body, "{\"image\":null}");
+        assert_eq!(calls[1].body, calls[0].body);
+        let first = header(&calls[0].headers, "idempotency-key").map(str::to_owned);
+        let second = header(&calls[1].headers, "idempotency-key").map(str::to_owned);
+        assert_eq!(first, Some(input.key.clone()));
+        assert_eq!(second, first);
+    }
+
+    #[test]
+    fn profile_image_preserves_denied_and_malformed() {
+        let input = ProfileImageUpdate {
+            image: Some("https://example.test/ada.png".to_owned()),
+            key: key(),
+        };
+        let denied = port(Rec::new(
+            403,
+            "{\"error\":{\"code\":\"INVALID_ORIGIN\",\"message\":\"Update your profile from the current Account or Holding origin.\"}}",
+        ));
+        assert_eq!(
+            run(denied.update_profile_image(&input)),
+            Err(AccountError::Unauthorized)
+        );
+        let malformed = port(Rec::new(200, "{\"status\":false}"));
+        assert_eq!(
+            run(malformed.update_profile_image(&input)),
+            Err(AccountError::Unavailable(
+                "malformed profile image in Account response".to_owned()
+            ))
+        );
+        let down = port(Rec::down("connection refused"));
+        assert_eq!(
+            run(down.update_profile_image(&input)),
+            Err(AccountError::Unavailable(
+                "connection refused".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn profile_image_rejects_invalid_without_transport() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = port(rec.clone());
+        for image in [
+            "".to_owned(),
+            "a".repeat(4097),
+            "bad\0image".to_owned(),
+        ] {
+            let input = ProfileImageUpdate {
+                image: Some(image),
+                key: key(),
+            };
+            assert_eq!(
+                run(p.update_profile_image(&input)),
+                Err(AccountError::Invalid(
+                    "Review your profile image.".to_owned()
+                ))
+            );
+        }
+        let bad_key = ProfileImageUpdate {
+            image: Some("https://example.test/ada.png".to_owned()),
+            key: "x".to_owned(),
+        };
+        assert_eq!(
+            run(p.update_profile_image(&bad_key)),
+            Err(AccountError::Invalid("Review your request.".to_owned()))
         );
         assert!(rec.calls().is_empty());
     }

@@ -7,7 +7,8 @@ use crate::port::{
     DeviceAccounts, DeviceSelection, EmergencyAccessRow, EmergencyActivated, EmergencyInput,
     EmergencyRevoked, EmergencyStatus, Family, Invitation, JoinInput, ListedSession, MfaEnrollment,
     MfaVerified, PasswordChangeInput, PasswordResetInput, PasswordResetRequest, Profile,
-    ProfileSave, ProviderChoice, ProviderContext, QuickAccess, QuickArea, QuickSave, RevokeInput,
+    ProfileImageUpdate, ProfileSave, ProviderChoice, ProviderContext, QuickAccess, QuickArea,
+    QuickSave, RevokeInput,
     RevokeScope, Revoked, RoleSelected, RoleSelection, RoleVersion, Security, SessionReceipt,
     SessionInfo, SessionRevoke, SignInInput, SignUpInput, SignedUser, SwitcherRole,
     SwitcherWorkspace, TimePreference, TimePreferenceSave, VerificationRequestInput,
@@ -328,6 +329,30 @@ pub fn session_verified_line(info: &SessionInfo) -> String {
     } else {
         "Email not verified yet.".to_owned()
     }
+}
+
+pub fn profile_image_issue(image: &str) -> Option<String> {
+    let trimmed = image.trim();
+    let units = trimmed.encode_utf16().count();
+    if !(1..=4096).contains(&units)
+        || trimmed
+            .chars()
+            .any(|character| character.is_whitespace() || character == '\0')
+    {
+        return Some("Enter a profile image address of 1 to 4096 characters.".to_owned());
+    }
+    None
+}
+
+pub fn profile_image_saved_line(image: Option<&str>) -> String {
+    match image {
+        Some(_) => "Profile image updated.".to_owned(),
+        None => "Profile image removed.".to_owned(),
+    }
+}
+
+pub fn can_remove_image(info: Option<&SessionInfo>) -> bool {
+    info.is_some_and(|info| info.image.is_some())
 }
 
 pub fn assignment_row(assignment: &Assignment) -> Row {
@@ -4122,6 +4147,258 @@ fn sign_out_cb(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct ProfileImageAttempt {
+    input: ProfileImageUpdate,
+}
+
+fn profile_image_save_cb(
+    attempt: Signal<Option<ProfileImageAttempt>>,
+    failed: Signal<Option<AccountError>>,
+    notice: Signal<Option<String>>,
+    draft: Signal<String>,
+) -> Callback<()> {
+    Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let text = draft.read().clone();
+        if let Some(message) = profile_image_issue(&text) {
+            let mut f = failed;
+            f.set(Some(AccountError::Invalid(message)));
+            return;
+        }
+        let image = text.trim().to_owned();
+        let Some(key) = mint_key("account-profile-image-save", &[&image]) else {
+            let mut f = failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = attempt;
+        a.set(Some(ProfileImageAttempt {
+            input: ProfileImageUpdate {
+                image: Some(image),
+                key,
+            },
+        }));
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+    })
+}
+
+fn profile_image_remove_cb(
+    attempt: Signal<Option<ProfileImageAttempt>>,
+    failed: Signal<Option<AccountError>>,
+    notice: Signal<Option<String>>,
+) -> Callback<()> {
+    Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(key) = mint_key("account-profile-image-remove", &["remove"]) else {
+            let mut f = failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = attempt;
+        a.set(Some(ProfileImageAttempt {
+            input: ProfileImageUpdate { image: None, key },
+        }));
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+    })
+}
+
+#[allow(non_snake_case)]
+pub fn ProfileImageRecord(port: Arc<dyn AccountPort>) -> Element {
+    let first = port.clone();
+    let load = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_current_session().await }
+    });
+    let snapshot = use_signal(|| None::<Option<SessionInfo>>);
+    let draft = use_signal(String::new);
+    let attempt = use_signal(|| None::<ProfileImageAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let notice = use_signal(|| None::<String>);
+    let write_port = port.clone();
+    let image_write = use_resource(move || {
+        let p = write_port.clone();
+        async move {
+            let current = attempt.read().clone();
+            match current {
+                Some(current) => Some((
+                    current.input.key.clone(),
+                    p.update_profile_image(&current.input).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*image_write.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.input.key {
+            return;
+        }
+        match result {
+            Ok(_) => {
+                let saved = current.input.image.clone();
+                let mut a = attempt;
+                a.set(None);
+                let mut d = draft;
+                d.set(String::new());
+                let mut s = snapshot;
+                s.set(None);
+                let mut n = notice;
+                n.set(Some(profile_image_saved_line(saved.as_deref())));
+                let mut f = failed;
+                f.set(None);
+                let mut r = load;
+                r.restart();
+            }
+            Err(error) => {
+                if clears_attempt(&error) || matches!(error, AccountError::Unauthorized) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                if matches!(error, AccountError::Unauthorized) {
+                    let mut s = snapshot;
+                    s.set(None);
+                    let mut r = load;
+                    r.restart();
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let got = load.read();
+    let ready_now = match view((*got).as_ref()) {
+        View::Ready(data) => Some(data.clone()),
+        View::Wait | View::Fail(_) => None,
+    };
+    let effective = snapshot.read().clone().or(ready_now);
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let notice_now = notice.read().clone();
+    let locked = busy || held;
+    let draft_now = draft.read().clone();
+    let retry = Callback::new(move |_: ()| {
+        let mut s = snapshot;
+        s.set(None);
+        let mut r = load;
+        r.restart();
+    });
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = image_write;
+        w.restart();
+    });
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Profile image")}
+            section { class: "acc-card", aria_label: "Profile image",
+                match &effective {
+                    Some(current) => match current {
+                        Some(info) => {
+                            let on_save = profile_image_save_cb(attempt, failed, notice, draft);
+                            let on_remove = profile_image_remove_cb(attempt, failed, notice);
+                            let remove_ok = can_remove_image(Some(info));
+                            rsx! {
+                                p { class: "acc-muted",
+                                    "Your profile image appears beside your name in this workspace."
+                                }
+                                {field("Current profile image", info.image.as_deref().unwrap_or("No profile image set."))}
+                                label { class: "acc-label", r#for: "acc-profile-image", "Profile image address" }
+                                input {
+                                    id: "acc-profile-image",
+                                    class: "acc-input",
+                                    r#type: "text",
+                                    inputmode: "url",
+                                    maxlength: "4096",
+                                    required: true,
+                                    disabled: locked,
+                                    value: "{draft_now}",
+                                    aria_label: "Profile image address",
+                                    oninput: move |e| {
+                                        let mut m = draft;
+                                        m.set(e.value());
+                                        let mut f = failed;
+                                        f.set(None);
+                                    },
+                                    onkeydown: move |e| {
+                                        if e.key() == Key::Named(NamedKey::Enter) {
+                                            e.prevent_default();
+                                            on_save.call(());
+                                        }
+                                    },
+                                }
+                                div { class: "acc-tools",
+                                    button {
+                                        class: "acc-btn",
+                                        disabled: locked,
+                                        onclick: move |_| on_save.call(()),
+                                        "Save profile image"
+                                    }
+                                    button {
+                                        class: "acc-btn acc-btn-ghost",
+                                        disabled: locked || !remove_ok,
+                                        aria_label: "Remove profile image",
+                                        onclick: move |_| on_remove.call(()),
+                                        "Remove profile image"
+                                    }
+                                }
+                            }
+                        }
+                        None => rsx! {
+                            div { class: "acc-empty",
+                                p { class: "acc-empty-title", "Not signed in" }
+                                p { class: "acc-muted",
+                                    "Sign in to change your profile image."
+                                }
+                            }
+                        },
+                    },
+                    None => match view((*got).as_ref()) {
+                        View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry),
+                        View::Ready(_) => rsx! {},
+                    },
+                }
+                if busy {
+                    p { class: "acc-muted", role: "status", "Working…" }
+                }
+                if let Some(error) = &failed_now {
+                    p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                }
+                if let Some(message) = &notice_now {
+                    p { class: "acc-muted", role: "status", "{message}" }
+                }
+                if held {
+                    div { class: "acc-tools",
+                        button {
+                            class: "acc-btn acc-btn-ghost",
+                            onclick: move |_| retry_write.call(()),
+                            "Retry profile image update"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ForgotAttempt {
     input: PasswordResetRequest,
 }
@@ -5862,6 +6139,58 @@ mod tests {
         })
     }
 
+    struct ProfileImageStub {
+        info: Option<SessionInfo>,
+    }
+
+    impl AccountPort for ProfileImageStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
+            let info = self.info.clone();
+            Box::pin(async move { Ok(info) })
+        }
+
+        fn update_profile_image<'a>(
+            &'a self,
+            _input: &'a ProfileImageUpdate,
+        ) -> Fut<'a, SessionReceipt> {
+            Box::pin(async move { Ok(SessionReceipt { status: true }) })
+        }
+    }
+
+    fn profile_image_port(info: Option<SessionInfo>) -> Arc<dyn AccountPort> {
+        Arc::new(ProfileImageStub { info })
+    }
+
+    fn sample_session_info(image: Option<String>) -> SessionInfo {
+        SessionInfo {
+            user_id: "user-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            email: "ada@example.test".to_owned(),
+            email_verified: true,
+            image,
+            session_id: "session-1".to_owned(),
+            expires_at: "2026-12-19T08:00:00Z".to_owned(),
+            created_at: "2026-12-18T08:00:00Z".to_owned(),
+            updated_at: "2026-12-18T08:00:00Z".to_owned(),
+        }
+    }
+
     fn sample_assignment() -> Assignment {
         Assignment {
             id: "assignment-1".to_owned(),
@@ -5966,6 +6295,10 @@ mod tests {
 
     fn current_session(p: P) -> Element {
         CurrentSessionRecord(p.port)
+    }
+
+    fn profile_image(p: P) -> Element {
+        ProfileImageRecord(p.port)
     }
 
     fn devices(p: P) -> Element {
@@ -6314,6 +6647,72 @@ mod tests {
             "Account current sign-in read is unavailable in this port.",
         );
         assert_lacks(&rendered, "Signed out on this device");
+    }
+
+    #[test]
+    fn profile_image_helpers_follow_server_rules() {
+        assert_eq!(profile_image_issue("https://example.test/ada.png"), None);
+        assert_eq!(
+            profile_image_issue(""),
+            Some("Enter a profile image address of 1 to 4096 characters.".to_owned())
+        );
+        assert!(profile_image_issue("   ").is_some());
+        assert!(profile_image_issue("https://example.test/a b.png").is_some());
+        assert!(profile_image_issue("bad\0image").is_some());
+        assert!(profile_image_issue(&"a".repeat(4096)).is_none());
+        assert!(profile_image_issue(&"a".repeat(4097)).is_some());
+        assert!(profile_image_issue(&"\u{1f600}".repeat(2048)).is_none());
+        assert!(profile_image_issue(&"\u{1f600}".repeat(2049)).is_some());
+        assert_eq!(
+            profile_image_saved_line(Some("https://example.test/ada.png")),
+            "Profile image updated."
+        );
+        assert_eq!(profile_image_saved_line(None), "Profile image removed.");
+        let with_image = sample_session_info(Some("https://example.test/ada.png".to_owned()));
+        let without_image = sample_session_info(None);
+        assert!(can_remove_image(Some(&with_image)));
+        assert!(!can_remove_image(Some(&without_image)));
+        assert!(!can_remove_image(None));
+    }
+
+    #[test]
+    fn profile_image_shows_form_for_signed_in_user() {
+        let info = sample_session_info(Some("https://example.test/ada.png".to_owned()));
+        let rendered = render(profile_image, P { port: profile_image_port(Some(info)) });
+        assert_has(&rendered, "Profile image");
+        assert_has(&rendered, "Current profile image");
+        assert_has(&rendered, "https://example.test/ada.png");
+        assert_has(&rendered, "Save profile image");
+        assert_has(&rendered, "Remove profile image");
+    }
+
+    #[test]
+    fn profile_image_shows_no_image_without_remove_control() {
+        let info = sample_session_info(None);
+        let rendered = render(profile_image, P { port: profile_image_port(Some(info)) });
+        assert_has(&rendered, "Profile image");
+        assert_has(&rendered, "No profile image set.");
+        assert_has(&rendered, "Save profile image");
+    }
+
+    #[test]
+    fn profile_image_shows_empty_without_form_when_signed_out() {
+        let rendered = render(profile_image, P { port: profile_image_port(None) });
+        assert_has(&rendered, "Profile image");
+        assert_has(&rendered, "Not signed in");
+        assert_has(&rendered, "Sign in to change your profile image.");
+        assert_lacks(&rendered, "Save profile image");
+    }
+
+    #[test]
+    fn profile_image_shows_unavailable_without_form() {
+        let rendered = render(profile_image, P { port: stub_port() });
+        assert_has(&rendered, "Profile image");
+        assert_has(
+            &rendered,
+            "Account current sign-in read is unavailable in this port.",
+        );
+        assert_lacks(&rendered, "Save profile image");
     }
 
     #[test]
