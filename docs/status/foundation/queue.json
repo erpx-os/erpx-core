@@ -735,7 +735,8 @@
       "resources": [
         "products/projects/ui",
         "apps/launcher/src/main.rs"
-      ]
+      ],
+      "integrated": true
     },
     {
       "id": "P05-PROJECTS-03",
@@ -745,7 +746,8 @@
       "evidence": "delivery/p05-projects.md",
       "resources": [
         "platform/ui/src/foundation.rs"
-      ]
+      ],
+      "integrated": true
     },
     {
       "id": "P05-PROJECTS-04",
@@ -765,7 +767,8 @@
       "evidence": "delivery/p05-projects.md",
       "resources": [
         "docs/status/foundation/delivery/p05-projects.md"
-      ]
+      ],
+      "integrated": true
     },
     {
       "id": "P05-RECRUIT-01",

@@ -28,6 +28,7 @@ const MILESTONE_LOCKED_TEXT: &str = "Only the project owner can change milestone
 const STRUCTURE_LOCKED_TEXT: &str = "Only the project owner can assign or unassign tasks here.";
 const HANDOFF_LOCKED_TEXT: &str = "Only the project owner can prepare a handoff.";
 const DOCUMENT_LOCKED_TEXT: &str = "Only the project owner can stage or bind project files.";
+const TIME_LOCKED_TEXT: &str = "Only a project member can log time on this project.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -98,6 +99,13 @@ pub fn write_denied(can_write: Option<bool>) -> bool {
 
 pub fn owner_write_visible(value: Option<&Result<ProjectAccess, ProjectsError>>) -> bool {
     !write_denied(access_write(value))
+}
+
+pub fn list_denied<T>(value: Option<&Result<T, ProjectsError>>) -> bool {
+    matches!(
+        value,
+        Some(Err(ProjectsError::Forbidden(_))) | Some(Err(ProjectsError::NotFound))
+    )
 }
 
 pub fn access_owner(value: Option<&Result<ProjectAccess, ProjectsError>>) -> Option<bool> {
@@ -8922,14 +8930,20 @@ fn Actuals(
         s.restart();
         on_saved.call(());
     });
+    let time_denied = list_denied((*got_logs).as_ref());
     rsx! {
         div {
+            if time_denied {
+                p { class: "proj-muted", role: "status", "{TIME_LOCKED_TEXT}" }
+            }
+            if !time_denied {
             WorkLogSavePanel {
                 key: "log-new-{project_id}",
                 port: EditorPort(port.clone()),
                 project_id: project_id.clone(),
                 project_state: project_state.clone(),
                 on_saved: reload_actuals,
+            }
             }
             h3 { class: "proj-h3", "Time entries" }
             match view((*got_logs).as_ref()) {
@@ -11877,6 +11891,29 @@ mod tests {
         assert!(!owner_write_visible(Some(&denied)));
         assert!(owner_write_visible(Some(&failed)));
         assert!(owner_write_visible(None));
+    }
+
+    #[test]
+    fn list_denied_only_hides_on_explicit_refusal() {
+        let loaded: Result<Vec<String>, ProjectsError> = Ok(Vec::new());
+        let forbidden: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let missing: Result<Vec<String>, ProjectsError> = Err(ProjectsError::NotFound);
+        let signed_out: Result<Vec<String>, ProjectsError> = Err(ProjectsError::Unauthorized);
+        let conflict: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Conflict("stale".to_owned()));
+        let down: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let invalid: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Invalid("bad".to_owned()));
+        assert!(!list_denied(Some(&loaded)));
+        assert!(list_denied(Some(&forbidden)));
+        assert!(list_denied(Some(&missing)));
+        assert!(!list_denied(Some(&signed_out)));
+        assert!(!list_denied(Some(&conflict)));
+        assert!(!list_denied(Some(&down)));
+        assert!(!list_denied(Some(&invalid)));
+        assert!(!list_denied::<Vec<String>>(None));
     }
 
     #[test]

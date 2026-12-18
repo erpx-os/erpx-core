@@ -72,5 +72,5 @@ pub use screens::{
     work_log_key, work_log_row, work_log_rows, worker_account_row, worker_account_rows,
     worker_action_label, worker_actions, worker_person_row, worker_person_rows,
     worker_readiness_text, access_owner, access_write, link_panel_visible,
-    linkable_actual_options, owner_write_visible, write_denied,
+    linkable_actual_options, list_denied, owner_write_visible, write_denied,
 };

@@ -3108,13 +3108,18 @@ fn mock_handoff_list_pick_actions_and_prepare_decide() {
     assert_eq!(pick_handoff(&page, "gone"), Pick::Missing("gone".to_owned()));
     assert!(find_handoff(&page, "handoff-1").is_some());
     let view = find_handoff(&page, "handoff-1").expect("view");
+    assert_eq!(handoff_actions(view), vec!["cancel-handoff"]);
+    let mut recipient = view.clone();
+    recipient.is_project_owner = false;
     assert_eq!(
-        handoff_actions(view),
-        vec!["accept-handoff", "reject-handoff", "cancel-handoff"]
+        handoff_actions(&recipient),
+        vec!["accept-handoff", "reject-handoff"]
     );
     assert_eq!(handoff_label("accept-handoff"), "Accept");
-    let accepted = sample_handoff("handoff-2", "accepted");
+    let mut accepted = sample_handoff("handoff-2", "accepted");
+    accepted.is_project_owner = false;
     assert_eq!(handoff_actions(&accepted), vec!["reopen"]);
+    assert!(handoff_actions(&sample_handoff("handoff-2", "accepted")).is_empty());
     assert!(handoff_actions(&sample_handoff("handoff-3", "cancelled")).is_empty());
     let receipt = run(mock.prepare_handoff(&prepare_w())).expect("prepare receipt");
     assert_eq!(receipt.handoff_id, "project-handoff-proj-handoff-key-1");
@@ -3127,7 +3132,8 @@ fn mock_handoff_list_pick_actions_and_prepare_decide() {
 
 #[test]
 fn handoff_drafts_build_and_reject_locally() {
-    let pending = sample_handoff("handoff-1", "pending");
+    let mut pending = sample_handoff("handoff-1", "pending");
+    pending.is_project_owner = false;
     let pkey = prepare_handoff_key("0123456789abcdef0123456789abcdef");
     assert_eq!(pkey, "proj-handoff-0123456789abcdef0123456789abcdef");
     let draft = prepare_handoff_draft(
@@ -3158,6 +3164,30 @@ fn handoff_drafts_build_and_reject_locally() {
     );
     let dkey = decide_handoff_key("0123456789abcdef0123456789abcdef", 1);
     assert_eq!(dkey, "proj-handoff-decide-0123456789abcdef0123456789abcdef-v1");
+    let mut preparer = pending.clone();
+    preparer.is_project_owner = true;
+    assert_eq!(
+        decide_handoff_draft(
+            "project-1",
+            6,
+            &preparer,
+            "accept-handoff",
+            "Snapshot reviewed",
+            &dkey
+        )
+        .expect_err("preparer cannot accept"),
+        "Choose an action available for this handoff."
+    );
+    let cancel = decide_handoff_draft(
+        "project-1",
+        6,
+        &preparer,
+        "cancel-handoff",
+        "Snapshot reviewed",
+        &dkey,
+    )
+    .expect("cancel draft");
+    assert_eq!(cancel.action, "cancel-handoff");
     let decide = decide_handoff_draft(
         "project-1",
         6,
@@ -3175,7 +3205,8 @@ fn handoff_drafts_build_and_reject_locally() {
             .expect_err("reopen pending must fail"),
         "Choose an action available for this handoff."
     );
-    let accepted = sample_handoff("handoff-1", "accepted");
+    let mut accepted = sample_handoff("handoff-1", "accepted");
+    accepted.is_project_owner = false;
     assert_eq!(
         decide_handoff_draft(
             "project-1",
