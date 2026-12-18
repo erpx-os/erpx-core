@@ -1935,13 +1935,26 @@ pub fn tab_label(tab: &str) -> &'static str {
     match tab {
         "details" => "Details",
         "milestones" => "Milestones",
+        "tasks" => "Tasks",
+        "structure" => "Structure",
         "actuals" => "Actuals",
+        "handoff" => "Handoff",
+        "documents" => "Documents",
         _ => "Members",
     }
 }
 
 pub fn step_tab(current: &str, forward: bool) -> Option<&'static str> {
-    let tabs = ["details", "milestones", "members", "actuals"];
+    let tabs = [
+        "details",
+        "milestones",
+        "members",
+        "tasks",
+        "structure",
+        "actuals",
+        "handoff",
+        "documents",
+    ];
     let at = tabs.iter().position(|tab| *tab == current).unwrap_or(0);
     let next = if forward {
         (at + 1) % tabs.len()
@@ -8002,7 +8015,16 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                 section { class: "proj-card", aria_label: "Project record",
                     h2 { class: "proj-h2", "Project {id}" }
                     div { class: "proj-tabs", role: "tablist", aria_label: "Project sections",
-                        for name in ["details", "milestones", "members", "actuals"] {
+                        for name in [
+                            "details",
+                            "milestones",
+                            "members",
+                            "tasks",
+                            "structure",
+                            "actuals",
+                            "handoff",
+                            "documents",
+                        ] {
                             button {
                                 key: "{name}",
                                 id: "{tab_id(name)}",
@@ -8017,7 +8039,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                         Key::Named(NamedKey::ArrowRight) => step_tab(name, true),
                                         Key::Named(NamedKey::ArrowLeft) => step_tab(name, false),
                                         Key::Named(NamedKey::Home) => Some("details"),
-                                        Key::Named(NamedKey::End) => Some("actuals"),
+                                        Key::Named(NamedKey::End) => Some("documents"),
                                         _ => None,
                                     };
                                     if let Some(next) = next {
@@ -8153,6 +8175,24 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                         }
                         }
                     }
+                    if current_tab == "tasks" {
+                        div { role: "tabpanel", id: "proj-panel-tasks", aria_labelledby: "{tab_id(&current_tab)}",
+                            TasksPanel {
+                                key: "tasks-{id}",
+                                port: EditorPort(port.clone()),
+                                project_id: id.clone(),
+                            }
+                        }
+                    }
+                    if current_tab == "structure" {
+                        div { role: "tabpanel", id: "proj-panel-structure", aria_labelledby: "{tab_id(&current_tab)}",
+                            StructurePanel {
+                                key: "structure-{id}",
+                                port: EditorPort(port.clone()),
+                                project_id: id.clone(),
+                            }
+                        }
+                    }
                     if current_tab == "actuals" {
                         div { role: "tabpanel", id: "proj-panel-actuals", aria_labelledby: "{tab_id(&current_tab)}",
                             ActualsPanel {
@@ -8161,6 +8201,25 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                 project_id: id.clone(),
                                 project_state: project_state.clone(),
                                 on_saved: reload_project,
+                            }
+                        }
+                    }
+                    if current_tab == "handoff" {
+                        div { role: "tabpanel", id: "proj-panel-handoff", aria_labelledby: "{tab_id(&current_tab)}",
+                            HandoffsPanel {
+                                key: "handoffs-{id}",
+                                port: EditorPort(port.clone()),
+                                project_id: id.clone(),
+                            }
+                        }
+                    }
+                    if current_tab == "documents" {
+                        div { role: "tabpanel", id: "proj-panel-documents", aria_labelledby: "{tab_id(&current_tab)}",
+                            AttachmentsPanel {
+                                key: "attachments-{id}",
+                                port: EditorPort(port.clone()),
+                                holding_slug: holding_slug.clone(),
+                                project_id: id.clone(),
                             }
                         }
                     }
@@ -8692,6 +8751,26 @@ pub fn ProjectHandoffs(
     holding_slug: String,
     project_id: String,
 ) -> Element {
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Handoffs", &holding_slug)}
+            HandoffsPanel {
+                key: "handoffs-{project_id}",
+                port: EditorPort(port.clone()),
+                project_id: project_id.clone(),
+            }
+        }
+    }
+}
+
+#[component]
+fn HandoffsPanel(port: EditorPort, project_id: String) -> Element {
+    Handoffs(port.0, project_id)
+}
+
+#[allow(non_snake_case)]
+fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
     let first = port.clone();
     let want_list = project_id.clone();
     let list = use_resource(move || {
@@ -8794,9 +8873,7 @@ pub fn ProjectHandoffs(
         r.restart();
     });
     rsx! {
-        div { class: "proj-root",
-            style { "{CSS}" }
-            {head("Handoffs", &holding_slug)}
+        div {
             section { class: "proj-card", aria_label: "Project handoffs",
                 h2 { class: "proj-h2", "Project handoffs" }
                 if waiting {
@@ -8877,6 +8954,26 @@ pub fn ProjectTasks(
     holding_slug: String,
     project_id: String,
 ) -> Element {
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Project tasks", &holding_slug)}
+            TasksPanel {
+                key: "tasks-{project_id}",
+                port: EditorPort(port.clone()),
+                project_id: project_id.clone(),
+            }
+        }
+    }
+}
+
+#[component]
+fn TasksPanel(port: EditorPort, project_id: String) -> Element {
+    Tasks(port.0, project_id)
+}
+
+#[allow(non_snake_case)]
+fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
     let first = port.clone();
     let want_list = project_id.clone();
     let list = use_resource(move || {
@@ -8979,9 +9076,7 @@ pub fn ProjectTasks(
         r.restart();
     });
     rsx! {
-        div { class: "proj-root",
-            style { "{CSS}" }
-            {head("Project tasks", &holding_slug)}
+        div {
             section { class: "proj-card", aria_label: "Project tasks",
                 h2 { class: "proj-h2", "Project tasks" }
                 if waiting {
@@ -9053,6 +9148,26 @@ pub fn ProjectStructure(
     holding_slug: String,
     project_id: String,
 ) -> Element {
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Work breakdown", &holding_slug)}
+            StructurePanel {
+                key: "structure-{project_id}",
+                port: EditorPort(port.clone()),
+                project_id: project_id.clone(),
+            }
+        }
+    }
+}
+
+#[component]
+fn StructurePanel(port: EditorPort, project_id: String) -> Element {
+    Structure(port.0, project_id)
+}
+
+#[allow(non_snake_case)]
+fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
     let first = port.clone();
     let want_list = project_id.clone();
     let list = use_resource(move || {
@@ -9182,9 +9297,7 @@ pub fn ProjectStructure(
             .join(",")
     );
     rsx! {
-        div { class: "proj-root",
-            style { "{CSS}" }
-            {head("Work breakdown", &holding_slug)}
+        div {
             section { class: "proj-card", aria_label: "Work packages",
                 h2 { class: "proj-h2", "Work packages" }
                 if waiting {
@@ -9275,6 +9388,27 @@ pub fn ProjectAttachments(
     holding_slug: String,
     project_id: String,
 ) -> Element {
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Attachments", &holding_slug)}
+            AttachmentsPanel {
+                key: "attachments-{project_id}",
+                port: EditorPort(port.clone()),
+                holding_slug: holding_slug.clone(),
+                project_id: project_id.clone(),
+            }
+        }
+    }
+}
+
+#[component]
+fn AttachmentsPanel(port: EditorPort, holding_slug: String, project_id: String) -> Element {
+    Attachments(port.0, holding_slug, project_id)
+}
+
+#[allow(non_snake_case)]
+fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: String) -> Element {
     let first = port.clone();
     let want_list = project_id.clone();
     let list = use_resource(move || {
@@ -9347,9 +9481,7 @@ pub fn ProjectAttachments(
         .collect::<Vec<String>>()
         .join(",");
     rsx! {
-        div { class: "proj-root",
-            style { "{CSS}" }
-            {head("Attachments", &holding_slug)}
+        div {
             section { class: "proj-card", aria_label: "Project attachments",
                 h2 { class: "proj-h2", "Project attachments" }
                 if waiting {
@@ -9810,21 +9942,37 @@ mod tests {
         assert_eq!(tab_id("details"), "proj-tab-details");
         assert_eq!(tab_id("milestones"), "proj-tab-milestones");
         assert_eq!(tab_id("members"), "proj-tab-members");
+        assert_eq!(tab_id("tasks"), "proj-tab-tasks");
+        assert_eq!(tab_id("structure"), "proj-tab-structure");
         assert_eq!(tab_id("actuals"), "proj-tab-actuals");
+        assert_eq!(tab_id("handoff"), "proj-tab-handoff");
+        assert_eq!(tab_id("documents"), "proj-tab-documents");
         assert_eq!(tab_label("details"), "Details");
         assert_eq!(tab_label("milestones"), "Milestones");
         assert_eq!(tab_label("members"), "Members");
+        assert_eq!(tab_label("tasks"), "Tasks");
+        assert_eq!(tab_label("structure"), "Structure");
         assert_eq!(tab_label("actuals"), "Actuals");
+        assert_eq!(tab_label("handoff"), "Handoff");
+        assert_eq!(tab_label("documents"), "Documents");
         assert_eq!(step_tab("details", true), Some("milestones"));
         assert_eq!(step_tab("milestones", true), Some("members"));
-        assert_eq!(step_tab("members", true), Some("actuals"));
-        assert_eq!(step_tab("actuals", true), Some("details"));
-        assert_eq!(step_tab("actuals", false), Some("members"));
+        assert_eq!(step_tab("members", true), Some("tasks"));
+        assert_eq!(step_tab("tasks", true), Some("structure"));
+        assert_eq!(step_tab("structure", true), Some("actuals"));
+        assert_eq!(step_tab("actuals", true), Some("handoff"));
+        assert_eq!(step_tab("handoff", true), Some("documents"));
+        assert_eq!(step_tab("documents", true), Some("details"));
+        assert_eq!(step_tab("documents", false), Some("handoff"));
+        assert_eq!(step_tab("handoff", false), Some("actuals"));
+        assert_eq!(step_tab("actuals", false), Some("structure"));
+        assert_eq!(step_tab("structure", false), Some("tasks"));
+        assert_eq!(step_tab("tasks", false), Some("members"));
         assert_eq!(step_tab("members", false), Some("milestones"));
         assert_eq!(step_tab("milestones", false), Some("details"));
-        assert_eq!(step_tab("details", false), Some("actuals"));
+        assert_eq!(step_tab("details", false), Some("documents"));
         assert_eq!(step_tab("unknown", true), Some("milestones"));
-        assert_eq!(step_tab("unknown", false), Some("actuals"));
+        assert_eq!(step_tab("unknown", false), Some("documents"));
     }
 
     #[test]
