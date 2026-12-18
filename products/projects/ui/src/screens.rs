@@ -12,7 +12,8 @@ use crate::port::{
     ProjectMember, ProjectPage, ProjectTask, ProjectTaskDetail, ProjectTaskPage, ProjectsError,
     ProjectsPort, ReserveAttachmentFile, ReserveReceipt, ReviseMilestone, ReviseProjectTask,
     RevokeProjectTaskDelegation, SaveProject, SaveWorkLog, TransitionMilestone,
-    TransitionProjectTask, UnassignTask, UploadStatus, Wbs, WorkLog, WorkLogPage, WorkerAccount,
+    TransitionProjectTask, UnassignTask, UpdateProjectTask, UploadStatus, Wbs, WorkLog,
+    WorkLogPage, WorkerAccount,
     WorkerAccountsPage, WorkerPeoplePage, WorkerPersonOption, WorkerPlacement, WorkerProfile,
     WorkerSelection, WorkerStartupView, amount_minor_of, js_trim,
 };
@@ -815,12 +816,39 @@ pub fn create_project_task_key(nonce: &str) -> String {
     format!("proj-task-new-{nonce}")
 }
 
+fn approver_ids(text: &str) -> Result<Vec<String>, String> {
+    let ids = member_ids(text).map_err(|_| "Review the approver list.".to_owned())?;
+    if ids.len() > 20 {
+        return Err("Use at most twenty approvers for one task phase.".to_owned());
+    }
+    Ok(ids)
+}
+
+fn task_approver_check(
+    assignee_user_id: &str,
+    start_approvers: &[String],
+    completion_approvers: &[String],
+    due_date: &str,
+) -> Result<(), String> {
+    if start_approvers.iter().chain(completion_approvers.iter()).any(|seen| seen == assignee_user_id) {
+        return Err("Approvers cannot include the assignee.".to_owned());
+    }
+    if (!start_approvers.is_empty() || !completion_approvers.is_empty())
+        && js_trim(due_date).is_empty()
+    {
+        return Err("Set a due date for work that requires approval.".to_owned());
+    }
+    Ok(())
+}
+
 pub fn create_project_task_draft(
     project_id: &str,
     title: &str,
     description: &str,
     assignee_user_id: &str,
     due_date: &str,
+    start_text: &str,
+    completion_text: &str,
     key: &str,
 ) -> Result<CreateProjectTask, String> {
     if project_id.is_empty() || project_id.chars().any(char::is_control) || project_id.contains('/')
@@ -845,6 +873,9 @@ pub fn create_project_task_draft(
     } else {
         Some(due_iso(js_trim(due_date)).ok_or_else(|| "Enter a valid due date.".to_owned())?)
     };
+    let start_approvers = approver_ids(start_text)?;
+    let completion_approvers = approver_ids(completion_text)?;
+    task_approver_check(assignee_user_id, &start_approvers, &completion_approvers, due_date)?;
     let key_len = key.chars().count();
     if !(8..=180).contains(&key_len)
         || key
@@ -859,6 +890,8 @@ pub fn create_project_task_draft(
         description: description.to_owned(),
         assignee_user_id: assignee_user_id.to_owned(),
         due_at,
+        start_approvers,
+        completion_approvers,
         key: key.to_owned(),
     })
 }
@@ -897,11 +930,18 @@ pub fn task_transition_actions(detail: &ProjectTaskDetail) -> Vec<&'static str> 
     out
 }
 
+pub fn task_can_update(detail: &ProjectTaskDetail) -> bool {
+    detail.permitted_actions.iter().any(|seen| seen == "edit")
+}
+
 pub fn task_can_revise(detail: &ProjectTaskDetail) -> bool {
-    (detail.permitted_actions.iter().any(|seen| seen == "edit")
-        || detail.permitted_actions.iter().any(|seen| seen == "revise"))
-        && !detail.has_start_approvers
-        && !detail.has_completion_approvers
+    !task_can_update(detail)
+        && detail.permitted_actions.iter().any(|seen| seen == "revise")
+        && detail.task.state != "draft"
+}
+
+fn task_was_reviewed(detail: &ProjectTaskDetail) -> bool {
+    detail.has_start_approvers || detail.has_completion_approvers
 }
 
 pub fn task_can_delegate(detail: &ProjectTaskDetail) -> bool {
@@ -933,6 +973,10 @@ pub fn revise_task_key(nonce: &str, expected_version: i64) -> String {
     format!("proj-task-revise-{nonce}-v{expected_version}")
 }
 
+pub fn update_task_key(nonce: &str, expected_version: i64) -> String {
+    format!("proj-task-save-{nonce}-v{expected_version}")
+}
+
 pub fn transition_task_key(nonce: &str, expected_version: i64) -> String {
     format!("proj-task-move-{nonce}-v{expected_version}")
 }
@@ -945,19 +989,17 @@ pub fn revoke_task_key(nonce: &str, expected_version: i64) -> String {
     format!("proj-task-revoke-{nonce}-v{expected_version}")
 }
 
-pub fn revise_task_draft(
+fn task_save_fields(
     detail: &ProjectTaskDetail,
     title: &str,
     description: &str,
     assignee_user_id: &str,
     due_date: &str,
-    key: &str,
-) -> Result<ReviseProjectTask, String> {
+    start_text: &str,
+    completion_text: &str,
+) -> Result<(Option<String>, Vec<String>, Vec<String>), String> {
     if detail.task.version < 1 || detail.task.project_id.is_none() {
         return Err("Reload the project task and try again.".to_owned());
-    }
-    if !task_can_revise(detail) {
-        return Err("This task cannot be revised from here.".to_owned());
     }
     let title_len = js_trim(title).chars().count();
     if !(2..=200).contains(&title_len) {
@@ -977,6 +1019,46 @@ pub fn revise_task_draft(
     } else {
         Some(due_iso(js_trim(due_date)).ok_or_else(|| "Enter a valid due date.".to_owned())?)
     };
+    let start_approvers = approver_ids(start_text)?;
+    let completion_approvers = approver_ids(completion_text)?;
+    task_approver_check(assignee_user_id, &start_approvers, &completion_approvers, due_date)?;
+    if task_was_reviewed(detail) && start_approvers.is_empty() && completion_approvers.is_empty() {
+        return Err("A reviewed task must keep at least one approval step.".to_owned());
+    }
+    Ok((due_at, start_approvers, completion_approvers))
+}
+
+pub fn revise_task_draft(
+    detail: &ProjectTaskDetail,
+    title: &str,
+    description: &str,
+    assignee_user_id: &str,
+    due_date: &str,
+    start_text: &str,
+    completion_text: &str,
+    reason: &str,
+    key: &str,
+) -> Result<ReviseProjectTask, String> {
+    if !task_can_revise(detail) {
+        return Err("This task cannot be revised from here.".to_owned());
+    }
+    let (due_at, start_approvers, completion_approvers) = task_save_fields(
+        detail,
+        title,
+        description,
+        assignee_user_id,
+        due_date,
+        start_text,
+        completion_text,
+    )?;
+    let reviewed = !start_approvers.is_empty() || !completion_approvers.is_empty();
+    let reason_len = js_trim(reason).chars().count();
+    if reviewed && !(3..=2000).contains(&reason_len) {
+        return Err("Explain the material revision; approvals will restart.".to_owned());
+    }
+    if !reviewed && reason_len > 2000 {
+        return Err("Enter a reason of 3 to 2000 characters.".to_owned());
+    }
     if !task_key_ok(key) {
         return Err("Reload the project tasks and try again.".to_owned());
     }
@@ -987,8 +1069,91 @@ pub fn revise_task_draft(
         description: description.to_owned(),
         assignee_user_id: assignee_user_id.to_owned(),
         due_at,
+        start_approvers,
+        completion_approvers,
+        expected_version: detail.task.version,
+        reason: reason.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
+pub fn update_task_draft(
+    detail: &ProjectTaskDetail,
+    title: &str,
+    description: &str,
+    assignee_user_id: &str,
+    due_date: &str,
+    start_text: &str,
+    completion_text: &str,
+    key: &str,
+) -> Result<UpdateProjectTask, String> {
+    if !task_can_update(detail) {
+        return Err("This task cannot be edited from here.".to_owned());
+    }
+    let (due_at, start_approvers, completion_approvers) = task_save_fields(
+        detail,
+        title,
+        description,
+        assignee_user_id,
+        due_date,
+        start_text,
+        completion_text,
+    )?;
+    if !task_key_ok(key) {
+        return Err("Reload the project tasks and try again.".to_owned());
+    }
+    Ok(UpdateProjectTask {
+        task_id: detail.task.id.clone(),
+        project_id: detail.task.project_id.clone().unwrap_or_default(),
+        title: title.to_owned(),
+        description: description.to_owned(),
+        assignee_user_id: assignee_user_id.to_owned(),
+        due_at,
+        start_approvers,
+        completion_approvers,
         expected_version: detail.task.version,
         key: key.to_owned(),
+    })
+}
+
+pub fn transition_binds_evidence(action: &str) -> bool {
+    matches!(action, "submit" | "save-progress" | "complete")
+}
+
+pub fn evidence_ready_count(set: &AttachmentSet) -> i64 {
+    set.links
+        .iter()
+        .filter(|link| {
+            link.link_state == "draft" && link.source_state.as_deref() == Some("available")
+        })
+        .count() as i64
+}
+
+fn evidence_active_count(set: &AttachmentSet) -> i64 {
+    set.links
+        .iter()
+        .filter(|link| link.link_state == "draft")
+        .count() as i64
+}
+
+pub fn evidence_bindable(set: &AttachmentSet) -> bool {
+    !set.id.is_empty()
+        && set.state == "draft"
+        && evidence_active_count(set) >= 1
+        && evidence_active_count(set) >= set.required_count
+        && evidence_ready_count(set) == evidence_active_count(set)
+}
+
+pub fn evidence_options(sets: &[AttachmentSet]) -> Vec<AttachmentSet> {
+    sets.iter()
+        .filter(|set| evidence_bindable(set))
+        .cloned()
+        .collect()
+}
+
+pub fn evidence_pending(sets: &[AttachmentSet]) -> bool {
+    sets.iter().any(|set| {
+        set.state == "draft" && evidence_active_count(set) >= 1 && !evidence_bindable(set)
     })
 }
 
@@ -996,6 +1161,16 @@ pub fn transition_task_draft(
     detail: &ProjectTaskDetail,
     action: &str,
     note: &str,
+    key: &str,
+) -> Result<TransitionProjectTask, String> {
+    transition_task_draft_with_evidence(detail, action, note, None, key)
+}
+
+pub fn transition_task_draft_with_evidence(
+    detail: &ProjectTaskDetail,
+    action: &str,
+    note: &str,
+    evidence: Option<&AttachmentSet>,
     key: &str,
 ) -> Result<TransitionProjectTask, String> {
     if detail.task.version < 1 {
@@ -1014,6 +1189,20 @@ pub fn transition_task_draft(
     if action == "complete" && detail.has_completion_approvers && note_len == 0 {
         return Err("Add a completion note for the reviewer.".to_owned());
     }
+    if let Some(set) = evidence {
+        if !transition_binds_evidence(action) {
+            return Err(
+                "Attach evidence only when submitting, saving progress, or completing the task."
+                    .to_owned(),
+            );
+        }
+        if !evidence_bindable(set) {
+            return Err(
+                "Wait for every selected file to pass its security scan before changing the task."
+                    .to_owned(),
+            );
+        }
+    }
     if !task_key_ok(key) {
         return Err("Reload the project tasks and try again.".to_owned());
     }
@@ -1022,6 +1211,7 @@ pub fn transition_task_draft(
         action: action.to_owned(),
         expected_version: detail.task.version,
         note: note.to_owned(),
+        attachment_set_id: evidence.map(|set| set.id.clone()),
         from_state: detail.task.state.clone(),
         has_start_approvers: detail.has_start_approvers,
         has_completion_approvers: detail.has_completion_approvers,
@@ -5084,6 +5274,8 @@ fn ProjectTaskCreate(
     let mut title = use_signal(String::new);
     let mut description = use_signal(String::new);
     let mut due_date = use_signal(String::new);
+    let mut start_approvers = use_signal(String::new);
+    let mut completion_approvers = use_signal(String::new);
     let mut assignee = use_signal(|| seed_assignee.clone());
     let mut intent = use_signal(|| None::<CreateProjectTask>);
     let mut validation = use_signal(|| None::<String>);
@@ -5108,6 +5300,8 @@ fn ProjectTaskCreate(
     let title_now = title.read().clone();
     let description_now = description.read().clone();
     let due_now = due_date.read().clone();
+    let start_now = start_approvers.read().clone();
+    let completion_now = completion_approvers.read().clone();
     let assignee_now = assignee.read().clone();
     let validation_now = validation.read().clone();
     let frozen = project_state.as_deref().is_some_and(project_frozen);
@@ -5188,6 +5382,25 @@ fn ProjectTaskCreate(
                     disabled: fields_blocked,
                     oninput: move |event| due_date.set(event.value()),
                 }
+                label { class: "proj-label", r#for: "task-new-start-{project_id}", "Start approvers (optional)" }
+                input {
+                    id: "task-new-start-{project_id}",
+                    class: "proj-input",
+                    placeholder: "Member ids, comma-separated",
+                    value: "{start_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| start_approvers.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "task-new-completion-{project_id}", "Completion approvers (optional)" }
+                input {
+                    id: "task-new-completion-{project_id}",
+                    class: "proj-input",
+                    placeholder: "Member ids, comma-separated",
+                    value: "{completion_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| completion_approvers.set(event.value()),
+                }
+                p { class: "proj-muted", "A task with approvers needs a due date and starts as a draft for review." }
                 span { class: "proj-label", "Assignee" }
                 div { class: "proj-tabs", role: "group", aria_label: "Task assignees",
                     for opt in options.clone() {
@@ -5224,6 +5437,8 @@ fn ProjectTaskCreate(
                                     &description.read().clone(),
                                     &assignee.read().clone(),
                                     &due_date.read().clone(),
+                                    &start_approvers.read().clone(),
+                                    &completion_approvers.read().clone(),
                                     &key,
                                 ) {
                                     Ok(draft) => {
@@ -5253,20 +5468,37 @@ fn ProjectTaskCreate(
 fn TaskTransitionPanel(
     port: EditorPort,
     detail: ProjectTaskDetail,
+    evidence_sets: Vec<AttachmentSet>,
+    evidence_error: Option<ProjectsError>,
+    on_retry_evidence: Callback<()>,
     on_saved: Callback<()>,
 ) -> Element {
-    TaskTransition(port.0, detail, on_saved)
+    TaskTransition(
+        port.0,
+        detail,
+        evidence_sets,
+        evidence_error,
+        on_retry_evidence,
+        on_saved,
+    )
 }
 
 #[allow(non_snake_case)]
 fn TaskTransition(
     port: Arc<dyn ProjectsPort>,
     detail: ProjectTaskDetail,
+    evidence_sets: Vec<AttachmentSet>,
+    evidence_error: Option<ProjectsError>,
+    on_retry_evidence: Callback<()>,
     on_saved: Callback<()>,
 ) -> Element {
     let actions = task_transition_actions(&detail);
+    let bindable_sets = evidence_options(&evidence_sets);
+    let pending_evidence = evidence_pending(&evidence_sets);
     let seed_action = actions.first().copied().unwrap_or_default().to_owned();
+    let seed_evidence = bindable_sets.first().map(|set| set.id.clone());
     let mut chosen = use_signal(|| seed_action);
+    let mut chosen_evidence = use_signal(|| seed_evidence);
     let mut note = use_signal(String::new);
     let mut intent = use_signal(|| None::<TransitionProjectTask>);
     let mut validation = use_signal(|| None::<String>);
@@ -5289,7 +5521,16 @@ fn TaskTransition(
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
-    let fields_blocked = submitting || held || receipt.is_some() || actions.is_empty();
+    let fields_blocked =
+        submitting || held || receipt.is_some() || actions.is_empty() || pending_evidence;
+    let show_evidence = actions
+        .iter()
+        .any(|action| transition_binds_evidence(action));
+    let evidence_now = chosen_evidence.read().clone();
+    let chosen_set = bindable_sets
+        .iter()
+        .find(|set| evidence_now.as_deref() == Some(set.id.as_str()))
+        .cloned();
     let chosen_now = chosen.read().clone();
     let note_now = note.read().clone();
     let validation_now = validation.read().clone();
@@ -5306,6 +5547,8 @@ fn TaskTransition(
     });
     let draft_detail = base.clone();
     let draft_actions = actions.clone();
+    let draft_set = chosen_set.clone();
+    let draft_sets = bindable_sets.clone();
     rsx! {
         div { class: "proj-editor", aria_label: "Task actions",
             h3 { class: "proj-h3", "Task actions" }
@@ -5347,6 +5590,39 @@ fn TaskTransition(
                         }
                     }
                 }
+                if let Some(error) = &evidence_error {
+                    {fail_block(error, on_retry_evidence)}
+                }
+                if show_evidence {
+                    span { class: "proj-label", "Task evidence" }
+                    div { class: "proj-tabs", role: "group", aria_label: "Task evidence",
+                        button {
+                            key: "evidence-none",
+                            class: if evidence_now.is_none() { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if evidence_now.is_none() { "true" } else { "false" },
+                            disabled: fields_blocked,
+                            onclick: move |_| chosen_evidence.set(None),
+                            "No evidence"
+                        }
+                        for set in draft_sets.clone() {
+                            button {
+                                key: "evidence-{set.id}",
+                                class: if evidence_now.as_deref() == Some(set.id.as_str()) { "proj-tab proj-tab-active" } else { "proj-tab" },
+                                aria_pressed: if evidence_now.as_deref() == Some(set.id.as_str()) { "true" } else { "false" },
+                                disabled: fields_blocked,
+                                onclick: move |_| chosen_evidence.set(Some(set.id.clone())),
+                                "{set.id} · {evidence_ready_count(&set)} ready"
+                            }
+                        }
+                    }
+                    p { class: "proj-muted", "Attach clean evidence files in Files first; clean evidence locks to the next submit, progress, or completion action." }
+                    if pending_evidence {
+                        p { class: "proj-muted", role: "status", "Wait for every selected file to pass security scanning before changing the task." }
+                    }
+                    if chosen_set.is_some() {
+                        p { class: "proj-muted", role: "status", "Clean evidence will be locked to the next supported task action." }
+                    }
+                }
                 label { class: "proj-label", r#for: "task-move-note-{detail.task.id}", "Note" }
                 textarea {
                     id: "task-move-note-{detail.task.id}",
@@ -5368,10 +5644,11 @@ fn TaskTransition(
                         match transition_nonce() {
                             Some(nonce) => {
                                 let key = transition_task_key(&nonce, draft_detail.task.version);
-                                match transition_task_draft(
+                                match transition_task_draft_with_evidence(
                                     &draft_detail,
                                     &chosen.read().clone(),
                                     &note.read().clone(),
+                                    draft_set.as_ref(),
                                     &key,
                                 ) {
                                     Ok(draft) => {
@@ -5393,8 +5670,14 @@ fn TaskTransition(
     }
 }
 
+#[derive(Clone)]
+enum TaskSave {
+    Update(UpdateProjectTask),
+    Revise(ReviseProjectTask),
+}
+
 #[component]
-fn TaskRevisePanel(
+fn TaskEditPanel(
     port: EditorPort,
     detail: ProjectTaskDetail,
     owner_id: Option<String>,
@@ -5402,11 +5685,11 @@ fn TaskRevisePanel(
     members_ready: bool,
     on_saved: Callback<()>,
 ) -> Element {
-    TaskRevise(port.0, detail, owner_id, members, members_ready, on_saved)
+    TaskEdit(port.0, detail, owner_id, members, members_ready, on_saved)
 }
 
 #[allow(non_snake_case)]
-fn TaskRevise(
+fn TaskEdit(
     port: Arc<dyn ProjectsPort>,
     detail: ProjectTaskDetail,
     owner_id: Option<String>,
@@ -5427,11 +5710,24 @@ fn TaskRevise(
         .filter(|millis| *millis > 0)
         .map(day_text)
         .unwrap_or_default();
+    let revise = task_can_revise(&detail);
+    let heading = if revise { "Revise task" } else { "Edit task" };
+    let saved_word = if revise { "revised" } else { "saved" };
+    let waiting_text = if revise {
+        "Revising a task is available once the member list has loaded."
+    } else {
+        "Editing a task is available once the member list has loaded."
+    };
+    let seed_start = detail.start_approvers.join(", ");
+    let seed_completion = detail.completion_approvers.join(", ");
     let mut title = use_signal(|| detail.task.title.clone());
     let mut description = use_signal(|| detail.task.description.clone());
     let mut due_date = use_signal(|| seed_due.clone());
+    let mut start_approvers = use_signal(|| seed_start.clone());
+    let mut completion_approvers = use_signal(|| seed_completion.clone());
+    let mut reason = use_signal(String::new);
     let mut assignee = use_signal(|| seed_assignee.clone());
-    let mut intent = use_signal(|| None::<ReviseProjectTask>);
+    let mut intent = use_signal(|| None::<TaskSave>);
     let mut validation = use_signal(|| None::<String>);
     let base = detail.clone();
     let submit_port = port.clone();
@@ -5439,7 +5735,8 @@ fn TaskRevise(
         let p = submit_port.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.revise_project_task(&draft).await.map(Some),
+                Some(TaskSave::Revise(draft)) => p.revise_project_task(&draft).await.map(Some),
+                Some(TaskSave::Update(draft)) => p.update_project_task(&draft).await.map(Some),
                 None => Ok(None),
             }
         }
@@ -5455,6 +5752,9 @@ fn TaskRevise(
     let title_now = title.read().clone();
     let description_now = description.read().clone();
     let due_now = due_date.read().clone();
+    let start_now = start_approvers.read().clone();
+    let completion_now = completion_approvers.read().clone();
+    let reason_now = reason.read().clone();
     let assignee_now = assignee.read().clone();
     let validation_now = validation.read().clone();
     let fields_blocked =
@@ -5473,19 +5773,19 @@ fn TaskRevise(
     let draft_detail = base.clone();
     let draft_options = options.clone();
     rsx! {
-        div { class: "proj-editor", aria_label: "Revise task",
-            h3 { class: "proj-h3", "Revise task" }
-            p { class: "proj-muted", "Change the task title, details, assignee or due date. The server re-checks that you manage this task configuration." }
+        div { class: "proj-editor", aria_label: "{heading}",
+            h3 { class: "proj-h3", "{heading}" }
+            p { class: "proj-muted", "Change the task title, details, assignee, due date or approvers. The server re-checks that you manage this task configuration." }
             if !members_ready {
-                p { class: "proj-muted", role: "status", "Revising a task is available once the member list has loaded." }
+                p { class: "proj-muted", role: "status", "{waiting_text}" }
             }
             if members_ready && options.is_empty() {
                 p { class: "proj-muted", role: "status", "No member can own this task yet. Add project members first." }
             }
             if let Some(done) = &receipt {
                 div { class: "proj-empty", role: "status",
-                    p { class: "proj-empty-title", "Task revised" }
-                    p { class: "proj-muted", "Task {done.id} was revised ({done.state}, version {done.version}). Reload to review the task." }
+                    p { class: "proj-empty-title", "Task {saved_word}" }
+                    p { class: "proj-muted", "Task {done.id} was {saved_word} ({done.state}, version {done.version}). Reload to review the task." }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -5531,6 +5831,35 @@ fn TaskRevise(
                     disabled: fields_blocked,
                     oninput: move |event| due_date.set(event.value()),
                 }
+                label { class: "proj-label", r#for: "task-edit-start-{detail.task.id}", "Start approvers (optional)" }
+                input {
+                    id: "task-edit-start-{detail.task.id}",
+                    class: "proj-input",
+                    placeholder: "Member ids, comma-separated",
+                    value: "{start_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| start_approvers.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "task-edit-completion-{detail.task.id}", "Completion approvers (optional)" }
+                input {
+                    id: "task-edit-completion-{detail.task.id}",
+                    class: "proj-input",
+                    placeholder: "Member ids, comma-separated",
+                    value: "{completion_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| completion_approvers.set(event.value()),
+                }
+                if revise {
+                    label { class: "proj-label", r#for: "task-revise-reason-{detail.task.id}", "Revision reason" }
+                    textarea {
+                        id: "task-revise-reason-{detail.task.id}",
+                        class: "proj-input",
+                        value: "{reason_now}",
+                        disabled: fields_blocked,
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                    p { class: "proj-muted", "A reviewed revision returns the task to draft. Submit it again to restart approvals." }
+                }
                 span { class: "proj-label", "Assignee" }
                 div { class: "proj-tabs", role: "group", aria_label: "Task assignees",
                     for opt in options.clone() {
@@ -5560,15 +5889,35 @@ fn TaskRevise(
                         }
                         match transition_nonce() {
                             Some(nonce) => {
-                                let key = revise_task_key(&nonce, draft_detail.task.version);
-                                match revise_task_draft(
-                                    &draft_detail,
-                                    &title.read().clone(),
-                                    &description.read().clone(),
-                                    &assignee.read().clone(),
-                                    &due_date.read().clone(),
-                                    &key,
-                                ) {
+                                let built = if revise {
+                                    let key = revise_task_key(&nonce, draft_detail.task.version);
+                                    revise_task_draft(
+                                        &draft_detail,
+                                        &title.read().clone(),
+                                        &description.read().clone(),
+                                        &assignee.read().clone(),
+                                        &due_date.read().clone(),
+                                        &start_approvers.read().clone(),
+                                        &completion_approvers.read().clone(),
+                                        &reason.read().clone(),
+                                        &key,
+                                    )
+                                    .map(TaskSave::Revise)
+                                } else {
+                                    let key = update_task_key(&nonce, draft_detail.task.version);
+                                    update_task_draft(
+                                        &draft_detail,
+                                        &title.read().clone(),
+                                        &description.read().clone(),
+                                        &assignee.read().clone(),
+                                        &due_date.read().clone(),
+                                        &start_approvers.read().clone(),
+                                        &completion_approvers.read().clone(),
+                                        &key,
+                                    )
+                                    .map(TaskSave::Update)
+                                };
+                                match built {
                                     Ok(draft) => {
                                         validation.set(None);
                                         intent.set(Some(draft));
@@ -5581,7 +5930,7 @@ fn TaskRevise(
                             None => validation.set(Some("Refresh the page and try again.".to_owned())),
                         }
                     },
-                    if submitting { "Saving…" } else { "Save revision" }
+                    if submitting { "Saving…" } else if revise { "Save revision" } else { "Save task" }
                 }
             }
         }
@@ -5839,6 +6188,24 @@ fn TaskRecord(
             }
         }
     });
+    let evidence_port = port.clone();
+    let evidence_task = task.id.clone();
+    let evidence_version = task.version;
+    let evidence = use_resource(move || {
+        let p = evidence_port.clone();
+        let wanted = evidence_task.clone();
+        async move { p.list_task_evidence_sets(&wanted, evidence_version).await }
+    });
+    let got_evidence = evidence.read();
+    let (evidence_sets, evidence_error) = match (*got_evidence).as_ref() {
+        Some(Ok(page)) => (page.items.clone(), None),
+        Some(Err(error)) => (Vec::new(), Some(error.clone())),
+        _ => (Vec::new(), None),
+    };
+    let retry_evidence = Callback::new(move |_: ()| {
+        let mut e = evidence;
+        e.restart();
+    });
     let got = detail.read();
     let retry_detail = Callback::new(move |_: ()| {
         let mut d = detail;
@@ -5882,12 +6249,15 @@ fn TaskRecord(
                             key: "task-move-{found.task.id}-v{found.task.version}",
                             port: EditorPort(port.clone()),
                             detail: found.clone(),
+                            evidence_sets: evidence_sets.clone(),
+                            evidence_error: evidence_error.clone(),
+                            on_retry_evidence: retry_evidence,
                             on_saved,
                         }
                     }
-                    if task_can_revise(found) {
-                        TaskRevisePanel {
-                            key: "task-revise-{found.task.id}-v{found.task.version}",
+                    if task_can_update(found) || task_can_revise(found) {
+                        TaskEditPanel {
+                            key: "task-edit-{found.task.id}-v{found.task.version}",
                             port: EditorPort(port.clone()),
                             detail: found.clone(),
                             owner_id: owner_id.clone(),
@@ -12696,6 +13066,8 @@ mod tests {
             " Site build ",
             "user-2",
             "2026-01-20",
+            "",
+            "",
             &key,
         )
         .expect("draft");
@@ -12703,31 +13075,31 @@ mod tests {
         assert_eq!(draft.assignee_user_id, "user-2");
         assert_eq!(draft.due_at.as_deref(), Some("2026-01-20T00:00:00Z"));
         assert_eq!(draft.key, key);
-        let no_due = create_project_task_draft("project-1", "Pour slab", "", "user-2", "  ", &key)
+        let no_due = create_project_task_draft("project-1", "Pour slab", "", "user-2", "  ", "", "", &key)
             .expect("due optional");
         assert_eq!(no_due.due_at, None);
         assert_eq!(
-            create_project_task_draft("project-1", " x ", "", "user-2", "", &key)
+            create_project_task_draft("project-1", " x ", "", "user-2", "", "", "", &key)
                 .expect_err("short title"),
             "Enter a title of 2 to 200 characters."
         );
         assert_eq!(
-            create_project_task_draft("project-1", "Pour slab", "", "", "", &key)
+            create_project_task_draft("project-1", "Pour slab", "", "", "", "", "", &key)
                 .expect_err("missing assignee"),
             "Choose an assignee from the project members."
         );
         assert_eq!(
-            create_project_task_draft("project-1", "Pour slab", "", "user-2", "2026-02-30", &key)
+            create_project_task_draft("project-1", "Pour slab", "", "user-2", "2026-02-30", "", "", &key)
                 .expect_err("bad due"),
             "Enter a valid due date."
         );
         assert_eq!(
-            create_project_task_draft("", "Pour slab", "", "user-2", "", &key)
+            create_project_task_draft("", "Pour slab", "", "user-2", "", "", "", &key)
                 .expect_err("missing project"),
             "Reload the project and try again."
         );
         assert_eq!(
-            create_project_task_draft("project-1", "Pour slab", "", "user-2", "", "short")
+            create_project_task_draft("project-1", "Pour slab", "", "user-2", "", "", "", "short")
                 .expect_err("bad key"),
             "Reload the project tasks and try again."
         );
@@ -12738,10 +13110,71 @@ mod tests {
                 &"x".repeat(10_001),
                 "user-2",
                 "",
+                "",
+                "",
                 &key,
             )
             .expect_err("long description"),
             "Review the task details."
+        );
+        let reviewed = create_project_task_draft(
+            "project-1",
+            "Pour slab",
+            "",
+            "user-2",
+            "2026-01-20",
+            "user-3, user-4",
+            "user-3",
+            &key,
+        )
+        .expect("reviewed draft");
+        assert_eq!(reviewed.start_approvers, vec!["user-3", "user-4"]);
+        assert_eq!(reviewed.completion_approvers, vec!["user-3"]);
+        assert_eq!(
+            create_project_task_draft(
+                "project-1",
+                "Pour slab",
+                "",
+                "user-2",
+                "",
+                "user-3",
+                "",
+                &key,
+            )
+            .expect_err("approvers need due"),
+            "Set a due date for work that requires approval."
+        );
+        assert_eq!(
+            create_project_task_draft(
+                "project-1",
+                "Pour slab",
+                "",
+                "user-2",
+                "2026-01-20",
+                "user-2",
+                "",
+                &key,
+            )
+            .expect_err("assignee approver"),
+            "Approvers cannot include the assignee."
+        );
+        let many = (1..=21)
+            .map(|n| format!("user-{n}"))
+            .collect::<Vec<String>>()
+            .join(",");
+        assert_eq!(
+            create_project_task_draft(
+                "project-1",
+                "Pour slab",
+                "",
+                "user-2",
+                "2026-01-20",
+                &many,
+                "",
+                &key,
+            )
+            .expect_err("too many approvers"),
+            "Use at most twenty approvers for one task phase."
         );
     }
 
@@ -12765,6 +13198,8 @@ mod tests {
             can_decide: false,
             has_start_approvers: false,
             has_completion_approvers: false,
+            start_approvers: Vec::new(),
+            completion_approvers: Vec::new(),
             active_delegation: None,
         }
     }
@@ -12773,15 +13208,30 @@ mod tests {
     fn task_detail_actions_follow_server_permitted_only() {
         let detail = task_detail(&["reject", "complete", "edit", "delegate"]);
         assert_eq!(task_transition_actions(&detail), vec!["complete", "reject"]);
-        assert!(task_can_revise(&detail));
+        assert!(task_can_update(&detail));
+        assert!(!task_can_revise(&detail));
         assert!(task_can_delegate(&detail));
         assert_eq!(task_action_label("save-progress"), "Save progress");
         assert_eq!(task_action_label("explode"), "Task action");
+        let revisable = task_detail(&["revise", "delegate"]);
+        assert!(task_can_revise(&revisable));
+        assert!(!task_can_update(&revisable));
+        let draft = ProjectTaskDetail {
+            task: ProjectTask {
+                state: "draft".to_owned(),
+                ..task_detail(&["edit", "revise"]).task
+            },
+            ..task_detail(&["edit", "revise"])
+        };
+        assert!(task_can_update(&draft));
+        assert!(!task_can_revise(&draft));
         let reviewed = ProjectTaskDetail {
             has_completion_approvers: true,
+            completion_approvers: vec!["user-3".to_owned()],
             ..task_detail(&["approve", "edit"])
         };
         assert_eq!(task_transition_actions(&reviewed), vec!["approve"]);
+        assert!(task_can_update(&reviewed));
         assert!(!task_can_revise(&reviewed));
         let delegated = ProjectTaskDetail {
             active_delegation: Some(crate::port::ProjectTaskDelegation {
@@ -12801,23 +13251,85 @@ mod tests {
     #[test]
     fn task_drafts_validate_against_detail() {
         let detail = task_detail(&["edit", "complete", "cancel", "delegate"]);
-        let revise = revise_task_draft(
+        let update = update_task_draft(
             &detail,
             "Pour slab level two",
             "Site build",
             "user-2",
             "2026-02-01",
+            "",
+            "",
+            &update_task_key("nonce1234", 3),
+        )
+        .expect("update draft");
+        assert_eq!(update.task_id, "task-1");
+        assert_eq!(update.project_id, "project-1");
+        assert_eq!(update.expected_version, 3);
+        assert!(update.due_at.expect("due").contains("2026-02-01"));
+        assert_eq!(update_task_key("nonce1234", 3), "proj-task-save-nonce1234-v3");
+        assert_eq!(
+            revise_task_draft(
+                &detail,
+                "Pour slab level two",
+                "",
+                "user-2",
+                "",
+                "",
+                "",
+                "",
+                "proj-task-revise-nonce1234-v3",
+            )
+            .expect_err("edit task is not revisable here"),
+            "This task cannot be revised from here."
+        );
+        let revisable = task_detail(&["revise", "complete", "cancel", "delegate"]);
+        let revise = revise_task_draft(
+            &revisable,
+            "Pour slab level two",
+            "Site build",
+            "user-2",
+            "2026-02-01",
+            "user-3",
+            "",
+            "Scope changed",
             &revise_task_key("nonce1234", 3),
         )
         .expect("revise draft");
         assert_eq!(revise.task_id, "task-1");
         assert_eq!(revise.project_id, "project-1");
         assert_eq!(revise.expected_version, 3);
+        assert_eq!(revise.start_approvers, vec!["user-3"]);
+        assert_eq!(revise.reason, "Scope changed");
         assert!(revise.due_at.expect("due").contains("2026-02-01"));
         assert_eq!(
-            revise_task_draft(&detail, "x", "", "user-2", "", "proj-task-revise-nonce1234-v3")
-                .expect_err("short title"),
+            revise_task_draft(
+                &revisable,
+                "x",
+                "",
+                "user-2",
+                "",
+                "",
+                "",
+                "",
+                "proj-task-revise-nonce1234-v3",
+            )
+            .expect_err("short title"),
             "Enter a title of 2 to 200 characters."
+        );
+        assert_eq!(
+            revise_task_draft(
+                &revisable,
+                "Pour slab level two",
+                "",
+                "user-2",
+                "2026-02-01",
+                "user-3",
+                "",
+                "",
+                "proj-task-revise-nonce1234-v3",
+            )
+            .expect_err("reviewed revise needs reason"),
+            "Explain the material revision; approvals will restart."
         );
         let move_draft = transition_task_draft(
             &detail,
@@ -12839,7 +13351,8 @@ mod tests {
         );
         let reviewed = ProjectTaskDetail {
             has_completion_approvers: true,
-            ..task_detail(&["complete"])
+            completion_approvers: vec!["user-3".to_owned()],
+            ..task_detail(&["revise", "complete"])
         };
         assert_eq!(
             transition_task_draft(&reviewed, "complete", "", "proj-task-move-nonce1234-v3")
@@ -12852,12 +13365,63 @@ mod tests {
                 "Pour slab level two",
                 "",
                 "user-2",
+                "2026-02-01",
                 "",
+                "",
+                "Scope changed",
                 "proj-task-revise-nonce1234-v3",
             )
-            .expect_err("reviewed task not revisable here"),
-            "This task cannot be revised from here."
+            .expect_err("reviewed task must keep approvers"),
+            "A reviewed task must keep at least one approval step."
         );
+        let reviewed_revise = revise_task_draft(
+            &reviewed,
+            "Pour slab level two",
+            "",
+            "user-2",
+            "2026-02-01",
+            "",
+            "user-3",
+            "Scope changed",
+            "proj-task-revise-nonce1234-v3",
+        )
+        .expect("reviewed revise draft");
+        assert_eq!(reviewed_revise.completion_approvers, vec!["user-3"]);
+        let reviewed_edit = ProjectTaskDetail {
+            task: ProjectTask {
+                state: "draft".to_owned(),
+                ..reviewed.task.clone()
+            },
+            permitted_actions: vec!["edit".to_owned(), "submit".to_owned()],
+            ..reviewed.clone()
+        };
+        assert!(task_can_update(&reviewed_edit));
+        assert_eq!(
+            update_task_draft(
+                &reviewed_edit,
+                "Pour slab level two",
+                "",
+                "user-2",
+                "2026-02-01",
+                "",
+                "",
+                "proj-task-save-nonce1234-v3",
+            )
+            .expect_err("reviewed draft must keep approvers"),
+            "A reviewed task must keep at least one approval step."
+        );
+        let reviewed_update = update_task_draft(
+            &reviewed_edit,
+            "Pour slab level two",
+            "",
+            "user-2",
+            "2026-02-01",
+            "",
+            "user-3",
+            "proj-task-save-nonce1234-v3",
+        )
+        .expect("reviewed update draft");
+        assert_eq!(reviewed_update.completion_approvers, vec!["user-3"]);
         let delegate = delegate_task_draft(
             &detail,
             "user-3",
@@ -12896,5 +13460,95 @@ mod tests {
         assert_eq!(revoke.delegation_id, "delegation-1");
         assert_eq!(revise_task_key("nonce1234", 3), "proj-task-revise-nonce1234-v3");
         assert_eq!(transition_task_key("nonce1234", 3), "proj-task-move-nonce1234-v3");
+    }
+
+    #[test]
+    fn task_evidence_bindable_and_draft_rules() {
+        fn link(state: &str, link_state: &str) -> AttachmentLink {
+            AttachmentLink {
+                id: "link-1".to_owned(),
+                source_id: Some("file-1".to_owned()),
+                filename: "site.jpg".to_owned(),
+                media_type: "image/jpeg".to_owned(),
+                bytes: Some(4096),
+                source_state: Some(state.to_owned()),
+                link_state: link_state.to_owned(),
+                caption: None,
+                preview_available: true,
+                created_at: 1,
+                expires_at: 2,
+                bound_at: None,
+            }
+        }
+        fn set(state: &str, required: i64, links: Vec<AttachmentLink>) -> AttachmentSet {
+            AttachmentSet {
+                id: "set-9".to_owned(),
+                target_type: "staff_task".to_owned(),
+                target_id: "task-1".to_owned(),
+                component_kind: "action".to_owned(),
+                component_ref: Some("task:in_progress".to_owned()),
+                purpose_key: "task_evidence".to_owned(),
+                expected_target_version: 3,
+                policy_version: 1,
+                classification: "internal".to_owned(),
+                required_count: required,
+                max_files: 10,
+                state: state.to_owned(),
+                created_at: 1,
+                updated_at: 1,
+                links,
+            }
+        }
+        let ready = set("draft", 1, vec![link("available", "draft")]);
+        let scanning = set("draft", 1, vec![link("scanning", "draft")]);
+        let withdrawn = set("draft", 0, vec![link("available", "withdrawn")]);
+        let bound = set("bound", 1, vec![link("available", "bound")]);
+        let short = set("draft", 2, vec![link("available", "draft")]);
+        assert!(transition_binds_evidence("submit"));
+        assert!(transition_binds_evidence("save-progress"));
+        assert!(transition_binds_evidence("complete"));
+        assert!(!transition_binds_evidence("start"));
+        assert!(!transition_binds_evidence("approve"));
+        assert!(!transition_binds_evidence("cancel"));
+        assert!(evidence_bindable(&ready));
+        assert_eq!(evidence_ready_count(&ready), 1);
+        assert!(!evidence_bindable(&scanning));
+        assert!(!evidence_bindable(&withdrawn));
+        assert!(!evidence_bindable(&bound));
+        assert!(!evidence_bindable(&short));
+        assert!(evidence_pending(&[scanning.clone()]));
+        assert!(evidence_pending(&[short.clone()]));
+        assert!(!evidence_pending(&[ready.clone(), withdrawn.clone(), bound.clone()]));
+        assert_eq!(
+            evidence_options(&[ready.clone(), scanning.clone(), bound.clone()])
+                .iter()
+                .map(|found| found.id.clone())
+                .collect::<Vec<String>>(),
+            vec!["set-9".to_owned()]
+        );
+        let detail = task_detail(&["complete", "cancel"]);
+        let key = transition_task_key("nonce1234", 3);
+        let with_evidence = transition_task_draft_with_evidence(
+            &detail,
+            "complete",
+            "",
+            Some(&ready),
+            &key,
+        )
+        .expect("complete with evidence draft");
+        assert_eq!(with_evidence.attachment_set_id.as_deref(), Some("set-9"));
+        assert_eq!(
+            transition_task_draft_with_evidence(&detail, "cancel", "Stopped", Some(&ready), &key)
+                .expect_err("evidence cannot bind cancel"),
+            "Attach evidence only when submitting, saving progress, or completing the task."
+        );
+        assert_eq!(
+            transition_task_draft_with_evidence(&detail, "complete", "", Some(&scanning), &key)
+                .expect_err("scanning evidence cannot bind"),
+            "Wait for every selected file to pass its security scan before changing the task."
+        );
+        let without = transition_task_draft_with_evidence(&detail, "complete", "", None, &key)
+            .expect("complete without evidence draft");
+        assert_eq!(without.attachment_set_id, None);
     }
 }

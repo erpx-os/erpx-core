@@ -375,6 +375,8 @@ pub struct CreateProjectTask {
     pub description: String,
     pub assignee_user_id: String,
     pub due_at: Option<String>,
+    pub start_approvers: Vec<String>,
+    pub completion_approvers: Vec<String>,
     pub key: String,
 }
 
@@ -401,6 +403,8 @@ pub struct ProjectTaskDetail {
     pub can_decide: bool,
     pub has_start_approvers: bool,
     pub has_completion_approvers: bool,
+    pub start_approvers: Vec<String>,
+    pub completion_approvers: Vec<String>,
     pub active_delegation: Option<ProjectTaskDelegation>,
 }
 
@@ -412,6 +416,23 @@ pub struct ReviseProjectTask {
     pub description: String,
     pub assignee_user_id: String,
     pub due_at: Option<String>,
+    pub start_approvers: Vec<String>,
+    pub completion_approvers: Vec<String>,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateProjectTask {
+    pub task_id: String,
+    pub project_id: String,
+    pub title: String,
+    pub description: String,
+    pub assignee_user_id: String,
+    pub due_at: Option<String>,
+    pub start_approvers: Vec<String>,
+    pub completion_approvers: Vec<String>,
     pub expected_version: i64,
     pub key: String,
 }
@@ -422,6 +443,7 @@ pub struct TransitionProjectTask {
     pub action: String,
     pub expected_version: i64,
     pub note: String,
+    pub attachment_set_id: Option<String>,
     pub from_state: String,
     pub has_start_approvers: bool,
     pub has_completion_approvers: bool,
@@ -1112,6 +1134,17 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
+    fn list_task_evidence_sets<'a>(
+        &'a self,
+        _task_id: &'a str,
+        _task_version: i64,
+    ) -> Fut<'a, AttachmentSetPage> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "task evidence is unavailable".to_owned(),
+            ))
+        })
+    }
     fn revise_project_task<'a>(
         &'a self,
         _input: &'a ReviseProjectTask,
@@ -1119,6 +1152,16 @@ pub trait ProjectsPort: Send + Sync {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "project task revise is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn update_project_task<'a>(
+        &'a self,
+        _input: &'a UpdateProjectTask,
+    ) -> Fut<'a, ProjectTaskReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "project task update is unavailable".to_owned(),
             ))
         })
     }
@@ -2017,6 +2060,30 @@ fn attachment_set_of(row: &Value) -> Result<AttachmentSet, ProjectsError> {
         updated_at,
         links,
     })
+}
+
+fn task_evidence_page_of(
+    data: &Value,
+    task_id: &str,
+    task_version: i64,
+) -> Result<AttachmentSetPage, ProjectsError> {
+    let rows = rows_of(data, "task evidence")?;
+    let mut items = Vec::with_capacity(rows.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows {
+        let set = attachment_set_of(row)?;
+        if set.target_type != "staff_task"
+            || set.target_id != task_id
+            || set.component_kind != "action"
+            || set.purpose_key != "task_evidence"
+            || set.expected_target_version != task_version
+            || !seen.insert(set.id.clone())
+        {
+            return Err(malformed("task evidence"));
+        }
+        items.push(set);
+    }
+    Ok(AttachmentSetPage { items })
 }
 
 fn handoff_of(row: &Value) -> Result<HandoffView, ProjectsError> {
@@ -3260,36 +3327,106 @@ fn create_cost_receipt_of(
     Ok(CreateCostReceipt { id, version, state })
 }
 
+fn validate_task_approvers(
+    assignee_user_id: &str,
+    start_approvers: &[String],
+    completion_approvers: &[String],
+    due_present: bool,
+) -> Result<(), ProjectsError> {
+    for approvers in [start_approvers, completion_approvers] {
+        if approvers.len() > 20 {
+            return Err(ProjectsError::Invalid(
+                "Use at most twenty approvers for one task phase.".to_owned(),
+            ));
+        }
+        let mut seen: Vec<&str> = Vec::new();
+        for approver in approvers {
+            if approver.is_empty()
+                || approver.chars().count() > 160
+                || approver.chars().any(char::is_control)
+            {
+                return Err(ProjectsError::Invalid(
+                    "Choose current active staff members as approvers.".to_owned(),
+                ));
+            }
+            if seen.contains(&approver.as_str()) {
+                return Err(ProjectsError::Invalid(
+                    "Review the approver list.".to_owned(),
+                ));
+            }
+            seen.push(approver.as_str());
+            if approver == assignee_user_id {
+                return Err(ProjectsError::Invalid(
+                    "Approvers cannot include the assignee.".to_owned(),
+                ));
+            }
+        }
+    }
+    if due_present {
+        return Ok(());
+    }
+    if !start_approvers.is_empty() || !completion_approvers.is_empty() {
+        return Err(ProjectsError::Invalid(
+            "Set a due date for work that requires approval.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_task_save_fields(
+    title: &str,
+    description: &str,
+    assignee_user_id: &str,
+    due_at: &Option<String>,
+    start_approvers: &[String],
+    completion_approvers: &[String],
+) -> Result<(), ProjectsError> {
+    let title_len = js_trim(title).chars().count();
+    if !(2..=200).contains(&title_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a title of 2 to 200 characters.".to_owned(),
+        ));
+    }
+    if js_trim(description).chars().count() > 10_000 {
+        return Err(ProjectsError::Invalid(
+            "Review the task details.".to_owned(),
+        ));
+    }
+    if assignee_user_id.is_empty()
+        || assignee_user_id.chars().count() > 160
+        || assignee_user_id.chars().any(char::is_control)
+    {
+        return Err(ProjectsError::Invalid(
+            "Choose a current active staff member as the assignee.".to_owned(),
+        ));
+    }
+    if let Some(due_at) = due_at {
+        if due_millis(due_at).is_none() {
+            return Err(ProjectsError::Invalid("Enter a valid due date.".to_owned()));
+        }
+    }
+    validate_task_approvers(
+        assignee_user_id,
+        start_approvers,
+        completion_approvers,
+        due_at.is_some(),
+    )
+}
+
 pub fn validate_create_project_task(input: &CreateProjectTask) -> Result<(), ProjectsError> {
     if !bare_id(&input.project_id) {
         return Err(ProjectsError::Invalid(
             "Reload the project and try again.".to_owned(),
         ));
     }
-    let title_len = js_trim(&input.title).chars().count();
-    if !(2..=200).contains(&title_len) {
-        return Err(ProjectsError::Invalid(
-            "Enter a title of 2 to 200 characters.".to_owned(),
-        ));
-    }
-    if js_trim(&input.description).chars().count() > 10_000 {
-        return Err(ProjectsError::Invalid(
-            "Review the task details.".to_owned(),
-        ));
-    }
-    if input.assignee_user_id.is_empty()
-        || input.assignee_user_id.chars().count() > 160
-        || input.assignee_user_id.chars().any(char::is_control)
-    {
-        return Err(ProjectsError::Invalid(
-            "Choose a current active staff member as the assignee.".to_owned(),
-        ));
-    }
-    if let Some(due_at) = &input.due_at {
-        if due_millis(due_at).is_none() {
-            return Err(ProjectsError::Invalid("Enter a valid due date.".to_owned()));
-        }
-    }
+    validate_task_save_fields(
+        &input.title,
+        &input.description,
+        &input.assignee_user_id,
+        &input.due_at,
+        &input.start_approvers,
+        &input.completion_approvers,
+    )?;
     if !key_ok(&input.key) {
         return Err(ProjectsError::Invalid(
             "Reload the project tasks and try again.".to_owned(),
@@ -3298,22 +3435,46 @@ pub fn validate_create_project_task(input: &CreateProjectTask) -> Result<(), Pro
     Ok(())
 }
 
-fn create_project_task_body(input: &CreateProjectTask) -> String {
+fn task_save_body(
+    title: &str,
+    description: &str,
+    assignee_user_id: &str,
+    project_id: &str,
+    due_at: &Option<String>,
+    start_approvers: &[String],
+    completion_approvers: &[String],
+    expected_version: i64,
+    reason: &str,
+) -> String {
     let mut body = serde_json::json!({
-        "title": js_trim(&input.title),
-        "description": js_trim(&input.description),
-        "assigneeUserId": input.assignee_user_id,
-        "projectId": input.project_id,
-        "startApprovers": [],
-        "completionApprovers": [],
-        "expectedVersion": 1,
-        "reason": "",
+        "title": js_trim(title),
+        "description": js_trim(description),
+        "assigneeUserId": assignee_user_id,
+        "projectId": project_id,
+        "startApprovers": start_approvers,
+        "completionApprovers": completion_approvers,
+        "expectedVersion": expected_version,
+        "reason": js_trim(reason),
     });
-    body["dueAt"] = match &input.due_at {
+    body["dueAt"] = match due_at {
         Some(due_at) => serde_json::json!(due_at),
         None => serde_json::Value::Null,
     };
     body.to_string()
+}
+
+fn create_project_task_body(input: &CreateProjectTask) -> String {
+    task_save_body(
+        &input.title,
+        &input.description,
+        &input.assignee_user_id,
+        &input.project_id,
+        &input.due_at,
+        &input.start_approvers,
+        &input.completion_approvers,
+        1,
+        "",
+    )
 }
 
 fn create_project_task_receipt_of(
@@ -3323,7 +3484,8 @@ fn create_project_task_receipt_of(
     let id = req_nonempty(data, "id", "project task create")?;
     let version = req_num(data, "version", "project task create")?;
     let state = req_text(data, "state", "project task create")?;
-    if id != format!("task-{}", input.key) || version != 1 || state != "ready" {
+    let want_state = save_task_state(&input.start_approvers, &input.completion_approvers);
+    if id != format!("task-{}", input.key) || version != 1 || state != want_state {
         return Err(malformed("project task create"));
     }
     Ok(CreateProjectTaskReceipt { id, version, state })
@@ -3407,30 +3569,55 @@ pub fn validate_revise_project_task(
             "Reload the project task and try again.".to_owned(),
         ));
     }
-    let title_len = js_trim(&input.title).chars().count();
-    if !(2..=200).contains(&title_len) {
+    validate_task_save_fields(
+        &input.title,
+        &input.description,
+        &input.assignee_user_id,
+        &input.due_at,
+        &input.start_approvers,
+        &input.completion_approvers,
+    )?;
+    let reviewed = !input.start_approvers.is_empty() || !input.completion_approvers.is_empty();
+    let reason_len = js_trim(&input.reason).chars().count();
+    if reviewed && !(3..=2000).contains(&reason_len) {
         return Err(ProjectsError::Invalid(
-            "Enter a title of 2 to 200 characters.".to_owned(),
+            "Explain the material revision; approvals will restart.".to_owned(),
         ));
     }
-    if js_trim(&input.description).chars().count() > 10_000 {
+    if !reviewed && reason_len > 2000 {
         return Err(ProjectsError::Invalid(
-            "Review the task details.".to_owned(),
+            "Enter a reason of 3 to 2000 characters.".to_owned(),
         ));
     }
-    if input.assignee_user_id.is_empty()
-        || input.assignee_user_id.chars().count() > 160
-        || input.assignee_user_id.chars().any(char::is_control)
-    {
+    if input.expected_version < 1 {
         return Err(ProjectsError::Invalid(
-            "Choose a current active staff member as the assignee.".to_owned(),
+            "Reload the project task and try again.".to_owned(),
         ));
     }
-    if let Some(due_at) = &input.due_at {
-        if due_millis(due_at).is_none() {
-            return Err(ProjectsError::Invalid("Enter a valid due date.".to_owned()));
-        }
+    if !key_ok(&input.key) {
+        return Err(ProjectsError::Invalid(
+            "Reload the project tasks and try again.".to_owned(),
+        ));
     }
+    Ok(())
+}
+
+pub fn validate_update_project_task(
+    input: &UpdateProjectTask,
+) -> Result<(), ProjectsError> {
+    if !bare_id(&input.task_id) || !bare_id(&input.project_id) {
+        return Err(ProjectsError::Invalid(
+            "Reload the project task and try again.".to_owned(),
+        ));
+    }
+    validate_task_save_fields(
+        &input.title,
+        &input.description,
+        &input.assignee_user_id,
+        &input.due_at,
+        &input.start_approvers,
+        &input.completion_approvers,
+    )?;
     if input.expected_version < 1 {
         return Err(ProjectsError::Invalid(
             "Reload the project task and try again.".to_owned(),
@@ -3484,6 +3671,16 @@ pub fn validate_transition_project_task(
         return Err(ProjectsError::Invalid(
             "Add a completion note for the reviewer.".to_owned(),
         ));
+    }
+    if let Some(set_id) = &input.attachment_set_id {
+        if !bare_id(set_id)
+            || !matches!(input.action.as_str(), "submit" | "save-progress" | "complete")
+        {
+            return Err(ProjectsError::Invalid(
+                "Attach evidence only when submitting, saving progress, or completing the task."
+                    .to_owned(),
+            ));
+        }
     }
     if !key_ok(&input.key) {
         return Err(ProjectsError::Invalid(
@@ -3561,29 +3758,53 @@ pub fn validate_revoke_project_task_delegation(
 }
 
 fn revise_project_task_body(input: &ReviseProjectTask) -> String {
-    let mut body = serde_json::json!({
-        "title": js_trim(&input.title),
-        "description": js_trim(&input.description),
-        "assigneeUserId": input.assignee_user_id,
-        "projectId": input.project_id,
-        "startApprovers": [],
-        "completionApprovers": [],
-        "expectedVersion": input.expected_version,
-        "reason": "",
-    });
-    body["dueAt"] = match &input.due_at {
-        Some(due_at) => serde_json::json!(due_at),
-        None => serde_json::Value::Null,
-    };
-    body.to_string()
+    task_save_body(
+        &input.title,
+        &input.description,
+        &input.assignee_user_id,
+        &input.project_id,
+        &input.due_at,
+        &input.start_approvers,
+        &input.completion_approvers,
+        input.expected_version,
+        &input.reason,
+    )
+}
+
+fn update_project_task_body(input: &UpdateProjectTask) -> String {
+    task_save_body(
+        &input.title,
+        &input.description,
+        &input.assignee_user_id,
+        &input.project_id,
+        &input.due_at,
+        &input.start_approvers,
+        &input.completion_approvers,
+        input.expected_version,
+        "",
+    )
+}
+
+fn save_task_state(start_approvers: &[String], completion_approvers: &[String]) -> &'static str {
+    if start_approvers.is_empty() && completion_approvers.is_empty() {
+        "ready"
+    } else {
+        "draft"
+    }
 }
 
 fn transition_project_task_body(input: &TransitionProjectTask) -> String {
+    let sets: Vec<String> = input
+        .attachment_set_id
+        .iter()
+        .map(|found| js_trim(found).to_owned())
+        .filter(|found| !found.is_empty())
+        .collect();
     serde_json::json!({
         "action": input.action,
         "expectedVersion": input.expected_version,
         "note": js_trim(&input.note),
-        "attachmentSetIds": [],
+        "attachmentSetIds": sets,
     })
     .to_string()
 }
@@ -3628,17 +3849,24 @@ fn project_task_receipt_of(
     Ok(ProjectTaskReceipt { id, version, state })
 }
 
-fn approver_json_nonempty(row: &Value, key: &str, kind: &str) -> Result<bool, ProjectsError> {
+fn approver_json_list(row: &Value, key: &str, kind: &str) -> Result<Vec<String>, ProjectsError> {
     let raw = req_text(row, key, kind)?;
-    let parsed: Vec<Value> =
-        serde_json::from_str(&raw).map_err(|_| malformed(kind))?;
-    if parsed
-        .iter()
-        .any(|value| value.as_str().is_none_or(|found| found.is_empty()))
-    {
+    let parsed: Vec<Value> = serde_json::from_str(&raw).map_err(|_| malformed(kind))?;
+    let mut out: Vec<String> = Vec::new();
+    for value in &parsed {
+        let found = value
+            .as_str()
+            .filter(|seen| !seen.is_empty())
+            .ok_or_else(|| malformed(kind))?;
+        if out.iter().any(|seen| seen == found) {
+            return Err(malformed(kind));
+        }
+        out.push(found.to_owned());
+    }
+    if out.len() > 20 {
         return Err(malformed(kind));
     }
-    Ok(!parsed.is_empty())
+    Ok(out)
 }
 
 fn project_task_detail_of(
@@ -3650,10 +3878,11 @@ fn project_task_detail_of(
     if task.id != task_id {
         return Err(malformed("project task"));
     }
-    let has_start_approvers =
-        approver_json_nonempty(row, "start_approvers_json", "project task")?;
-    let has_completion_approvers =
-        approver_json_nonempty(row, "completion_approvers_json", "project task")?;
+    let start_approvers = approver_json_list(row, "start_approvers_json", "project task")?;
+    let completion_approvers =
+        approver_json_list(row, "completion_approvers_json", "project task")?;
+    let has_start_approvers = !start_approvers.is_empty();
+    let has_completion_approvers = !completion_approvers.is_empty();
     let raw_actions = data
         .get("permitted_actions")
         .and_then(Value::as_array)
@@ -3721,6 +3950,8 @@ fn project_task_detail_of(
         can_decide,
         has_start_approvers,
         has_completion_approvers,
+        start_approvers,
+        completion_approvers,
         active_delegation,
     })
 }
@@ -5378,6 +5609,36 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
         })
     }
 
+    fn list_task_evidence_sets<'a>(
+        &'a self,
+        task_id: &'a str,
+        task_version: i64,
+    ) -> Fut<'a, AttachmentSetPage> {
+        Box::pin(async move {
+            if !bare_id(task_id) {
+                return Err(ProjectsError::Invalid("task id is required".into()));
+            }
+            if task_version < 1 {
+                return Err(ProjectsError::Invalid(
+                    "Reload the project task and try again.".to_owned(),
+                ));
+            }
+            if self.slug.is_empty() {
+                return Err(ProjectsError::Invalid("holding slug is required".into()));
+            }
+            let url = format!(
+                "{}/api/v1/holdings/{}/attachment-sets?targetType=staff_task&targetId={}&purposeKey=task_evidence&componentKind=action&expectedTargetVersion={}",
+                self.base,
+                escape(&self.slug),
+                escape(task_id),
+                task_version
+            );
+            let reply = self.get_at(&url)?;
+            let data = data_of(&reply.body)?;
+            task_evidence_page_of(&data, task_id, task_version)
+        })
+    }
+
     fn revise_project_task<'a>(
         &'a self,
         input: &'a ReviseProjectTask,
@@ -5396,8 +5657,38 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 &data,
                 &input.task_id,
                 input.expected_version,
-                &["ready"],
+                &[save_task_state(
+                    &input.start_approvers,
+                    &input.completion_approvers,
+                )],
                 "project task revise",
+            )
+        })
+    }
+
+    fn update_project_task<'a>(
+        &'a self,
+        input: &'a UpdateProjectTask,
+    ) -> Fut<'a, ProjectTaskReceipt> {
+        Box::pin(async move {
+            validate_update_project_task(input)?;
+            let url = format!(
+                "{}/{}",
+                self.staff_tasks_url(),
+                escape(&input.task_id)
+            );
+            let reply =
+                self.post_task(&url, &update_project_task_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            project_task_receipt_of(
+                &data,
+                &input.task_id,
+                input.expected_version,
+                &[save_task_state(
+                    &input.start_approvers,
+                    &input.completion_approvers,
+                )],
+                "project task update",
             )
         })
     }
@@ -8577,6 +8868,8 @@ mod tests {
             description: "Site build".to_owned(),
             assignee_user_id: "user-2".to_owned(),
             due_at: Some("2026-01-20T00:00:00Z".to_owned()),
+            start_approvers: Vec::new(),
+            completion_approvers: Vec::new(),
             key: "proj-task-new-nonce1234".to_owned(),
         }
     }
@@ -8812,8 +9105,26 @@ mod tests {
             description: "Site build".to_owned(),
             assignee_user_id: "user-2".to_owned(),
             due_at: Some("2026-01-20T00:00:00Z".to_owned()),
+            start_approvers: Vec::new(),
+            completion_approvers: Vec::new(),
             expected_version: 3,
+            reason: String::new(),
             key: "proj-task-revise-nonce1234-v3".to_owned(),
+        }
+    }
+
+    fn update_task_w() -> UpdateProjectTask {
+        UpdateProjectTask {
+            task_id: "task-1".to_owned(),
+            project_id: "project-1".to_owned(),
+            title: "Pour slab level two".to_owned(),
+            description: "Site build".to_owned(),
+            assignee_user_id: "user-2".to_owned(),
+            due_at: Some("2026-01-20T00:00:00Z".to_owned()),
+            start_approvers: vec!["user-3".to_owned()],
+            completion_approvers: Vec::new(),
+            expected_version: 3,
+            key: "proj-task-save-nonce1234-v3".to_owned(),
         }
     }
 
@@ -8823,6 +9134,7 @@ mod tests {
             action: "complete".to_owned(),
             expected_version: 3,
             note: "Done".to_owned(),
+            attachment_set_id: None,
             from_state: "in_progress".to_owned(),
             has_start_approvers: false,
             has_completion_approvers: false,
@@ -8864,6 +9176,8 @@ mod tests {
             .expect("reviewed detail")
             .expect("some detail");
         assert!(got.has_start_approvers);
+        assert_eq!(got.start_approvers, vec!["user-9"]);
+        assert!(got.completion_approvers.is_empty());
         assert!(got.can_decide);
         assert_eq!(got.blocked_reason.as_deref(), Some("Waiting"));
     }
@@ -9000,6 +9314,67 @@ mod tests {
         }
     }
 
+    fn task_evidence_body(target_id: &str) -> String {
+        format!(
+            r#"{{"data":[{{"id":"set-9","targetType":"staff_task","targetId":"{target_id}","componentKind":"action","componentRef":"task:in_progress","purposeKey":"task_evidence","expectedTargetVersion":3,"policyVersion":1,"classification":"internal","requiredCount":1,"maxFiles":10,"state":"draft","createdAt":1768435200000,"updatedAt":1768435200000,"links":[{{"id":"link-9","sourceId":"file-9","filename":"site.jpg","mediaType":"image/jpeg","bytes":4096,"sourceState":"available","linkState":"draft","caption":null,"previewAvailable":true,"createdAt":1768435200000,"expiresAt":1771113600000,"boundAt":null}}]}}],"context":{{}}}}"#
+        )
+    }
+
+    #[test]
+    fn list_task_evidence_sets_parses_and_binds_target() {
+        let rec = mk_rec(200, &task_evidence_body("task-1"));
+        let log = rec.log.clone();
+        let got = run(http(rec).list_task_evidence_sets("task-1", 3)).expect("evidence page");
+        assert_eq!(got.items.len(), 1);
+        assert_eq!(got.items[0].id, "set-9");
+        assert_eq!(got.items[0].links[0].source_state.as_deref(), Some("available"));
+        let calls = log.lock().expect("log lock").clone();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].contains(
+                "/attachment-sets?targetType=staff_task&targetId=task-1&purposeKey=task_evidence&componentKind=action&expectedTargetVersion=3"
+            ),
+            "{}",
+            calls[0]
+        );
+        let wrong = run(http(mk_rec(200, &task_evidence_body("task-2"))).list_task_evidence_sets("task-1", 3))
+            .expect_err("wrong evidence target must fail");
+        assert!(matches!(wrong, ProjectsError::Unavailable(_)));
+        let denied = run(http(mk_rec(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+        ))
+        .list_task_evidence_sets("task-1", 3))
+        .expect_err("denied evidence must fail");
+        assert_eq!(denied, ProjectsError::Forbidden("No access".to_owned()));
+        let idle = mk_rec(200, "{}");
+        let idle_log = idle.log.clone();
+        let port = http(idle);
+        assert!(run(port.list_task_evidence_sets("", 3)).is_err());
+        assert!(run(port.list_task_evidence_sets("task-1", 0)).is_err());
+        assert!(idle_log.lock().expect("log lock").is_empty());
+    }
+
+    #[test]
+    fn transition_with_evidence_posts_set_and_rejects_other_actions() {
+        let mut with_evidence = transition_task_w();
+        with_evidence.attachment_set_id = Some("set-9".to_owned());
+        let rec = mk_rec(200, r#"{"data":{"id":"task-1","state":"completed","version":4}}"#);
+        let log = rec.log.clone();
+        let got = run(http(rec).transition_project_task(&with_evidence)).expect("transition receipt");
+        assert_eq!(got.version, 4);
+        let calls = log.lock().expect("log lock").clone();
+        assert!(calls[0].contains(r#""attachmentSetIds":["set-9"]"#), "{}", calls[0]);
+        let mut cancel_evidence = transition_task_w();
+        cancel_evidence.action = "cancel".to_owned();
+        cancel_evidence.attachment_set_id = Some("set-9".to_owned());
+        let idle = mk_rec(200, "{}");
+        let idle_log = idle.log.clone();
+        let failed = run(http(idle).transition_project_task(&cancel_evidence)).is_err();
+        assert!(failed);
+        assert!(idle_log.lock().expect("log lock").is_empty());
+    }
+
     #[test]
     fn delegate_and_revoke_post_and_read_receipts() {
         let delegate = DelegateProjectTask {
@@ -9043,5 +9418,125 @@ mod tests {
         .delegate_project_task(&delegate))
         .expect_err("denied delegate must fail");
         assert_eq!(denied, ProjectsError::Forbidden("No access".to_owned()));
+    }
+
+    #[test]
+    fn reviewed_task_create_posts_approvers_and_reads_draft_receipt() {
+        let mut input = project_task_w();
+        input.start_approvers = vec!["user-3".to_owned(), "user-4".to_owned()];
+        input.completion_approvers = vec!["user-5".to_owned()];
+        let body = format!(
+            r#"{{"data":{{"id":"task-{}","state":"draft","version":1}},"context":{{}}}}"#,
+            input.key
+        );
+        let rec = mk_rec(200, &body);
+        let log = rec.log.clone();
+        let receipt = run(http(rec).create_project_task(&input)).expect("reviewed receipt");
+        assert_eq!(receipt.state, "draft");
+        assert_eq!(receipt.version, 1);
+        let calls = log.lock().expect("log lock").clone();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains(r#""startApprovers":["user-3","user-4"]"#), "{}", calls[0]);
+        assert!(calls[0].contains(r#""completionApprovers":["user-5"]"#), "{}", calls[0]);
+        let wrong = run(http(mk_rec(
+            200,
+            &body.replace("\"draft\"", "\"ready\""),
+        ))
+        .create_project_task(&input))
+        .expect_err("ready receipt for reviewed create must fail");
+        assert!(matches!(wrong, ProjectsError::Unavailable(_)));
+    }
+
+    #[test]
+    fn task_approver_validation_fails_before_any_request() {
+        let mut no_due = project_task_w();
+        no_due.due_at = None;
+        no_due.start_approvers = vec!["user-3".to_owned()];
+        let mut assignee_approver = project_task_w();
+        assignee_approver.start_approvers = vec!["user-2".to_owned()];
+        let mut duplicate = project_task_w();
+        duplicate.start_approvers = vec!["user-3".to_owned(), "user-3".to_owned()];
+        let mut too_many = project_task_w();
+        too_many.start_approvers = (1..=21).map(|n| format!("approver-{n}")).collect();
+        let mut reviewed_revise = revise_task_w();
+        reviewed_revise.start_approvers = vec!["user-3".to_owned()];
+        let idle = mk_rec(200, "{}");
+        let log = idle.log.clone();
+        let port = http(idle);
+        assert!(run(port.create_project_task(&no_due)).is_err());
+        assert!(run(port.create_project_task(&assignee_approver)).is_err());
+        assert!(run(port.create_project_task(&duplicate)).is_err());
+        assert!(run(port.create_project_task(&too_many)).is_err());
+        assert!(run(port.revise_project_task(&reviewed_revise)).is_err());
+        assert!(log.lock().expect("log lock").is_empty());
+        let no_due_err = run(http(mk_rec(200, "{}")).create_project_task(&no_due))
+            .expect_err("approvers without due must fail");
+        assert_eq!(
+            no_due_err,
+            ProjectsError::Invalid(
+                "Set a due date for work that requires approval.".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn update_project_task_posts_to_task_and_reads_draft_receipt() {
+        let input = update_task_w();
+        let rec = mk_rec(200, r#"{"data":{"id":"task-1","state":"draft","version":4}}"#);
+        let log = rec.log.clone();
+        let got = run(http(rec).update_project_task(&input)).expect("update receipt");
+        assert_eq!(got.state, "draft");
+        assert_eq!(got.version, 4);
+        let calls = log.lock().expect("log lock").clone();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("POST http://127.0.0.1:4100/api/v1/holdings/acme/staff-tasks/task-1 | "), "{}", calls[0]);
+        assert!(!calls[0].contains("/revise\""), "{}", calls[0]);
+        assert!(calls[0].contains(r#""startApprovers":["user-3"]"#), "{}", calls[0]);
+        assert!(calls[0].contains(r#""expectedVersion":3"#), "{}", calls[0]);
+        assert!(calls[0].contains(r#""reason":"""#), "{}", calls[0]);
+        assert_eq!(calls[0].matches("idempotency-key:").count(), 1, "{}", calls[0]);
+        let denied = run(http(mk_rec(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+        ))
+        .update_project_task(&input))
+        .expect_err("denied update must fail");
+        assert_eq!(denied, ProjectsError::Forbidden("No access".to_owned()));
+        let conflict = run(http(mk_rec(
+            409,
+            r#"{"error":{"code":"TASK_VERSION_CHANGED","message":"Changed"}}"#,
+        ))
+        .update_project_task(&input))
+        .expect_err("conflict update must fail");
+        assert_eq!(conflict, ProjectsError::Conflict("Changed".to_owned()));
+        let wrong = run(http(mk_rec(
+            200,
+            r#"{"data":{"id":"task-1","state":"ready","version":4}}"#,
+        ))
+        .update_project_task(&input))
+        .expect_err("ready receipt for reviewed update must fail");
+        assert!(matches!(wrong, ProjectsError::Unavailable(_)));
+    }
+
+    #[test]
+    fn reviewed_revise_posts_reason_and_reads_draft_receipt() {
+        let mut input = revise_task_w();
+        input.completion_approvers = vec!["user-3".to_owned()];
+        input.reason = "Scope changed".to_owned();
+        let rec = mk_rec(200, r#"{"data":{"id":"task-1","state":"draft","version":4}}"#);
+        let log = rec.log.clone();
+        let got = run(http(rec).revise_project_task(&input)).expect("revise receipt");
+        assert_eq!(got.state, "draft");
+        let calls = log.lock().expect("log lock").clone();
+        assert!(calls[0].contains("/staff-tasks/task-1/revise"), "{}", calls[0]);
+        assert!(calls[0].contains(r#""completionApprovers":["user-3"]"#), "{}", calls[0]);
+        assert!(calls[0].contains(r#""reason":"Scope changed""#), "{}", calls[0]);
+        let wrong = run(http(mk_rec(
+            200,
+            r#"{"data":{"id":"task-1","state":"ready","version":4}}"#,
+        ))
+        .revise_project_task(&input))
+        .expect_err("ready receipt for reviewed revise must fail");
+        assert!(matches!(wrong, ProjectsError::Unavailable(_)));
     }
 }
