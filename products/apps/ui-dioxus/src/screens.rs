@@ -5,7 +5,13 @@ use dioxus::prelude::*;
 use serde_json::Value;
 
 use crate::calendar::Calendar;
-use crate::compose::{PostCompose, bump_shared_feed_revision, shared_feed_revision};
+use crate::compose::{
+    PostCompose, PostDraftCompose, bump_shared_feed_revision, shared_feed_revision,
+};
+use crate::feed_actions::{
+    CommentRecordActions, PostRecordActions, PostRevisionList, ReportForm, TopicFollowForm,
+    shared_feed_action_revision,
+};
 use crate::port::{
     AppsError, AppsPort, CommentPage, MenuFieldDef, MenuFieldKind, Notice,
     NoticeAudience, NoticePage, Notification, NotificationCategory, NotificationPage,
@@ -396,12 +402,12 @@ pub fn bump_revision(map: &mut BTreeMap<CommentKey, u64>, key: &CommentKey) {
     map.insert(key.clone(), next);
 }
 
-fn shared_revision(key: &CommentKey) -> u64 {
+pub(crate) fn shared_revision(key: &CommentKey) -> u64 {
     let store = COMMENT_REVISIONS.read();
     revision_of(&store, key)
 }
 
-fn bump_shared_revision(key: &CommentKey) {
+pub(crate) fn bump_shared_revision(key: &CommentKey) {
     let mut store = COMMENT_REVISIONS.write();
     bump_revision(&mut store, key);
 }
@@ -796,6 +802,45 @@ fn not_found(title: &str) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct AppsPortRef(Arc<dyn AppsPort>);
+
+impl PartialEq for AppsPortRef {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn HomeCompose(port: AppsPortRef, holding_slug: String) -> Element {
+    PostCompose(port.0, holding_slug, "home")
+}
+
+#[component]
+fn HomeDrafts(port: AppsPortRef, holding_slug: String) -> Element {
+    PostDraftCompose(port.0, holding_slug, "home")
+}
+
+#[component]
+fn HomeCalendar(port: AppsPortRef, holding_slug: String, offset_min: i32) -> Element {
+    Calendar(port.0, holding_slug, offset_min)
+}
+
+#[component]
+fn HomeMenu(port: AppsPortRef, holding_slug: String) -> Element {
+    MenuForm(port.0, holding_slug)
+}
+
+#[component]
+fn HomeNotes(port: AppsPortRef, holding_slug: String) -> Element {
+    NotificationList(port.0, holding_slug)
+}
+
+#[component]
+fn HomeComments(port: AppsPortRef, holding_slug: String, post_id: String) -> Element {
+    PostComments(port.0, holding_slug, post_id, "home")
+}
+
 #[allow(non_snake_case)]
 pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -1067,12 +1112,9 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                     span { class: "app-tile-caption", "{notice_caption}" }
                 }
             }
-            if shown_posts_now.is_some() {
-                { PostCompose(port.clone(), holding_slug.clone(), "home") }
-            }
-            if shown_posts_now.is_some() {
-                { Calendar(port.clone(), holding_slug.clone(), 0) }
-            }
+            HomeCompose { port: AppsPortRef(port.clone()), holding_slug: holding_slug.clone() }
+            HomeDrafts { port: AppsPortRef(port.clone()), holding_slug: holding_slug.clone() }
+            HomeCalendar { port: AppsPortRef(port.clone()), holding_slug: holding_slug.clone(), offset_min: 0 }
             section { class: "app-card", aria_label: "Find and open",
                 h2 { class: "app-h2", "Find and open" }
                 div { class: "app-search",
@@ -1156,13 +1198,15 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                     }
                 }
             }
+            HomeMenu { port: AppsPortRef(port.clone()), holding_slug: holding_slug.clone() }
+            HomeNotes { port: AppsPortRef(port.clone()), holding_slug: holding_slug.clone() }
             if opened_now.is_some() {
                 section { class: "app-card", aria_label: "Opened record",
                     h2 { class: "app-h2", "{detail_title}" }
                     {detail}
                     if post_detail_ready {
                         if let Some(post_id) = &opened_post_id {
-                            { PostComments(port.clone(), holding_slug.clone(), post_id.clone(), "home") }
+                            HomeComments { port: AppsPortRef(port.clone()), holding_slug: holding_slug.clone(), post_id: post_id.clone() }
                         }
                     }
                     button {
@@ -1172,8 +1216,6 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                     }
                 }
             }
-            {MenuForm(port.clone(), holding_slug.clone())}
-            { NotificationList(port.clone(), holding_slug.clone()) }
         }
     }
 }
@@ -1444,6 +1486,19 @@ pub fn PostRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -> 
         let want = want.clone();
         async move { p.get_post(&want).await }
     });
+    let rev_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    let rev_key = format!("{rev_stamp}\u{1f}{id}");
+    let mut seen_rev = use_signal(move || shared_feed_action_revision(&rev_key));
+    let watch_key = format!("{}\u{1f}{}", menu_stamp(&holding_slug, &port.scope_stamp()), id);
+    use_effect(move || {
+        let current = shared_feed_action_revision(&watch_key);
+        if *seen_rev.read() == current {
+            return;
+        }
+        seen_rev.set(current);
+        let mut next = record;
+        next.restart();
+    });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -1460,11 +1515,15 @@ pub fn PostRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -> 
                     View::Ready(Some(post)) => rsx! {
                         { post_detail(post) }
                         { PostActions(port.clone(), holding_slug.clone(), post.clone()) }
+                        { PostRecordActions(port.clone(), holding_slug.clone(), post.clone()) }
                     },
                     View::Ready(None) => not_found("Post not found"),
                 }
                 if matches!(view((*got).as_ref()), View::Ready(Some(_))) {
                     { PostComments(port.clone(), holding_slug.clone(), id.clone(), "record") }
+                    { PostRevisionList(port.clone(), holding_slug.clone(), id.clone()) }
+                    { ReportForm(port.clone(), holding_slug.clone(), id.clone(), "record") }
+                    { TopicFollowForm(port.clone(), holding_slug.clone(), "record") }
                 }
             }
         }
@@ -1737,6 +1796,7 @@ pub fn PostComments(
     let mut latched = use_signal(|| false);
     let mut seen_revision = use_signal(|| 0u64);
     let mut reply_target = use_signal(|| None::<(String, String)>);
+    let mut edit_comment = use_signal(|| None::<PostComment>);
     let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
     let mut live_port = use_signal(|| port.clone());
     let mut wanted = use_signal(|| Some(post_id.clone()));
@@ -1825,6 +1885,7 @@ pub fn PostComments(
         notice.set(String::new());
         latched.set(false);
         reply_target.set(None);
+        edit_comment.set(None);
         seen_revision.set(shared_revision(&current));
         let mut next = comments;
         next.restart();
@@ -1922,6 +1983,9 @@ pub fn PostComments(
             if reply_target.read().is_some() {
                 reply_target.set(None);
             }
+            if edit_comment.read().is_some() {
+                edit_comment.set(None);
+            }
         }
     });
     let got_comments = comments.read();
@@ -1930,9 +1994,10 @@ pub fn PostComments(
         .read()
         .clone()
         .and_then(|(key, page)| if key == key_now { Some(page) } else { None });
-    let (mut rows, list_error, mut ready_for_post) = match &shown_page {
+    let (mut rows, mut items_now, list_error, mut ready_for_post) = match &shown_page {
         Some(page) => (
             comment_rows(page),
+            page.items.clone(),
             match (*got_comments).as_ref() {
                 Some(Err(error)) => Some(error.clone()),
                 _ => None,
@@ -1942,13 +2007,13 @@ pub fn PostComments(
         None => match view((*got_comments).as_ref()) {
             View::Ready(page) => {
                 if wanted.read().as_ref() == Some(&post_id) {
-                    (comment_rows(page), None, true)
+                    (comment_rows(page), page.items.clone(), None, true)
                 } else {
-                    (Vec::new(), None, false)
+                    (Vec::new(), Vec::new(), None, false)
                 }
             }
-            View::Fail(error) => (Vec::new(), Some(error.clone()), false),
-            View::Wait => (Vec::new(), None, false),
+            View::Fail(error) => (Vec::new(), Vec::new(), Some(error.clone()), false),
+            View::Wait => (Vec::new(), Vec::new(), None, false),
         },
     };
     let busy = (*got_comments).is_none();
@@ -1970,6 +2035,7 @@ pub fn PostComments(
     let denied = list_cleared(list_error.as_ref()) || browse_cleared(publish_error.as_ref());
     if denied {
         rows.clear();
+        items_now.clear();
         ready_for_post = false;
     }
     let submitting = intent_now.is_some() && (*got_publish).is_none();
@@ -2066,14 +2132,16 @@ pub fn PostComments(
         })
     };
     let reply_now = reply_target.read().clone();
-    let reply_rows: Vec<(Row, String, String, bool)> = rows
+    let reply_rows: Vec<(Row, String, String, bool, PostComment)> = rows
         .iter()
-        .map(|row| {
+        .zip(items_now.iter())
+        .map(|(row, item)| {
             (
                 row.clone(),
                 row.id.clone(),
                 row.title.clone(),
                 reply_now.as_ref().is_some_and(|target| target.0 == row.id),
+                item.clone(),
             )
         })
         .collect();
@@ -2088,6 +2156,26 @@ pub fn PostComments(
             reply_target.set(Some(target));
             held_key.set(String::new());
             notice.set(String::new());
+        })
+    };
+    let edit_now = edit_comment.read().clone();
+    let pick_edit = {
+        let locked_now = locked;
+        let busy_now = submitting;
+        let open_now = scoped_now;
+        Callback::new(move |comment: PostComment| {
+            if busy_now || locked_now || !open_now {
+                return;
+            }
+            let selected = edit_comment
+                .read()
+                .as_ref()
+                .is_some_and(|current| current.id == comment.id);
+            if selected {
+                edit_comment.set(None);
+            } else {
+                edit_comment.set(Some(comment));
+            }
         })
     };
     let draft_id = format!("app-comment-{surface}-draft");
@@ -2116,27 +2204,47 @@ pub fn PostComments(
                 }
             }
             div { class: "app-rows",
-                for (row, target_id, target_author, is_target) in reply_rows {
-                    div {
-                        key: "{row.id}",
-                        class: "app-row app-comment-row",
-                        span {
-                            span { class: "app-row-title", "{row.title}" }
-                            span { class: "app-row-sub", "{row.sub}" }
-                        }
-                        if !row.meta.is_empty() {
-                            span { class: "app-row-amount", "{row.meta}" }
-                        }
-                        button {
-                            class: "app-btn app-btn-ghost app-reply-btn",
-                            aria_label: "Reply to {target_author}",
-                            aria_pressed: if is_target { "true" } else { "false" },
-                            disabled: submitting || locked || !scoped_now,
-                            onclick: move |_| pick_reply.call((target_id.clone(), target_author.clone())),
-                            "Reply"
+                for (row, target_id, target_author, is_target, comment) in reply_rows {
+                    {
+                        let edit_selected = edit_now
+                            .as_ref()
+                            .is_some_and(|current| current.id == comment.id);
+                        let edit_value = comment.clone();
+                        let reply_author = target_author.clone();
+                        rsx! {
+                            div {
+                                key: "{row.id}",
+                                class: "app-row app-comment-row",
+                                span {
+                                    span { class: "app-row-title", "{row.title}" }
+                                    span { class: "app-row-sub", "{row.sub}" }
+                                }
+                                if !row.meta.is_empty() {
+                                    span { class: "app-row-amount", "{row.meta}" }
+                                }
+                                button {
+                                    class: "app-btn app-btn-ghost app-reply-btn",
+                                    aria_label: "Reply to {reply_author}",
+                                    aria_pressed: if is_target { "true" } else { "false" },
+                                    disabled: submitting || locked || !scoped_now,
+                                    onclick: move |_| pick_reply.call((target_id.clone(), reply_author.clone())),
+                                    "Reply"
+                                }
+                                button {
+                                    class: "app-btn app-btn-ghost app-reply-btn",
+                                    aria_label: "Edit comment by {target_author}",
+                                    aria_pressed: if edit_selected { "true" } else { "false" },
+                                    disabled: submitting || locked || !scoped_now,
+                                    onclick: move |_| pick_edit.call(edit_value.clone()),
+                                    "Edit comment"
+                                }
+                            }
                         }
                     }
                 }
+            }
+            if let Some(comment) = &edit_now {
+                { CommentRecordActions(port.clone(), holding_slug.clone(), post_id.clone(), comment.clone()) }
             }
             if comments_more && !denied {
                 button {

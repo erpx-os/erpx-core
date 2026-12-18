@@ -5,14 +5,57 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_apps_product_ui::calendar::{CalendarPage, Milestone};
 use erpx_apps_product_ui::compose::{
-    POST_UNCERTAIN_LINE, PostIntent, audience_label, default_audience, post_draft, post_locked,
-    same_post_intent,
+    DRAFT_UNCERTAIN_LINE, DraftIntent, POST_UNCERTAIN_LINE, PostIntent, audience_label,
+    default_audience, draft_op_locked, draft_published_line, draft_saved_line, post_draft,
+    post_locked, same_draft_intent, same_post_intent,
+};
+use erpx_apps_product_ui::feed_actions::{
+    CommentRecordIntent, CommentRecordKind, PostRecordIntent, PostRecordKind, ReportIntent,
+    StoryArchiveIntent, StoryIntent, TopicFollowIntent, comment_record_draft, comment_record_line,
+    comment_record_locked, same_comment_record_intent, same_post_record_intent, same_report_intent,
+    same_story_archive_intent, same_story_intent, same_topic_follow_intent, story_archive_locked,
+    story_draft, story_locked, story_row, tag_draft, topic_follow_line, topic_follow_locked,
+    post_record_draft, post_record_line, post_record_locked, report_draft, report_locked,
+    revision_row,
+};
+use erpx_apps_product_ui::events::{
+    CAL_ACTION_UNCERTAIN_LINE, CAL_SAVE_UNCERTAIN_LINE, CalAction, CalActionIntent,
+    CalAnnouncementIntent, CalSaveIntent, announcement_draft, appointment_draft, cal_action_line,
+    cal_action_locked, cal_announcement_locked, cal_save_locked, can_action, event_cursor,
+    event_row, event_rows, join_event_pages, participant_ids, same_cal_action_intent,
+    same_cal_announcement_intent, same_cal_save_intent, status_label,
+};
+use erpx_apps_product_ui::handbook::{
+    HANDBOOK_UNCERTAIN_LINE, HandbookIntent, handbook_action_line, handbook_cursor, handbook_draft,
+    handbook_locked, handbook_publishable, handbook_rows, join_handbook_pages,
+};
+use erpx_apps_product_ui::executive::{
+    executive_draft, executive_rows, executive_value_text, executive_widget_row,
+    executive_widget_sub,
+};
+use erpx_apps_product_ui::messages::{
+    MSG_CREATE_UNCERTAIN_LINE, MSG_MANAGE_UNCERTAIN_LINE, MSG_READ_UNCERTAIN_LINE,
+    MSG_SEND_UNCERTAIN_LINE, ReadIntent, RoomCreateIntent, SendIntent, join_older, member_ids,
+    message_draft, older_cursor, read_locked, room_create_locked, room_draft, room_row, send_locked,
+    team_draft, team_row,
 };
 use erpx_apps_product_ui::port::{
-    AppsError, AppsPort, CommentPage, Fut, HttpAppsPort, MenuFieldDef, MenuFieldKind, Notice,
-    NoticeAudience, NoticePage, Notification, NotificationCategory, NotificationPage,
-    NotificationStateReceipt, NotificationView, Post, PostAudience, PostPage, PostStateReceipt,
-    PostedComment, PostedNotice, PostedPost, PublishedMenu, PublishedMenuPage, SubmittedMenu,
+    AppsError, AppsPort, CAL_MAX_VERSION, CalAnnouncementStatus, CalAppointmentDraft,
+    CalAppointmentStatus, CalDetails, CalEvent, CalHierarchy, CalNode, CalPage, CalParticipant,
+    CalPerson, CalQuery, CalReceipt, CalResponse, CalScope, CalSource, ChannelsPage, CommentPage,
+    ConversationOverview, ConversationPage, EXECUTIVE_MAX_VERSION, ExecutiveAccessSetup,
+    ExecutiveAppearance, ExecutiveData, ExecutiveDefinition, ExecutiveFilters, ExecutiveLibrary,
+    ExecutiveReport, ExecutiveRevision, ExecutiveShare, ExecutiveSummary, ExecutiveWidget, Fut,
+    HANDBOOK_MAX_VERSION, HandbookAction,
+    HandbookArticle, HandbookCategory, HandbookDetail, HandbookEditor, HandbookEditors,
+    HandbookHistory, HandbookPage, HandbookReceipt, HandbookRevision, HttpAppsPort, MSG_MAX_SEQ,
+    FeedActionReceipt, MembersPage, MenuFieldDef, MenuFieldKind, MsgChannel, MsgMessage, MsgPerson,
+    MsgRoom, MsgRoomKind, MsgRoomReceipt, MsgTeam, MsgTeamReceipt, Notice, NoticeAudience,
+    NoticePage, Notification, NotificationCategory, NotificationPage, NotificationStateReceipt,
+    NotificationView, Post, PostAudience, PostDraftReceipt, PostPage, PostRevision,
+    PostStateReceipt, PostedComment, PostedNotice, PostedPost, PublishedAnnouncements,
+    PublishedMenu, PublishedMenuPage, Story,
+    StoryAudience, StoryReceipt, StoryTheme, SubmittedMenu,
 };
 use erpx_apps_product_ui::screens::{
     ACTION_UNCERTAIN_LINE, COMMENT_UNCERTAIN_LINE, CommentIntent, FIELD_BLOCKED, MenuIntent,
@@ -149,6 +192,8 @@ struct Mock {
     posts: Vec<Post>,
     notices: Vec<Notice>,
     notifications: Vec<Notification>,
+    stories: Vec<Story>,
+    revisions: Vec<PostRevision>,
     fail: Option<AppsError>,
     act: bool,
 }
@@ -168,6 +213,7 @@ impl Mock {
                     appreciated: true,
                     followed: false,
                     created_at: 10,
+                    version: Some(3),
                 },
                 Post {
                     id: "post2".to_owned(),
@@ -180,6 +226,7 @@ impl Mock {
                     appreciated: false,
                     followed: true,
                     created_at: 20,
+                    version: Some(1),
                 },
             ],
             notices: vec![Notice {
@@ -216,9 +263,448 @@ impl Mock {
                     source_id: "nt1".to_owned(),
                 },
             ],
+            stories: vec![
+                Story {
+                    id: "story1".to_owned(),
+                    author_id: "user1".to_owned(),
+                    author_name: "Ada".to_owned(),
+                    title: "Launch day".to_owned(),
+                    body: "We shipped the holding feed.".to_owned(),
+                    theme: "sunset".to_owned(),
+                    audience: "Holding".to_owned(),
+                    version: 2,
+                    created_at: 40,
+                },
+                Story {
+                    id: "story2".to_owned(),
+                    author_id: "user2".to_owned(),
+                    author_name: "Bo".to_owned(),
+                    title: "Branch news".to_owned(),
+                    body: "Bangkok branch opens Saturday.".to_owned(),
+                    theme: "sky".to_owned(),
+                    audience: "Branch".to_owned(),
+                    version: 1,
+                    created_at: 50,
+                },
+            ],
+            revisions: vec![
+                PostRevision {
+                    prior_version: 2,
+                    action: "edit".to_owned(),
+                    body: "Hello holding, revised".to_owned(),
+                    created_at: 15,
+                },
+                PostRevision {
+                    prior_version: 1,
+                    action: "publish".to_owned(),
+                    body: "Hello holding".to_owned(),
+                    created_at: 10,
+                },
+            ],
             fail: None,
             act: true,
         }
+    }
+}
+
+fn sample_handbook_article() -> HandbookArticle {
+    HandbookArticle {
+        id: "hb1".to_owned(),
+        page_key: "leave-policy".to_owned(),
+        version: 2,
+        archived: 0,
+        revision: 1,
+        title: "Leave policy".to_owned(),
+        category: HandbookCategory::Policy,
+        excerpt: "How leave works".to_owned(),
+        published_at: Some(100),
+    }
+}
+
+fn sample_handbook_detail(id: &str) -> HandbookDetail {
+    HandbookDetail {
+        id: id.to_owned(),
+        version: 2,
+        draft_revision: Some(2),
+        published_revision: Some(1),
+        archived: 0,
+        editor: true,
+        owner: false,
+        revision: HandbookRevision {
+            revision: 2,
+            title: "Leave policy".to_owned(),
+            category: HandbookCategory::Policy,
+            body: "Leave body".to_owned(),
+            created_by: "editor1".to_owned(),
+            created_at: 90,
+            published_by: None,
+            published_at: None,
+        },
+        history: vec![HandbookHistory {
+            revision: 1,
+            title: "Leave policy".to_owned(),
+            category: HandbookCategory::Policy,
+            created_by: "editor1".to_owned(),
+            created_at: 80,
+            published_by: Some("editor1".to_owned()),
+            published_at: Some(100),
+        }],
+    }
+}
+
+fn sample_msg_room() -> MsgRoom {
+    MsgRoom {
+        id: "room1".to_owned(),
+        kind: MsgRoomKind::Group,
+        name: "Launch planning".to_owned(),
+        owner_id: "user1".to_owned(),
+        team_id: None,
+        organization_node_id: None,
+        private: false,
+        version: 2,
+        last_seq: 41,
+        unread: 2,
+        preview: Some("See you at nine".to_owned()),
+        members: vec!["user1".to_owned(), "user2".to_owned()],
+        last_message_at: Some(400),
+        updated_at: Some(400),
+    }
+}
+
+fn sample_msg_team() -> MsgTeam {
+    MsgTeam {
+        id: "team1".to_owned(),
+        organization_managed: false,
+        name: "Product team".to_owned(),
+        owner_id: "user1".to_owned(),
+        version: 1,
+        members: vec!["user1".to_owned(), "user2".to_owned()],
+        created_at: 10,
+    }
+}
+
+fn sample_msg_channel() -> MsgChannel {
+    MsgChannel {
+        id: "chan1".to_owned(),
+        team_id: "team1".to_owned(),
+        name: "Design".to_owned(),
+        owner_id: "user1".to_owned(),
+        version: 1,
+        last_seq: 9,
+        private: false,
+        members: vec!["user1".to_owned(), "user2".to_owned()],
+        created_at: 20,
+    }
+}
+
+fn sample_msg_person(id: &str, name: &str, email: &str) -> MsgPerson {
+    MsgPerson {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        email: email.to_owned(),
+    }
+}
+
+fn sample_msg_message(seq: i64, body: &str, files: usize) -> MsgMessage {
+    MsgMessage {
+        id: format!("message-{seq}"),
+        room_id: "room1".to_owned(),
+        seq,
+        sender_id: "user2".to_owned(),
+        sender_name: "Bo".to_owned(),
+        body: body.to_owned(),
+        created_at: 300 + seq,
+        file_count: files,
+    }
+}
+
+fn sample_conversation_page(before: Option<i64>, after: Option<i64>) -> ConversationPage {
+    let room = sample_msg_room();
+    if before == Some(40) {
+        return ConversationPage {
+            room,
+            messages: vec![sample_msg_message(39, "Earlier note", 0)],
+            has_more: false,
+        };
+    }
+    if after.is_some() {
+        return ConversationPage {
+            room,
+            messages: vec![sample_msg_message(42, "Just in", 0)],
+            has_more: false,
+        };
+    }
+    ConversationPage {
+        room,
+        messages: vec![
+            sample_msg_message(40, "Plan is set", 0),
+            sample_msg_message(41, "See you at nine", 1),
+        ],
+        has_more: true,
+    }
+}
+
+fn sample_cal_appointment() -> CalEvent {
+    CalEvent {
+        id: "appt-1".to_owned(),
+        source: "appointments".to_owned(),
+        source_id: "appt-1".to_owned(),
+        kind: "appointment".to_owned(),
+        title: "Planning".to_owned(),
+        description: Some("Weekly sync".to_owned()),
+        all_day: false,
+        start_date: None,
+        end_date: None,
+        starts_at: Some(1790000000000),
+        ends_at: Some(1790003600000),
+        timezone: "Asia/Bangkok".to_owned(),
+        department_id: None,
+        branch_id: Some("branch-1".to_owned()),
+        participants: vec![CalParticipant {
+            id: "person-1".to_owned(),
+            name: "Ada".to_owned(),
+        }],
+        owner: Some("user-1".to_owned()),
+        status: "scheduled".to_owned(),
+        version: 3,
+        permitted_actions: vec![
+            "appointment.save".to_owned(),
+            "appointment.reschedule".to_owned(),
+            "appointment.status".to_owned(),
+            "appointment.respond".to_owned(),
+            "appointment.reminder.set".to_owned(),
+        ],
+        href: None,
+        warnings: Vec::new(),
+        history: Vec::new(),
+        redacted: false,
+        occurrence_id: None,
+        series_id: None,
+        my_response: Some("pending".to_owned()),
+        recurrence: None,
+        capacity: None,
+        assigned: None,
+        details: Some(CalDetails {
+            location: Some("Room A".to_owned()),
+            meeting_url: None,
+            guests: Vec::new(),
+            private: Some(true),
+            organizer_person_id: Some("person-1".to_owned()),
+            attendees: Vec::new(),
+            case_id: None,
+            responsibility: None,
+            assignee_id: None,
+            privileged: None,
+            requires_reason: None,
+            published: None,
+        }),
+    }
+}
+
+fn sample_cal_announcement() -> CalEvent {
+    CalEvent {
+        id: "ann-1".to_owned(),
+        source: "announcements".to_owned(),
+        source_id: "ann-1".to_owned(),
+        kind: "announcement".to_owned(),
+        title: "Holiday".to_owned(),
+        description: Some("Closed Friday".to_owned()),
+        all_day: true,
+        start_date: Some("2026-12-24".to_owned()),
+        end_date: Some("2026-12-26".to_owned()),
+        starts_at: None,
+        ends_at: None,
+        timezone: "Asia/Bangkok".to_owned(),
+        department_id: None,
+        branch_id: None,
+        participants: Vec::new(),
+        owner: Some("user-1".to_owned()),
+        status: "published".to_owned(),
+        version: 2,
+        permitted_actions: vec![
+            "announcement.save".to_owned(),
+            "announcement.reschedule".to_owned(),
+            "announcement.status".to_owned(),
+        ],
+        href: None,
+        warnings: Vec::new(),
+        history: Vec::new(),
+        redacted: false,
+        occurrence_id: None,
+        series_id: None,
+        my_response: None,
+        recurrence: None,
+        capacity: None,
+        assigned: None,
+        details: None,
+    }
+}
+
+fn sample_cal_page(items: Vec<CalEvent>, source: &str) -> CalPage {
+    CalPage {
+        from: "2026-12-01".to_owned(),
+        to: "2026-12-08".to_owned(),
+        items,
+        next_cursor: None,
+        sources: vec![CalSource {
+            source: source.to_owned(),
+            status: "ready".to_owned(),
+            message: None,
+        }],
+        partial: false,
+        can_schedule: true,
+        can_announce: true,
+        team_default: false,
+        self_person_id: Some("person-1".to_owned()),
+    }
+}
+
+fn sample_cal_hierarchy() -> CalHierarchy {
+    CalHierarchy {
+        nodes: vec![CalNode {
+            id: "node-1".to_owned(),
+            parent_id: None,
+            name: "Acme".to_owned(),
+            kind: "company".to_owned(),
+            branch_id: None,
+            in_scope: Some(true),
+        }],
+        people: vec![CalPerson {
+            id: "person-1".to_owned(),
+            name: "Ada".to_owned(),
+            user_id: Some("user-1".to_owned()),
+            department_id: Some("dept-1".to_owned()),
+            branch_id: None,
+            manager_id: None,
+            status: "active".to_owned(),
+        }],
+        next_cursor: None,
+        self_person_id: Some("person-1".to_owned()),
+    }
+}
+
+fn sample_executive_library() -> ExecutiveLibrary {
+    ExecutiveLibrary {
+        can_create: true,
+        reports: vec![ExecutiveSummary {
+            id: "report-1".to_owned(),
+            title: "Owner title".to_owned(),
+            description: "Quarterly sales".to_owned(),
+            theme: "pulse".to_owned(),
+            version: 4,
+            updated_at: 123,
+            owner: true,
+            shared: false,
+            widgets: 2,
+        }],
+        catalog: vec![serde_json::json!({"id": "invoiced-sales", "available": true})],
+        coverage: serde_json::json!({"coverage": "holding"}),
+        eligible: true,
+        access_setup: vec![ExecutiveAccessSetup {
+            id: "p1".to_owned(),
+            name: "Prim".to_owned(),
+            level: 1,
+            ready: true,
+        }],
+    }
+}
+
+fn sample_executive_report(id: &str) -> ExecutiveReport {
+    ExecutiveReport {
+        id: id.to_owned(),
+        definition_version: 1,
+        owner: true,
+        can_edit: true,
+        can_share: true,
+        version: 4,
+        definition: ExecutiveDefinition {
+            title: "Owner title".to_owned(),
+            description: "Quarterly sales".to_owned(),
+            theme: "pulse".to_owned(),
+            color_mode: None,
+            accent: "#2f69f5".to_owned(),
+            density: "comfortable".to_owned(),
+            navigation: "tabs".to_owned(),
+            appearance: Some(ExecutiveAppearance {
+                font: "inter".to_owned(),
+                corners: "round".to_owned(),
+                surface: "card".to_owned(),
+            }),
+            widgets: vec![
+                ExecutiveWidget {
+                    id: "w1".to_owned(),
+                    title: "Sales".to_owned(),
+                    metric: "invoiced-sales".to_owned(),
+                    kind: "chart".to_owned(),
+                    html: None,
+                    css: None,
+                    breakdown: None,
+                    compare_period: None,
+                    columns: Some(2),
+                    height: None,
+                    width: "half".to_owned(),
+                    section: "main".to_owned(),
+                    description: "Invoiced sales".to_owned(),
+                },
+                ExecutiveWidget {
+                    id: "w2".to_owned(),
+                    title: "Stock".to_owned(),
+                    metric: "available-stock".to_owned(),
+                    kind: "chart".to_owned(),
+                    html: None,
+                    css: None,
+                    breakdown: Some("warehouse".to_owned()),
+                    compare_period: Some("previous-period".to_owned()),
+                    columns: None,
+                    height: None,
+                    width: "half".to_owned(),
+                    section: "main".to_owned(),
+                    description: "Available stock".to_owned(),
+                },
+            ],
+        },
+        filters: ExecutiveFilters {
+            from: "2026-01-01".to_owned(),
+            to: "2026-12-31".to_owned(),
+            currency: "THB".to_owned(),
+        },
+        locked_filters: false,
+        updated_at: 123,
+        shares: vec![ExecutiveShare {
+            id: "share-1".to_owned(),
+            recipient_id: "viewer-1".to_owned(),
+            name: "Viewer One".to_owned(),
+            role: "viewer".to_owned(),
+            mode: "viewer".to_owned(),
+            widget_ids: vec!["w1".to_owned()],
+            expires_at: None,
+            version: 2,
+        }],
+        revisions: vec![ExecutiveRevision {
+            version: 3,
+            created_at: 900,
+        }],
+    }
+}
+
+fn sample_executive_data() -> ExecutiveData {
+    ExecutiveData {
+        metrics: BTreeMap::from([(
+            "invoiced-sales".to_owned(),
+            serde_json::json!({"total": 1500}),
+        )]),
+        comparisons: BTreeMap::from([(
+            "w2".to_owned(),
+            serde_json::json!({"metric": "available-stock"}),
+        )]),
+        documents: BTreeMap::from([(
+            "w3".to_owned(),
+            serde_json::json!({"title": "People"}),
+        )]),
+        updated_at: 456,
+        version: 4,
+        share_version: 0,
+        mode: "owner".to_owned(),
     }
 }
 
@@ -350,6 +836,66 @@ impl AppsPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(PostedPost {
+                    id: "post-new".to_owned(),
+                    version: 1,
+                    status: "published".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn save_post_draft<'a>(
+        &'a self,
+        _body: &'a str,
+        _audience: PostAudience,
+        _key: &'a str,
+    ) -> Fut<'a, PostDraftReceipt> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PostDraftReceipt {
+                    id: "draft-1".to_owned(),
+                    version: 1,
+                    status: "draft".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn update_post_draft<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        _body: &'a str,
+        _audience: PostAudience,
+        _key: &'a str,
+    ) -> Fut<'a, PostDraftReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PostDraftReceipt {
+                    id,
+                    version: expected_version + 1,
+                    status: "draft".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn publish_post_draft<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, PostDraftReceipt> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PostDraftReceipt {
                     id: "post-new".to_owned(),
                     version: 1,
                     status: "published".to_owned(),
@@ -524,6 +1070,980 @@ impl AppsPort for Mock {
                     version: expected_version,
                     collection: "ext_new".to_owned(),
                 }),
+            }
+        })
+    }
+
+    fn list_handbook<'a>(
+        &'a self,
+        _query: Option<&'a str>,
+        _editing: bool,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, HandbookPage> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(HandbookPage {
+                    items: vec![sample_handbook_article()],
+                    editor: true,
+                    owner: false,
+                    next_cursor: None,
+                    previous_cursor: None,
+                }),
+            }
+        })
+    }
+
+    fn get_handbook_article<'a>(
+        &'a self,
+        id: &'a str,
+        _editing: bool,
+        _revision: Option<i64>,
+    ) -> Fut<'a, Option<HandbookDetail>> {
+        let fail = self.fail.clone();
+        let found = if id == "hb1" {
+            Some(sample_handbook_detail(id))
+        } else {
+            None
+        };
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_handbook_editors<'a>(&'a self) -> Fut<'a, HandbookEditors> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(HandbookEditors {
+                    version: 1,
+                    editors: vec![HandbookEditor {
+                        user_id: "editor1".to_owned(),
+                        granted_at: 50,
+                    }],
+                }),
+            }
+        })
+    }
+
+    fn create_handbook_article<'a>(
+        &'a self,
+        _title: &'a str,
+        _category: HandbookCategory,
+        _body: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, HandbookReceipt> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(HandbookReceipt {
+                    id: "hb-new".to_owned(),
+                    version: 1,
+                    revision: 1,
+                    status: "draft".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn update_handbook_article<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        _title: &'a str,
+        _category: HandbookCategory,
+        _body: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, HandbookReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(HandbookReceipt {
+                    id,
+                    version: expected_version + 1,
+                    revision: 3,
+                    status: "draft".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn set_handbook_action<'a>(
+        &'a self,
+        id: &'a str,
+        action: HandbookAction,
+        expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, HandbookReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        let status = action.status().to_owned();
+        let revision = match action {
+            HandbookAction::Publish => 2,
+            HandbookAction::Archive | HandbookAction::Restore => 0,
+        };
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(HandbookReceipt {
+                    id,
+                    version: expected_version + 1,
+                    revision,
+                    status,
+                }),
+            }
+        })
+    }
+
+    fn set_handbook_editor<'a>(
+        &'a self,
+        user_id: &'a str,
+        active: bool,
+        expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, HandbookReceipt> {
+        let fail = self.fail.clone();
+        let user_id = user_id.to_owned();
+        let version = if expected_version == 0 {
+            1
+        } else {
+            expected_version + 1
+        };
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(HandbookReceipt {
+                    id: user_id,
+                    version,
+                    revision: 0,
+                    status: if active { "active" } else { "inactive" }.to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn list_conversations<'a>(&'a self) -> Fut<'a, ConversationOverview> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(ConversationOverview {
+                    teams: vec![sample_msg_team()],
+                    rooms: vec![sample_msg_room()],
+                    history_access: None,
+                    new_work: None,
+                }),
+            }
+        })
+    }
+
+    fn list_people<'a>(
+        &'a self,
+        search: Option<&'a str>,
+        _team_id: Option<&'a str>,
+    ) -> Fut<'a, Vec<MsgPerson>> {
+        let fail = self.fail.clone();
+        let people = vec![
+            sample_msg_person("user1", "Ada", "ada@example.test"),
+            sample_msg_person("user2", "Bo", "bo@example.test"),
+            sample_msg_person("user3", "Cy", "cy@example.test"),
+        ];
+        let search = search.map(str::to_owned);
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(match search.as_deref() {
+                    None => people,
+                    Some(query) => people
+                        .into_iter()
+                        .filter(|person| {
+                            person
+                                .name
+                                .to_lowercase()
+                                .contains(&query.to_lowercase())
+                                || person
+                                    .email
+                                    .to_lowercase()
+                                    .contains(&query.to_lowercase())
+                        })
+                        .collect(),
+                }),
+            }
+        })
+    }
+
+    fn list_room_messages<'a>(
+        &'a self,
+        room_id: &'a str,
+        before: Option<i64>,
+        after: Option<i64>,
+    ) -> Fut<'a, Option<ConversationPage>> {
+        let fail = self.fail.clone();
+        let found = if room_id == "room1" {
+            Some(sample_conversation_page(before, after))
+        } else {
+            None
+        };
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_room_members<'a>(&'a self, room_id: &'a str) -> Fut<'a, Option<MembersPage>> {
+        let fail = self.fail.clone();
+        let found = if room_id == "room1" {
+            Some(MembersPage {
+                id: "room1".to_owned(),
+                is_team: false,
+                members: vec![
+                    sample_msg_person("user1", "Ada", "ada@example.test"),
+                    sample_msg_person("user2", "Bo", "bo@example.test"),
+                ],
+            })
+        } else {
+            None
+        };
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_team_members<'a>(&'a self, team_id: &'a str) -> Fut<'a, Option<MembersPage>> {
+        let fail = self.fail.clone();
+        let found = if team_id == "team1" {
+            Some(MembersPage {
+                id: "team1".to_owned(),
+                is_team: true,
+                members: vec![
+                    sample_msg_person("user1", "Ada", "ada@example.test"),
+                    sample_msg_person("user2", "Bo", "bo@example.test"),
+                ],
+            })
+        } else {
+            None
+        };
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_team_channels<'a>(&'a self, team_id: &'a str) -> Fut<'a, Option<ChannelsPage>> {
+        let fail = self.fail.clone();
+        let found = if team_id == "team1" {
+            Some(ChannelsPage {
+                team: sample_msg_team(),
+                channels: vec![sample_msg_channel()],
+            })
+        } else {
+            None
+        };
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn create_room<'a>(
+        &'a self,
+        _kind: MsgRoomKind,
+        _name: &'a str,
+        _members: &'a [String],
+        _key: &'a str,
+    ) -> Fut<'a, MsgRoomReceipt> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(MsgRoomReceipt {
+                    id: "room-new".to_owned(),
+                    version: 1,
+                    status: "created".to_owned(),
+                    seq: 0,
+                }),
+            }
+        })
+    }
+
+    fn send_message<'a>(
+        &'a self,
+        _room_id: &'a str,
+        _body: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, MsgRoomReceipt> {
+        let fail = self.fail.clone();
+        let id = format!("message-{key}");
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(MsgRoomReceipt {
+                    id,
+                    version: 1,
+                    status: "sent".to_owned(),
+                    seq: 42,
+                }),
+            }
+        })
+    }
+
+    fn mark_room_read<'a>(
+        &'a self,
+        room_id: &'a str,
+        seq: i64,
+        _key: &'a str,
+    ) -> Fut<'a, MsgRoomReceipt> {
+        let fail = self.fail.clone();
+        let id = room_id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(MsgRoomReceipt {
+                    id,
+                    version: 1,
+                    status: "read".to_owned(),
+                    seq,
+                }),
+            }
+        })
+    }
+
+    fn manage_room<'a>(
+        &'a self,
+        room_id: &'a str,
+        _name: &'a str,
+        _members: &'a [String],
+        expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, MsgRoomReceipt> {
+        let fail = self.fail.clone();
+        let id = room_id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(MsgRoomReceipt {
+                    id,
+                    version: expected_version + 1,
+                    status: "updated".to_owned(),
+                    seq: 0,
+                }),
+            }
+        })
+    }
+
+    fn create_team<'a>(
+        &'a self,
+        _name: &'a str,
+        _members: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, MsgTeamReceipt> {
+        let fail = self.fail.clone();
+        let room_id = format!("general-{key}");
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(MsgTeamReceipt {
+                    id: "team-new".to_owned(),
+                    version: 1,
+                    status: "created".to_owned(),
+                    room_id: Some(room_id),
+                }),
+            }
+        })
+    }
+
+    fn create_channel<'a>(
+        &'a self,
+        _team_id: &'a str,
+        _name: &'a str,
+        _private: bool,
+        _members: &'a [String],
+        _key: &'a str,
+    ) -> Fut<'a, MsgTeamReceipt> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(MsgTeamReceipt {
+                    id: "channel-new".to_owned(),
+                    version: 1,
+                    status: "created".to_owned(),
+                    room_id: None,
+                }),
+            }
+        })
+    }
+
+    fn list_appointments<'a>(&'a self, _query: &'a CalQuery) -> Fut<'a, CalPage> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(sample_cal_page(vec![sample_cal_appointment()], "appointments")),
+            }
+        })
+    }
+
+    fn list_announcements<'a>(&'a self, _query: &'a CalQuery) -> Fut<'a, CalPage> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(sample_cal_page(vec![sample_cal_announcement()], "announcements")),
+            }
+        })
+    }
+
+    fn list_published_announcements<'a>(&'a self) -> Fut<'a, PublishedAnnouncements> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PublishedAnnouncements {
+                    items: vec![sample_cal_announcement()],
+                    sources: vec![CalSource {
+                        source: "announcements".to_owned(),
+                        status: "ready".to_owned(),
+                        message: None,
+                    }],
+                }),
+            }
+        })
+    }
+
+    fn list_calendar_hierarchy<'a>(
+        &'a self,
+        _cursor: i64,
+        _search: &'a str,
+        _limit: i64,
+    ) -> Fut<'a, CalHierarchy> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(sample_cal_hierarchy()),
+            }
+        })
+    }
+
+    fn create_announcement<'a>(
+        &'a self,
+        _audience_id: &'a str,
+        _title: &'a str,
+        _content: &'a str,
+        _start_date: &'a str,
+        _end_date: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CalReceipt> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(CalReceipt {
+                    id: "ann-new".to_owned(),
+                    version: 1,
+                    status: "draft".to_owned(),
+                    warnings: Vec::new(),
+                }),
+            }
+        })
+    }
+
+    fn update_announcement<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        want_status: CalAnnouncementStatus,
+        _audience_id: &'a str,
+        _title: &'a str,
+        _content: &'a str,
+        _start_date: &'a str,
+        _end_date: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CalReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        let status = want_status.as_str().to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(CalReceipt {
+                    id,
+                    version: expected_version + 1,
+                    status,
+                    warnings: Vec::new(),
+                }),
+            }
+        })
+    }
+
+    fn set_announcement_status<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        status: CalAnnouncementStatus,
+        _key: &'a str,
+    ) -> Fut<'a, CalReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        let status = status.as_str().to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(CalReceipt {
+                    id,
+                    version: expected_version + 1,
+                    status,
+                    warnings: Vec::new(),
+                }),
+            }
+        })
+    }
+
+    fn reschedule_announcement<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        want_status: CalAnnouncementStatus,
+        _start_date: &'a str,
+        _end_date: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CalReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        let status = want_status.as_str().to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(CalReceipt {
+                    id,
+                    version: expected_version + 1,
+                    status,
+                    warnings: Vec::new(),
+                }),
+            }
+        })
+    }
+
+    fn create_appointment<'a>(
+        &'a self,
+        _draft: &'a CalAppointmentDraft,
+        _key: &'a str,
+    ) -> Fut<'a, CalReceipt> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(CalReceipt {
+                    id: "appt-new".to_owned(),
+                    version: 1,
+                    status: "scheduled".to_owned(),
+                    warnings: Vec::new(),
+                }),
+            }
+        })
+    }
+
+    fn update_appointment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        _draft: &'a CalAppointmentDraft,
+        _key: &'a str,
+    ) -> Fut<'a, CalReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(CalReceipt {
+                    id,
+                    version: expected_version + 1,
+                    status: "scheduled".to_owned(),
+                    warnings: Vec::new(),
+                }),
+            }
+        })
+    }
+
+    fn reschedule_appointment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        want_status: &'a str,
+        _start_local: &'a str,
+        _end_local: &'a str,
+        _timezone: &'a str,
+        _occurrence_id: Option<&'a str>,
+        _scope: Option<CalScope>,
+        _key: &'a str,
+    ) -> Fut<'a, CalReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        let status = want_status.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(CalReceipt {
+                    id,
+                    version: expected_version + 1,
+                    status,
+                    warnings: Vec::new(),
+                }),
+            }
+        })
+    }
+
+    fn set_appointment_status<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        status: CalAppointmentStatus,
+        _occurrence_id: Option<&'a str>,
+        scope: Option<CalScope>,
+        _key: &'a str,
+    ) -> Fut<'a, CalReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        let text = match scope {
+            Some(CalScope::Single) | Some(CalScope::Future) => "scheduled".to_owned(),
+            _ => status.as_str().to_owned(),
+        };
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(CalReceipt {
+                    id,
+                    version: expected_version + 1,
+                    status: text,
+                    warnings: Vec::new(),
+                }),
+            }
+        })
+    }
+
+    fn respond_appointment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        _response: CalResponse,
+        _occurrence_id: Option<&'a str>,
+        _scope: CalScope,
+        _key: &'a str,
+    ) -> Fut<'a, CalReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(CalReceipt {
+                    id,
+                    version: expected_version + 1,
+                    status: "scheduled".to_owned(),
+                    warnings: Vec::new(),
+                }),
+            }
+        })
+    }
+
+    fn set_appointment_reminder<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        _minutes: Option<i64>,
+        _key: &'a str,
+    ) -> Fut<'a, CalReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(CalReceipt {
+                    id,
+                    version: expected_version + 1,
+                    status: "scheduled".to_owned(),
+                    warnings: Vec::new(),
+                }),
+            }
+        })
+    }
+
+    fn manage_team<'a>(
+        &'a self,
+        team_id: &'a str,
+        _name: &'a str,
+        _members: &'a [String],
+        expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, MsgTeamReceipt> {
+        let fail = self.fail.clone();
+        let id = team_id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(MsgTeamReceipt {
+                    id,
+                    version: expected_version + 1,
+                    status: "updated".to_owned(),
+                    room_id: None,
+                }),
+            }
+        })
+    }
+
+    fn list_stories<'a>(&'a self) -> Fut<'a, Vec<Story>> {
+        let stories = self.stories.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(stories),
+            }
+        })
+    }
+
+    fn publish_story<'a>(
+        &'a self,
+        _title: &'a str,
+        _body: &'a str,
+        _audience: StoryAudience,
+        _theme: StoryTheme,
+        _key: &'a str,
+    ) -> Fut<'a, StoryReceipt> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(StoryReceipt {
+                    id: "story-new".to_owned(),
+                    version: 1,
+                    status: "published".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn archive_story<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, StoryReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(StoryReceipt {
+                    id,
+                    version: expected_version + 1,
+                    status: "archived".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn list_post_revisions<'a>(&'a self, _post_id: &'a str) -> Fut<'a, Vec<PostRevision>> {
+        let revisions = self.revisions.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(revisions),
+            }
+        })
+    }
+
+    fn edit_post<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        _body: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, FeedActionReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(FeedActionReceipt {
+                    id,
+                    version: expected_version + 1,
+                    status: "published".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn retract_post<'a>(
+        &'a self,
+        id: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, FeedActionReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(FeedActionReceipt {
+                    id,
+                    version: 4,
+                    status: "archived".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn hide_post<'a>(&'a self, id: &'a str, _key: &'a str) -> Fut<'a, FeedActionReceipt> {
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(FeedActionReceipt {
+                    id,
+                    version: 3,
+                    status: "moderated".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn edit_comment<'a>(
+        &'a self,
+        _post_id: &'a str,
+        comment_id: &'a str,
+        _body: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, FeedActionReceipt> {
+        let fail = self.fail.clone();
+        let id = comment_id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(FeedActionReceipt {
+                    id,
+                    version: 2,
+                    status: "published".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn remove_comment<'a>(
+        &'a self,
+        _post_id: &'a str,
+        comment_id: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, FeedActionReceipt> {
+        let fail = self.fail.clone();
+        let id = comment_id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(FeedActionReceipt {
+                    id,
+                    version: 2,
+                    status: "tombstoned".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn report_post<'a>(
+        &'a self,
+        post_id: &'a str,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, FeedActionReceipt> {
+        let fail = self.fail.clone();
+        let id = post_id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(FeedActionReceipt {
+                    id,
+                    version: 1,
+                    status: "reported".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn set_topic_follow<'a>(
+        &'a self,
+        tag: &'a str,
+        active: bool,
+        _key: &'a str,
+    ) -> Fut<'a, FeedActionReceipt> {
+        let fail = self.fail.clone();
+        let id = tag.trim().to_ascii_lowercase();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(FeedActionReceipt {
+                    id,
+                    version: 1,
+                    status: if active { "followed" } else { "unfollowed" }.to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn list_executive_reports<'a>(&'a self) -> Fut<'a, ExecutiveLibrary> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(sample_executive_library()),
+            }
+        })
+    }
+
+    fn get_executive_report<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ExecutiveReport>> {
+        let fail = self.fail.clone();
+        let found = if id == "report-1" {
+            Some(sample_executive_report(id))
+        } else {
+            None
+        };
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn get_executive_data<'a>(
+        &'a self,
+        id: &'a str,
+        _filters: Option<&'a ExecutiveFilters>,
+    ) -> Fut<'a, ExecutiveData> {
+        let fail = self.fail.clone();
+        let found = id == "report-1";
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None if found => Ok(sample_executive_data()),
+                None => Err(AppsError::NotFound),
             }
         })
     }
@@ -1675,6 +3195,91 @@ fn menu_values() -> BTreeMap<String, Value> {
     let mut values = BTreeMap::new();
     values.insert("note".to_owned(), Value::String("ok".to_owned()));
     values
+}
+
+#[test]
+fn write_draft_intent_lock_and_line_matrix() {
+    let saved = ("draft-1".to_owned(), 2);
+    let held = DraftIntent {
+        body: "hello".to_owned(),
+        audience: PostAudience::Holding,
+        saved: Some(saved.clone()),
+        publish: false,
+    };
+    assert!(same_draft_intent(
+        &held,
+        "hello",
+        PostAudience::Holding,
+        Some(&saved),
+        false
+    ));
+    assert!(!same_draft_intent(
+        &held,
+        "hello",
+        PostAudience::Holding,
+        Some(&saved),
+        true
+    ));
+    assert!(!same_draft_intent(
+        &held,
+        "hello",
+        PostAudience::Holding,
+        None,
+        false
+    ));
+    let down = AppsError::Unavailable("down".to_owned());
+    assert!(draft_op_locked(Some(&held), "key-0001", Some(&down), false));
+    assert!(draft_op_locked(Some(&held), "key-0001", None, true));
+    assert!(!draft_op_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Forbidden("no".to_owned())),
+        false
+    ));
+    assert!(!draft_op_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Conflict("changed".to_owned())),
+        false
+    ));
+    assert!(!draft_op_locked(Some(&held), "", Some(&down), true));
+    assert_eq!(
+        draft_saved_line(2),
+        "Draft saved (version 2). Publish it when ready."
+    );
+    assert_eq!(
+        draft_published_line(PostAudience::Branch),
+        "Draft shared with your branch."
+    );
+    assert!(DRAFT_UNCERTAIN_LINE.contains("cannot duplicate"));
+}
+
+#[test]
+fn draft_port_round_trips_save_update_publish() {
+    let mock = Mock::sample();
+    let saved = run(mock.save_post_draft("Later", PostAudience::Holding, "key-00000001"))
+        .expect("saved draft");
+    assert_eq!(saved.id, "draft-1");
+    assert_eq!(saved.version, 1);
+    assert_eq!(saved.status, "draft");
+    let updated = run(mock.update_post_draft(
+        &saved.id,
+        saved.version,
+        "Later revised",
+        PostAudience::Holding,
+        "key-00000002",
+    ))
+    .expect("updated draft");
+    assert_eq!(updated.id, "draft-1");
+    assert_eq!(updated.version, 2);
+    let published = run(mock.publish_post_draft(
+        &updated.id,
+        updated.version,
+        "key-00000003",
+    ))
+    .expect("published draft");
+    assert_eq!(published.id, "post-new");
+    assert_eq!(published.status, "published");
 }
 
 #[test]
@@ -2993,4 +4598,1734 @@ fn write_http_transport_unavailable_for_every_write() {
         Some(&down),
         false
     ));
+}
+
+#[test]
+fn mock_handbook_list_detail_and_editors_roundtrip() {
+    let mock = Mock::sample();
+    let page = run(mock.list_handbook(None, false, None)).expect("handbook page");
+    let rows = handbook_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "hb1");
+    assert_eq!(rows[0].title, "Leave policy");
+    assert_eq!(rows[0].meta, "Published");
+    assert!(page.editor);
+    let detail = run(mock.get_handbook_article("hb1", true, None))
+        .expect("detail read")
+        .expect("detail present");
+    assert_eq!(detail.revision.body, "Leave body");
+    assert_eq!(detail.draft_revision, Some(2));
+    assert_eq!(detail.history.len(), 1);
+    let absent = run(mock.get_handbook_article("gone", false, None)).expect("missing read");
+    assert_eq!(absent, None);
+    let editors = run(mock.list_handbook_editors()).expect("editors read");
+    assert_eq!(editors.version, 1);
+    assert_eq!(editors.editors[0].user_id, "editor1");
+}
+
+#[test]
+fn mock_handbook_writes_return_receipts() {
+    let mock = Mock::sample();
+    let created = run(mock.create_handbook_article(
+        "Leave policy",
+        HandbookCategory::Policy,
+        "Leave body",
+        "key-00000001",
+    ))
+    .expect("created");
+    assert_eq!(created.id, "hb-new");
+    assert_eq!(created.status, "draft");
+    let updated = run(mock.update_handbook_article(
+        "hb1",
+        2,
+        "Leave policy",
+        HandbookCategory::Policy,
+        "New body",
+        "key-00000002",
+    ))
+    .expect("updated");
+    assert_eq!(updated.version, 3);
+    let published = run(mock.set_handbook_action("hb1", HandbookAction::Publish, 2, "k"))
+        .expect("published");
+    assert_eq!(published.status, "published");
+    assert_eq!(published.revision, 2);
+    let archived = run(mock.set_handbook_action("hb1", HandbookAction::Archive, 3, "k"))
+        .expect("archived");
+    assert_eq!(archived.revision, 0);
+    let editor = run(mock.set_handbook_editor("editor2", true, 0, "k")).expect("editor");
+    assert_eq!(editor.version, 1);
+    assert_eq!(editor.status, "active");
+}
+
+#[test]
+fn mock_handbook_failures_map_without_success() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(AppsError::Forbidden("no".to_owned()));
+    assert_eq!(
+        run(mock.list_handbook(None, false, None)),
+        Err(AppsError::Forbidden("no".to_owned()))
+    );
+    assert_eq!(
+        run(mock.create_handbook_article(
+            "Title",
+            HandbookCategory::Policy,
+            "Body",
+            "key-00000001",
+        )),
+        Err(AppsError::Forbidden("no".to_owned()))
+    );
+    assert_eq!(
+        run(mock.set_handbook_action("hb1", HandbookAction::Publish, 2, "key-1")),
+        Err(AppsError::Forbidden("no".to_owned()))
+    );
+}
+
+#[test]
+fn http_handbook_list_success_records_request() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"access":{"owner":false,"editor":true},"articles":[{"id":"hb1","page_key":"leave-policy","version":2,"archived":0,"revision":1,"title":"Leave policy","category":"policy","excerpt":"How leave works","published_at":100}],"previousCursor":null,"nextCursor":null,"hasMore":false}}"#,
+    );
+    let kept = rec.clone();
+    let port = http(rec);
+    let page = run(port.list_handbook(Some("leave"), false, None)).expect("page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].category, HandbookCategory::Policy);
+    assert!(!page.owner && page.editor);
+    let calls = kept.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/handbook?limit=100&q=leave"
+    );
+}
+
+#[test]
+fn http_handbook_validation_makes_no_calls() {
+    let rec = Rec::postable(200, "{}");
+    let kept = rec.clone();
+    let port = http(rec);
+    assert_eq!(
+        run(port.create_handbook_article(
+            "   ",
+            HandbookCategory::Policy,
+            "Body",
+            "key-00000001",
+        )),
+        Err(AppsError::Invalid("handbook title is required".into()))
+    );
+    assert_eq!(
+        run(port.update_handbook_article(
+            "hb1",
+            0,
+            "Title",
+            HandbookCategory::Policy,
+            "Body",
+            "key-00000001",
+        )),
+        Err(AppsError::Invalid("handbook version is required".into()))
+    );
+    assert_eq!(
+        run(port.set_handbook_editor("", true, 0, "key-00000001")),
+        Err(AppsError::Invalid("handbook editor is required".into()))
+    );
+    assert!(kept.calls().is_empty());
+    assert_eq!(HANDBOOK_MAX_VERSION, 9_007_199_254_740_991);
+}
+
+#[test]
+fn http_handbook_forbidden_maps_without_success() {
+    let rec = Rec::postable(
+        403,
+        r#"{"error":{"code":"HANDBOOK_EDITOR_REQUIRED","message":"editor required"}}"#,
+    );
+    let port = http(rec);
+    assert_eq!(
+        run(port.create_handbook_article(
+            "Title",
+            HandbookCategory::Policy,
+            "Body",
+            "key-00000001",
+        )),
+        Err(AppsError::Forbidden("editor required".into()))
+    );
+    let rec = Rec::postable(
+        403,
+        r#"{"error":{"code":"HANDBOOK_OWNER_REQUIRED","message":"owner required"}}"#,
+    );
+    let port = http(rec);
+    assert_eq!(
+        run(port.set_handbook_editor("editor2", true, 1, "key-00000001")),
+        Err(AppsError::Forbidden("owner required".into()))
+    );
+}
+
+#[test]
+fn http_handbook_create_replay_reuses_key_and_body() {
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"hb-new","revision":1,"status":"draft","version":1}}"#,
+    );
+    let kept = rec.clone();
+    let port = http(rec);
+    let first = run(port.create_handbook_article(
+        "Leave policy",
+        HandbookCategory::Policy,
+        "Leave body",
+        "key-00000001",
+    ))
+    .expect("first");
+    let second = run(port.create_handbook_article(
+        "Leave policy",
+        HandbookCategory::Policy,
+        "Leave body",
+        "key-00000001",
+    ))
+    .expect("second");
+    assert_eq!(first, second);
+    let calls = kept.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(calls[0].0, calls[1].0);
+    let key_of = |call: &(String, String, Vec<(String, String)>)| {
+        call.2.iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+            .map(|(_, value)| value.clone())
+    };
+    assert_eq!(key_of(&calls[0]), key_of(&calls[1]));
+    assert_eq!(key_of(&calls[0]).as_deref(), Some("key-00000001"));
+}
+
+#[test]
+fn http_handbook_detail_not_found_and_malformed() {
+    let missing = Rec::new(
+        404,
+        r#"{"error":{"code":"ARTICLE_NOT_FOUND","message":"Article revision not found."}}"#,
+    );
+    let port = http(missing);
+    assert_eq!(run(port.get_handbook_article("gone", false, None)), Ok(None));
+
+    let malformed = Rec::new(200, r#"{"data":{"access":{"editor":true}}}"#);
+    let port = http(malformed);
+    assert_eq!(
+        run(port.get_handbook_article("hb1", false, None)),
+        Err(AppsError::Unavailable("malformed handbook article".into()))
+    );
+}
+
+#[test]
+fn handbook_locked_holds_only_uncertain_outcomes() {
+    let held = HandbookIntent {
+        title: "Leave policy".to_owned(),
+        body: "Leave body".to_owned(),
+        category: HandbookCategory::Policy,
+    };
+    let down = AppsError::Unavailable("down".to_owned());
+    assert!(handbook_locked(Some(&held), "key-0001", Some(&down), false));
+    assert!(handbook_locked(Some(&held), "key-0001", None, true));
+    assert!(!handbook_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Forbidden("no".to_owned())),
+        false
+    ));
+    assert!(!handbook_locked(Some(&held), "", Some(&down), false));
+    assert!(latch_after(false, Some(&down), false));
+    assert!(!latch_after(
+        true,
+        Some(&AppsError::Forbidden("no".to_owned())),
+        false
+    ));
+    assert!(HANDBOOK_UNCERTAIN_LINE.contains("same reference"));
+    assert_eq!(handbook_action_line(HandbookAction::Publish), "Article published.");
+    assert!(handbook_publishable("Leave policy", "Leave body"));
+    assert!(!handbook_publishable("L", "Leave body"));
+    assert_eq!(
+        handbook_draft("  Leave policy ", "Leave body"),
+        Ok(("Leave policy".to_owned(), "Leave body".to_owned()))
+    );
+    let joined = join_handbook_pages(Vec::new());
+    assert!(joined.items.is_empty());
+    assert_eq!(handbook_cursor(None, &joined), None);
+}
+
+#[test]
+fn mock_messaging_reads_roundtrip() {
+    let mock = Mock::sample();
+    let overview = run(mock.list_conversations()).expect("overview");
+    assert_eq!(overview.rooms.len(), 1);
+    assert_eq!(overview.teams.len(), 1);
+    assert_eq!(room_row(&overview.rooms[0]).title, "Launch planning");
+    assert_eq!(team_row(&overview.teams[0]).title, "Product team");
+    let page = run(mock.list_room_messages("room1", None, None))
+        .expect("history")
+        .expect("room found");
+    assert_eq!(page.messages.len(), 2);
+    assert!(page.has_more);
+    assert_eq!(older_cursor(&page), Some(40));
+    let older = run(mock.list_room_messages("room1", Some(40), None))
+        .expect("older")
+        .expect("room found");
+    let joined = join_older(page, older);
+    assert_eq!(joined.messages.len(), 3);
+    assert_eq!(joined.messages[0].seq, 39);
+    assert!(!joined.has_more);
+    let missing = run(mock.list_room_messages("gone", None, None)).expect("missing read");
+    assert_eq!(missing, None);
+    let members = run(mock.list_room_members("room1"))
+        .expect("members")
+        .expect("room found");
+    assert_eq!(members.members.len(), 2);
+    assert!(!members.is_team);
+    let channels = run(mock.list_team_channels("team1"))
+        .expect("channels")
+        .expect("team found");
+    assert_eq!(channels.team.name, "Product team");
+    assert_eq!(channels.channels.len(), 1);
+    let people = run(mock.list_people(None, None)).expect("people");
+    assert_eq!(people.len(), 3);
+}
+
+#[test]
+fn mock_messaging_writes_return_receipts() {
+    let mock = Mock::sample();
+    let room = run(mock.create_room(
+        MsgRoomKind::Group,
+        "Launch",
+        &["user2".to_owned()],
+        "key-00000001",
+    ))
+    .expect("room");
+    assert_eq!(room.status, "created");
+    assert_eq!(room.seq, 0);
+    let sent = run(mock.send_message("room1", "Hello", "key-00000001")).expect("send");
+    assert_eq!(sent.id, "message-key-00000001");
+    assert_eq!(sent.seq, 42);
+    let read = run(mock.mark_room_read("room1", 41, "key-00000001")).expect("read");
+    assert_eq!(read.id, "room1");
+    assert_eq!(read.seq, 41);
+    let managed = run(mock.manage_room(
+        "room1",
+        "Renamed",
+        &["user2".to_owned()],
+        2,
+        "key-00000001",
+    ))
+    .expect("manage room");
+    assert_eq!(managed.version, 3);
+    let team = run(mock.create_team("Ops", &[], "key-00000001")).expect("team");
+    assert_eq!(team.room_id.as_deref(), Some("general-key-00000001"));
+    let channel = run(mock.create_channel("team1", "Design", false, &[], "key-00000001"))
+        .expect("channel");
+    assert_eq!(channel.room_id, None);
+    let managed_team = run(mock.manage_team("team1", "Ops two", &[], 1, "key-00000001"))
+        .expect("manage team");
+    assert_eq!(managed_team.version, 2);
+}
+
+#[test]
+fn mock_messaging_failures_map_without_success() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(AppsError::Forbidden("members only".to_owned()));
+    assert_eq!(
+        run(mock.send_message("room1", "Hello", "key-00000001")),
+        Err(AppsError::Forbidden("members only".to_owned()))
+    );
+    assert_eq!(
+        run(mock.list_conversations()),
+        Err(AppsError::Forbidden("members only".to_owned()))
+    );
+}
+
+#[test]
+fn http_messaging_overview_success_records_request() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"teams":[{"id":"team1","organizationManaged":false,"companyId":"co1","name":"Product team","ownerId":"user1","version":1,"members":["user1","user2"],"createdAt":10}],"rooms":[{"id":"room1","organizationNodeId":null,"kind":"group","name":"Launch planning","ownerId":"user1","teamId":null,"private":false,"version":2,"lastSeq":41,"unread":2,"preview":"See you at nine","members":["user1","user2"],"lastMessageAt":400,"updatedAt":400}],"purchase":{"newWork":true,"settleExisting":true,"history":true,"revision":"r1","codes":{"newWork":"ok","settleExisting":"ok","history":"ok"}}}}"#,
+    );
+    let kept = rec.clone();
+    let port = http(rec);
+    let overview = run(port.list_conversations()).expect("overview");
+    assert_eq!(overview.rooms[0].unread, 2);
+    assert_eq!(overview.teams[0].name, "Product team");
+    assert_eq!(overview.history_access, Some(true));
+    assert_eq!(overview.new_work, Some(true));
+    let calls = kept.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/messaging"
+    );
+}
+
+#[test]
+fn http_messaging_history_success_and_cursors() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"room":{"id":"room1","organizationNodeId":null,"kind":"group","name":"Launch planning","ownerId":"user1","teamId":null,"private":false,"version":2,"lastSeq":41,"unread":2,"preview":"See you at nine","members":["user1","user2"],"lastMessageAt":400,"updatedAt":400},"messages":[{"id":"message-40","roomId":"room1","seq":40,"senderId":"user2","senderName":"Bo","body":"Plan is set","createdAt":340,"files":[]},{"id":"message-41","roomId":"room1","seq":41,"senderId":"user2","senderName":"Bo","body":"","createdAt":341,"files":[{"id":"file-1"}]}],"hasMore":true}}"#,
+    );
+    let kept = rec.clone();
+    let port = http(rec);
+    let page = run(port.list_room_messages("room1", Some(50), None))
+        .expect("history")
+        .expect("room found");
+    assert_eq!(page.messages.len(), 2);
+    assert_eq!(page.messages[1].file_count, 1);
+    assert_eq!(older_cursor(&page), Some(40));
+    let calls = kept.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/messaging/rooms/room1/messages?limit=50&before=50"
+    );
+}
+
+#[test]
+fn http_messaging_history_not_found_codes() {
+    let missing = Rec::new(
+        404,
+        r#"{"error":{"code":"ROOM_NOT_FOUND","message":"gone"}}"#,
+    );
+    let port = http(missing);
+    assert_eq!(
+        run(port.list_room_messages("gone", None, None)),
+        Ok(None)
+    );
+    let generic = Rec::new(404, r#"{"error":{"code":"OTHER_NOT_FOUND","message":"gone"}}"#);
+    let port = http(generic);
+    assert_eq!(
+        run(port.list_room_messages("gone", None, None)),
+        Err(AppsError::NotFound)
+    );
+    let chat = Rec::new(
+        404,
+        r#"{"error":{"code":"CHAT_NOT_FOUND","message":"gone"}}"#,
+    );
+    let port = http(chat);
+    assert_eq!(run(port.list_room_members("gone")), Ok(None));
+}
+
+#[test]
+fn http_messaging_validation_makes_no_calls() {
+    let rec = Rec::postable(200, "{}");
+    let kept = rec.clone();
+    let port = http(rec);
+    assert_eq!(
+        run(port.send_message("room1", "   ", "key-00000001")),
+        Err(AppsError::Invalid("message text is required".into()))
+    );
+    assert_eq!(
+        run(port.send_message(
+            "room1",
+            &"x".repeat(5001),
+            "key-00000001"
+        )),
+        Err(AppsError::Invalid("message text is too long".into()))
+    );
+    assert_eq!(
+        run(port.create_room(MsgRoomKind::Group, "  ", &[], "key-00000001")),
+        Err(AppsError::Invalid("conversation name is required".into()))
+    );
+    assert_eq!(
+        run(port.create_room(
+            MsgRoomKind::Direct,
+            "",
+            &["user2".to_owned(), "user3".to_owned()],
+            "key-00000001",
+        )),
+        Err(AppsError::Invalid("choose one person for a direct chat".into()))
+    );
+    assert_eq!(
+        run(port.manage_room("room1", "Name", &[], 0, "key-00000001")),
+        Err(AppsError::Invalid("conversation version is required".into()))
+    );
+    assert_eq!(
+        run(port.mark_room_read("room1", -1, "key-00000001")),
+        Err(AppsError::Invalid("message position is invalid".into()))
+    );
+    assert_eq!(
+        run(port.list_room_messages("room1", Some(1), Some(2))),
+        Err(AppsError::Invalid("choose one message cursor".into()))
+    );
+    assert_eq!(
+        run(port.send_message("", "Hello", "key-00000001")),
+        Err(AppsError::Invalid("conversation id is required".into()))
+    );
+    assert_eq!(
+        run(port.send_message("room1", "Hello", "short")),
+        Err(AppsError::Invalid("a valid posting key is required".into()))
+    );
+    assert_eq!(
+        run(port.list_people(Some(&"x".repeat(161)), None)),
+        Err(AppsError::Invalid("people search is too long".into()))
+    );
+    assert!(kept.calls().is_empty());
+    assert_eq!(MSG_MAX_SEQ, 9_007_199_254_740_991);
+}
+
+#[test]
+fn http_messaging_forbidden_maps_without_success() {
+    let rec = Rec::postable(
+        403,
+        r#"{"error":{"code":"OWNER_REQUIRED","message":"owner only"}}"#,
+    );
+    let port = http(rec);
+    assert_eq!(
+        run(port.manage_room("room1", "Name", &[], 2, "key-00000001")),
+        Err(AppsError::Forbidden("owner only".into()))
+    );
+    let rec = Rec::postable(
+        403,
+        r#"{"error":{"code":"ROOM_MEMBER_REQUIRED","message":"members only"}}"#,
+    );
+    let port = http(rec);
+    assert_eq!(
+        run(port.send_message("room1", "Hello", "key-00000001")),
+        Err(AppsError::Forbidden("members only".into()))
+    );
+}
+
+#[test]
+fn http_messaging_send_replay_reuses_key_and_body() {
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"resource":"room","id":"message-key-00000001","version":1,"status":"sent","seq":42}}"#,
+    );
+    let kept = rec.clone();
+    let port = http(rec);
+    let first = run(port.send_message("room1", "  Hello there  ", "key-00000001")).expect("first");
+    let second = run(port.send_message("room1", "Hello there", "key-00000001")).expect("second");
+    assert_eq!(first, second);
+    assert_eq!(first.seq, 42);
+    let calls = kept.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(calls[0].0, calls[1].0);
+    let key_of = |call: &(String, String, Vec<(String, String)>)| {
+        call.2.iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+            .map(|(_, value)| value.clone())
+    };
+    assert_eq!(key_of(&calls[0]), key_of(&calls[1]));
+    assert_eq!(key_of(&calls[0]).as_deref(), Some("key-00000001"));
+}
+
+#[test]
+fn http_messaging_create_team_replay_checks_general_room() {
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"resource":"team","id":"team-new","version":1,"status":"created","roomId":"general-key-00000001"}}"#,
+    );
+    let port = http(rec);
+    let team = run(port.create_team("Ops", &[], "key-00000001")).expect("team");
+    assert_eq!(team.room_id.as_deref(), Some("general-key-00000001"));
+    let wrong = Rec::postable(
+        200,
+        r#"{"data":{"resource":"team","id":"team-new","version":1,"status":"created","roomId":"general-other-key"}}"#,
+    );
+    let port = http(wrong);
+    assert_eq!(
+        run(port.create_team("Ops", &[], "key-00000001")),
+        Err(AppsError::Unavailable("malformed team receipt".into()))
+    );
+}
+
+#[test]
+fn http_messaging_receipt_mismatch_fails_closed() {
+    let stale = Rec::postable(
+        200,
+        r#"{"data":{"resource":"room","id":"room1","version":2,"status":"updated","seq":0}}"#,
+    );
+    let port = http(stale);
+    assert_eq!(
+        run(port.manage_room("room1", "Name", &[], 2, "key-00000001")),
+        Err(AppsError::Unavailable("malformed conversation receipt".into()))
+    );
+    let wrong_resource = Rec::postable(
+        200,
+        r#"{"data":{"resource":"team","id":"room1","version":1,"status":"updated","seq":0}}"#,
+    );
+    let port = http(wrong_resource);
+    assert_eq!(
+        run(port.manage_room("room1", "Name", &[], 2, "key-00000001")),
+        Err(AppsError::Unavailable("malformed conversation receipt".into()))
+    );
+}
+
+#[test]
+fn http_messaging_malformed_rows_fail_closed() {
+    let bad_room = Rec::new(
+        200,
+        r#"{"data":{"teams":[],"rooms":[{"id":"room1","kind":"group","name":"Launch","ownerId":"user1","private":false,"version":1,"lastSeq":0}]}}"#,
+    );
+    let port = http(bad_room);
+    assert_eq!(
+        run(port.list_conversations()),
+        Err(AppsError::Unavailable("malformed conversation".into()))
+    );
+    let bad_page = Rec::new(
+        200,
+        r#"{"data":{"room":{"id":"room1","organizationNodeId":null,"kind":"group","name":"Launch","ownerId":"user1","teamId":null,"private":false,"version":1,"lastSeq":2,"unread":0,"preview":null,"members":["user1"],"lastMessageAt":null,"updatedAt":null},"messages":[{"id":"m2","roomId":"room1","seq":2,"senderId":"user1","senderName":"Ada","body":"second","createdAt":2,"files":[]},{"id":"m1","roomId":"room1","seq":1,"senderId":"user1","senderName":"Ada","body":"first","createdAt":1,"files":[]}],"hasMore":false}}"#,
+    );
+    let port = http(bad_page);
+    assert_eq!(
+        run(port.list_room_messages("room1", None, None)),
+        Err(AppsError::Unavailable("malformed message row".into()))
+    );
+}
+
+#[test]
+fn http_messaging_people_success_records_request() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"user2","name":"Bo","email":null}]}"#,
+    );
+    let kept = rec.clone();
+    let port = http(rec);
+    let people = run(port.list_people(Some(" bo "), Some("team1"))).expect("people");
+    assert_eq!(people.len(), 1);
+    assert_eq!(people[0].email, "");
+    let calls = kept.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/messaging/people?q=bo&team=team1"
+    );
+}
+
+#[test]
+fn messaging_draft_and_lock_helpers() {
+    let held = SendIntent {
+        room_id: "room1".to_owned(),
+        body: "Hello".to_owned(),
+    };
+    let down = AppsError::Unavailable("down".to_owned());
+    assert!(send_locked(Some(&held), "key-0001", Some(&down), false));
+    assert!(send_locked(Some(&held), "key-0001", None, true));
+    assert!(!send_locked(
+        Some(&held),
+        "key-0001",
+        Some(&AppsError::Forbidden("no".to_owned())),
+        false
+    ));
+    assert!(!send_locked(Some(&held), "", Some(&down), false));
+    let read_held = ReadIntent {
+        room_id: "room1".to_owned(),
+        seq: 41,
+    };
+    assert!(read_locked(Some(&read_held), "key-0001", Some(&down), false));
+    let room_held = RoomCreateIntent {
+        kind: MsgRoomKind::Group,
+        name: "Launch".to_owned(),
+        members: vec!["user2".to_owned()],
+    };
+    assert!(room_create_locked(
+        Some(&room_held),
+        "key-0001",
+        Some(&down),
+        false
+    ));
+    assert!(MSG_SEND_UNCERTAIN_LINE.contains("same reference"));
+    assert!(MSG_CREATE_UNCERTAIN_LINE.contains("same reference"));
+    assert!(MSG_MANAGE_UNCERTAIN_LINE.contains("same reference"));
+    assert!(MSG_READ_UNCERTAIN_LINE.contains("same reference"));
+    assert_eq!(message_draft("  Hello  "), Ok("Hello".to_owned()));
+    assert_eq!(message_draft("   "), Err("Write a message first.".to_owned()));
+    assert_eq!(
+        member_ids(" user2, user3,,user2 "),
+        Ok(vec!["user2".to_owned(), "user3".to_owned()])
+    );
+    assert_eq!(
+        room_draft(MsgRoomKind::Direct, "", &["user2".to_owned()]),
+        Ok(("Direct chat".to_owned(), vec!["user2".to_owned()]))
+    );
+    assert_eq!(
+        room_draft(MsgRoomKind::Group, " Launch ", &["user2".to_owned()]),
+        Ok(("Launch".to_owned(), vec!["user2".to_owned()]))
+    );
+    assert_eq!(team_draft(" Ops "), Ok("Ops".to_owned()));
+    assert!(!latch_after(
+        true,
+        Some(&AppsError::Forbidden("no".to_owned())),
+        false
+    ));
+}
+
+#[test]
+fn calendar_drafts_validate_and_trim() {
+    assert_eq!(
+        announcement_draft("branch-1", "  Holiday  ", "  Closed  ", "2026-12-24", "2026-12-26"),
+        Ok((
+            "branch-1".to_owned(),
+            "Holiday".to_owned(),
+            "Closed".to_owned(),
+            "2026-12-24".to_owned(),
+            "2026-12-26".to_owned()
+        ))
+    );
+    assert!(announcement_draft("branch-1", "  ", "Body", "2026-12-24", "2026-12-26").is_err());
+    assert!(announcement_draft("bad id", "Title", "Body", "2026-12-24", "2026-12-26").is_err());
+    assert!(announcement_draft("branch-1", "Title", "Body", "2026-12-26", "2026-12-24").is_err());
+    assert!(announcement_draft("branch-1", "Title", &"x".repeat(5001), "2026-12-24", "2026-12-26").is_err());
+
+    let timed = appointment_draft(
+        "  Planning  ",
+        "Weekly",
+        "2026-12-02T09:00",
+        "2026-12-02T10:00",
+        "",
+        "",
+        false,
+        "",
+        "Room A",
+        "",
+        true,
+        vec!["person-1".to_owned()],
+    )
+    .expect("timed draft");
+    assert_eq!(timed.title, "Planning");
+    assert_eq!(timed.timezone, "Asia/Bangkok");
+    assert_eq!(timed.start_local.as_deref(), Some("2026-12-02T09:00"));
+    assert!(timed.start_date.is_none());
+
+    let all_day = appointment_draft(
+        "Retreat",
+        "",
+        "",
+        "",
+        "2026-12-02",
+        "2026-12-04",
+        true,
+        "UTC",
+        "",
+        "",
+        false,
+        Vec::new(),
+    )
+    .expect("all-day draft");
+    assert!(all_day.all_day);
+    assert_eq!(all_day.end_date.as_deref(), Some("2026-12-04"));
+
+    assert!(appointment_draft("T", "", "2026-12-02T10:00", "2026-12-02T09:00", "", "", false, "UTC", "", "", true, Vec::new()).is_err());
+    assert!(appointment_draft("T", "", "2026-12-02T09:00", "2026-12-02T10:00", "", "", false, "UTC", "", "ftp://x.test", true, Vec::new()).is_err());
+    assert!(appointment_draft("T", "", "", "", "2026-12-02", "2026-12-02", true, "UTC", "", "", true, Vec::new()).is_err());
+    assert!(appointment_draft("  ", "", "2026-12-02T09:00", "2026-12-02T10:00", "", "", false, "UTC", "", "", true, Vec::new()).is_err());
+
+    assert_eq!(
+        participant_ids(" person-1, person-2,,person-1 "),
+        Ok(vec!["person-1".to_owned(), "person-2".to_owned()])
+    );
+    assert!(participant_ids("bad person").is_err());
+    let many = (0..101).map(|index| format!("person-{index}")).collect::<Vec<_>>().join(",");
+    assert!(participant_ids(&many).is_err());
+}
+
+#[test]
+fn calendar_rows_join_cursor_and_gates() {
+    let appointment = sample_cal_appointment();
+    let row = event_row(&appointment);
+    assert_eq!(row.title, "Planning");
+    assert!(row.meta.contains("Scheduled"));
+    assert!(row.meta.contains("v3"));
+
+    let mut redacted = appointment.clone();
+    redacted.redacted = true;
+    let hidden = event_row(&redacted);
+    assert_eq!(hidden.title, "Unavailable details");
+    assert_eq!(hidden.sub, "Appointment");
+
+    let page = sample_cal_page(vec![sample_cal_appointment(), sample_cal_announcement()], "appointments");
+    assert_eq!(event_rows(&page).len(), 2);
+    assert!(can_action(&appointment, "appointment.respond"));
+    assert!(!can_action(&appointment, "announcement.status"));
+    assert_eq!(status_label("no_show"), "No show");
+
+    let mut occurrence = sample_cal_appointment();
+    occurrence.occurrence_id = Some("2026-12-02T09:00".to_owned());
+    let mut first = sample_cal_page(vec![sample_cal_appointment(), occurrence.clone()], "appointments");
+    first.next_cursor = Some(5);
+    let mut second = sample_cal_page(vec![sample_cal_appointment(), sample_cal_announcement()], "appointments");
+    second.next_cursor = Some(9);
+    let joined = join_event_pages(vec![first.clone(), second]);
+    assert_eq!(joined.items.len(), 3);
+    assert_eq!(joined.next_cursor, Some(9));
+    assert_eq!(event_cursor(None, &first), Some(5));
+    assert_eq!(event_cursor(Some(5), &first), None);
+    let mut end = sample_cal_page(Vec::new(), "appointments");
+    end.next_cursor = None;
+    assert_eq!(event_cursor(None, &end), None);
+}
+
+#[test]
+fn calendar_intents_and_locks_hold_only_uncertain_outcomes() {
+    let draft = appointment_draft(
+        "Planning",
+        "",
+        "2026-12-02T09:00",
+        "2026-12-02T10:00",
+        "",
+        "",
+        false,
+        "UTC",
+        "",
+        "",
+        true,
+        Vec::new(),
+    )
+    .expect("draft");
+    let held = CalSaveIntent {
+        id: Some("appt-1".to_owned()),
+        expected_version: Some(3),
+        draft: draft.clone(),
+    };
+    assert!(same_cal_save_intent(&held, Some("appt-1"), Some(3), &draft));
+    let mut changed = draft.clone();
+    changed.title = "Other".to_owned();
+    assert!(!same_cal_save_intent(&held, Some("appt-1"), Some(3), &changed));
+
+    let announcement = CalAnnouncementIntent {
+        id: None,
+        expected_version: None,
+        audience_id: "branch-1".to_owned(),
+        title: "Holiday".to_owned(),
+        content: "Closed".to_owned(),
+        start_date: "2026-12-24".to_owned(),
+        end_date: "2026-12-26".to_owned(),
+    };
+    assert!(same_cal_announcement_intent(
+        &announcement, None, None, "branch-1", "Holiday", "Closed", "2026-12-24", "2026-12-26"
+    ));
+    assert!(!same_cal_announcement_intent(
+        &announcement, None, None, "branch-1", "Holiday", "Closed", "2026-12-24", "2026-12-27"
+    ));
+
+    let action = CalAction::Respond {
+        response: CalResponse::Accepted,
+        occurrence_id: None,
+        scope: CalScope::Series,
+    };
+    let held_action = CalActionIntent {
+        id: "appt-1".to_owned(),
+        expected_version: 3,
+        action: action.clone(),
+    };
+    assert!(same_cal_action_intent(&held_action, "appt-1", 3, &action));
+    assert!(!same_cal_action_intent(
+        &held_action,
+        "appt-1",
+        3,
+        &CalAction::Reminder { minutes: Some(15) }
+    ));
+    assert_eq!(cal_action_line(&action), "Response recorded: accepted.");
+
+    let down = AppsError::Unavailable("down".to_owned());
+    let denied = AppsError::Forbidden("no".to_owned());
+    assert!(cal_save_locked(Some(&held), "key-0001", Some(&down), false));
+    assert!(cal_save_locked(Some(&held), "key-0001", None, true));
+    assert!(!cal_save_locked(Some(&held), "key-0001", Some(&denied), false));
+    assert!(!cal_save_locked(Some(&held), "", Some(&down), false));
+    assert!(!cal_save_locked(None, "key-0001", Some(&down), false));
+    assert!(cal_announcement_locked(Some(&announcement), "key-0001", Some(&down), false));
+    assert!(!cal_announcement_locked(
+        Some(&announcement),
+        "key-0001",
+        Some(&AppsError::Conflict("changed".to_owned())),
+        false
+    ));
+    assert!(cal_action_locked(Some(&held_action), "key-0001", Some(&down), false));
+    assert!(!cal_action_locked(Some(&held_action), "key-0001", Some(&denied), false));
+    assert!(CAL_SAVE_UNCERTAIN_LINE.contains("same reference"));
+    assert!(CAL_ACTION_UNCERTAIN_LINE.contains("same reference"));
+    assert_eq!(CAL_MAX_VERSION, 9_007_199_254_740_991);
+}
+
+#[test]
+fn calendar_mock_lists_and_writes_succeed_and_replay() {
+    let mock = Mock::sample();
+    let page = run(mock.list_appointments(&CalQuery::default())).expect("appointments");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "appt-1");
+    assert!(page.can_schedule);
+    let announcements = run(mock.list_announcements(&CalQuery::default())).expect("announcements");
+    assert_eq!(announcements.items[0].kind, "announcement");
+    let published = run(mock.list_published_announcements()).expect("published");
+    assert_eq!(published.items[0].id, "ann-1");
+    assert_eq!(published.items[0].status, "published");
+    let hierarchy = run(mock.list_calendar_hierarchy(0, "", 200)).expect("hierarchy");
+    assert_eq!(hierarchy.people[0].name, "Ada");
+    assert_eq!(hierarchy.nodes[0].kind, "company");
+
+    let created = run(mock.create_announcement(
+        "branch-1",
+        "Title",
+        "Body",
+        "2026-12-24",
+        "2026-12-26",
+        "key-0001",
+    ))
+    .expect("create announcement");
+    assert_eq!(created.status, "draft");
+    assert_eq!(created.version, 1);
+    let updated = run(mock.update_announcement(
+        "ann-1",
+        2,
+        CalAnnouncementStatus::Published,
+        "branch-1",
+        "Title",
+        "Body",
+        "2026-12-24",
+        "2026-12-26",
+        "key-0002",
+    ))
+    .expect("update announcement");
+    assert_eq!(updated.version, 3);
+    assert_eq!(updated.status, "published");
+
+    let draft = appointment_draft(
+        "Planning",
+        "",
+        "2026-12-02T09:00",
+        "2026-12-02T10:00",
+        "",
+        "",
+        false,
+        "UTC",
+        "",
+        "",
+        true,
+        Vec::new(),
+    )
+    .expect("draft");
+    let first = run(mock.create_appointment(&draft, "key-0003")).expect("first");
+    let second = run(mock.create_appointment(&draft, "key-0003")).expect("replay");
+    assert_eq!(first, second);
+    assert_eq!(first.status, "scheduled");
+    let responded = run(mock.respond_appointment(
+        "appt-1",
+        3,
+        CalResponse::Declined,
+        None,
+        CalScope::Series,
+        "key-0004",
+    ))
+    .expect("respond");
+    assert_eq!(responded.version, 4);
+    let scoped = run(mock.set_appointment_status(
+        "appt-1",
+        4,
+        CalAppointmentStatus::Cancelled,
+        Some("2026-12-02T09:00"),
+        Some(CalScope::Single),
+        "key-0005",
+    ))
+    .expect("scoped status");
+    assert_eq!(scoped.status, "scheduled");
+}
+
+#[test]
+fn calendar_mock_forbidden_fails_closed() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(AppsError::Forbidden("no role".to_owned()));
+    let draft = appointment_draft(
+        "Planning",
+        "",
+        "2026-12-02T09:00",
+        "2026-12-02T10:00",
+        "",
+        "",
+        false,
+        "UTC",
+        "",
+        "",
+        true,
+        Vec::new(),
+    )
+    .expect("draft");
+    assert_eq!(
+        run(mock.create_appointment(&draft, "key-0006")),
+        Err(AppsError::Forbidden("no role".to_owned()))
+    );
+    assert_eq!(
+        run(mock.set_appointment_reminder("appt-1", 3, Some(15), "key-0006")),
+        Err(AppsError::Forbidden("no role".to_owned()))
+    );
+    assert_eq!(
+        run(mock.list_appointments(&CalQuery::default())),
+        Err(AppsError::Forbidden("no role".to_owned()))
+    );
+    assert_eq!(
+        run(mock.create_announcement("branch-1", "T", "B", "2026-12-24", "2026-12-26", "key-0006")),
+        Err(AppsError::Forbidden("no role".to_owned()))
+    );
+}
+
+#[test]
+fn feed_story_and_revision_rows_populated() {
+    let mock = Mock::sample();
+    let stories = run(mock.list_stories()).expect("stories");
+    assert_eq!(stories.len(), 2);
+    let row = story_row(&stories[0]);
+    assert_eq!(row.id, "story1");
+    assert_eq!(row.title, "Launch day");
+    assert_eq!(row.sub, "Ada \u{00b7} Holding");
+    assert_eq!(row.meta, "sunset \u{00b7} version 2");
+    let revisions = run(mock.list_post_revisions("post1")).expect("revisions");
+    assert_eq!(revisions.len(), 2);
+    assert_eq!(revisions[0].prior_version, 2);
+    let row = revision_row(&revisions[0]);
+    assert_eq!(row.id, "v2");
+    assert_eq!(row.title, "edit \u{00b7} version 2");
+    assert_eq!(row.sub, "Hello holding, revised");
+}
+
+#[test]
+fn http_stories_list_parse_and_shape() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"story1","authorId":"user1","authorName":"Ada","title":"Launch day","body":"We shipped.","theme":"sunset","audience":"Holding","version":2,"createdAt":40},{"id":"story2","authorId":"user2","authorName":"Bo","title":"Branch news","body":"Opens Saturday.","theme":"sky","audience":"Branch","version":1,"createdAt":50}],"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let stories = run(port.list_stories()).expect("stories");
+    assert_eq!(stories.len(), 2);
+    assert_eq!(stories[0].title, "Launch day");
+    assert_eq!(stories[0].version, 2);
+    assert_eq!(stories[1].audience, "Branch");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stories"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_stories_malformed_rows_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"story1","authorId":"user1","authorName":"Ada","title":"Launch day","body":"We shipped.","theme":"neon","audience":"Holding","version":2,"createdAt":40}]}"#,
+    );
+    let port = http(rec);
+    assert!(matches!(
+        run(port.list_stories()),
+        Err(AppsError::Unavailable(_))
+    ));
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"story1","authorId":"user1","authorName":"Ada","title":"Launch day","body":"We shipped.","theme":"sage","audience":"Holding","createdAt":40}]}"#,
+    );
+    let port = http(rec);
+    assert!(matches!(
+        run(port.list_stories()),
+        Err(AppsError::Unavailable(_))
+    ));
+    let rec = Rec::new(200, r#"{"data":{"items":[]}}"#);
+    let port = http(rec);
+    assert!(matches!(
+        run(port.list_stories()),
+        Err(AppsError::Unavailable(_))
+    ));
+}
+
+#[test]
+fn http_publish_story_shape_receipt_and_replay() {
+    let rec = Rec::postable(
+        201,
+        r#"{"data":{"id":"story-9","version":1,"status":"published"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.publish_story(
+        "  Launch day  ",
+        "  We shipped.  ",
+        StoryAudience::Branch,
+        StoryTheme::Plum,
+        "key-00000001",
+    ))
+    .expect("story receipt");
+    assert_eq!(done.id, "story-9");
+    assert_eq!(done.version, 1);
+    assert_eq!(done.status, "published");
+    let again = run(port.publish_story(
+        "  Launch day  ",
+        "  We shipped.  ",
+        StoryAudience::Branch,
+        StoryTheme::Plum,
+        "key-00000001",
+    ))
+    .expect("story replay receipt");
+    assert_eq!(again.id, "story-9");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stories"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-00000001"));
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-00000001"));
+    assert_eq!(header(&calls[0].2, "origin"), Some("http://127.0.0.1:4100"));
+    let sent = sent_body(&calls);
+    assert_eq!(sent["title"], "Launch day");
+    assert_eq!(sent["body"], "We shipped.");
+    assert_eq!(sent["audience"], "branch");
+    assert_eq!(sent["theme"], "plum");
+}
+
+#[test]
+fn http_archive_story_versioned_receipt() {
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"story1","version":3,"status":"archived"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.archive_story("story1", 2, "key-00000001")).expect("archive receipt");
+    assert_eq!(done.id, "story1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.status, "archived");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stories/story1/archive"
+    );
+    assert_eq!(sent_body(&calls)["expectedVersion"], 2);
+    let stale = Rec::postable(
+        200,
+        r#"{"data":{"id":"story1","version":2,"status":"archived"}}"#,
+    );
+    let port = http(stale);
+    assert!(matches!(
+        run(port.archive_story("story1", 2, "key-00000001")),
+        Err(AppsError::Unavailable(_))
+    ));
+}
+
+#[test]
+fn http_revisions_parse_and_not_found() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"prior_version":2,"action":"edit","body":"Hello holding, revised","created_at":15},{"prior_version":1,"action":"publish","body":"Hello holding","created_at":10}]}"#,
+    );
+    let port = http(rec.clone());
+    let revisions = run(port.list_post_revisions("post1")).expect("revisions");
+    assert_eq!(revisions.len(), 2);
+    assert_eq!(revisions[0].prior_version, 2);
+    assert_eq!(revisions[0].action, "edit");
+    assert_eq!(revisions[1].body, "Hello holding");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/feed/post1/revisions"
+    );
+    let missing = Rec::new(
+        404,
+        r#"{"error":{"code":"POST_NOT_FOUND","message":"unavailable"}}"#,
+    );
+    let port = http(missing);
+    assert_eq!(
+        run(port.list_post_revisions("post1")),
+        Err(AppsError::NotFound)
+    );
+    let malformed = Rec::new(
+        200,
+        r#"{"data":[{"prior_version":0,"action":"edit","body":"x","created_at":1}]}"#,
+    );
+    let port = http(malformed);
+    assert!(matches!(
+        run(port.list_post_revisions("post1")),
+        Err(AppsError::Unavailable(_))
+    ));
+}
+
+#[test]
+fn http_post_edit_retract_hide_receipts() {
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"post1","version":4,"status":"published"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.edit_post("post1", 3, "  Edited body  ", "key-00000001"))
+        .expect("edit receipt");
+    assert_eq!(done.version, 4);
+    assert_eq!(done.status, "published");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/feed/post1/actions"
+    );
+    let sent = sent_body(&calls);
+    assert_eq!(sent["action"], "edit");
+    assert_eq!(sent["expectedVersion"], 3);
+    assert_eq!(sent["body"], "Edited body");
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"post1","version":4,"status":"archived"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.retract_post("post1", "key-00000001")).expect("retract receipt");
+    assert_eq!(done.status, "archived");
+    let calls = rec.calls();
+    let sent = sent_body(&calls);
+    assert_eq!(sent["action"], "retract");
+    assert!(sent.get("expectedVersion").is_none());
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"post1","version":3,"status":"moderated"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.hide_post("post1", "key-00000001")).expect("hide receipt");
+    assert_eq!(done.status, "moderated");
+    let calls = rec.calls();
+    assert_eq!(sent_body(&calls)["action"], "hide");
+}
+
+#[test]
+fn http_comment_edit_remove_receipts() {
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"c1","version":2,"status":"published"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.edit_comment("post1", "c1", "  Fixed typo  ", "key-00000001"))
+        .expect("comment edit receipt");
+    assert_eq!(done.id, "c1");
+    assert_eq!(done.status, "published");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/feed/post1/comments/c1/actions"
+    );
+    let sent = sent_body(&calls);
+    assert_eq!(sent["action"], "edit");
+    assert_eq!(sent["body"], "Fixed typo");
+    assert!(sent.get("expectedVersion").is_none());
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"c1","version":2,"status":"tombstoned"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.remove_comment("post1", "c1", "key-00000001"))
+        .expect("comment remove receipt");
+    assert_eq!(done.status, "tombstoned");
+    let calls = rec.calls();
+    assert_eq!(sent_body(&calls)["action"], "remove");
+}
+
+#[test]
+fn http_report_and_topic_follow_receipts() {
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"post1","version":1,"status":"reported"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.report_post("post1", "  Spam links  ", "key-00000001"))
+        .expect("report receipt");
+    assert_eq!(done.version, 1);
+    assert_eq!(done.status, "reported");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/feed/post1/reports"
+    );
+    assert_eq!(sent_body(&calls)["reason"], "Spam links");
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"safety","version":1,"status":"followed"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.set_topic_follow(" Safety ", true, "key-00000001"))
+        .expect("topic follow receipt");
+    assert_eq!(done.id, "safety");
+    assert_eq!(done.status, "followed");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/topics/safety/follows"
+    );
+    assert_eq!(sent_body(&calls)["active"], true);
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"safety","version":2,"status":"unfollowed"}}"#,
+    );
+    let port = http(rec);
+    let done = run(port.set_topic_follow("safety", false, "key-00000001"))
+        .expect("topic unfollow receipt");
+    assert_eq!(done.status, "unfollowed");
+}
+
+#[test]
+fn http_feed_writes_validation_makes_no_calls() {
+    macro_rules! check {
+        ($call:expr) => {{
+            let rec = Rec::postable(
+                200,
+                r#"{"data":{"id":"x","version":1,"status":"published"}}"#,
+            );
+            let port = http(rec.clone());
+            let result = $call(&port);
+            assert!(
+                matches!(result, Err(AppsError::Invalid(_))),
+                "expected local invalid, got {result:?}"
+            );
+            assert!(rec.calls().is_empty(), "validation must not call transport");
+        }};
+    }
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.publish_story("", "Body", StoryAudience::Holding, StoryTheme::Sage, "key-00000001"))
+            .map(|_| FeedActionReceipt { id: "x".into(), version: 1, status: "published".into() })
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.publish_story(
+            &"\u{1f600}".repeat(81),
+            "Body",
+            StoryAudience::Holding,
+            StoryTheme::Sage,
+            "key-00000001",
+        ))
+        .map(|_| FeedActionReceipt { id: "x".into(), version: 1, status: "published".into() })
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.publish_story("Title", "   ", StoryAudience::Holding, StoryTheme::Sage, "key-00000001"))
+            .map(|_| FeedActionReceipt { id: "x".into(), version: 1, status: "published".into() })
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.publish_story(
+            "Title",
+            &"x".repeat(501),
+            StoryAudience::Holding,
+            StoryTheme::Sage,
+            "key-00000001",
+        ))
+        .map(|_| FeedActionReceipt { id: "x".into(), version: 1, status: "published".into() })
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.archive_story("story1", 0, "key-00000001"))
+            .map(|_| FeedActionReceipt { id: "x".into(), version: 1, status: "published".into() })
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.archive_story("", 1, "key-00000001"))
+            .map(|_| FeedActionReceipt { id: "x".into(), version: 1, status: "published".into() })
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.edit_post("post1", 0, "Body", "key-00000001"))
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.edit_post("post1", 1, "   ", "key-00000001"))
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.edit_post("post1", 1, &"x".repeat(3001), "key-00000001"))
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.retract_post("", "key-00000001"))
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.hide_post("post1", "short"))
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.edit_comment("post1", "c1", "   ", "key-00000001"))
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.edit_comment("post1", "c1", &"x".repeat(10_001), "key-00000001"))
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.remove_comment("post1", "", "key-00000001"))
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.report_post("post1", "   ", "key-00000001"))
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.report_post("post1", &"x".repeat(2001), "key-00000001"))
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.set_topic_follow("", true, "key-00000001"))
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.set_topic_follow("-bad", true, "key-00000001"))
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.set_topic_follow("Bad Tag!", true, "key-00000001"))
+    });
+    check!(|p: &HttpAppsPort<Rec>| {
+        run(p.set_topic_follow(&"x".repeat(41), true, "key-00000001"))
+    });
+}
+
+#[test]
+fn http_feed_writes_forbidden_and_mismatch() {
+    let rec = Rec::postable(
+        403,
+        r#"{"error":{"code":"COMMENT_AUTHOR_REQUIRED","message":"Only the current author can edit this comment."}}"#,
+    );
+    let port = http(rec);
+    assert_eq!(
+        run(port.edit_comment("post1", "c1", "Body", "key-00000001")),
+        Err(AppsError::Forbidden(
+            "Only the current author can edit this comment.".to_owned()
+        ))
+    );
+    let rec = Rec::postable(
+        403,
+        r#"{"error":{"code":"MEMBERSHIP_REQUIRED","message":"No access"}}"#,
+    );
+    let port = http(rec);
+    assert_eq!(
+        run(port.report_post("post1", "Spam", "key-00000001")),
+        Err(AppsError::Unauthorized)
+    );
+    let rec = Rec::postable(
+        409,
+        r#"{"error":{"code":"POST_CONTENT_CHANGED","message":"changed"}}"#,
+    );
+    let port = http(rec);
+    assert_eq!(
+        run(port.edit_post("post1", 3, "Body", "key-00000001")),
+        Err(AppsError::Conflict("changed".to_owned()))
+    );
+    for body in [
+        r#"{"data":{"id":"post1","version":4,"status":"draft"}}"#,
+        r#"{"data":{"id":"post2","version":4,"status":"published"}}"#,
+        r#"{"data":{"id":"post1","version":3,"status":"published"}}"#,
+        r#"{"data":{"id":"post1","status":"published"}}"#,
+    ] {
+        let rec = Rec::postable(200, body);
+        let port = http(rec);
+        assert!(
+            matches!(
+                run(port.edit_post("post1", 3, "Body", "key-00000001")),
+                Err(AppsError::Unavailable(_))
+            ),
+            "mismatch must fail closed: {body}"
+        );
+    }
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"story-9","version":2,"status":"published"}}"#,
+    );
+    let port = http(rec);
+    assert!(matches!(
+        run(port.publish_story(
+            "Title",
+            "Body",
+            StoryAudience::Holding,
+            StoryTheme::Sage,
+            "key-00000001",
+        )),
+        Err(AppsError::Unavailable(_))
+    ));
+    let rec = Rec::post_unavailable("connection refused");
+    let port = http(rec);
+    assert_eq!(
+        run(port.set_topic_follow("safety", true, "key-00000001")),
+        Err(AppsError::Unavailable("connection refused".to_owned()))
+    );
+}
+
+#[test]
+fn mock_feed_slice_roundtrip_and_failures() {
+    let mock = Mock::sample();
+    let published = run(mock.publish_story(
+        "Title",
+        "Body",
+        StoryAudience::Holding,
+        StoryTheme::Sage,
+        "key-0001",
+    ))
+    .expect("publish story");
+    assert_eq!(published.status, "published");
+    let archived = run(mock.archive_story("story1", 2, "key-0001")).expect("archive story");
+    assert_eq!(archived.version, 3);
+    assert_eq!(archived.status, "archived");
+    let edited = run(mock.edit_post("post1", 3, "Body", "key-0001")).expect("edit post");
+    assert_eq!(edited.version, 4);
+    assert_eq!(run(mock.retract_post("post1", "key-0001")).expect("retract").status, "archived");
+    assert_eq!(run(mock.hide_post("post1", "key-0001")).expect("hide").status, "moderated");
+    assert_eq!(
+        run(mock.edit_comment("post1", "c1", "Body", "key-0001")).expect("edit comment").status,
+        "published"
+    );
+    assert_eq!(
+        run(mock.remove_comment("post1", "c1", "key-0001")).expect("remove comment").status,
+        "tombstoned"
+    );
+    assert_eq!(
+        run(mock.report_post("post1", "Spam", "key-0001")).expect("report").status,
+        "reported"
+    );
+    assert_eq!(
+        run(mock.set_topic_follow("Safety", true, "key-0001")).expect("topic").id,
+        "safety"
+    );
+    let denied = AppsError::Forbidden("no role".to_owned());
+    let mock = failing_mock(denied.clone());
+    assert_eq!(run(mock.list_stories()), Err(denied.clone()));
+    assert_eq!(run(mock.list_post_revisions("post1")), Err(denied.clone()));
+    assert_eq!(
+        run(mock.publish_story("T", "B", StoryAudience::Holding, StoryTheme::Sage, "key-0001")),
+        Err(denied.clone())
+    );
+    assert_eq!(run(mock.archive_story("story1", 2, "key-0001")), Err(denied.clone()));
+    assert_eq!(run(mock.edit_post("post1", 3, "B", "key-0001")), Err(denied.clone()));
+    assert_eq!(run(mock.retract_post("post1", "key-0001")), Err(denied.clone()));
+    assert_eq!(run(mock.hide_post("post1", "key-0001")), Err(denied.clone()));
+    assert_eq!(run(mock.edit_comment("post1", "c1", "B", "key-0001")), Err(denied.clone()));
+    assert_eq!(run(mock.remove_comment("post1", "c1", "key-0001")), Err(denied.clone()));
+    assert_eq!(run(mock.report_post("post1", "Spam", "key-0001")), Err(denied.clone()));
+    assert_eq!(run(mock.set_topic_follow("safety", true, "key-0001")), Err(denied));
+}
+
+#[test]
+fn feed_draft_lock_and_intent_matrix() {
+    assert_eq!(
+        story_draft("  Title  ", "  Body  "),
+        Ok(("Title".to_owned(), "Body".to_owned()))
+    );
+    assert!(story_draft("", "Body").is_err());
+    assert!(story_draft("Title", "   ").is_err());
+    assert!(story_draft(&"\u{1f600}".repeat(81), "Body").is_err());
+    assert!(story_draft("Title", &"x".repeat(501)).is_err());
+    assert_eq!(
+        story_draft(&"\u{1f600}".repeat(80), &"x".repeat(500)).map(|(t, b)| {
+            (t.chars().count(), b.chars().count())
+        }),
+        Ok((80, 500))
+    );
+    assert_eq!(report_draft("  Spam  "), Ok("Spam".to_owned()));
+    assert!(report_draft("   ").is_err());
+    assert!(report_draft(&"x".repeat(2001)).is_err());
+    assert_eq!(post_record_draft("  Body  "), Ok("Body".to_owned()));
+    assert!(post_record_draft("").is_err());
+    assert!(post_record_draft(&"x".repeat(3001)).is_err());
+    assert_eq!(comment_record_draft("  Body  "), Ok("Body".to_owned()));
+    assert!(comment_record_draft("").is_err());
+    assert!(comment_record_draft(&"x".repeat(10_001)).is_err());
+    assert_eq!(tag_draft(" Safety "), Ok("safety".to_owned()));
+    assert_eq!(tag_draft("a-b_c9"), Ok("a-b_c9".to_owned()));
+    assert!(tag_draft("").is_err());
+    assert!(tag_draft("-bad").is_err());
+    assert!(tag_draft("Bad Tag!").is_err());
+    assert!(tag_draft(&"x".repeat(41)).is_err());
+    assert_eq!(topic_follow_line("safety", true), "Following #safety.");
+    assert_eq!(topic_follow_line("safety", false), "Unfollowed #safety.");
+    assert_eq!(post_record_line(PostRecordKind::Edit), "Post updated.");
+    assert_eq!(post_record_line(PostRecordKind::Retract), "Post retracted.");
+    assert_eq!(post_record_line(PostRecordKind::Hide), "Post hidden from the team.");
+    assert_eq!(comment_record_line(CommentRecordKind::Edit), "Comment updated.");
+    assert_eq!(comment_record_line(CommentRecordKind::Remove), "Comment removed.");
+    let down = AppsError::Unavailable("down".to_owned());
+    let held_story = StoryIntent {
+        title: "Title".to_owned(),
+        body: "Body".to_owned(),
+        audience: StoryAudience::Holding,
+        theme: StoryTheme::Sage,
+    };
+    assert!(same_story_intent(
+        &held_story,
+        "Title",
+        "Body",
+        StoryAudience::Holding,
+        StoryTheme::Sage
+    ));
+    assert!(!same_story_intent(
+        &held_story,
+        "Title",
+        "Body",
+        StoryAudience::Branch,
+        StoryTheme::Sage
+    ));
+    assert!(story_locked(Some(&held_story), "key-0001", Some(&down), false));
+    assert!(story_locked(Some(&held_story), "key-0001", None, true));
+    assert!(!story_locked(
+        Some(&held_story),
+        "key-0001",
+        Some(&AppsError::Forbidden("no".to_owned())),
+        false
+    ));
+    assert!(!story_locked(Some(&held_story), "", Some(&down), true));
+    assert!(!story_locked(None, "key-0001", Some(&down), true));
+    let held_archive = StoryArchiveIntent {
+        id: "story1".to_owned(),
+        expected_version: 2,
+    };
+    assert!(same_story_archive_intent(&held_archive, "story1", 2));
+    assert!(!same_story_archive_intent(&held_archive, "story1", 3));
+    assert!(story_archive_locked(
+        Some(&held_archive),
+        "key-0001",
+        Some(&down),
+        false
+    ));
+    let held_post = PostRecordIntent {
+        id: "post1".to_owned(),
+        kind: PostRecordKind::Edit,
+        expected_version: Some(3),
+        body: "Body".to_owned(),
+    };
+    assert!(same_post_record_intent(
+        &held_post,
+        "post1",
+        PostRecordKind::Edit,
+        Some(3),
+        "Body"
+    ));
+    assert!(same_post_record_intent(
+        &held_post,
+        "post1",
+        PostRecordKind::Retract,
+        None,
+        "anything"
+    ) == false);
+    assert!(post_record_locked(
+        Some(&held_post),
+        "key-0001",
+        Some(&down),
+        false
+    ));
+    let held_comment = CommentRecordIntent {
+        post_id: "post1".to_owned(),
+        comment_id: "c1".to_owned(),
+        kind: CommentRecordKind::Edit,
+        body: "Body".to_owned(),
+    };
+    assert!(same_comment_record_intent(
+        &held_comment,
+        "post1",
+        "c1",
+        CommentRecordKind::Edit,
+        "Body"
+    ));
+    assert!(!same_comment_record_intent(
+        &held_comment,
+        "post1",
+        "c1",
+        CommentRecordKind::Edit,
+        "Changed"
+    ));
+    assert!(comment_record_locked(
+        Some(&held_comment),
+        "key-0001",
+        Some(&down),
+        false
+    ));
+    let held_report = ReportIntent {
+        post_id: "post1".to_owned(),
+        reason: "Spam".to_owned(),
+    };
+    assert!(same_report_intent(&held_report, "post1", "Spam"));
+    assert!(!same_report_intent(&held_report, "post1", "Other"));
+    assert!(report_locked(Some(&held_report), "key-0001", Some(&down), false));
+    let held_topic = TopicFollowIntent {
+        tag: "safety".to_owned(),
+        active: true,
+    };
+    assert!(same_topic_follow_intent(&held_topic, "safety", true));
+    assert!(!same_topic_follow_intent(&held_topic, "safety", false));
+    assert!(topic_follow_locked(
+        Some(&held_topic),
+        "key-0001",
+        Some(&down),
+        false
+    ));
+    assert!(!topic_follow_locked(
+        Some(&held_topic),
+        "key-0001",
+        Some(&AppsError::Invalid("bad".to_owned())),
+        false
+    ));
+}
+
+#[test]
+fn executive_draft_validates_dates_span_and_currency() {
+    let ok = executive_draft(" 2026-01-01 ", "2026-12-31", " THB ").expect("draft");
+    assert_eq!(ok.from, "2026-01-01");
+    assert_eq!(ok.currency, "THB");
+    assert!(executive_draft("2026-13-01", "2026-12-31", "THB").is_err());
+    assert!(executive_draft("2026-02-30", "2026-12-31", "THB").is_err());
+    assert!(executive_draft("2026-12-31", "2026-01-01", "THB").is_err());
+    assert!(executive_draft("2026-01-01", "2027-01-03", "THB").is_err());
+    assert!(executive_draft("2026-01-01", "2026-12-31", "thb").is_err());
+    assert!(executive_draft("2026-01-01", "2026-12-31", "TH").is_err());
+    assert!(executive_draft("", "2026-12-31", "THB").is_err());
+    assert!(executive_draft("2026-01-01", "2027-01-02", "USD").is_ok());
+}
+
+#[test]
+fn mock_executive_list_view_and_data_roundtrip() {
+    let mock = Mock::sample();
+    let library = run(mock.list_executive_reports()).expect("library");
+    assert!(library.can_create);
+    assert!(library.eligible);
+    assert_eq!(library.access_setup[0].name, "Prim");
+    let rows = executive_rows(&library);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "report-1");
+    assert_eq!(rows[0].title, "Owner title");
+    assert_eq!(rows[0].sub, "Quarterly sales");
+    assert_eq!(rows[0].meta, "2 widgets");
+    let report = run(mock.get_executive_report("report-1"))
+        .expect("report read")
+        .expect("report present");
+    assert!(report.owner);
+    assert!(report.can_edit);
+    assert!(report.can_share);
+    assert!(!report.locked_filters);
+    assert_eq!(report.version, 4);
+    assert_eq!(report.shares[0].recipient_id, "viewer-1");
+    assert_eq!(report.shares[0].widget_ids, vec!["w1".to_owned()]);
+    assert_eq!(report.revisions[0].version, 3);
+    let widget = executive_widget_row(&report.definition.widgets[1]);
+    assert_eq!(widget.sub, "available-stock · warehouse");
+    assert_eq!(
+        executive_widget_sub(&report.definition.widgets[0]),
+        "invoiced-sales"
+    );
+    let absent = run(mock.get_executive_report("gone")).expect("missing read");
+    assert_eq!(absent, None);
+    let data = run(mock.get_executive_data("report-1", None)).expect("data read");
+    assert_eq!(data.mode, "owner");
+    assert_eq!(data.version, 4);
+    assert_eq!(data.share_version, 0);
+    assert_eq!(
+        executive_value_text(&data.metrics["invoiced-sales"]),
+        "{\"total\":1500}"
+    );
+    assert!(data.comparisons.contains_key("w2"));
+    assert!(data.documents.contains_key("w3"));
+    assert_eq!(
+        run(mock.get_executive_data("gone", None)),
+        Err(AppsError::NotFound)
+    );
+    let filters = ExecutiveFilters {
+        from: "2026-02-01".to_owned(),
+        to: "2026-03-31".to_owned(),
+        currency: "USD".to_owned(),
+    };
+    let ranged = run(mock.get_executive_data("report-1", Some(&filters))).expect("ranged data");
+    assert_eq!(ranged.mode, "owner");
+}
+
+#[test]
+fn mock_executive_failures_map_without_success() {
+    for error in [
+        AppsError::Forbidden("role denied".to_owned()),
+        AppsError::Unavailable("down".to_owned()),
+        AppsError::Unauthorized,
+    ] {
+        let mut mock = Mock::sample();
+        mock.fail = Some(error.clone());
+        assert_eq!(run(mock.list_executive_reports()), Err(error.clone()));
+        assert_eq!(run(mock.get_executive_report("report-1")), Err(error.clone()));
+        assert_eq!(
+            run(mock.get_executive_data("report-1", None)),
+            Err(error)
+        );
+    }
+}
+
+#[test]
+fn executive_max_version_matches_shared_bound() {
+    assert_eq!(EXECUTIVE_MAX_VERSION, 9_007_199_254_740_991);
 }

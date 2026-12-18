@@ -922,11 +922,15 @@ pub fn Calendar(port: Arc<dyn AppsPort>, holding_slug: String, offset_min: i32) 
     });
     let current = key_stamp.read().clone();
     let shown_now = shown.read().clone();
+    let got_page = page.read().clone();
     let fresh = match &shown_now {
         Some((stamp, loaded)) if *stamp == current => Some(loaded.clone()),
-        _ => None,
+        _ => match &got_page {
+            Some((stamp, Ok(loaded))) if *stamp == current => Some(loaded.clone()),
+            _ => None,
+        },
     };
-    let fail = match &*page.read() {
+    let fail = match &got_page {
         Some((stamp, Err(error))) if *stamp == current => Some(error.clone()),
         _ => None,
     };
