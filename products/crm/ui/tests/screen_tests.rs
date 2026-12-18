@@ -6,7 +6,8 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_crm_product_ui::port::{
     Activity, ActivityChange, ActivityCreate, ActivityPage, CaptureBranch, CaptureCampaign,
     CaptureContext, CrmError, CrmPort, Fut, HttpCrmPort, Lead, LeadCreate, LeadPage, LeadQualify,
-    OpportunityChange, activity_change_key, activity_key, command_key, lead_create_key,
+    LeadReassign, OpportunityChange, activity_change_key, activity_key, command_key,
+    lead_create_key, qualify_key, reassign_key,
 };
 use erpx_crm_product_ui::screens::{
     activities_lead, activity_rows, build_lead_create, campaign_label, capture_block, error_line,
@@ -2147,6 +2148,435 @@ fn http_create_lead_transport_error_is_unavailable_and_retryable() {
     let rec = PostRec::down("connection refused");
     let port = http_post(rec.clone());
     let err = run(port.create_lead(&lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("transport failure must fail");
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+fn opp_win(intent: &str) -> OpportunityChange {
+    OpportunityChange {
+        action: "win".to_owned(),
+        expected_version: 1,
+        lead_version: 2,
+        quote_id: None,
+        quote_version: None,
+        loss_reason: None,
+        sales_id: Some("sales-1".to_owned()),
+        sales_version: Some(3),
+        reservation_id: None,
+        property_id: None,
+        reason: "Customer confirmed order".to_owned(),
+        intent: intent.to_owned(),
+    }
+}
+
+#[test]
+fn http_win_opportunity_request_shape_and_receipt() {
+    let change = opp_win("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"opp1","version":2,"leadVersion":3,"stage":"won"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.change_opportunity("lead1", &change)).expect("win receipt");
+    assert_eq!(receipt.id, "opp1");
+    assert_eq!(receipt.version, 2);
+    assert_eq!(receipt.lead_version, 3);
+    assert_eq!(receipt.stage, "won");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/leads/lead1/opportunity/changes"
+    );
+    for want in [
+        "\"action\":\"win\"",
+        "\"expectedVersion\":1",
+        "\"leadVersion\":2",
+        "\"salesId\":\"sales-1\"",
+        "\"salesVersion\":3",
+        "\"reason\":\"Customer confirmed order\"",
+    ] {
+        assert!(calls[0].0.contains(want), "{want}");
+    }
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(command_key("lead1", &change).as_str())
+    );
+}
+
+#[test]
+fn http_win_opportunity_validation_never_calls_transport() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"opp1","version":2,"leadVersion":3,"stage":"won"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let mut unlinked = opp_win("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    unlinked.sales_id = None;
+    let err = run(port.change_opportunity("lead1", &unlinked))
+        .expect_err("win without sales order must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a valid linked sales order.".to_owned())
+    );
+    let mut unversioned = opp_win("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    unversioned.sales_version = None;
+    let err = run(port.change_opportunity("lead1", &unversioned))
+        .expect_err("win without sales version must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a valid linked sales order.".to_owned())
+    );
+    let err = run(port.change_opportunity("lead1", &opp_win("")))
+        .expect_err("bad intent must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a valid opportunity intent.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_win_opportunity_forbidden_maps_to_denied() {
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"CRM_PERMISSION_REQUIRED","message":"Only the assigned salesperson can close this opportunity."}}"#,
+    ));
+    let err = run(port.change_opportunity("lead1", &opp_win("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        CrmError::Denied(
+            "Only the assigned salesperson can close this opportunity.".to_owned()
+        )
+    );
+    assert!(!retryable(&err));
+}
+
+#[test]
+fn http_command_sends_derived_idempotency_key_once_despite_stale_header() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":3,"opportunityId":"opportunity-1"},"context":{}}"#,
+    );
+    let port = HttpCrmPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("idempotency-key".to_owned(), "stale-key".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    run(port.qualify_lead("lead1", &qualify)).expect("qualify receipt");
+    let calls = rec.calls();
+    let keys: Vec<&str> = calls[0]
+        .2
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(keys, vec![qualify_key("lead1", &qualify).as_str()]);
+}
+
+#[test]
+fn http_create_lead_replay_reuses_key_body_and_receipt() {
+    let create = lead_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let body = format!(
+        r#"{{"data":{{"id":"lead-{}","version":1}},"context":{{}}}}"#,
+        lead_create_key(&create)
+    );
+    let rec = PostRec::new(200, &body);
+    let port = http_post(rec.clone());
+    let first = run(port.create_lead(&create)).expect("first receipt");
+    let replay = run(port.create_lead(&create)).expect("replay receipt");
+    assert_eq!(first, replay);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(lead_create_key(&create).as_str())
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+}
+
+#[test]
+fn http_qualify_lead_replay_reuses_key_body_and_receipt() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":3,"opportunityId":"opportunity-1"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let first = run(port.qualify_lead("lead1", &qualify)).expect("first receipt");
+    let replay = run(port.qualify_lead("lead1", &qualify)).expect("replay receipt");
+    assert_eq!(first, replay);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(qualify_key("lead1", &qualify).as_str())
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+}
+
+#[test]
+fn http_create_activity_replay_reuses_key_body_and_receipt() {
+    let create = act_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let body = format!(
+        r#"{{"data":{{"id":"crm-activity-{}","version":1,"status":"open"}},"context":{{}}}}"#,
+        activity_key(&create)
+    );
+    let rec = PostRec::new(200, &body);
+    let port = http_post(rec.clone());
+    let first = run(port.create_activity(&create)).expect("first receipt");
+    let replay = run(port.create_activity(&create)).expect("replay receipt");
+    assert_eq!(first, replay);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(activity_key(&create).as_str())
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+}
+
+#[test]
+fn http_change_activity_replay_reuses_key_body_and_receipt() {
+    let change = act_change("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"act1","version":2,"status":"completed"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let first = run(port.change_activity("act1", &change)).expect("first receipt");
+    let replay = run(port.change_activity("act1", &change)).expect("replay receipt");
+    assert_eq!(first, replay);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(activity_change_key("act1", &change).as_str())
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+}
+
+#[test]
+fn http_win_opportunity_replay_reuses_key_body_and_receipt() {
+    let change = opp_win("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"opp1","version":2,"leadVersion":3,"stage":"won"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let first = run(port.change_opportunity("lead1", &change)).expect("first receipt");
+    let replay = run(port.change_opportunity("lead1", &change)).expect("replay receipt");
+    assert_eq!(first, replay);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(command_key("lead1", &change).as_str())
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+}
+
+fn reassign(intent: &str) -> LeadReassign {
+    LeadReassign {
+        owner_id: "user-2".to_owned(),
+        due_date: "2026-03-01".to_owned(),
+        expected_version: 2,
+        reason: "Owner left the region".to_owned(),
+        intent: intent.to_owned(),
+    }
+}
+
+#[test]
+fn http_get_opportunity_parses_recipients_and_owner() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"lead1","status":"open","stage":null,"opportunity_id":null,"version":2,"owner_id":"user-1","account_customer_id":"customer-1"},"companyCurrency":"THB","canAct":false,"canManage":true,"customers":[],"recipients":[{"id":"user-1","name":"Somsri"},{"id":"user-2","name":"Niran"}]},"context":{}}"#,
+    );
+    let port = http(rec);
+    let got = run(port.get_opportunity("lead1")).expect("opportunity");
+    let opp = got.expect("some opportunity");
+    assert_eq!(opp.owner_id.as_deref(), Some("user-1"));
+    assert_eq!(opp.recipients.len(), 2);
+    assert_eq!(opp.recipients[1].id, "user-2");
+    assert_eq!(opp.recipients[1].name, "Niran");
+    assert_eq!(opp.can_manage, Some(true));
+}
+
+#[test]
+fn http_reassign_lead_request_shape_and_receipt() {
+    let change = reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":3,"opportunityId":null},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.reassign_lead("lead1", &change)).expect("reassign receipt");
+    assert_eq!(receipt.id, "lead1");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/leads/lead1/changes"
+    );
+    for want in [
+        "\"action\":\"reassign\"",
+        "\"expectedVersion\":2",
+        "\"ownerId\":\"user-2\"",
+        "\"dueDate\":\"2026-03-01\"",
+        "\"reason\":\"Owner left the region\"",
+    ] {
+        assert!(calls[0].0.contains(want), "{want}");
+    }
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(reassign_key("lead1", &change).as_str())
+    );
+}
+
+#[test]
+fn http_reassign_lead_validation_never_calls_transport() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":3,"opportunityId":null},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let mut blank_owner = reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    blank_owner.owner_id = "  ".to_owned();
+    let err = run(port.reassign_lead("lead1", &blank_owner)).expect_err("blank owner must fail");
+    assert_eq!(err, CrmError::Invalid("Use a valid owner.".to_owned()));
+    let mut bad_date = reassign("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    bad_date.due_date = "2026-02-30".to_owned();
+    let err = run(port.reassign_lead("lead1", &bad_date)).expect_err("bad date must fail");
+    assert_eq!(err, CrmError::Invalid("Use a valid due date.".to_owned()));
+    let mut short_reason = reassign("cccccccccccccccccccccccccccccccc");
+    short_reason.reason = "no".to_owned();
+    let err = run(port.reassign_lead("lead1", &short_reason)).expect_err("short reason must fail");
+    assert_eq!(err, CrmError::Invalid("Use a bounded reason.".to_owned()));
+    let mut unversioned = reassign("dddddddddddddddddddddddddddddddd");
+    unversioned.expected_version = 0;
+    let err = run(port.reassign_lead("lead1", &unversioned)).expect_err("bad version must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a positive expected version.".to_owned())
+    );
+    let err = run(port.reassign_lead("lead1", &reassign(""))).expect_err("bad intent must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a valid reassignment intent.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_reassign_lead_forbidden_maps_to_denied() {
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"CRM_MANAGER_REQUIRED","message":"A sales manager must change ownership or reopen a closed lead."}}"#,
+    ));
+    let err = run(port.reassign_lead("lead1", &reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("forbidden must fail");
+    assert_eq!(
+        err,
+        CrmError::Denied(
+            "A sales manager must change ownership or reopen a closed lead.".to_owned()
+        )
+    );
+    assert!(!retryable(&err));
+}
+
+#[test]
+fn http_reassign_lead_stale_version_conflict_maps() {
+    let port = http_post(PostRec::new(
+        409,
+        r#"{"error":{"code":"CRM_STATE_CHANGED","message":"Review the current lead or opportunity state."}}"#,
+    ));
+    let err = run(port.reassign_lead("lead1", &reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("stale version must fail");
+    assert_eq!(
+        err,
+        CrmError::Conflict("Review the current lead or opportunity state.".to_owned())
+    );
+    assert!(retryable(&err));
+}
+
+#[test]
+fn http_reassign_lead_receipt_mismatch_is_unavailable() {
+    let with_opportunity = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":3,"opportunityId":"opportunity-9"},"context":{}}"#,
+    ));
+    let err = run(
+        with_opportunity.reassign_lead("lead1", &reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+    )
+    .expect_err("reassign receipt with opportunity must fail closed");
+    assert!(matches!(err, CrmError::Unavailable(_)));
+    let wrong_version = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":2,"opportunityId":null},"context":{}}"#,
+    ));
+    let err = run(
+        wrong_version.reassign_lead("lead1", &reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+    )
+    .expect_err("stale receipt version must fail closed");
+    assert!(matches!(err, CrmError::Unavailable(_)));
+    let wrong_lead = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"lead9","version":3,"opportunityId":null},"context":{}}"#,
+    ));
+    let err = run(
+        wrong_lead.reassign_lead("lead1", &reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+    )
+    .expect_err("receipt for another lead must fail closed");
+    assert!(matches!(err, CrmError::Unavailable(_)));
+}
+
+#[test]
+fn http_reassign_lead_replay_reuses_key_body_and_receipt() {
+    let change = reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":3,"opportunityId":null},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let first = run(port.reassign_lead("lead1", &change)).expect("first receipt");
+    let replay = run(port.reassign_lead("lead1", &change)).expect("replay receipt");
+    assert_eq!(first, replay);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(reassign_key("lead1", &change).as_str())
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+}
+
+#[test]
+fn http_reassign_lead_transport_error_is_unavailable_and_retryable() {
+    let rec = PostRec::down("connection refused");
+    let port = http_post(rec.clone());
+    let err = run(port.reassign_lead("lead1", &reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
         .expect_err("transport failure must fail");
     assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
     assert!(retryable(&err));

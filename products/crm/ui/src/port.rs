@@ -77,6 +77,8 @@ pub struct Opportunity {
     pub account_customer_id: Option<String>,
     pub customers: Vec<QualifyCustomer>,
     pub company_currency: String,
+    pub owner_id: Option<String>,
+    pub recipients: Vec<ActivityRecipient>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +126,21 @@ pub struct LeadQualifyReceipt {
     pub id: String,
     pub version: i64,
     pub opportunity_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeadReassign {
+    pub owner_id: String,
+    pub due_date: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeadReassignReceipt {
+    pub id: String,
+    pub version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,6 +296,17 @@ pub trait CrmPort: Send + Sync {
         Box::pin(async move {
             Err(CrmError::Unavailable(
                 "Lead qualification is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn reassign_lead<'a>(
+        &'a self,
+        _lead_id: &'a str,
+        _reassign: &'a LeadReassign,
+    ) -> Fut<'a, LeadReassignReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Lead reassignment is unavailable in this port".into(),
             ))
         })
     }
@@ -456,6 +484,7 @@ impl<T: Transport> HttpCrmPort<T> {
         }
         let mut headers = self.send_headers();
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("idempotency-key"));
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
         headers.extend(extra.iter().cloned());
         let reply = self
@@ -612,6 +641,8 @@ fn opportunity_of(row: &Value) -> Option<Opportunity> {
         account_customer_id: opt_text(row, &["account_customer_id", "accountCustomerId"]),
         customers: Vec::new(),
         company_currency: String::new(),
+        owner_id: opt_text(row, &["owner_id", "ownerId"]),
+        recipients: Vec::new(),
     })
 }
 
@@ -631,6 +662,23 @@ fn linked_sales_of(data: &Value) -> Vec<LinkedSales> {
                         number: text_of(row, &["number"]),
                         version,
                         state: text_of(row, &["state"]),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn recipients_of(data: &Value) -> Vec<ActivityRecipient> {
+    data.get("recipients")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let id = opt_text(row, &["id"])?;
+                    Some(ActivityRecipient {
+                        id,
+                        name: text_of(row, &["name"]),
                     })
                 })
                 .collect()
@@ -770,6 +818,82 @@ pub(crate) fn qualify_receipt_matches(
         && !receipt.opportunity_id.is_empty()
         && receipt.opportunity_id.chars().count() <= 200
         && !receipt.opportunity_id.chars().any(char::is_control)
+}
+
+pub fn reassign_key(lead_id: &str, reassign: &LeadReassign) -> String {
+    let expected = reassign.expected_version.to_string();
+    shared_command_key(
+        "crm-lead-reassign",
+        &[
+            lead_id,
+            reassign.owner_id.trim(),
+            reassign.due_date.trim(),
+            &expected,
+            reassign.reason.trim(),
+            &reassign.intent,
+        ],
+    )
+}
+
+fn validate_reassign(reassign: &LeadReassign) -> Result<(), CrmError> {
+    if !(8..=64).contains(&reassign.intent.len())
+        || !reassign
+            .intent
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+    {
+        return Err(CrmError::Invalid(
+            "Use a valid reassignment intent.".into(),
+        ));
+    }
+    if reassign.expected_version < 1 {
+        return Err(CrmError::Invalid("Use a positive expected version.".into()));
+    }
+    if !valid_create_id(&reassign.owner_id) {
+        return Err(CrmError::Invalid("Use a valid owner.".into()));
+    }
+    if !valid_activity_date(reassign.due_date.trim()) {
+        return Err(CrmError::Invalid("Use a valid due date.".into()));
+    }
+    let reason_len = reassign.reason.trim().encode_utf16().count();
+    if !(3..=2_000).contains(&reason_len) {
+        return Err(CrmError::Invalid("Use a bounded reason.".into()));
+    }
+    Ok(())
+}
+
+fn reassign_receipt_of(root: &Value) -> Result<LeadReassignReceipt, CrmError> {
+    let row = root
+        .get("data")
+        .filter(|value| value.is_object())
+        .unwrap_or(root);
+    if row
+        .get("opportunityId")
+        .is_some_and(|value| !value.is_null())
+    {
+        return Err(CrmError::Unavailable(
+            "mismatched lead reassign receipt in CRM response".into(),
+        ));
+    }
+    let id = row
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| CrmError::Unavailable("missing lead id in CRM response".into()))?;
+    let version = int_of(row, &["version"]).ok_or_else(|| {
+        CrmError::Unavailable("missing lead version in CRM response".into())
+    })?;
+    Ok(LeadReassignReceipt { id, version })
+}
+
+pub(crate) fn reassign_receipt_matches(
+    receipt: &LeadReassignReceipt,
+    lead_id: &str,
+    reassign: &LeadReassign,
+) -> bool {
+    receipt.id == lead_id
+        && reassign.expected_version.checked_add(1) == Some(receipt.version)
 }
 
 pub fn lead_create_key(create: &LeadCreate) -> String {
@@ -1357,6 +1481,7 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
                     opportunity.can_manage =
                         data.get("canManage").and_then(Value::as_bool);
                     opportunity.customers = customers_of(&data);
+                    opportunity.recipients = recipients_of(&data);
                     opportunity.company_currency =
                         text_of(&data, &["companyCurrency", "company_currency"]);
                     Ok(Some(opportunity))
@@ -1443,6 +1568,43 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             if !qualify_receipt_matches(&receipt, lead_id, qualify) {
                 return Err(CrmError::Unavailable(
                     "mismatched lead qualify receipt in CRM response".into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn reassign_lead<'a>(
+        &'a self,
+        lead_id: &'a str,
+        reassign: &'a LeadReassign,
+    ) -> Fut<'a, LeadReassignReceipt> {
+        Box::pin(async move {
+            if lead_id.is_empty() {
+                return Err(CrmError::Invalid("lead id is required".into()));
+            }
+            validate_reassign(reassign)?;
+            let body = serde_json::json!({
+                "action": "reassign",
+                "expectedVersion": reassign.expected_version,
+                "ownerId": reassign.owner_id.trim(),
+                "dueDate": reassign.due_date.trim(),
+                "reason": reassign.reason.trim(),
+            })
+            .to_string();
+            let key = reassign_key(lead_id, reassign);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let suffix = format!("/leads/{}/changes", escape(lead_id));
+            let reply = self.post(&suffix, &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            let receipt = reassign_receipt_of(&root)?;
+            if !reassign_receipt_matches(&receipt, lead_id, reassign) {
+                return Err(CrmError::Unavailable(
+                    "mismatched lead reassign receipt in CRM response".into(),
                 ));
             }
             Ok(receipt)
@@ -1685,12 +1847,13 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
 mod tests {
     use super::{
         ActivityChange, ActivityCreate, ActivityReceipt, LeadCreate, LeadCreateReceipt,
-        LeadQualify, LeadQualifyReceipt, OpportunityChange, OpportunityReceipt,
-        activity_change_context_of, activity_change_key, activity_change_receipt_matches,
-        activity_create_receipt_matches, activity_key, command_key, lead_create_key,
-        lead_create_receipt_matches, opportunity_receipt_matches, qualify_key,
-        qualify_receipt_matches, valid_command_key, valid_expected_value, validate_activity,
-        validate_activity_change, validate_change, validate_lead_create, validate_qualify,
+        LeadQualify, LeadQualifyReceipt, LeadReassign, LeadReassignReceipt, OpportunityChange,
+        OpportunityReceipt, activity_change_context_of, activity_change_key,
+        activity_change_receipt_matches, activity_create_receipt_matches, activity_key,
+        command_key, lead_create_key, lead_create_receipt_matches, opportunity_receipt_matches,
+        qualify_key, qualify_receipt_matches, reassign_key, reassign_receipt_matches,
+        valid_command_key, valid_expected_value, validate_activity, validate_activity_change,
+        validate_change, validate_lead_create, validate_qualify, validate_reassign,
     };
 
     fn opp(intent: &str) -> OpportunityChange {
@@ -2061,6 +2224,62 @@ mod tests {
         let mut blank_opportunity = receipt.clone();
         blank_opportunity.opportunity_id = String::new();
         assert!(!qualify_receipt_matches(&blank_opportunity, "lead-1", &qualify));
+    }
+
+    fn reassign(intent: &str) -> LeadReassign {
+        LeadReassign {
+            owner_id: "user-2".to_owned(),
+            due_date: "2026-03-01".to_owned(),
+            expected_version: 2,
+            reason: "Owner left the region".to_owned(),
+            intent: intent.to_owned(),
+        }
+    }
+
+    #[test]
+    fn reassign_key_stable_per_intent_and_distinct_for_new_intent() {
+        let change = reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(reassign_key("lead-1", &change), reassign_key("lead-1", &change));
+        assert_ne!(
+            reassign_key("lead-1", &change),
+            reassign_key("lead-1", &reassign("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+        );
+        assert!(valid_command_key(&reassign_key("lead-1", &change)));
+    }
+
+    #[test]
+    fn reassign_validate_mirrors_server_bounds() {
+        assert!(validate_reassign(&reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).is_ok());
+        let mut bad_owner = reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        bad_owner.owner_id = "  ".to_owned();
+        assert!(validate_reassign(&bad_owner).is_err());
+        let mut long_owner = reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        long_owner.owner_id = "u".repeat(201);
+        assert!(validate_reassign(&long_owner).is_err());
+        let mut bad_date = reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        bad_date.due_date = "2026-02-30".to_owned();
+        assert!(validate_reassign(&bad_date).is_err());
+        let mut short_reason = reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        short_reason.reason = "no".to_owned();
+        assert!(validate_reassign(&short_reason).is_err());
+        let mut stale = reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        stale.expected_version = 0;
+        assert!(validate_reassign(&stale).is_err());
+        assert!(validate_reassign(&reassign("short")).is_err());
+    }
+
+    #[test]
+    fn reassign_receipt_matches_only_bound_lead_at_next_version() {
+        let change = reassign("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let receipt = LeadReassignReceipt {
+            id: "lead-1".to_owned(),
+            version: 3,
+        };
+        assert!(reassign_receipt_matches(&receipt, "lead-1", &change));
+        assert!(!reassign_receipt_matches(&receipt, "lead-2", &change));
+        let mut wrong_version = receipt.clone();
+        wrong_version.version = 2;
+        assert!(!reassign_receipt_matches(&wrong_version, "lead-1", &change));
     }
 
     fn lead_create(intent: &str) -> LeadCreate {

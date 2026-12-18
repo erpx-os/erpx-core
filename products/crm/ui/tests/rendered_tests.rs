@@ -257,6 +257,17 @@ fn sample_opp() -> Opportunity {
             name: "Acme Co".to_owned(),
         }],
         company_currency: "THB".to_owned(),
+        owner_id: Some("u1".to_owned()),
+        recipients: vec![
+            ActivityRecipient {
+                id: "u1".to_owned(),
+                name: "Somsri".to_owned(),
+            },
+            ActivityRecipient {
+                id: "u2".to_owned(),
+                name: "Niran".to_owned(),
+            },
+        ],
     }
 }
 
@@ -425,10 +436,34 @@ fn opportunity_panel_renders_stage_and_actions() {
 }
 
 #[test]
+fn opportunity_panel_reassign_is_manager_gated() {
+    let blocked = render(opportunity_root, props(Fake::sample(), "lead1"));
+    assert_has(&blocked, "Only a sales manager can change ownership");
+    assert_lacks(&blocked, "Record reassignment");
+
+    let mut manager = Fake::sample();
+    if let Some(opp) = manager.opp.as_mut() {
+        opp.can_manage = Some(true);
+    }
+    let allowed = render(opportunity_root, props(manager, "lead1"));
+    assert_has(&allowed, "Change responsibility");
+    assert_has(&allowed, "Eligible salesperson");
+    assert_has(&allowed, "Record reassignment");
+    assert_lacks(&allowed, "Only a sales manager can change ownership");
+}
+
+#[test]
 fn activity_change_panel_renders_actions() {
     let rendered = render(activity_change_root, props(Fake::sample(), "act1"));
     assert_has(&rendered, "Complete activity");
     assert_has(&rendered, "Cancel activity");
+}
+
+#[test]
+fn lead_list_capture_is_behind_drawer_trigger_until_opened() {
+    let rendered = render(lead_list_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Capture lead");
+    assert_lacks(&rendered, "Bangkok");
 }
 
 #[test]

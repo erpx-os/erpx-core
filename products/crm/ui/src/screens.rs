@@ -4,10 +4,11 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityCreate,
-    ActivityPage, CaptureCampaign, CaptureContext, CrmError, CrmPort, Lead, LeadCreate, LeadPage,
-    LeadQualify, LinkedSales, Opportunity, OpportunityChange, QualifyCustomer,
-    activity_change_receipt_matches, activity_create_receipt_matches, lead_create_receipt_matches,
-    valid_activity_date, valid_expected_value,
+    ActivityPage, ActivityRecipient, CaptureCampaign, CaptureContext, CrmError, CrmPort, Lead,
+    LeadCreate, LeadPage, LeadQualify, LeadReassign, LinkedSales, Opportunity,
+    OpportunityChange, QualifyCustomer, activity_change_receipt_matches,
+    activity_create_receipt_matches, lead_create_receipt_matches, valid_activity_date,
+    valid_expected_value,
 };
 
 const CSS: &str = include_str!("crm.css");
@@ -688,6 +689,69 @@ pub fn build_qualify(
     })
 }
 
+const REASSIGN_MANAGER_BLOCKED: &str =
+    "Only a sales manager can change ownership. Ask a sales manager to reassign this lead.";
+const REASSIGN_UNKNOWN_BLOCKED: &str =
+    "Reassignment availability is unknown — reload the record before changing ownership.";
+const REASSIGN_VERSIONS_BLOCKED: &str =
+    "Record version is unavailable — reload the record before changing ownership.";
+const REASSIGN_RECIPIENTS_BLOCKED: &str =
+    "No eligible salesperson is available — reload the record before changing ownership.";
+const NONCE_BLOCKED_REASSIGN: &str =
+    "A secure reference could not be created, so no reassignment was recorded. Try again.";
+
+pub fn reassign_block(opp: &Opportunity) -> Option<String> {
+    if opp.status == "disqualified" {
+        return Some("A disqualified lead cannot be reassigned.".to_owned());
+    }
+    if opp.stage == "won" {
+        return Some("A won opportunity cannot be reassigned.".to_owned());
+    }
+    match opp.can_manage {
+        Some(true) => {}
+        Some(false) => return Some(REASSIGN_MANAGER_BLOCKED.to_owned()),
+        None => return Some(REASSIGN_UNKNOWN_BLOCKED.to_owned()),
+    }
+    if !opp.lead_version.is_some_and(|version| version >= 1) {
+        return Some(REASSIGN_VERSIONS_BLOCKED.to_owned());
+    }
+    if opp.recipients.is_empty() {
+        return Some(REASSIGN_RECIPIENTS_BLOCKED.to_owned());
+    }
+    None
+}
+
+pub fn build_reassign(
+    opp: &Opportunity,
+    owner_id: &str,
+    due_date: &str,
+    reason: &str,
+) -> Result<LeadReassign, String> {
+    if let Some(note) = reassign_block(opp) {
+        return Err(note);
+    }
+    let owner = owner_id.trim();
+    if !opp.recipients.iter().any(|item| item.id == owner) {
+        return Err("Choose an eligible salesperson.".to_owned());
+    }
+    let due = due_date.trim();
+    if !valid_activity_date(due) {
+        return Err("Use a valid follow-up due date.".to_owned());
+    }
+    let trimmed = reason.trim();
+    if !bounded_text(trimmed, 3, 2_000) {
+        return Err("Add a reason of at least 3 characters before changing ownership.".to_owned());
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_REASSIGN.to_owned())?;
+    Ok(LeadReassign {
+        owner_id: owner.to_owned(),
+        due_date: due.to_owned(),
+        expected_version: opp.lead_version.unwrap_or_default(),
+        reason: trimmed.to_owned(),
+        intent,
+    })
+}
+
 const NONCE_BLOCKED_CAPTURE: &str =
     "A secure reference could not be created, so no lead was captured. Try again.";
 const CAPTURE_ROLE_BLOCKED: &str =
@@ -1128,6 +1192,23 @@ pub fn OpportunityPanel(
             }
         }
     });
+    let mut ra_owner = use_signal(String::new);
+    let mut ra_due = use_signal(String::new);
+    let mut ra_reason = use_signal(String::new);
+    let mut ra_intent = use_signal(|| None::<LeadReassign>);
+    let mut ra_validation = use_signal(|| None::<String>);
+    let fourth = port.clone();
+    let ra_lead_id = lead_id.clone();
+    let ra_submit = use_resource(move || {
+        let p = fourth.clone();
+        let ra_lead_id = ra_lead_id.clone();
+        async move {
+            match ra_intent.read().clone() {
+                Some(change) => p.reassign_lead(&ra_lead_id, &change).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
     let got_opp = opp_res.read();
     let opp_waiting = (*got_opp).is_none();
     let (opportunity, opp_error, opp_missing) = match (*got_opp).as_ref() {
@@ -1175,6 +1256,32 @@ pub fn OpportunityPanel(
     let qualify_submitting = q_intent.read().is_some() && (*got_qualify).is_none();
     let qualify_held = matches!(&qualify_error, Some(CrmError::Unavailable(_)));
     let qualify_locked = qualify_submitting || qualify_held;
+    let got_ra = ra_submit.read();
+    let (ra_receipt, ra_error) = match ((*got_ra).as_ref(), ra_intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) if done.id == lead_id => (Some(done.clone()), None),
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(CrmError::Unavailable(
+                "The recorded response did not match this reassignment. Retry this reassignment or reload the record."
+                    .to_owned(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let ra_submitting = ra_intent.read().is_some() && (*got_ra).is_none();
+    let ra_held = matches!(&ra_error, Some(CrmError::Unavailable(_)));
+    let ra_locked = ra_submitting || ra_held;
+    let ra_note = opportunity.as_ref().and_then(reassign_block);
+    let opp_for_ra = opportunity.clone();
+    let ra_recipients_now: Vec<ActivityRecipient> = opportunity
+        .as_ref()
+        .map(|opp| opp.recipients.clone())
+        .unwrap_or_default();
+    let ra_owner_now = ra_owner.read().clone();
+    let ra_due_now = ra_due.read().clone();
+    let ra_reason_now = ra_reason.read().clone();
+    let ra_validation_now = ra_validation.read().clone();
     let actions = opportunity
         .as_ref()
         .map(stage_actions)
@@ -1201,6 +1308,13 @@ pub fn OpportunityPanel(
     let retry_qualify = Callback::new(move |_: ()| {
         q_validation.set(None);
         let mut s = qualify_submit;
+        s.restart();
+        let mut o = opp_res;
+        o.restart();
+    });
+    let retry_ra = Callback::new(move |_: ()| {
+        ra_validation.set(None);
+        let mut s = ra_submit;
         s.restart();
         let mut o = opp_res;
         o.restart();
@@ -1721,6 +1835,131 @@ pub fn OpportunityPanel(
                             p { class: "crm-muted",
                                 "Choose an action, add a reason, then record the change."
                             }
+                        }
+                    }
+                }
+            }
+            if opportunity.is_some() {
+                section { class: "crm-card", aria_label: "Change responsibility",
+                    h2 { class: "crm-h2", "Change responsibility" }
+                    if let Some(note) = &ra_note {
+                        p { class: "crm-muted", role: "status", "{note}" }
+                    } else if let Some(done) = &ra_receipt {
+                        div { class: "crm-done", role: "status",
+                            p { class: "crm-empty-title", "Reassignment recorded" }
+                            p { class: "crm-muted",
+                                "Lead responsibility changed (lead version {done.version})."
+                            }
+                            button {
+                                class: "crm-btn crm-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    ra_intent.set(None);
+                                    ra_owner.set(String::new());
+                                    ra_due.set(String::new());
+                                    ra_reason.set(String::new());
+                                    let mut s = ra_submit;
+                                    s.restart();
+                                    let mut o = opp_res;
+                                    o.restart();
+                                },
+                                "Reload record"
+                            }
+                        }
+                    } else {
+                        label { class: "crm-form-label", r#for: "crm-reassign-owner",
+                            "Eligible salesperson"
+                            select {
+                                id: "crm-reassign-owner",
+                                class: "crm-input",
+                                value: "{ra_owner_now}",
+                                disabled: ra_locked,
+                                onchange: move |event| ra_owner.set(event.value()),
+                                option { value: "", "Choose colleague" }
+                                for recipient in ra_recipients_now.clone() {
+                                    option { key: "{recipient.id}", value: "{recipient.id}",
+                                        if recipient.name.is_empty() { "{recipient.id}" } else { "{recipient.name}" }
+                                    }
+                                }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-reassign-due",
+                            "Follow-up due date"
+                            input {
+                                id: "crm-reassign-due",
+                                class: "crm-input",
+                                type: "date",
+                                value: "{ra_due_now}",
+                                disabled: ra_locked,
+                                oninput: move |event| ra_due.set(event.value()),
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-reassign-reason",
+                            "Reason"
+                            input {
+                                id: "crm-reassign-reason",
+                                class: "crm-input",
+                                value: "{ra_reason_now}",
+                                disabled: ra_locked,
+                                oninput: move |event| ra_reason.set(event.value()),
+                            }
+                        }
+                        if let Some(message) = &ra_validation_now {
+                            p { class: "crm-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &ra_error {
+                            {fail_block(error, retry_ra)}
+                        }
+                        button {
+                            class: "crm-btn",
+                            type: "button",
+                            disabled: ra_locked,
+                            onclick: move |_| {
+                                let Some(found) = opp_for_ra.clone() else {
+                                    return;
+                                };
+                                if ra_held {
+                                    let Some(prev) = ra_intent.read().clone() else {
+                                        return;
+                                    };
+                                    let same = ra_owner.read().trim() == prev.owner_id.as_str()
+                                        && ra_due.read().trim() == prev.due_date.as_str()
+                                        && ra_reason.read().trim() == prev.reason.as_str();
+                                    if same {
+                                        ra_validation.set(None);
+                                        let mut s = ra_submit;
+                                        s.restart();
+                                    } else {
+                                        ra_validation.set(Some(
+                                            "This lead is already being reassigned. Retry the recorded reassignment or reload the record."
+                                                .to_owned(),
+                                        ));
+                                    }
+                                    return;
+                                }
+                                match build_reassign(
+                                    &found,
+                                    &ra_owner.read(),
+                                    &ra_due.read(),
+                                    &ra_reason.read(),
+                                ) {
+                                    Ok(mut change) => {
+                                        ra_validation.set(None);
+                                        if let Some(prev) = ra_intent.read().clone() {
+                                            let mut held = change.clone();
+                                            held.intent = prev.intent.clone();
+                                            if held == prev {
+                                                change.intent = prev.intent;
+                                            }
+                                        }
+                                        ra_intent.set(Some(change));
+                                        let mut s = ra_submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => ra_validation.set(Some(message)),
+                                }
+                            },
+                            if ra_submitting { "Reassigning…" } else { "Record reassignment" }
                         }
                     }
                 }
@@ -2394,6 +2633,7 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
         async move { p.list_leads(None).await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut capture_open = use_signal(|| false);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -2413,6 +2653,7 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
+    let capture_now = *capture_open.read();
     let activities_id = activities_lead(&want);
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
@@ -2424,6 +2665,7 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
         r.restart();
     });
     let created = Callback::new(move |id: String| {
+        capture_open.set(false);
         picked.set(Some(id));
         let mut r = list;
         r.restart();
@@ -2434,6 +2676,14 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
             {head("Leads", &holding_slug)}
             section { class: "crm-card", aria_label: "Leads",
                 h2 { class: "crm-h2", "Leads" }
+                div { class: "crm-actions",
+                    button {
+                        class: "crm-btn",
+                        type: "button",
+                        onclick: move |_| capture_open.set(true),
+                        "Capture lead"
+                    }
+                }
                 if waiting {
                     p { class: "crm-muted", "Loading…" }
                 }
@@ -2462,10 +2712,39 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                     }
                 }
             }
-            LeadCapturePanel {
-                port: CapturePort(port.clone()),
-                holding_slug: holding_slug.clone(),
-                on_created: created,
+            if capture_now {
+                button {
+                    class: "crm-scrim",
+                    type: "button",
+                    aria_label: "Close capture lead",
+                    onclick: move |_| capture_open.set(false),
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Escape) {
+                            capture_open.set(false);
+                        }
+                    },
+                }
+                section { class: "crm-drawer", role: "dialog", aria_modal: "true", aria_label: "Capture lead",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Escape) {
+                            capture_open.set(false);
+                        }
+                    },
+                    div { class: "crm-drawer-head",
+                        h2 { class: "crm-h2", "Capture lead" }
+                        button {
+                            class: "crm-btn crm-btn-ghost",
+                            type: "button",
+                            onclick: move |_| capture_open.set(false),
+                            "Close"
+                        }
+                    }
+                    LeadCapturePanel {
+                        port: CapturePort(port.clone()),
+                        holding_slug: holding_slug.clone(),
+                        on_created: created,
+                    }
+                }
             }
             if let Some(id) = &activities_id {
                 section { class: "crm-card", aria_label: "Lead record",
@@ -2931,10 +3210,14 @@ mod tests {
     use super::{
         CANCEL_BLOCKED, COMPLETE_BLOCKED, OWNER_BLOCKED, OWNER_UNKNOWN,
         QUALIFY_CUSTOMER_BLOCKED, QUALIFY_LINK_BLOCKED, QUALIFY_STATUS_BLOCKED,
-        QUALIFY_VERSIONS_BLOCKED, StageAction, activity_change_actions, build_close_change,
-        build_qualify, change_context_state, qualify_block, reviewed_customers, stage_actions,
+        QUALIFY_VERSIONS_BLOCKED, REASSIGN_MANAGER_BLOCKED, REASSIGN_RECIPIENTS_BLOCKED,
+        REASSIGN_UNKNOWN_BLOCKED, REASSIGN_VERSIONS_BLOCKED, StageAction,
+        activity_change_actions, build_close_change, build_qualify, build_reassign,
+        change_context_state, qualify_block, reassign_block, reviewed_customers, stage_actions,
     };
-    use crate::port::{ActivityChangeContext, CrmError, Opportunity, QualifyCustomer};
+    use crate::port::{
+        ActivityChangeContext, ActivityRecipient, CrmError, Opportunity, QualifyCustomer,
+    };
 
     fn ctx(
         can_complete: Option<bool>,
@@ -3024,6 +3307,17 @@ mod tests {
                 name: "Acme Co".to_owned(),
             }],
             company_currency: "THB".to_owned(),
+            owner_id: Some("user-1".to_owned()),
+            recipients: vec![
+                ActivityRecipient {
+                    id: "user-1".to_owned(),
+                    name: "Somsri".to_owned(),
+                },
+                ActivityRecipient {
+                    id: "user-2".to_owned(),
+                    name: "Niran".to_owned(),
+                },
+            ],
         }
     }
 
@@ -3099,6 +3393,73 @@ mod tests {
         assert!(build_qualify(&found, "customer-1", "1.00", "2026-13-31", "Reviewed").is_err());
         assert!(build_qualify(&found, "customer-1", "1.00", "2026-12-31", "no").is_err());
         assert!(build_qualify(&found, "", "1.00", "2026-12-31", "Reviewed").is_err());
+    }
+
+    fn reassign_opp(can_manage: Option<bool>) -> Opportunity {
+        let mut found = sample_opp(Some(true), can_manage, "discovery");
+        found.status = "qualified".to_owned();
+        found
+    }
+
+    #[test]
+    fn reassign_needs_confirmed_manager_and_eligible_recipients() {
+        assert!(reassign_block(&reassign_opp(Some(true))).is_none());
+        let built = build_reassign(
+            &reassign_opp(Some(true)),
+            "user-2",
+            "2026-03-01",
+            "Owner left the region",
+        )
+        .expect("reassign");
+        assert_eq!(built.owner_id, "user-2");
+        assert_eq!(built.expected_version, 2);
+        assert_eq!(
+            reassign_block(&reassign_opp(Some(false))).as_deref(),
+            Some(REASSIGN_MANAGER_BLOCKED)
+        );
+        assert_eq!(
+            reassign_block(&reassign_opp(None)).as_deref(),
+            Some(REASSIGN_UNKNOWN_BLOCKED)
+        );
+        assert!(build_reassign(&reassign_opp(Some(false)), "user-2", "2026-03-01", "Owner left")
+            .is_err());
+    }
+
+    #[test]
+    fn reassign_blocked_for_won_disqualified_versionless_and_recipientless() {
+        let mut won = reassign_opp(Some(true));
+        won.stage = "won".to_owned();
+        assert_eq!(
+            reassign_block(&won).as_deref(),
+            Some("A won opportunity cannot be reassigned.")
+        );
+        let mut disqualified = reassign_opp(Some(true));
+        disqualified.status = "disqualified".to_owned();
+        assert_eq!(
+            reassign_block(&disqualified).as_deref(),
+            Some("A disqualified lead cannot be reassigned.")
+        );
+        let mut versionless = reassign_opp(Some(true));
+        versionless.lead_version = None;
+        assert_eq!(
+            reassign_block(&versionless).as_deref(),
+            Some(REASSIGN_VERSIONS_BLOCKED)
+        );
+        let mut recipientless = reassign_opp(Some(true));
+        recipientless.recipients = Vec::new();
+        assert_eq!(
+            reassign_block(&recipientless).as_deref(),
+            Some(REASSIGN_RECIPIENTS_BLOCKED)
+        );
+    }
+
+    #[test]
+    fn reassign_builder_rejects_non_recipient_bad_date_and_short_reason() {
+        let found = reassign_opp(Some(true));
+        assert!(build_reassign(&found, "user-9", "2026-03-01", "Owner left the region").is_err());
+        assert!(build_reassign(&found, "", "2026-03-01", "Owner left the region").is_err());
+        assert!(build_reassign(&found, "user-2", "2026-13-01", "Owner left the region").is_err());
+        assert!(build_reassign(&found, "user-2", "2026-03-01", "no").is_err());
     }
 
     #[test]
