@@ -528,6 +528,198 @@ pub struct OrderCreateReceipt {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutiveMetric {
+    Open,
+    Billing,
+    Completion,
+}
+
+impl ExecutiveMetric {
+    pub const ALL: [ExecutiveMetric; 3] = [
+        ExecutiveMetric::Open,
+        ExecutiveMetric::Billing,
+        ExecutiveMetric::Completion,
+    ];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            ExecutiveMetric::Open => "open-service-orders",
+            ExecutiveMetric::Billing => "service-billing-releases",
+            ExecutiveMetric::Completion => "field-visit-completion",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ExecutiveMetric::Open => "Open service orders",
+            ExecutiveMetric::Billing => "Service billing releases",
+            ExecutiveMetric::Completion => "Field visit completion",
+        }
+    }
+
+    pub fn breakdowns(self) -> Vec<ExecutiveBreakdown> {
+        match self {
+            ExecutiveMetric::Open => vec![
+                ExecutiveBreakdown::Default,
+                ExecutiveBreakdown::Status,
+                ExecutiveBreakdown::Branch,
+                ExecutiveBreakdown::Department,
+            ],
+            ExecutiveMetric::Billing => vec![
+                ExecutiveBreakdown::Default,
+                ExecutiveBreakdown::Month,
+                ExecutiveBreakdown::Branch,
+                ExecutiveBreakdown::Department,
+            ],
+            ExecutiveMetric::Completion => ExecutiveBreakdown::ALL.to_vec(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExecutiveBreakdown {
+    #[default]
+    Default,
+    Status,
+    Branch,
+    Department,
+    Month,
+    Technician,
+}
+
+impl ExecutiveBreakdown {
+    pub const ALL: [ExecutiveBreakdown; 6] = [
+        ExecutiveBreakdown::Default,
+        ExecutiveBreakdown::Status,
+        ExecutiveBreakdown::Branch,
+        ExecutiveBreakdown::Department,
+        ExecutiveBreakdown::Month,
+        ExecutiveBreakdown::Technician,
+    ];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            ExecutiveBreakdown::Default => "default",
+            ExecutiveBreakdown::Status => "status",
+            ExecutiveBreakdown::Branch => "branch",
+            ExecutiveBreakdown::Department => "department",
+            ExecutiveBreakdown::Month => "month",
+            ExecutiveBreakdown::Technician => "technician",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ExecutiveBreakdown::Default => "Summary",
+            ExecutiveBreakdown::Status => "By status",
+            ExecutiveBreakdown::Branch => "By branch",
+            ExecutiveBreakdown::Department => "By department",
+            ExecutiveBreakdown::Month => "By month",
+            ExecutiveBreakdown::Technician => "By technician",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveQuery {
+    pub access_only: bool,
+    pub metric: ExecutiveMetric,
+    pub breakdown: ExecutiveBreakdown,
+    pub from_at: i64,
+    pub to_at: i64,
+    pub search: String,
+    pub before: Option<(i64, String)>,
+    pub evidence_limit: Option<usize>,
+}
+
+impl ExecutiveQuery {
+    pub fn probe() -> Self {
+        Self {
+            access_only: true,
+            metric: ExecutiveMetric::Open,
+            breakdown: ExecutiveBreakdown::Default,
+            from_at: 0,
+            to_at: 0,
+            search: String::new(),
+            before: None,
+            evidence_limit: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ServiceError> {
+        let day = |value: i64| {
+            (-62_135_596_800_000..=253_402_214_400_000).contains(&value)
+                && value.rem_euclid(86_400_000) == 0
+        };
+        let breakdown_ok = self.metric.breakdowns().contains(&self.breakdown);
+        let cursor_ok = match &self.before {
+            None => true,
+            Some((at, id)) => {
+                at.unsigned_abs() <= 9_007_199_254_740_991
+                    && !id.is_empty()
+                    && id.chars().count() <= 200
+            }
+        };
+        let invalid = (self.access_only
+            && (self.evidence_limit.is_some()
+                || self.before.is_some()
+                || !self.search.is_empty()))
+            || !day(self.from_at)
+            || !day(self.to_at)
+            || self.to_at < self.from_at
+            || !breakdown_ok
+            || self.search.chars().count() > 200
+            || !cursor_ok
+            || self.evidence_limit.is_some_and(|limit| !(1..=100).contains(&limit))
+            || (self.metric != ExecutiveMetric::Completion
+                && (self.evidence_limit.is_some()
+                    || self.before.is_some()
+                    || !self.search.is_empty()));
+        if invalid {
+            return Err(ServiceError::Invalid(
+                "Use a registered Field report and date interval.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveRow {
+    pub label: String,
+    pub value: Option<String>,
+    pub numerator: Option<String>,
+    pub denominator: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveSource {
+    pub label: String,
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveEvidenceRow {
+    pub id: String,
+    pub status: String,
+    pub scheduled_at: Option<i64>,
+    pub visit_completed_at: Option<i64>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExecutiveReport {
+    Probe(bool),
+    Aggregate {
+        rows: Vec<ExecutiveRow>,
+        sources: Vec<ExecutiveSource>,
+    },
+    Evidence(Vec<ExecutiveEvidenceRow>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgreementReviewAction {
     Activate,
     Reject,
@@ -1552,6 +1744,14 @@ pub trait ServicePort: Send + Sync {
             ))
         })
     }
+
+    fn executive_report<'a>(&'a self, _query: &'a ExecutiveQuery) -> Fut<'a, ExecutiveReport> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Field reports are not available from this client.".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -1901,6 +2101,18 @@ impl<T: Transport> HttpServicePort<T> {
         let reply = self.get("/collaboration")?;
         let data = data_of(&reply.body)?;
         collab_page_of(&data)
+    }
+
+    fn executive_report_now(
+        &self,
+        query: &ExecutiveQuery,
+    ) -> Result<ExecutiveReport, ServiceError> {
+        query.validate()?;
+        let suffix = format!("/executive?{}", executive_query_string(query));
+        let reply = self.get(&suffix)?;
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| ServiceError::Unavailable(error.to_string()))?;
+        executive_report_of(&root, query)
     }
 
     fn inbox_now(&self) -> Result<InboxPage, ServiceError> {
@@ -5878,6 +6090,198 @@ fn job_detail_of(data: &Value, id: &str) -> Result<JobDetail, ServiceError> {
     })
 }
 
+fn executive_query_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn executive_query_string(query: &ExecutiveQuery) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if query.access_only {
+        parts.push("accessOnly=true".to_owned());
+    }
+    parts.push(format!("metric={}", query.metric.wire()));
+    if query.breakdown != ExecutiveBreakdown::Default {
+        parts.push(format!("breakdown={}", query.breakdown.wire()));
+    }
+    parts.push(format!("fromAt={}", query.from_at));
+    parts.push(format!("toAt={}", query.to_at));
+    if !query.search.is_empty() {
+        parts.push(format!("query={}", executive_query_escape(&query.search)));
+    }
+    if let Some((at, id)) = &query.before {
+        parts.push(format!("beforeAt={at}"));
+        parts.push(format!("beforeId={}", executive_query_escape(id)));
+    }
+    if let Some(limit) = query.evidence_limit {
+        parts.push(format!("evidenceLimit={limit}"));
+    }
+    parts.join("&")
+}
+
+fn executive_row_of(row: &Value, metric: ExecutiveMetric) -> Option<ExecutiveRow> {
+    let object = row.as_object()?;
+    let known = ["label", "value", "numerator", "denominator"];
+    if object.len() > known.len() || object.keys().any(|key| !known.contains(&key.as_str())) {
+        return None;
+    }
+    let label = req_text(row, "label")?;
+    if label.is_empty() {
+        return None;
+    }
+    let text_field = |key: &str| -> Option<Option<String>> {
+        match row.get(key) {
+            None => Some(None),
+            Some(Value::String(value)) => Some(Some(value.clone())),
+            _ => None,
+        }
+    };
+    let value = text_field("value")?;
+    let numerator = text_field("numerator")?;
+    let denominator = text_field("denominator")?;
+    let shape_ok = if metric == ExecutiveMetric::Completion {
+        value.is_none() && numerator.is_some() && denominator.is_some()
+    } else {
+        value.is_some() && numerator.is_none() && denominator.is_none()
+    };
+    if !shape_ok {
+        return None;
+    }
+    Some(ExecutiveRow {
+        label,
+        value,
+        numerator,
+        denominator,
+    })
+}
+
+fn executive_source_of(row: &Value) -> Option<ExecutiveSource> {
+    let object = row.as_object()?;
+    let known = ["label", "id", "facts", "owner_kind", "owner_id", "owner_args"];
+    if object.len() != known.len() || object.keys().any(|key| !known.contains(&key.as_str())) {
+        return None;
+    }
+    let label = req_text(row, "label")?;
+    let id = req_text(row, "id")?;
+    if label.is_empty() || id.is_empty() || req_text(row, "owner_id")? != id {
+        return None;
+    }
+    if req_text(row, "owner_kind")? != "field_service" || !row["owner_args"].is_null() {
+        return None;
+    }
+    let facts = row.get("facts")?.as_object()?;
+    let fact_keys = ["id", "status", "version", "created_at", "updated_at"];
+    if facts.len() != fact_keys.len()
+        || facts.keys().any(|key| !fact_keys.contains(&key.as_str()))
+    {
+        return None;
+    }
+    let facts = &row["facts"];
+    if req_text(facts, "id")? != id {
+        return None;
+    }
+    let status = req_text(facts, "status")?;
+    if status.is_empty() || req_int(facts, "created_at").is_none() || req_int(facts, "updated_at").is_none() {
+        return None;
+    }
+    Some(ExecutiveSource {
+        label,
+        id,
+        status,
+        version: req_int(facts, "version")?,
+    })
+}
+
+fn executive_evidence_of(row: &Value) -> Option<ExecutiveEvidenceRow> {
+    let object = row.as_object()?;
+    let known = ["id", "status", "scheduled_at", "visit_completed_at", "version"];
+    if object.len() != known.len() || object.keys().any(|key| !known.contains(&key.as_str())) {
+        return None;
+    }
+    let id = req_text(row, "id")?;
+    let status = req_text(row, "status")?;
+    if id.is_empty() || status.is_empty() {
+        return None;
+    }
+    Some(ExecutiveEvidenceRow {
+        id,
+        status,
+        scheduled_at: opt_int(row, "scheduled_at")?,
+        visit_completed_at: opt_int(row, "visit_completed_at")?,
+        version: req_int(row, "version")?,
+    })
+}
+
+fn executive_report_of(root: &Value, query: &ExecutiveQuery) -> Result<ExecutiveReport, ServiceError> {
+    let malformed = || ServiceError::Unavailable("malformed Field report".into());
+    let top = root.as_object().ok_or_else(malformed)?;
+    if top.len() != 2
+        || !top.get("context").is_some_and(Value::is_object)
+        || !top.get("data").is_some_and(Value::is_object)
+    {
+        return Err(malformed());
+    }
+    let data = &root["data"];
+    let object = data.as_object().ok_or_else(malformed)?;
+    let keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    let expected: &[&str] = if query.access_only {
+        &["available"]
+    } else if query.evidence_limit.is_some() {
+        &["evidence"]
+    } else {
+        &["raw", "sources"]
+    };
+    if keys.len() != expected.len() || expected.iter().any(|key| !keys.contains(key)) {
+        return Err(malformed());
+    }
+    if query.access_only {
+        let available = data
+            .get("available")
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?;
+        return Ok(ExecutiveReport::Probe(available));
+    }
+    if query.evidence_limit.is_some() {
+        let rows = data
+            .get("evidence")
+            .and_then(Value::as_array)
+            .ok_or_else(malformed)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(executive_evidence_of(row).ok_or_else(malformed)?);
+        }
+        return Ok(ExecutiveReport::Evidence(out));
+    }
+    let raw = data
+        .get("raw")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let sources = data
+        .get("sources")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let mut metric_rows = Vec::with_capacity(raw.len());
+    for row in raw {
+        metric_rows.push(executive_row_of(row, query.metric).ok_or_else(malformed)?);
+    }
+    let mut metric_sources = Vec::with_capacity(sources.len());
+    for row in sources {
+        metric_sources.push(executive_source_of(row).ok_or_else(malformed)?);
+    }
+    Ok(ExecutiveReport::Aggregate {
+        rows: metric_rows,
+        sources: metric_sources,
+    })
+}
+
 impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
     fn list_jobs<'a>(&'a self) -> Fut<'a, JobPage> {
         Box::pin(async move {
@@ -7122,6 +7526,10 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 _ => Err(order_receipt_err()),
             }
         })
+    }
+
+    fn executive_report<'a>(&'a self, query: &'a ExecutiveQuery) -> Fut<'a, ExecutiveReport> {
+        Box::pin(async move { self.executive_report_now(query) })
     }
 }
 
@@ -10383,5 +10791,211 @@ mod tests {
         let second = run_once();
         assert_eq!(first, second);
         assert_eq!(first.id, "service-order-k1");
+    }
+
+    fn executive_query(metric: ExecutiveMetric) -> ExecutiveQuery {
+        ExecutiveQuery {
+            access_only: false,
+            metric,
+            breakdown: ExecutiveBreakdown::Default,
+            from_at: 0,
+            to_at: 86_400_000,
+            search: String::new(),
+            before: None,
+            evidence_limit: None,
+        }
+    }
+
+    #[test]
+    fn executive_query_string_shapes() {
+        assert_eq!(
+            executive_query_string(&ExecutiveQuery::probe()),
+            "accessOnly=true&metric=open-service-orders&fromAt=0&toAt=0"
+        );
+        assert_eq!(
+            executive_query_string(&executive_query(ExecutiveMetric::Open)),
+            "metric=open-service-orders&fromAt=0&toAt=86400000"
+        );
+        let mut billing = executive_query(ExecutiveMetric::Billing);
+        billing.breakdown = ExecutiveBreakdown::Month;
+        assert_eq!(
+            executive_query_string(&billing),
+            "metric=service-billing-releases&breakdown=month&fromAt=0&toAt=86400000"
+        );
+        let mut evidence = executive_query(ExecutiveMetric::Completion);
+        evidence.search = "a b&c".to_owned();
+        evidence.before = Some((1_700_000_000_000, "job 1".to_owned()));
+        evidence.evidence_limit = Some(25);
+        assert_eq!(
+            executive_query_string(&evidence),
+            "metric=field-visit-completion&fromAt=0&toAt=86400000&query=a%20b%26c&beforeAt=1700000000000&beforeId=job%201&evidenceLimit=25"
+        );
+    }
+
+    #[test]
+    fn executive_query_validation_mirrors_server_bounds() {
+        assert!(executive_query(ExecutiveMetric::Open).validate().is_ok());
+        let mut bad = executive_query(ExecutiveMetric::Open);
+        bad.breakdown = ExecutiveBreakdown::Month;
+        assert!(matches!(bad.validate(), Err(ServiceError::Invalid(_))));
+        bad = executive_query(ExecutiveMetric::Billing);
+        bad.breakdown = ExecutiveBreakdown::Technician;
+        assert!(matches!(bad.validate(), Err(ServiceError::Invalid(_))));
+        bad = executive_query(ExecutiveMetric::Open);
+        bad.from_at = 1;
+        assert!(matches!(bad.validate(), Err(ServiceError::Invalid(_))));
+        bad = executive_query(ExecutiveMetric::Open);
+        bad.to_at = -86_400_000;
+        assert!(matches!(bad.validate(), Err(ServiceError::Invalid(_))));
+        bad = executive_query(ExecutiveMetric::Open);
+        bad.search = "job".to_owned();
+        assert!(matches!(bad.validate(), Err(ServiceError::Invalid(_))));
+        bad = executive_query(ExecutiveMetric::Completion);
+        bad.evidence_limit = Some(0);
+        assert!(matches!(bad.validate(), Err(ServiceError::Invalid(_))));
+        bad = executive_query(ExecutiveMetric::Completion);
+        bad.before = Some((1, String::new()));
+        assert!(matches!(bad.validate(), Err(ServiceError::Invalid(_))));
+        bad = executive_query(ExecutiveMetric::Completion);
+        bad.search = "x".repeat(201);
+        assert!(matches!(bad.validate(), Err(ServiceError::Invalid(_))));
+        bad = ExecutiveQuery::probe();
+        bad.evidence_limit = Some(25);
+        assert!(matches!(bad.validate(), Err(ServiceError::Invalid(_))));
+        let mut good = executive_query(ExecutiveMetric::Completion);
+        good.breakdown = ExecutiveBreakdown::Technician;
+        good.search = "scheduled".to_owned();
+        good.before = Some((1_700_000_000_000, "job1".to_owned()));
+        good.evidence_limit = Some(100);
+        assert!(good.validate().is_ok());
+    }
+
+    #[test]
+    fn executive_report_reads_aggregate_probe_and_evidence() {
+        let aggregate = "{\"context\":{\"userId\":\"u1\"},\"data\":{\"raw\":[{\"label\":\"open\",\"value\":\"2\"}],\"sources\":[{\"label\":\"open\",\"id\":\"job1\",\"facts\":{\"id\":\"job1\",\"status\":\"open\",\"version\":3,\"created_at\":1,\"updated_at\":2},\"owner_kind\":\"field_service\",\"owner_id\":\"job1\",\"owner_args\":null}]}}";
+        let stub = Stub::new(200, aggregate);
+        let report = run(
+            port(stub.clone())
+                .executive_report(&executive_query(ExecutiveMetric::Open)),
+        )
+        .expect("aggregate");
+        assert_eq!(
+            report,
+            ExecutiveReport::Aggregate {
+                rows: vec![ExecutiveRow {
+                    label: "open".to_owned(),
+                    value: Some("2".to_owned()),
+                    numerator: None,
+                    denominator: None,
+                }],
+                sources: vec![ExecutiveSource {
+                    label: "open".to_owned(),
+                    id: "job1".to_owned(),
+                    status: "open".to_owned(),
+                    version: 3,
+                }],
+            }
+        );
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0]
+            .1
+            .ends_with("/executive?metric=open-service-orders&fromAt=0&toAt=86400000"));
+
+        let probe_stub = Stub::new(
+            200,
+            "{\"context\":{},\"data\":{\"available\":true}}",
+        );
+        assert_eq!(
+            run(port(probe_stub).executive_report(&ExecutiveQuery::probe()))
+                .expect("probe"),
+            ExecutiveReport::Probe(true)
+        );
+
+        let mut evidence_query = executive_query(ExecutiveMetric::Completion);
+        evidence_query.evidence_limit = Some(25);
+        let evidence = "{\"context\":{},\"data\":{\"evidence\":[{\"id\":\"job1\",\"scheduled_at\":1700000000000,\"visit_completed_at\":null,\"status\":\"scheduled\",\"version\":2}]}}";
+        assert_eq!(
+            run(port(Stub::new(200, evidence)).executive_report(&evidence_query))
+                .expect("evidence"),
+            ExecutiveReport::Evidence(vec![ExecutiveEvidenceRow {
+                id: "job1".to_owned(),
+                status: "scheduled".to_owned(),
+                scheduled_at: Some(1_700_000_000_000),
+                visit_completed_at: None,
+                version: 2,
+            }])
+        );
+    }
+
+    #[test]
+    fn executive_report_malformed_fails_closed() {
+        let cases = [
+            (
+                ExecutiveMetric::Open,
+                "{\"context\":{},\"data\":{\"raw\":[],\"sources\":[]},\"extra\":1}",
+            ),
+            (
+                ExecutiveMetric::Open,
+                "{\"context\":{},\"data\":{\"evidence\":[]}}",
+            ),
+            (
+                ExecutiveMetric::Open,
+                "{\"context\":{},\"data\":{\"raw\":[{\"value\":\"1\"}],\"sources\":[]}}",
+            ),
+            (
+                ExecutiveMetric::Completion,
+                "{\"context\":{},\"data\":{\"raw\":[{\"label\":\"Field visits\",\"value\":\"2\"}],\"sources\":[]}}",
+            ),
+            (
+                ExecutiveMetric::Open,
+                "{\"context\":{},\"data\":{\"raw\":[],\"sources\":[{\"label\":\"open\",\"id\":\"job1\",\"facts\":{\"id\":\"job1\",\"status\":\"open\",\"version\":3,\"created_at\":1,\"updated_at\":2},\"owner_kind\":\"field_service\",\"owner_id\":\"job2\",\"owner_args\":null}]}}",
+            ),
+        ];
+        for (metric, body) in cases {
+            let err = run(port(Stub::new(200, body)).executive_report(&executive_query(metric)))
+                .expect_err("malformed");
+            assert!(matches!(err, ServiceError::Unavailable(_)), "{body}");
+        }
+        let mut evidence_query = executive_query(ExecutiveMetric::Completion);
+        evidence_query.evidence_limit = Some(25);
+        let err = run(
+            port(Stub::new(
+                200,
+                "{\"context\":{},\"data\":{\"evidence\":[{\"id\":\"job1\",\"scheduled_at\":1,\"visit_completed_at\":null,\"status\":\"scheduled\",\"version\":2,\"extra\":1}]}}",
+            ))
+            .executive_report(&evidence_query),
+        )
+        .expect_err("evidence extra key");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn executive_report_denial_maps_and_local_validation_skips_network() {
+        let forbidden = run(
+            port(Stub::new(
+                403,
+                "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Denied.\"}}",
+            ))
+            .executive_report(&executive_query(ExecutiveMetric::Open)),
+        )
+        .expect_err("forbidden");
+        assert!(matches!(forbidden, ServiceError::Forbidden));
+        let invalid = run(
+            port(Stub::new(
+                422,
+                "{\"error\":{\"code\":\"INVALID_FIELD_REPORT_QUERY\",\"message\":\"Bad report.\"}}",
+            ))
+            .executive_report(&executive_query(ExecutiveMetric::Open)),
+        )
+        .expect_err("invalid");
+        assert!(matches!(invalid, ServiceError::Invalid(_)));
+        let stub = Stub::new(200, "{}");
+        let mut bad = executive_query(ExecutiveMetric::Open);
+        bad.breakdown = ExecutiveBreakdown::Month;
+        let err = run(port(stub.clone()).executive_report(&bad)).expect_err("local gap");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
     }
 }

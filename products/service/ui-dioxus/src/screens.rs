@@ -7,7 +7,9 @@ use serde_json::Value;
 use crate::port::{
     Agreement, AgreementAsset, AgreementReceipt, AgreementReviewAction, AgreementWorkspace, Card,
     CardAct, CollabReceipt, CustomerConfirmation, CustomerPreparation, DispatchAction,
-    DispatchRoster, Exception, ExceptionAction, ExceptionDetail, ExceptionPage, InboxAct,
+    DispatchRoster, Exception, ExceptionAction, ExceptionDetail, ExceptionPage,
+    ExecutiveBreakdown, ExecutiveEvidenceRow, ExecutiveMetric, ExecutiveQuery, ExecutiveReport,
+    ExecutiveRow, ExecutiveSource, InboxAct,
     InboxItem, InboxPage, InboxReceipt, InitialCountAction, InitialCountAllocation,
     InitialCountFlow, InitialCountRecord, InitialCountReceipt, InitialCountWorkspace, IssueAllocation,
     Job,
@@ -11573,6 +11575,395 @@ pub fn InboxList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     }
 }
 
+pub fn executive_metric_of(wire: &str) -> Option<ExecutiveMetric> {
+    ExecutiveMetric::ALL
+        .into_iter()
+        .find(|metric| metric.wire() == wire)
+}
+
+pub fn executive_breakdown_of(wire: &str) -> Option<ExecutiveBreakdown> {
+    ExecutiveBreakdown::ALL
+        .into_iter()
+        .find(|breakdown| breakdown.wire() == wire)
+}
+
+pub fn executive_day_millis(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year = digits(&text[0..4])?;
+    let month = digits(&text[5..7])?;
+    let day = digits(&text[8..10])?;
+    if !(1..=12).contains(&month) || day < 1 || day > month_days(year, month) {
+        return None;
+    }
+    Some(days_from_civil(year, month, day) * 86_400_000)
+}
+
+pub fn executive_query_of(
+    metric: ExecutiveMetric,
+    breakdown: ExecutiveBreakdown,
+    from_text: &str,
+    to_text: &str,
+    search: &str,
+) -> Option<ExecutiveQuery> {
+    let query = ExecutiveQuery {
+        access_only: false,
+        metric,
+        breakdown,
+        from_at: executive_day_millis(from_text)?,
+        to_at: executive_day_millis(to_text)?,
+        search: search.trim().to_owned(),
+        before: None,
+        evidence_limit: None,
+    };
+    query.validate().ok().map(|()| query)
+}
+
+pub fn executive_row(row: &ExecutiveRow) -> Row {
+    let sub = match (&row.numerator, &row.denominator) {
+        (Some(done), Some(total)) => format!("{done} of {total} completed"),
+        _ => row.value.clone().unwrap_or_default(),
+    };
+    Row {
+        id: row.label.clone(),
+        title: row.label.clone(),
+        sub,
+        tag: String::new(),
+    }
+}
+
+pub fn executive_source_row(source: &ExecutiveSource) -> Row {
+    Row {
+        id: source.id.clone(),
+        title: source.id.clone(),
+        sub: join_bits(&[&source.label, &source.status]),
+        tag: source.version.to_string(),
+    }
+}
+
+pub fn executive_evidence_row(row: &ExecutiveEvidenceRow) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.id.clone(),
+        sub: join_bits(&[
+            &row.status,
+            &stamp_at(&row.scheduled_at),
+            &stamp_at(&row.visit_completed_at),
+        ]),
+        tag: row.version.to_string(),
+    }
+}
+
+pub fn executive_next_cursor(
+    rows: &[ExecutiveEvidenceRow],
+    limit: usize,
+) -> Option<(i64, String)> {
+    if limit == 0 || rows.len() <= limit {
+        return None;
+    }
+    let last = &rows[limit - 1];
+    last.scheduled_at.map(|at| (at, last.id.clone()))
+}
+
+#[allow(non_snake_case)]
+pub fn ExecutiveScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let mut metric_pick = use_signal(|| ExecutiveMetric::Open);
+    let mut breakdown_pick = use_signal(|| ExecutiveBreakdown::Default);
+    let mut from_text = use_signal(String::new);
+    let mut to_text = use_signal(String::new);
+    let mut search_text = use_signal(String::new);
+    let mut submitted = use_signal(|| None::<ExecutiveQuery>);
+    let mut evidence_pages = use_signal(|| 0_usize);
+    let first = port.clone();
+    let probe = use_resource(move || {
+        let p = first.clone();
+        async move { p.executive_report(&ExecutiveQuery::probe()).await }
+    });
+    let second = port.clone();
+    let report = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = submitted.read().clone();
+            match want {
+                Some(query) => p.executive_report(&query).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let third = port.clone();
+    let evidence = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let base = submitted.read().clone();
+            let pages = *evidence_pages.read();
+            let Some(base) = base else {
+                return Ok(None);
+            };
+            if pages == 0 || base.metric != ExecutiveMetric::Completion {
+                return Ok(None);
+            }
+            let limit = 25_usize;
+            let mut cursor: Option<(i64, String)> = None;
+            let mut rows: Vec<ExecutiveEvidenceRow> = Vec::new();
+            let mut more = false;
+            for _ in 0..pages {
+                let mut query = base.clone();
+                query.evidence_limit = Some(limit);
+                query.before = cursor.take();
+                match p.executive_report(&query).await? {
+                    ExecutiveReport::Evidence(page) => {
+                        cursor = executive_next_cursor(&page, limit);
+                        more = cursor.is_some();
+                        rows.extend(page.into_iter().take(limit));
+                        if !more {
+                            break;
+                        }
+                    }
+                    _ => {
+                        return Err(ServiceError::Unavailable(
+                            "Unexpected Field report response.".into(),
+                        ))
+                    }
+                }
+            }
+            Ok(Some((rows, more)))
+        }
+    });
+    let retry_probe = Callback::new(move |_: ()| {
+        let mut r = probe;
+        r.restart();
+    });
+    let retry_report = Callback::new(move |_: ()| {
+        let mut r = report;
+        r.restart();
+    });
+    let retry_evidence = Callback::new(move |_: ()| {
+        let mut r = evidence;
+        r.restart();
+    });
+    let got_probe = probe.read();
+    let probe_denied = matches!(
+        view((*got_probe).as_ref()),
+        View::Ready(ExecutiveReport::Probe(false))
+    );
+    let metric_now = *metric_pick.read();
+    let breakdown_now = *breakdown_pick.read();
+    let from_now = from_text.read().clone();
+    let to_now = to_text.read().clone();
+    let search_now = search_text.read().clone();
+    let draft = executive_query_of(metric_now, breakdown_now, &from_now, &to_now, &search_now);
+    let submitted_now = submitted.read().clone();
+    let pages_now = *evidence_pages.read();
+    let got_report = report.read();
+    let got_evidence = evidence.read();
+    let evidence_more = match view((*got_evidence).as_ref()) {
+        View::Ready(Some((_, more))) => *more,
+        _ => false,
+    };
+    let evidence_loading = matches!(view((*got_evidence).as_ref()), View::Wait);
+    rsx! {
+        div { class: "svc-root",
+            style { "{CSS}" }
+            {head("Field reports", &holding_slug)}
+            section { class: "svc-card", aria_label: "Report access",
+                match view((*got_probe).as_ref()) {
+                    View::Wait => rsx! { p { class: "svc-muted", "Checking report access…" } },
+                    View::Fail(error) => fail_block(error, retry_probe),
+                    View::Ready(ExecutiveReport::Probe(true)) => rsx! {
+                        p { class: "svc-muted", "Field reports are included in this workspace." }
+                    },
+                    View::Ready(ExecutiveReport::Probe(false)) => rsx! {
+                        p { class: "svc-muted", "Field reports are not included in this workspace package. Ask an administrator if you need access." }
+                    },
+                    View::Ready(_) => rsx! {
+                        p { class: "svc-muted", "Unexpected Field report response." }
+                    },
+                }
+            }
+            section { class: "svc-card", aria_label: "Report filters",
+                div { class: "svc-filter",
+                    label { class: "svc-label", r#for: "svc-exec-metric", "Report" }
+                    select {
+                        id: "svc-exec-metric",
+                        class: "svc-input",
+                        value: "{metric_now.wire()}",
+                        disabled: probe_denied,
+                        onchange: move |event| {
+                            if let Some(metric) = executive_metric_of(&event.value()) {
+                                metric_pick.set(metric);
+                                if !metric.breakdowns().contains(&breakdown_pick.read().clone()) {
+                                    breakdown_pick.set(ExecutiveBreakdown::Default);
+                                }
+                            }
+                        },
+                        for metric in ExecutiveMetric::ALL {
+                            option { key: "{metric.wire()}", value: "{metric.wire()}", "{metric.label()}" }
+                        }
+                    }
+                }
+                div { class: "svc-filter",
+                    label { class: "svc-label", r#for: "svc-exec-breakdown", "Breakdown" }
+                    select {
+                        id: "svc-exec-breakdown",
+                        class: "svc-input",
+                        value: "{breakdown_now.wire()}",
+                        disabled: probe_denied,
+                        onchange: move |event| {
+                            if let Some(breakdown) = executive_breakdown_of(&event.value()) {
+                                breakdown_pick.set(breakdown);
+                            }
+                        },
+                        for breakdown in metric_now.breakdowns() {
+                            option { key: "{breakdown.wire()}", value: "{breakdown.wire()}", "{breakdown.label()}" }
+                        }
+                    }
+                }
+                div { class: "svc-filter",
+                    label { class: "svc-label", r#for: "svc-exec-from", "From date" }
+                    input {
+                        id: "svc-exec-from",
+                        class: "svc-input",
+                        r#type: "date",
+                        value: "{from_now}",
+                        disabled: probe_denied,
+                        oninput: move |event| from_text.set(event.value()),
+                    }
+                }
+                div { class: "svc-filter",
+                    label { class: "svc-label", r#for: "svc-exec-to", "To date" }
+                    input {
+                        id: "svc-exec-to",
+                        class: "svc-input",
+                        r#type: "date",
+                        value: "{to_now}",
+                        disabled: probe_denied,
+                        oninput: move |event| to_text.set(event.value()),
+                    }
+                }
+                if metric_now == ExecutiveMetric::Completion {
+                    div { class: "svc-filter",
+                        label { class: "svc-label", r#for: "svc-exec-search", "Search orders" }
+                        input {
+                            id: "svc-exec-search",
+                            class: "svc-input",
+                            r#type: "text",
+                            placeholder: "Order id or status (optional)",
+                            value: "{search_now}",
+                            disabled: probe_denied,
+                            oninput: move |event| search_text.set(event.value()),
+                        }
+                    }
+                }
+                div { class: "svc-actions",
+                    button {
+                        class: "svc-btn",
+                        disabled: probe_denied || draft.is_none(),
+                        onclick: move |_| {
+                            submitted.set(draft.clone());
+                            evidence_pages.set(0);
+                        },
+                        "Run report"
+                    }
+                }
+            }
+            section { class: "svc-card", aria_label: "Report results",
+                if submitted_now.is_none() {
+                    p { class: "svc-muted", "Choose a report and date interval, then run the report." }
+                } else {
+                    match view((*got_report).as_ref()) {
+                        View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_report),
+                        View::Ready(Some(ExecutiveReport::Aggregate { rows, sources })) => rsx! {
+                            if rows.is_empty() {
+                                div { class: "svc-empty",
+                                    p { class: "svc-empty-title", "No orders in this report" }
+                                    p { class: "svc-muted", "No orders match this report and date interval." }
+                                }
+                            } else {
+                                div { class: "svc-rows",
+                                    for row in rows.iter().map(executive_row) {
+                                        div { key: "exec-row-{row.id}", class: "svc-row",
+                                            span { class: "svc-row-main",
+                                                span { class: "svc-row-title", "{row.title}" }
+                                                span { class: "svc-row-sub", "{row.sub}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !sources.is_empty() {
+                                p { class: "svc-muted", "Orders in this report" }
+                                div { class: "svc-rows",
+                                    for row in sources.iter().map(executive_source_row) {
+                                        div { key: "exec-source-{row.id}", class: "svc-row",
+                                            span { class: "svc-row-main",
+                                                span { class: "svc-row-title", "{row.title}" }
+                                                span { class: "svc-row-sub", "{row.sub}" }
+                                            }
+                                            span { class: "svc-row-tag", "{row.tag}" }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        View::Ready(Some(_)) => rsx! {
+                            p { class: "svc-muted", "Unexpected Field report response." }
+                        },
+                        View::Ready(None) => rsx! {
+                            p { class: "svc-muted", "Choose a report and date interval, then run the report." }
+                        },
+                    }
+                }
+            }
+            if submitted_now.as_ref().is_some_and(|query| query.metric == ExecutiveMetric::Completion) {
+                section { class: "svc-card", aria_label: "Visit evidence",
+                    p { class: "svc-muted", "Evidence orders behind the completion report." }
+                    match view((*got_evidence).as_ref()) {
+                        View::Wait if pages_now > 0 => rsx! { p { class: "svc-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_evidence),
+                        View::Ready(Some((rows, _))) => rsx! {
+                            if rows.is_empty() {
+                                div { class: "svc-empty",
+                                    p { class: "svc-empty-title", "No evidence orders" }
+                                    p { class: "svc-muted", "No scheduled visits match this report." }
+                                }
+                            } else {
+                                div { class: "svc-rows",
+                                    for row in rows.iter().map(executive_evidence_row) {
+                                        div { key: "exec-evidence-{row.id}", class: "svc-row",
+                                            span { class: "svc-row-main",
+                                                span { class: "svc-row-title", "{row.title}" }
+                                                span { class: "svc-row-sub", "{row.sub}" }
+                                            }
+                                            span { class: "svc-row-tag", "{row.tag}" }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        View::Ready(None) => rsx! { p { class: "svc-muted", "Evidence is not loaded yet." } },
+                        View::Wait => rsx! { p { class: "svc-muted", "Evidence is not loaded yet." } },
+                    }
+                    div { class: "svc-actions",
+                        button {
+                            class: "svc-btn",
+                            disabled: probe_denied || evidence_loading || (pages_now > 0 && !evidence_more),
+                            onclick: move |_| {
+                                let mut pages = evidence_pages;
+                                pages.set(pages_now + 1);
+                            },
+                            if pages_now == 0 { "Show evidence" } else { "Load more evidence" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -13461,5 +13852,171 @@ mod tests {
             "Plant 2",
             ""
         ));
+    }
+
+    #[test]
+    fn executive_breakdowns_match_server_gates() {
+        assert_eq!(
+            ExecutiveMetric::Open.breakdowns(),
+            vec![
+                ExecutiveBreakdown::Default,
+                ExecutiveBreakdown::Status,
+                ExecutiveBreakdown::Branch,
+                ExecutiveBreakdown::Department,
+            ]
+        );
+        assert_eq!(
+            ExecutiveMetric::Billing.breakdowns(),
+            vec![
+                ExecutiveBreakdown::Default,
+                ExecutiveBreakdown::Month,
+                ExecutiveBreakdown::Branch,
+                ExecutiveBreakdown::Department,
+            ]
+        );
+        assert_eq!(
+            ExecutiveMetric::Completion.breakdowns(),
+            ExecutiveBreakdown::ALL.to_vec()
+        );
+        assert_eq!(
+            executive_metric_of("field-visit-completion"),
+            Some(ExecutiveMetric::Completion)
+        );
+        assert_eq!(executive_metric_of("nope"), None);
+        assert_eq!(
+            executive_breakdown_of("technician"),
+            Some(ExecutiveBreakdown::Technician)
+        );
+        assert_eq!(executive_breakdown_of("nope"), None);
+    }
+
+    #[test]
+    fn executive_day_millis_parses_strict_dates() {
+        assert_eq!(executive_day_millis("2026-01-01"), Some(1_767_225_600_000));
+        assert_eq!(executive_day_millis("2024-02-29"), Some(1_709_164_800_000));
+        assert_eq!(executive_day_millis(" 2026-01-01 "), Some(1_767_225_600_000));
+        assert_eq!(executive_day_millis("2023-02-29"), None);
+        assert_eq!(executive_day_millis("2026-13-01"), None);
+        assert_eq!(executive_day_millis("2026-00-10"), None);
+        assert_eq!(executive_day_millis("2026-01-00"), None);
+        assert_eq!(executive_day_millis("2026/01/01"), None);
+        assert_eq!(executive_day_millis("2026-1-01"), None);
+        assert_eq!(executive_day_millis("2026-01-01T00:00:00"), None);
+        assert_eq!(executive_day_millis(""), None);
+    }
+
+    #[test]
+    fn executive_query_of_gates_metric_combinations() {
+        let open = executive_query_of(
+            ExecutiveMetric::Open,
+            ExecutiveBreakdown::Status,
+            "2026-01-01",
+            "2026-01-31",
+            "",
+        )
+        .expect("open by status");
+        assert_eq!(open.from_at, 1_767_225_600_000);
+        assert_eq!(open.to_at, 1_767_225_600_000 + 30 * 86_400_000);
+        assert!(executive_query_of(
+            ExecutiveMetric::Open,
+            ExecutiveBreakdown::Status,
+            "2026-01-01",
+            "2026-01-31",
+            "scheduled",
+        )
+        .is_none());
+        assert!(executive_query_of(
+            ExecutiveMetric::Billing,
+            ExecutiveBreakdown::Status,
+            "2026-01-01",
+            "2026-01-31",
+            "",
+        )
+        .is_none());
+        let completion = executive_query_of(
+            ExecutiveMetric::Completion,
+            ExecutiveBreakdown::Technician,
+            "2026-01-01",
+            "2026-01-31",
+            " scheduled ",
+        )
+        .expect("completion search");
+        assert_eq!(completion.search, "scheduled");
+        assert!(executive_query_of(
+            ExecutiveMetric::Open,
+            ExecutiveBreakdown::Default,
+            "2026-02-01",
+            "2026-01-01",
+            "",
+        )
+        .is_none());
+        assert!(executive_query_of(
+            ExecutiveMetric::Open,
+            ExecutiveBreakdown::Default,
+            "not-a-date",
+            "2026-01-01",
+            "",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn executive_rows_render_report_facts() {
+        let counted = executive_row(&ExecutiveRow {
+            label: "open".to_owned(),
+            value: Some("2".to_owned()),
+            numerator: None,
+            denominator: None,
+        });
+        assert_eq!(counted.title, "open");
+        assert_eq!(counted.sub, "2");
+        let completion = executive_row(&ExecutiveRow {
+            label: "Field visits".to_owned(),
+            value: None,
+            numerator: Some("3".to_owned()),
+            denominator: Some("10".to_owned()),
+        });
+        assert_eq!(completion.sub, "3 of 10 completed");
+        let source = executive_source_row(&ExecutiveSource {
+            label: "open".to_owned(),
+            id: "job1".to_owned(),
+            status: "open".to_owned(),
+            version: 4,
+        });
+        assert_eq!(source.title, "job1");
+        assert_eq!(source.sub, "open · open");
+        assert_eq!(source.tag, "4");
+        let evidence = executive_evidence_row(&ExecutiveEvidenceRow {
+            id: "job9".to_owned(),
+            status: "completed".to_owned(),
+            scheduled_at: Some(1_767_225_600_000),
+            visit_completed_at: None,
+            version: 7,
+        });
+        assert_eq!(evidence.title, "job9");
+        assert!(evidence.sub.contains("completed"));
+        assert!(evidence.sub.contains("2026-01-01T00:00:00"));
+        assert_eq!(evidence.tag, "7");
+    }
+
+    #[test]
+    fn executive_next_cursor_pages_past_the_limit() {
+        let row = |id: &str, at: Option<i64>| ExecutiveEvidenceRow {
+            id: id.to_owned(),
+            status: "scheduled".to_owned(),
+            scheduled_at: at,
+            visit_completed_at: None,
+            version: 1,
+        };
+        let page = vec![row("job1", Some(300)), row("job2", Some(200)), row("job3", Some(100))];
+        assert_eq!(executive_next_cursor(&page, 3), None);
+        assert_eq!(executive_next_cursor(&page, 5), None);
+        assert_eq!(executive_next_cursor(&page, 0), None);
+        assert_eq!(
+            executive_next_cursor(&page, 2),
+            Some((200, "job2".to_owned()))
+        );
+        let unscheduled = vec![row("job1", Some(300)), row("job2", None), row("job3", Some(100))];
+        assert_eq!(executive_next_cursor(&unscheduled, 2), None);
     }
 }
