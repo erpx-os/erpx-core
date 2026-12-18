@@ -2546,6 +2546,147 @@ pub struct CostAssignmentVerified {
     pub version: i64,
 }
 
+pub const ENGAGEMENT_WORKER_TYPES: [&str; 2] = ["employee", "contractor"];
+
+pub const ENGAGEMENT_EMPLOYMENT_TYPES: [&str; 5] =
+    ["salaried", "daily", "hourly", "shift", "contractor"];
+
+pub const ENGAGEMENT_TRANSITION_STATUSES: [&str; 3] = ["active", "suspended", "ended"];
+
+pub const COMPENSATION_PAY_FREQUENCIES: [&str; 5] =
+    ["weekly", "fortnightly", "semimonthly", "monthly", "off_cycle"];
+
+pub const COMPENSATION_COMPONENT_KINDS: [&str; 3] = ["earning", "deduction", "employer"];
+
+pub const COMPENSATION_TRANSITION_STATUSES: [&str; 2] = ["approved", "superseded"];
+
+pub const CORE_PAY_GROUP_FREQUENCIES: [&str; 4] =
+    ["weekly", "fortnightly", "semimonthly", "monthly"];
+
+pub const CORE_PAY_GROUP_PRORATIONS: [&str; 2] = ["calendar_days", "none"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementCreate {
+    pub person_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub worker_type: String,
+    pub employment_type: String,
+    pub start_date: String,
+    pub end_date: Option<String>,
+    pub manager_person_id: Option<String>,
+    pub job_title: String,
+    pub currency: String,
+    pub pay_group_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementCreated {
+    pub id: String,
+    pub person_id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementPayGroupAssign {
+    pub id: String,
+    pub pay_group_id: Option<String>,
+    pub expected_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementPayGroupAssigned {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementTransition {
+    pub id: String,
+    pub status: String,
+    pub expected_version: i64,
+    pub end_date: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementTransitioned {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompensationComponentInput {
+    pub code: String,
+    pub label: String,
+    pub kind: String,
+    pub amount: String,
+    pub taxable: bool,
+    pub income_timing: Option<String>,
+    pub social_security_wage: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompensationCreate {
+    pub engagement_id: String,
+    pub effective_from: String,
+    pub effective_to: Option<String>,
+    pub pay_frequency: String,
+    pub base_amount: String,
+    pub hourly_rate: String,
+    pub daily_rate: String,
+    pub standard_daily_hours: f64,
+    pub expected_hours: f64,
+    pub currency: String,
+    pub components: Vec<CompensationComponentInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompensationCreated {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompensationTransition {
+    pub id: String,
+    pub status: String,
+    pub expected_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompensationTransitioned {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayGroupCreate {
+    pub name: String,
+    pub country_code: String,
+    pub currency: String,
+    pub frequency: String,
+    pub timezone: String,
+    pub overtime_multiplier_bps: i64,
+    pub proration_method: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayGroupCreated {
+    pub id: String,
+    pub name: String,
+    pub country_code: String,
+    pub currency: String,
+    pub frequency: String,
+    pub timezone: String,
+    pub overtime_multiplier_bps: i64,
+    pub proration_method: String,
+    pub status: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimeEntryCreate {
     pub engagement_id: String,
@@ -3558,6 +3699,72 @@ pub trait PeoplePort: Send + Sync {
         Box::pin(async {
             Err(PeopleError::Unavailable(
                 "cost assignment verify is unavailable".into(),
+            ))
+        })
+    }
+    fn create_engagement<'a>(
+        &'a self,
+        _req: &'a EngagementCreate,
+        _key: &'a str,
+    ) -> Fut<'a, EngagementCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "engagement create is unavailable".into(),
+            ))
+        })
+    }
+    fn assign_engagement_pay_group<'a>(
+        &'a self,
+        _req: &'a EngagementPayGroupAssign,
+        _key: &'a str,
+    ) -> Fut<'a, EngagementPayGroupAssigned> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "engagement pay-group assignment is unavailable".into(),
+            ))
+        })
+    }
+    fn transition_engagement<'a>(
+        &'a self,
+        _req: &'a EngagementTransition,
+        _key: &'a str,
+    ) -> Fut<'a, EngagementTransitioned> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "engagement transition is unavailable".into(),
+            ))
+        })
+    }
+    fn create_compensation<'a>(
+        &'a self,
+        _req: &'a CompensationCreate,
+        _key: &'a str,
+    ) -> Fut<'a, CompensationCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "compensation create is unavailable".into(),
+            ))
+        })
+    }
+    fn transition_compensation<'a>(
+        &'a self,
+        _req: &'a CompensationTransition,
+        _key: &'a str,
+    ) -> Fut<'a, CompensationTransitioned> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "compensation transition is unavailable".into(),
+            ))
+        })
+    }
+    fn create_pay_group<'a>(
+        &'a self,
+        _req: &'a PayGroupCreate,
+        _key: &'a str,
+    ) -> Fut<'a, PayGroupCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "pay-group create is unavailable".into(),
             ))
         })
     }
@@ -9372,6 +9579,486 @@ fn cost_assignment_verified_of(
     Some(done)
 }
 
+fn core_amount_ok(value: &str) -> bool {
+    let (whole, frac) = match value.split_once('.') {
+        Some((whole, frac)) => (whole, Some(frac)),
+        None => (value, None),
+    };
+    if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    if let Some(frac) = frac {
+        if frac.is_empty()
+            || frac.len() > 6
+            || !frac.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return false;
+        }
+        if frac.len() > 2 && frac[2..].bytes().any(|byte| byte != b'0') {
+            return false;
+        }
+    }
+    let mut frac2 = frac.unwrap_or_default().to_owned();
+    frac2.truncate(2);
+    while frac2.len() < 2 {
+        frac2.push('0');
+    }
+    let Ok(whole_units) = whole.parse::<i128>() else {
+        return false;
+    };
+    let Ok(frac_units) = frac2.parse::<i128>() else {
+        return false;
+    };
+    whole_units * 100 + frac_units <= 9_007_199_254_740_991
+}
+
+fn core_opt_id_ok(value: &Option<String>) -> bool {
+    match value {
+        Some(text) => query_id_ok(text.trim()),
+        None => true,
+    }
+}
+
+fn core_country_ok(value: &str) -> bool {
+    value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+fn check_engagement_create(req: &EngagementCreate) -> Result<(), PeopleError> {
+    if !query_id_ok(req.person_id.trim()) {
+        return Err(PeopleError::Invalid("person id is required".into()));
+    }
+    if !core_opt_id_ok(&req.branch_id)
+        || !core_opt_id_ok(&req.department_id)
+        || !core_opt_id_ok(&req.manager_person_id)
+        || !core_opt_id_ok(&req.pay_group_id)
+    {
+        return Err(PeopleError::Invalid(
+            "Branch, department, manager and pay group must be record ids.".into(),
+        ));
+    }
+    if !ENGAGEMENT_WORKER_TYPES.contains(&req.worker_type.trim()) {
+        return Err(PeopleError::Invalid(
+            "workerType must be one of employee, contractor.".into(),
+        ));
+    }
+    if !ENGAGEMENT_EMPLOYMENT_TYPES.contains(&req.employment_type.trim()) {
+        return Err(PeopleError::Invalid(
+            "employmentType must be one of salaried, daily, hourly, shift, contractor.".into(),
+        ));
+    }
+    if req.worker_type.trim() == "employee" && req.employment_type.trim() == "contractor" {
+        return Err(PeopleError::Invalid(
+            "Employee engagements cannot use contractor employment type.".into(),
+        ));
+    }
+    if !valid_date(req.start_date.trim()) {
+        return Err(PeopleError::Invalid(
+            "startDate must be a valid YYYY-MM-DD date.".into(),
+        ));
+    }
+    if let Some(end) = &req.end_date {
+        if !valid_date(end.trim()) {
+            return Err(PeopleError::Invalid(
+                "endDate must be a valid YYYY-MM-DD date.".into(),
+            ));
+        }
+        if end.trim() < req.start_date.trim() {
+            return Err(PeopleError::Invalid(
+                "End date must be on or after start date.".into(),
+            ));
+        }
+    }
+    if !trimmed_in(&req.job_title, 1, 160) {
+        return Err(PeopleError::Invalid(
+            "jobTitle must contain between 1 and 160 characters.".into(),
+        ));
+    }
+    if !currency_ok(req.currency.trim()) {
+        return Err(PeopleError::Invalid(
+            "currency must contain exactly 3 character(s).".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn engagement_create_value(req: &EngagementCreate) -> Value {
+    let opt = |value: &Option<String>| -> Value {
+        match value {
+            Some(text) => Value::String(text.trim().to_owned()),
+            None => Value::Null,
+        }
+    };
+    serde_json::json!({
+        "personId": req.person_id.trim(),
+        "branchId": opt(&req.branch_id),
+        "departmentId": opt(&req.department_id),
+        "workerType": req.worker_type.trim(),
+        "employmentType": req.employment_type.trim(),
+        "startDate": req.start_date.trim(),
+        "endDate": opt(&req.end_date),
+        "managerPersonId": opt(&req.manager_person_id),
+        "jobTitle": req.job_title.trim(),
+        "currency": req.currency.trim(),
+        "payGroupId": opt(&req.pay_group_id),
+    })
+}
+
+fn engagement_created_of(data: &Value, req: &EngagementCreate) -> Option<EngagementCreated> {
+    let done = EngagementCreated {
+        id: id_of(data)?,
+        person_id: req_str(data, "personId")?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+    };
+    if !record_id_ok(&done.id)
+        || done.person_id != req.person_id.trim()
+        || done.status != "onboarding"
+        || done.version != 1
+    {
+        return None;
+    }
+    Some(done)
+}
+
+fn check_engagement_pay_group_assign(
+    req: &EngagementPayGroupAssign,
+) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("engagement id is required".into()));
+    }
+    if !core_opt_id_ok(&req.pay_group_id) {
+        return Err(PeopleError::Invalid("pay group must be a record id.".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "expectedVersion must be a positive integer.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn engagement_pay_group_assigned_of(
+    data: &Value,
+    req: &EngagementPayGroupAssign,
+) -> Option<EngagementPayGroupAssigned> {
+    let done = EngagementPayGroupAssigned {
+        id: id_of(data)?,
+        version: version_of(data, "version")?,
+    };
+    if done.id != req.id.trim() || done.version != req.expected_version + 1 {
+        return None;
+    }
+    Some(done)
+}
+
+fn check_engagement_transition(req: &EngagementTransition) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("engagement id is required".into()));
+    }
+    if !ENGAGEMENT_TRANSITION_STATUSES.contains(&req.status.trim()) {
+        return Err(PeopleError::Invalid(
+            "status must be one of active, suspended, ended.".into(),
+        ));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "expectedVersion must be a positive integer.".into(),
+        ));
+    }
+    match &req.end_date {
+        Some(end) => {
+            if !valid_date(end.trim()) {
+                return Err(PeopleError::Invalid(
+                    "endDate must be a valid YYYY-MM-DD date.".into(),
+                ));
+            }
+        }
+        None => {
+            if req.status.trim() == "ended" {
+                return Err(PeopleError::Invalid(
+                    "Enter the final date of engagement.".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn engagement_transitioned_of(
+    data: &Value,
+    req: &EngagementTransition,
+) -> Option<EngagementTransitioned> {
+    let done = EngagementTransitioned {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+    };
+    if done.id != req.id.trim()
+        || done.status != req.status.trim()
+        || done.version != req.expected_version + 1
+    {
+        return None;
+    }
+    Some(done)
+}
+
+fn check_compensation_create(req: &CompensationCreate) -> Result<(), PeopleError> {
+    if !query_id_ok(req.engagement_id.trim()) {
+        return Err(PeopleError::Invalid("engagement id is required".into()));
+    }
+    if !COMPENSATION_PAY_FREQUENCIES.contains(&req.pay_frequency.trim()) {
+        return Err(PeopleError::Invalid(
+            "payFrequency must be one of weekly, fortnightly, semimonthly, monthly, off_cycle."
+                .into(),
+        ));
+    }
+    if !valid_date(req.effective_from.trim()) {
+        return Err(PeopleError::Invalid(
+            "effectiveFrom must be a valid YYYY-MM-DD date.".into(),
+        ));
+    }
+    if let Some(end) = &req.effective_to {
+        if !valid_date(end.trim()) {
+            return Err(PeopleError::Invalid(
+                "effectiveTo must be a valid YYYY-MM-DD date.".into(),
+            ));
+        }
+        if end.trim() < req.effective_from.trim() {
+            return Err(PeopleError::Invalid(
+                "Effective end must follow the start date.".into(),
+            ));
+        }
+    }
+    for amount in [&req.base_amount, &req.hourly_rate, &req.daily_rate] {
+        if !core_amount_ok(amount.trim()) {
+            return Err(PeopleError::Invalid(
+                "Money supports at most 2 decimal places.".into(),
+            ));
+        }
+    }
+    if !req.standard_daily_hours.is_finite()
+        || req.standard_daily_hours <= 0.0
+        || req.standard_daily_hours > 24.0
+    {
+        return Err(PeopleError::Invalid(
+            "standardDailyHours must be positive and at most 24.".into(),
+        ));
+    }
+    if !req.expected_hours.is_finite() || req.expected_hours < 0.0 || req.expected_hours > 744.0 {
+        return Err(PeopleError::Invalid(
+            "expectedHours must be between 0 and 744.".into(),
+        ));
+    }
+    if !currency_ok(req.currency.trim()) {
+        return Err(PeopleError::Invalid(
+            "currency must contain exactly 3 character(s).".into(),
+        ));
+    }
+    if req.components.len() > 50 {
+        return Err(PeopleError::Invalid(
+            "components must contain at most 50 item(s).".into(),
+        ));
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for component in &req.components {
+        let code = component.code.trim();
+        if code.is_empty() || code.chars().count() > 80 {
+            return Err(PeopleError::Invalid(
+                "code must contain between 1 and 80 character(s).".into(),
+            ));
+        }
+        if seen.contains(&code) {
+            return Err(PeopleError::Invalid(
+                "Each compensation component needs a distinct code.".into(),
+            ));
+        }
+        seen.push(code);
+        if !trimmed_in(&component.label, 1, 160) {
+            return Err(PeopleError::Invalid(
+                "label must contain between 1 and 160 character(s).".into(),
+            ));
+        }
+        if !COMPENSATION_COMPONENT_KINDS.contains(&component.kind.trim()) {
+            return Err(PeopleError::Invalid(
+                "kind must be one of earning, deduction, employer.".into(),
+            ));
+        }
+        if !core_amount_ok(component.amount.trim()) {
+            return Err(PeopleError::Invalid(
+                "amount must be a decimal string with at most 2 decimal places.".into(),
+            ));
+        }
+        if let Some(timing) = &component.income_timing {
+            if !matches!(
+                timing.trim(),
+                "regular" | "irregular" | "non_taxable"
+            ) {
+                return Err(PeopleError::Invalid(
+                    "incomeTiming must be one of regular, irregular, non_taxable.".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn compensation_create_value(req: &CompensationCreate) -> Value {
+    let components: Vec<Value> = req
+        .components
+        .iter()
+        .map(|component| {
+            let mut map = serde_json::json!({
+                "code": component.code.trim(),
+                "label": component.label.trim(),
+                "kind": component.kind.trim(),
+                "amount": component.amount.trim(),
+                "taxable": component.taxable,
+            });
+            if let Some(timing) = &component.income_timing {
+                map["incomeTiming"] = Value::String(timing.trim().to_owned());
+            }
+            if let Some(wage) = component.social_security_wage {
+                map["socialSecurityWage"] = Value::Bool(wage);
+            }
+            map
+        })
+        .collect();
+    serde_json::json!({
+        "engagementId": req.engagement_id.trim(),
+        "effectiveFrom": req.effective_from.trim(),
+        "effectiveTo": match &req.effective_to {
+            Some(value) => Value::String(value.trim().to_owned()),
+            None => Value::Null,
+        },
+        "payFrequency": req.pay_frequency.trim(),
+        "baseAmount": req.base_amount.trim(),
+        "hourlyRate": req.hourly_rate.trim(),
+        "dailyRate": req.daily_rate.trim(),
+        "standardDailyHours": req.standard_daily_hours,
+        "expectedHours": req.expected_hours,
+        "currency": req.currency.trim(),
+        "components": components,
+    })
+}
+
+fn compensation_created_of(
+    data: &Value,
+    key: &str,
+) -> Option<CompensationCreated> {
+    let done = CompensationCreated {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+    };
+    if done.id != format!("comp-{key}") || done.status != "draft" || done.version != 1 {
+        return None;
+    }
+    Some(done)
+}
+
+fn check_compensation_transition(req: &CompensationTransition) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid(
+            "compensation id is required".into(),
+        ));
+    }
+    if !COMPENSATION_TRANSITION_STATUSES.contains(&req.status.trim()) {
+        return Err(PeopleError::Invalid(
+            "status must be one of approved, superseded.".into(),
+        ));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "expectedVersion must be a positive integer.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn compensation_transitioned_of(
+    data: &Value,
+    req: &CompensationTransition,
+) -> Option<CompensationTransitioned> {
+    let done = CompensationTransitioned {
+        id: id_of(data)?,
+        status: req_str(data, "status")?,
+        version: version_of(data, "version")?,
+    };
+    if done.id != req.id.trim()
+        || done.status != req.status.trim()
+        || done.version != req.expected_version + 1
+    {
+        return None;
+    }
+    Some(done)
+}
+
+fn check_pay_group_create(req: &PayGroupCreate) -> Result<(), PeopleError> {
+    if !trimmed_in(&req.name, 1, 120) {
+        return Err(PeopleError::Invalid(
+            "name must contain between 1 and 120 characters.".into(),
+        ));
+    }
+    if !core_country_ok(req.country_code.trim()) {
+        return Err(PeopleError::Invalid(
+            "countryCode must contain exactly 2 character(s).".into(),
+        ));
+    }
+    if !currency_ok(req.currency.trim()) {
+        return Err(PeopleError::Invalid(
+            "currency must contain exactly 3 character(s).".into(),
+        ));
+    }
+    if !CORE_PAY_GROUP_FREQUENCIES.contains(&req.frequency.trim()) {
+        return Err(PeopleError::Invalid(
+            "frequency must be one of weekly, fortnightly, semimonthly, monthly.".into(),
+        ));
+    }
+    if !trimmed_in(&req.timezone, 1, 80) {
+        return Err(PeopleError::Invalid(
+            "timezone must contain between 1 and 80 character(s).".into(),
+        ));
+    }
+    if !(10_000..=50_000).contains(&req.overtime_multiplier_bps) {
+        return Err(PeopleError::Invalid(
+            "overtimeMultiplierBps must be an integer between 10000 and 50000.".into(),
+        ));
+    }
+    if !CORE_PAY_GROUP_PRORATIONS.contains(&req.proration_method.trim()) {
+        return Err(PeopleError::Invalid(
+            "prorationMethod must be one of calendar_days, none.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn pay_group_created_of(data: &Value, req: &PayGroupCreate) -> Option<PayGroupCreated> {
+    let done = PayGroupCreated {
+        id: id_of(data)?,
+        name: req_str(data, "name")?,
+        country_code: req_str(data, "countryCode")?,
+        currency: req_str(data, "currency")?,
+        frequency: req_str(data, "frequency")?,
+        timezone: req_str(data, "timezone")?,
+        overtime_multiplier_bps: int_of(data, "overtimeMultiplierBps")?,
+        proration_method: req_str(data, "prorationMethod")?,
+        status: req_str(data, "status")?,
+    };
+    if !record_id_ok(&done.id)
+        || done.name != req.name.trim()
+        || done.country_code != req.country_code.trim()
+        || done.currency != req.currency.trim()
+        || done.frequency != req.frequency.trim()
+        || done.timezone != req.timezone.trim()
+        || done.overtime_multiplier_bps != req.overtime_multiplier_bps
+        || done.proration_method != req.proration_method.trim()
+        || done.status != "active"
+    {
+        return None;
+    }
+    Some(done)
+}
+
 fn thai_profile_decided_of(data: &Value, req: &ThaiProfileDecision) -> Option<ThaiProfileDecided> {
     let wanted = if req.action.trim() == "approve" {
         "approved"
@@ -12587,6 +13274,142 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             })
         })
     }
+
+    fn create_engagement<'a>(
+        &'a self,
+        req: &'a EngagementCreate,
+        key: &'a str,
+    ) -> Fut<'a, EngagementCreated> {
+        Box::pin(async move {
+            check_engagement_create(req)?;
+            let body = engagement_create_value(req).to_string();
+            let reply = self.post("/people/engagements", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            engagement_created_of(&data, req).ok_or_else(|| {
+                PeopleError::Unavailable("malformed engagement result".into())
+            })
+        })
+    }
+
+    fn assign_engagement_pay_group<'a>(
+        &'a self,
+        req: &'a EngagementPayGroupAssign,
+        key: &'a str,
+    ) -> Fut<'a, EngagementPayGroupAssigned> {
+        Box::pin(async move {
+            check_engagement_pay_group_assign(req)?;
+            let body = serde_json::json!({
+                "payGroupId": match &req.pay_group_id {
+                    Some(value) => Value::String(value.trim().to_owned()),
+                    None => Value::Null,
+                },
+                "expectedVersion": req.expected_version,
+            })
+            .to_string();
+            let suffix = format!(
+                "/people/engagements/{}/pay-group",
+                escape(req.id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            engagement_pay_group_assigned_of(&data, req).ok_or_else(|| {
+                PeopleError::Unavailable("malformed engagement pay-group result".into())
+            })
+        })
+    }
+
+    fn transition_engagement<'a>(
+        &'a self,
+        req: &'a EngagementTransition,
+        key: &'a str,
+    ) -> Fut<'a, EngagementTransitioned> {
+        Box::pin(async move {
+            check_engagement_transition(req)?;
+            let body = serde_json::json!({
+                "status": req.status.trim(),
+                "expectedVersion": req.expected_version,
+                "endDate": match &req.end_date {
+                    Some(value) => Value::String(value.trim().to_owned()),
+                    None => Value::Null,
+                },
+            })
+            .to_string();
+            let suffix = format!(
+                "/people/engagements/{}/transition",
+                escape(req.id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            engagement_transitioned_of(&data, req).ok_or_else(|| {
+                PeopleError::Unavailable("malformed engagement transition result".into())
+            })
+        })
+    }
+
+    fn create_compensation<'a>(
+        &'a self,
+        req: &'a CompensationCreate,
+        key: &'a str,
+    ) -> Fut<'a, CompensationCreated> {
+        Box::pin(async move {
+            check_compensation_create(req)?;
+            let body = compensation_create_value(req).to_string();
+            let reply = self.post("/people/compensation", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            compensation_created_of(&data, key).ok_or_else(|| {
+                PeopleError::Unavailable("malformed compensation result".into())
+            })
+        })
+    }
+
+    fn transition_compensation<'a>(
+        &'a self,
+        req: &'a CompensationTransition,
+        key: &'a str,
+    ) -> Fut<'a, CompensationTransitioned> {
+        Box::pin(async move {
+            check_compensation_transition(req)?;
+            let body = serde_json::json!({
+                "status": req.status.trim(),
+                "expectedVersion": req.expected_version,
+            })
+            .to_string();
+            let suffix = format!(
+                "/people/compensation/{}/transition",
+                escape(req.id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            compensation_transitioned_of(&data, req).ok_or_else(|| {
+                PeopleError::Unavailable("malformed compensation transition result".into())
+            })
+        })
+    }
+
+    fn create_pay_group<'a>(
+        &'a self,
+        req: &'a PayGroupCreate,
+        key: &'a str,
+    ) -> Fut<'a, PayGroupCreated> {
+        Box::pin(async move {
+            check_pay_group_create(req)?;
+            let body = serde_json::json!({
+                "name": req.name.trim(),
+                "countryCode": req.country_code.trim(),
+                "currency": req.currency.trim(),
+                "frequency": req.frequency.trim(),
+                "timezone": req.timezone.trim(),
+                "overtimeMultiplierBps": req.overtime_multiplier_bps,
+                "prorationMethod": req.proration_method.trim(),
+            })
+            .to_string();
+            let reply = self.post("/people/pay-groups", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            pay_group_created_of(&data, req).ok_or_else(|| {
+                PeopleError::Unavailable("malformed pay-group result".into())
+            })
+        })
+    }
 }
 
 #[cfg(test)]
@@ -14598,6 +15421,371 @@ mod tests {
         let rec = Rec::new(200, body);
         let port = http(rec.clone());
         let err = run(port.list_cost_assignments(" ")).expect_err("blank engagement");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    fn core_engagement_create() -> EngagementCreate {
+        EngagementCreate {
+            person_id: "person-1".to_owned(),
+            branch_id: None,
+            department_id: Some("dept-1".to_owned()),
+            worker_type: "employee".to_owned(),
+            employment_type: "salaried".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: None,
+            manager_person_id: Some("person-2".to_owned()),
+            job_title: "Engineer".to_owned(),
+            currency: "THB".to_owned(),
+            pay_group_id: Some("group-1".to_owned()),
+        }
+    }
+
+    #[test]
+    fn http_create_engagement_shape_parse_and_local_validation() {
+        let key = "people-engagement-create:abc123";
+        let body = r#"{"data":{"id":"eng-1","personId":"person-1","status":"onboarding","version":1}}"#;
+        let rec = Rec::new(201, body);
+        let port = http(rec.clone());
+        let done = run(port.create_engagement(&core_engagement_create(), key)).expect("created");
+        assert_eq!(done.id, "eng-1");
+        assert_eq!(done.person_id, "person-1");
+        assert_eq!(done.status, "onboarding");
+        assert_eq!(done.version, 1);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/engagements"));
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent["personId"], "person-1");
+        assert_eq!(sent["departmentId"], "dept-1");
+        assert!(sent["branchId"].is_null());
+        assert_eq!(sent["workerType"], "employee");
+        assert_eq!(sent["employmentType"], "salaried");
+        assert_eq!(sent["startDate"], "2026-01-01");
+        assert!(sent["endDate"].is_null());
+        assert_eq!(sent["managerPersonId"], "person-2");
+        assert_eq!(sent["jobTitle"], "Engineer");
+        assert_eq!(sent["currency"], "THB");
+        assert_eq!(sent["payGroupId"], "group-1");
+
+        let wrong = r#"{"data":{"id":"eng-1","personId":"person-9","status":"onboarding","version":1}}"#;
+        let rec = Rec::new(201, wrong);
+        let port = http(rec.clone());
+        let err = run(port.create_engagement(&core_engagement_create(), key))
+            .expect_err("wrong person receipt");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let mut contractor = core_engagement_create();
+        contractor.employment_type = "contractor".to_owned();
+        let rec = Rec::new(201, body);
+        let port = http(rec.clone());
+        let err = run(port.create_engagement(&contractor, key))
+            .expect_err("employee contractor combo");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut bad_dates = core_engagement_create();
+        bad_dates.end_date = Some("2025-12-31".to_owned());
+        let rec = Rec::new(201, body);
+        let port = http(rec.clone());
+        let err = run(port.create_engagement(&bad_dates, key)).expect_err("end before start");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let missing = Rec::new(
+            404,
+            r#"{"error":{"code":"PERSON_NOT_FOUND","message":"Person not found."}}"#,
+        );
+        let port = http(missing);
+        let err = run(port.create_engagement(&core_engagement_create(), key))
+            .expect_err("missing person");
+        assert!(matches!(err, PeopleError::NotFound));
+    }
+
+    #[test]
+    fn http_assign_and_transition_engagement_shape_and_receipts() {
+        let assign = EngagementPayGroupAssign {
+            id: "eng-1".to_owned(),
+            pay_group_id: Some("group-1".to_owned()),
+            expected_version: 1,
+        };
+        let body = r#"{"data":{"id":"eng-1","version":2}}"#;
+        let rec = Rec::new(200, body);
+        let port = http(rec.clone());
+        let done = run(port.assign_engagement_pay_group(&assign, "people-engagement-assign:abc123"))
+            .expect("assigned");
+        assert_eq!(done.id, "eng-1");
+        assert_eq!(done.version, 2);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/engagements/eng-1/pay-group"));
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent["payGroupId"], "group-1");
+        assert_eq!(sent["expectedVersion"], 1);
+
+        let clear = EngagementPayGroupAssign {
+            id: "eng-1".to_owned(),
+            pay_group_id: None,
+            expected_version: 2,
+        };
+        let rec = Rec::new(200, r#"{"data":{"id":"eng-1","version":3}}"#);
+        let port = http(rec.clone());
+        let done = run(port.assign_engagement_pay_group(&clear, "people-engagement-assign:abc124"))
+            .expect("cleared");
+        assert_eq!(done.version, 3);
+        let sent: Value = serde_json::from_str(
+            rec.calls()[0].0.strip_prefix("POST ").unwrap(),
+        )
+        .expect("body");
+        assert!(sent["payGroupId"].is_null());
+
+        let rec = Rec::new(200, r#"{"data":{"id":"eng-1","version":9}}"#);
+        let port = http(rec.clone());
+        let err = run(port.assign_engagement_pay_group(&assign, "people-engagement-assign:abc123"))
+            .expect_err("wrong assign version");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let transition = EngagementTransition {
+            id: "eng-1".to_owned(),
+            status: "active".to_owned(),
+            expected_version: 2,
+            end_date: None,
+        };
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"eng-1","status":"active","version":3}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.transition_engagement(
+            &transition,
+            "people-engagement-transition:abc123",
+        ))
+        .expect("activated");
+        assert_eq!(done.status, "active");
+        assert_eq!(done.version, 3);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/engagements/eng-1/transition"));
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent["status"], "active");
+        assert_eq!(sent["expectedVersion"], 2);
+        assert!(sent["endDate"].is_null());
+
+        let mut ended = transition.clone();
+        ended.status = "ended".to_owned();
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.transition_engagement(
+            &ended,
+            "people-engagement-transition:abc123",
+        ))
+        .expect_err("ended needs end date");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let wrong = r#"{"data":{"id":"eng-1","status":"suspended","version":3}}"#;
+        let rec = Rec::new(200, wrong);
+        let port = http(rec.clone());
+        let err = run(port.transition_engagement(
+            &transition,
+            "people-engagement-transition:abc123",
+        ))
+        .expect_err("wrong transition status");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    fn core_compensation_create() -> CompensationCreate {
+        CompensationCreate {
+            engagement_id: "eng-1".to_owned(),
+            effective_from: "2026-01-01".to_owned(),
+            effective_to: None,
+            pay_frequency: "monthly".to_owned(),
+            base_amount: "30000.00".to_owned(),
+            hourly_rate: "200.5".to_owned(),
+            daily_rate: "0".to_owned(),
+            standard_daily_hours: 8.0,
+            expected_hours: 160.0,
+            currency: "THB".to_owned(),
+            components: vec![
+                CompensationComponentInput {
+                    code: "housing".to_owned(),
+                    label: "Housing".to_owned(),
+                    kind: "earning".to_owned(),
+                    amount: "5000".to_owned(),
+                    taxable: true,
+                    income_timing: Some("regular".to_owned()),
+                    social_security_wage: Some(true),
+                },
+                CompensationComponentInput {
+                    code: "fund".to_owned(),
+                    label: "Provident fund".to_owned(),
+                    kind: "deduction".to_owned(),
+                    amount: "1500.25".to_owned(),
+                    taxable: false,
+                    income_timing: None,
+                    social_security_wage: None,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn http_create_compensation_shape_parse_and_local_validation() {
+        let key = "people-compensation-create:abc123";
+        let body = format!(
+            "{{\"data\":{{\"id\":\"comp-{key}\",\"status\":\"draft\",\"version\":1}}}}"
+        );
+        let rec = Rec::new(201, &body);
+        let port = http(rec.clone());
+        let done = run(port.create_compensation(&core_compensation_create(), key))
+            .expect("compensation");
+        assert_eq!(done.id, format!("comp-{key}"));
+        assert_eq!(done.status, "draft");
+        assert_eq!(done.version, 1);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/compensation"));
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent["engagementId"], "eng-1");
+        assert_eq!(sent["effectiveFrom"], "2026-01-01");
+        assert!(sent["effectiveTo"].is_null());
+        assert_eq!(sent["payFrequency"], "monthly");
+        assert_eq!(sent["baseAmount"], "30000.00");
+        assert_eq!(sent["currency"], "THB");
+        assert_eq!(sent["components"][0]["code"], "housing");
+        assert_eq!(sent["components"][0]["taxable"], true);
+        assert_eq!(sent["components"][0]["incomeTiming"], "regular");
+        assert_eq!(sent["components"][0]["socialSecurityWage"], true);
+        assert_eq!(sent["components"][1]["code"], "fund");
+        assert!(sent["components"][1].get("incomeTiming").is_none());
+        assert!(sent["components"][1].get("socialSecurityWage").is_none());
+
+        let wrong = r#"{"data":{"id":"comp-other","status":"draft","version":1}}"#;
+        let rec = Rec::new(201, wrong);
+        let port = http(rec.clone());
+        let err = run(port.create_compensation(&core_compensation_create(), key))
+            .expect_err("wrong compensation id");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let mut duplicate = core_compensation_create();
+        duplicate.components[1].code = "housing".to_owned();
+        let rec = Rec::new(201, &body);
+        let port = http(rec.clone());
+        let err = run(port.create_compensation(&duplicate, key)).expect_err("duplicate codes");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut precise = core_compensation_create();
+        precise.base_amount = "1.234".to_owned();
+        let rec = Rec::new(201, &body);
+        let port = http(rec.clone());
+        let err = run(port.create_compensation(&precise, key)).expect_err("too precise amount");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let mut bad_dates = core_compensation_create();
+        bad_dates.effective_to = Some("2025-12-31".to_owned());
+        let rec = Rec::new(201, &body);
+        let port = http(rec.clone());
+        let err = run(port.create_compensation(&bad_dates, key)).expect_err("end before start");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    fn core_pay_group_create() -> PayGroupCreate {
+        PayGroupCreate {
+            name: "Monthly salaries".to_owned(),
+            country_code: "TH".to_owned(),
+            currency: "THB".to_owned(),
+            frequency: "monthly".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+            overtime_multiplier_bps: 15_000,
+            proration_method: "calendar_days".to_owned(),
+        }
+    }
+
+    #[test]
+    fn http_transition_compensation_and_create_pay_group_shape_and_receipts() {
+        let transition = CompensationTransition {
+            id: "comp-1".to_owned(),
+            status: "approved".to_owned(),
+            expected_version: 1,
+        };
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"comp-1","status":"approved","version":2}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.transition_compensation(
+            &transition,
+            "people-compensation-transition:abc123",
+        ))
+        .expect("approved");
+        assert_eq!(done.status, "approved");
+        assert_eq!(done.version, 2);
+        let calls = rec.calls();
+        assert!(calls[0]
+            .1
+            .ends_with("/people/compensation/comp-1/transition"));
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent["status"], "approved");
+        assert_eq!(sent["expectedVersion"], 1);
+
+        let mut bad_status = transition.clone();
+        bad_status.status = "draft".to_owned();
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.transition_compensation(
+            &bad_status,
+            "people-compensation-transition:abc123",
+        ))
+        .expect_err("draft is not a transition target");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let body = r#"{"data":{"id":"group-9","name":"Monthly salaries","countryCode":"TH","currency":"THB","frequency":"monthly","timezone":"Asia/Bangkok","overtimeMultiplierBps":15000,"prorationMethod":"calendar_days","status":"active"}}"#;
+        let rec = Rec::new(201, body);
+        let port = http(rec.clone());
+        let done = run(port.create_pay_group(
+            &core_pay_group_create(),
+            "people-pay-group-create:abc123",
+        ))
+        .expect("pay group");
+        assert_eq!(done.id, "group-9");
+        assert_eq!(done.name, "Monthly salaries");
+        assert_eq!(done.country_code, "TH");
+        assert_eq!(done.frequency, "monthly");
+        assert_eq!(done.timezone, "Asia/Bangkok");
+        assert_eq!(done.overtime_multiplier_bps, 15_000);
+        assert_eq!(done.status, "active");
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/pay-groups"));
+        let sent: Value =
+            serde_json::from_str(calls[0].0.strip_prefix("POST ").unwrap()).expect("body");
+        assert_eq!(sent["name"], "Monthly salaries");
+        assert_eq!(sent["countryCode"], "TH");
+        assert_eq!(sent["overtimeMultiplierBps"], 15_000);
+        assert_eq!(sent["prorationMethod"], "calendar_days");
+
+        let wrong = body.replace(r#""frequency":"monthly""#, r#""frequency":"weekly""#);
+        let rec = Rec::new(201, &wrong);
+        let port = http(rec.clone());
+        let err = run(port.create_pay_group(
+            &core_pay_group_create(),
+            "people-pay-group-create:abc123",
+        ))
+        .expect_err("wrong frequency receipt");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let mut bad_bps = core_pay_group_create();
+        bad_bps.overtime_multiplier_bps = 9_999;
+        let rec = Rec::new(201, body);
+        let port = http(rec.clone());
+        let err = run(port.create_pay_group(&bad_bps, "people-pay-group-create:abc123"))
+            .expect_err("bps out of range");
         assert!(matches!(err, PeopleError::Invalid(_)));
         assert!(rec.calls().is_empty());
     }

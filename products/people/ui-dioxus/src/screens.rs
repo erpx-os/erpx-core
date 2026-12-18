@@ -15,6 +15,11 @@ use crate::port::{
     OrgMoveInput, OrgMoveManager, OrgMovePreview, OrgMoveSubmit, OrgRecentDraft, OvertimeCommand,
     OvertimeDetails, OvertimeItem, OvertimePage, OvertimePreview, OvertimePreviewRequest,
     AccountMappingApprove, AccountMappingSave, CostAssignmentRow, CostAssignmentVerify,
+    COMPENSATION_COMPONENT_KINDS, COMPENSATION_PAY_FREQUENCIES,
+    COMPENSATION_TRANSITION_STATUSES, CORE_PAY_GROUP_FREQUENCIES, CORE_PAY_GROUP_PRORATIONS,
+    CompensationComponentInput, CompensationCreate, CompensationTransition,
+    ENGAGEMENT_EMPLOYMENT_TYPES, ENGAGEMENT_TRANSITION_STATUSES, ENGAGEMENT_WORKER_TYPES,
+    EngagementCreate, EngagementPayGroupAssign, EngagementTransition, PayGroupCreate,
     MAPPING_ACCOUNT_FIELDS, MappingAccount, MappingWorkspace, PayrollMappingRow,
     PERSON_CURRENCIES, PERSON_EMPLOYMENT_TYPES, PERSON_STATUSES, PayrollSummary, PeopleError,
     PeoplePort, Person, PersonDirectoryFacts, PersonPage, PersonProfile, PersonSave, PersonSaved,
@@ -23219,6 +23224,2224 @@ mod thai_tests {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementNow {
+    pub id: String,
+    pub person_id: String,
+    pub status: String,
+    pub version: i64,
+    pub currency: String,
+    pub start_date: String,
+    pub pay_group_id: Option<String>,
+}
+
+pub fn engagement_now_from_facts(facts: &PersonDirectoryFacts) -> Option<EngagementNow> {
+    let id = facts.engagement_id.clone()?;
+    let version = facts.engagement_version?;
+    let status = facts.engagement_status.clone()?;
+    if id.trim().is_empty() || version < 1 || status.trim().is_empty() {
+        return None;
+    }
+    Some(EngagementNow {
+        id,
+        person_id: facts.person_id.clone(),
+        status,
+        version,
+        currency: facts.currency.clone(),
+        start_date: facts.start_date.clone(),
+        pay_group_id: None,
+    })
+}
+
+fn engagement_id_text_ok(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty()
+        && value.len() <= 180
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || byte == b'.' || byte == b':'
+        })
+}
+
+fn core_currency_text_ok(value: &str) -> bool {
+    let upper = value.trim().to_ascii_uppercase();
+    upper.len() == 3 && upper.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+fn core_amount_text_ok(value: &str) -> bool {
+    let value = value.trim();
+    let (whole, frac) = match value.split_once('.') {
+        Some((whole, frac)) => (whole, Some(frac)),
+        None => (value, None),
+    };
+    if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    if let Some(frac) = frac {
+        if frac.is_empty() || frac.len() > 6 || !frac.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        if frac.len() > 2 && frac[2..].bytes().any(|byte| byte != b'0') {
+            return false;
+        }
+    }
+    let mut frac2 = frac.unwrap_or_default().to_owned();
+    frac2.truncate(2);
+    while frac2.len() < 2 {
+        frac2.push('0');
+    }
+    let Ok(whole_units) = whole.parse::<i128>() else {
+        return false;
+    };
+    let Ok(frac_units) = frac2.parse::<i128>() else {
+        return false;
+    };
+    whole_units * 100 + frac_units <= 9_007_199_254_740_991
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementCreateForm {
+    pub person_id: String,
+    pub branch_id: String,
+    pub department_id: String,
+    pub worker_type: String,
+    pub employment_type: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub manager_person_id: String,
+    pub job_title: String,
+    pub currency: String,
+    pub pay_group_id: String,
+}
+
+impl EngagementCreateForm {
+    pub fn new() -> Self {
+        Self {
+            person_id: String::new(),
+            branch_id: String::new(),
+            department_id: String::new(),
+            worker_type: "employee".to_owned(),
+            employment_type: "salaried".to_owned(),
+            start_date: String::new(),
+            end_date: String::new(),
+            manager_person_id: String::new(),
+            job_title: String::new(),
+            currency: String::new(),
+            pay_group_id: String::new(),
+        }
+    }
+
+    pub fn error(&self, people: &[Person], groups: &[NamedRow]) -> Option<String> {
+        let person_id = self.person_id.trim();
+        if person_id.is_empty() || !people.iter().any(|person| person.id == person_id) {
+            return Some("Choose a person.".to_owned());
+        }
+        let manager = self.manager_person_id.trim();
+        if !manager.is_empty() && !people.iter().any(|person| person.id == manager) {
+            return Some("Choose a manager from the directory.".to_owned());
+        }
+        let pay_group = self.pay_group_id.trim();
+        if !pay_group.is_empty() && !groups.iter().any(|group| group.id == pay_group) {
+            return Some("Choose a pay group from the available groups.".to_owned());
+        }
+        for (value, label) in [
+            (&self.branch_id, "Branch"),
+            (&self.department_id, "Department"),
+        ] {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() && !engagement_id_text_ok(trimmed) {
+                return Some(format!("{label} must be a record id."));
+            }
+        }
+        if !ENGAGEMENT_WORKER_TYPES.contains(&self.worker_type.trim()) {
+            return Some("Choose employee or contractor worker type.".to_owned());
+        }
+        if !ENGAGEMENT_EMPLOYMENT_TYPES.contains(&self.employment_type.trim()) {
+            return Some("Choose an employment type.".to_owned());
+        }
+        if self.worker_type.trim() == "employee" && self.employment_type.trim() == "contractor" {
+            return Some("Employee engagements cannot use contractor employment type.".to_owned());
+        }
+        if !valid_date(self.start_date.trim()) {
+            return Some("Enter a valid start date.".to_owned());
+        }
+        let end = self.end_date.trim();
+        if !end.is_empty() {
+            if !valid_date(end) {
+                return Some("Enter a valid end date.".to_owned());
+            }
+            if end < self.start_date.trim() {
+                return Some("End date must be on or after start date.".to_owned());
+            }
+        }
+        let job = self.job_title.trim();
+        if job.is_empty() || job.chars().count() > 160 {
+            return Some("Job title must contain between 1 and 160 characters.".to_owned());
+        }
+        if !core_currency_text_ok(&self.currency) {
+            return Some("Currency must contain exactly 3 letters.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self, people: &[Person], groups: &[NamedRow]) -> bool {
+        self.error(people, groups).is_none()
+    }
+
+    pub fn request(&self, people: &[Person], groups: &[NamedRow]) -> Option<EngagementCreate> {
+        if !self.ok(people, groups) {
+            return None;
+        }
+        let opt = |value: &str| -> Option<String> {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        };
+        Some(EngagementCreate {
+            person_id: self.person_id.trim().to_owned(),
+            branch_id: opt(&self.branch_id),
+            department_id: opt(&self.department_id),
+            worker_type: self.worker_type.trim().to_owned(),
+            employment_type: self.employment_type.trim().to_owned(),
+            start_date: self.start_date.trim().to_owned(),
+            end_date: opt(&self.end_date),
+            manager_person_id: opt(&self.manager_person_id),
+            job_title: self.job_title.trim().to_owned(),
+            currency: self.currency.trim().to_ascii_uppercase(),
+            pay_group_id: opt(&self.pay_group_id),
+        })
+    }
+}
+
+impl Default for EngagementCreateForm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementCreateDraft {
+    pub req: EngagementCreate,
+    pub key: String,
+}
+
+pub fn plan_engagement_create(
+    current: &Option<EngagementCreateDraft>,
+    form: &EngagementCreateForm,
+    people: &[Person],
+    groups: &[NamedRow],
+) -> Option<EngagementCreateDraft> {
+    let req = form.request(people, groups)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-engagement-create")?;
+    Some(EngagementCreateDraft { req, key })
+}
+
+pub fn can_assign_engagement_pay_group(now: &EngagementNow) -> bool {
+    !now.id.trim().is_empty()
+        && now.version >= 1
+        && matches!(now.status.trim(), "onboarding" | "active" | "suspended")
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EngagementAssignForm {
+    pub pay_group_id: String,
+}
+
+impl EngagementAssignForm {
+    pub fn error(&self, now: &EngagementNow, groups: &[NamedRow]) -> Option<String> {
+        if !can_assign_engagement_pay_group(now) {
+            return Some("This engagement cannot change pay group.".to_owned());
+        }
+        let pay_group = self.pay_group_id.trim();
+        if !pay_group.is_empty() && !groups.iter().any(|group| group.id == pay_group) {
+            return Some("Choose a pay group from the available groups.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self, now: &EngagementNow, groups: &[NamedRow]) -> bool {
+        self.error(now, groups).is_none()
+    }
+
+    pub fn request(
+        &self,
+        now: &EngagementNow,
+        groups: &[NamedRow],
+    ) -> Option<EngagementPayGroupAssign> {
+        if !self.ok(now, groups) {
+            return None;
+        }
+        let pay_group = self.pay_group_id.trim();
+        Some(EngagementPayGroupAssign {
+            id: now.id.clone(),
+            pay_group_id: if pay_group.is_empty() {
+                None
+            } else {
+                Some(pay_group.to_owned())
+            },
+            expected_version: now.version,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementAssignDraft {
+    pub req: EngagementPayGroupAssign,
+    pub key: String,
+}
+
+pub fn plan_engagement_assign(
+    current: &Option<EngagementAssignDraft>,
+    now: &EngagementNow,
+    form: &EngagementAssignForm,
+    groups: &[NamedRow],
+) -> Option<EngagementAssignDraft> {
+    let req = form.request(now, groups)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-engagement-assign")?;
+    Some(EngagementAssignDraft { req, key })
+}
+
+pub fn can_transition_engagement(now: &EngagementNow, target: &str) -> bool {
+    let target = target.trim();
+    if !ENGAGEMENT_TRANSITION_STATUSES.contains(&target) {
+        return false;
+    }
+    (now.status.trim() == "onboarding" && target == "active")
+        || (matches!(now.status.trim(), "active" | "suspended") && target != now.status.trim())
+}
+
+pub fn engagement_transition_actions(now: &EngagementNow) -> Vec<&'static str> {
+    ENGAGEMENT_TRANSITION_STATUSES
+        .iter()
+        .filter(|target| can_transition_engagement(now, target))
+        .copied()
+        .collect()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EngagementTransitionForm {
+    pub status: String,
+    pub end_date: String,
+}
+
+impl EngagementTransitionForm {
+    pub fn error(&self, now: &EngagementNow) -> Option<String> {
+        if !can_transition_engagement(now, &self.status) {
+            return Some("Engagement cannot move through that transition.".to_owned());
+        }
+        let end = self.end_date.trim();
+        if self.status.trim() == "ended" {
+            if end.is_empty() || !valid_date(end) {
+                return Some("Enter the final date of engagement.".to_owned());
+            }
+            if !now.start_date.trim().is_empty() && end < now.start_date.trim() {
+                return Some("End date must be on or after start date.".to_owned());
+            }
+        } else if !end.is_empty() && !valid_date(end) {
+            return Some("Enter a valid end date.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self, now: &EngagementNow) -> bool {
+        self.error(now).is_none()
+    }
+
+    pub fn request(&self, now: &EngagementNow) -> Option<EngagementTransition> {
+        if !self.ok(now) {
+            return None;
+        }
+        let end = self.end_date.trim();
+        Some(EngagementTransition {
+            id: now.id.clone(),
+            status: self.status.trim().to_owned(),
+            expected_version: now.version,
+            end_date: if end.is_empty() {
+                None
+            } else {
+                Some(end.to_owned())
+            },
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementTransitionDraft {
+    pub req: EngagementTransition,
+    pub key: String,
+}
+
+pub fn plan_engagement_transition(
+    current: &Option<EngagementTransitionDraft>,
+    now: &EngagementNow,
+    form: &EngagementTransitionForm,
+) -> Option<EngagementTransitionDraft> {
+    let req = form.request(now)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-engagement-transition")?;
+    Some(EngagementTransitionDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompensationNow {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+pub fn can_transition_compensation(from: &str, target: &str) -> bool {
+    (from.trim() == "draft" && target.trim() == "approved")
+        || (from.trim() == "approved" && target.trim() == "superseded")
+}
+
+pub fn compensation_transition_actions(from: &str) -> Vec<&'static str> {
+    COMPENSATION_TRANSITION_STATUSES
+        .iter()
+        .filter(|target| can_transition_compensation(from, target))
+        .copied()
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompensationComponentForm {
+    pub code: String,
+    pub label: String,
+    pub kind: String,
+    pub amount: String,
+    pub taxable: bool,
+    pub income_timing: String,
+    pub social_security_wage: String,
+}
+
+impl CompensationComponentForm {
+    pub fn new() -> Self {
+        Self {
+            code: String::new(),
+            label: String::new(),
+            kind: "earning".to_owned(),
+            amount: "0".to_owned(),
+            taxable: false,
+            income_timing: String::new(),
+            social_security_wage: String::new(),
+        }
+    }
+
+    pub fn error(&self) -> Option<String> {
+        let code = self.code.trim();
+        if code.is_empty() || code.chars().count() > 80 {
+            return Some("Component code must contain between 1 and 80 characters.".to_owned());
+        }
+        let label = self.label.trim();
+        if label.is_empty() || label.chars().count() > 160 {
+            return Some("Component label must contain between 1 and 160 characters.".to_owned());
+        }
+        if !COMPENSATION_COMPONENT_KINDS.contains(&self.kind.trim()) {
+            return Some("Choose an earning, deduction or employer component.".to_owned());
+        }
+        if !core_amount_text_ok(&self.amount) {
+            return Some("Component amount must be a decimal with at most 2 decimal places.".to_owned());
+        }
+        let timing = self.income_timing.trim();
+        if !timing.is_empty() && !matches!(timing, "regular" | "irregular" | "non_taxable") {
+            return Some("Choose a valid income timing.".to_owned());
+        }
+        let wage = self.social_security_wage.trim();
+        if !wage.is_empty() && !matches!(wage, "true" | "false") {
+            return Some("Choose whether this component is a social security wage.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self) -> bool {
+        self.error().is_none()
+    }
+
+    pub fn request(&self) -> Option<CompensationComponentInput> {
+        if !self.ok() {
+            return None;
+        }
+        let timing = self.income_timing.trim();
+        let wage = self.social_security_wage.trim();
+        Some(CompensationComponentInput {
+            code: self.code.trim().to_owned(),
+            label: self.label.trim().to_owned(),
+            kind: self.kind.trim().to_owned(),
+            amount: self.amount.trim().to_owned(),
+            taxable: self.taxable,
+            income_timing: if timing.is_empty() {
+                None
+            } else {
+                Some(timing.to_owned())
+            },
+            social_security_wage: match wage {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            },
+        })
+    }
+}
+
+impl Default for CompensationComponentForm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompensationCreateForm {
+    pub effective_from: String,
+    pub effective_to: String,
+    pub pay_frequency: String,
+    pub base_amount: String,
+    pub hourly_rate: String,
+    pub daily_rate: String,
+    pub standard_daily_hours: String,
+    pub expected_hours: String,
+    pub currency: String,
+    pub components: Vec<CompensationComponentForm>,
+}
+
+impl CompensationCreateForm {
+    pub fn new() -> Self {
+        Self {
+            effective_from: String::new(),
+            effective_to: String::new(),
+            pay_frequency: "monthly".to_owned(),
+            base_amount: "0".to_owned(),
+            hourly_rate: "0".to_owned(),
+            daily_rate: "0".to_owned(),
+            standard_daily_hours: "8".to_owned(),
+            expected_hours: "0".to_owned(),
+            currency: String::new(),
+            components: Vec::new(),
+        }
+    }
+
+    pub fn error(&self, now: &EngagementNow) -> Option<String> {
+        if now.id.trim().is_empty() || now.version < 1 {
+            return Some("Choose an engagement before creating compensation.".to_owned());
+        }
+        if self.currency.trim().to_ascii_uppercase() != now.currency.trim().to_ascii_uppercase()
+            || !core_currency_text_ok(&self.currency)
+        {
+            return Some("Compensation must use the engagement currency.".to_owned());
+        }
+        if !valid_date(self.effective_from.trim()) {
+            return Some("Enter a valid effective-from date.".to_owned());
+        }
+        let to = self.effective_to.trim();
+        if !to.is_empty() {
+            if !valid_date(to) {
+                return Some("Enter a valid effective-to date.".to_owned());
+            }
+            if to < self.effective_from.trim() {
+                return Some("Effective end must follow the start date.".to_owned());
+            }
+        }
+        if !COMPENSATION_PAY_FREQUENCIES.contains(&self.pay_frequency.trim()) {
+            return Some("Choose a pay frequency.".to_owned());
+        }
+        for (value, label) in [
+            (&self.base_amount, "Base amount"),
+            (&self.hourly_rate, "Hourly rate"),
+            (&self.daily_rate, "Daily rate"),
+        ] {
+            if !core_amount_text_ok(value) {
+                return Some(format!(
+                    "{label} must be a decimal with at most 2 decimal places."
+                ));
+            }
+        }
+        match self.standard_daily_hours.trim().parse::<f64>() {
+            Ok(value) if value.is_finite() && value > 0.0 && value <= 24.0 => {}
+            _ => return Some("Standard daily hours must be positive and at most 24.".to_owned()),
+        }
+        match self.expected_hours.trim().parse::<f64>() {
+            Ok(value) if value.is_finite() && value >= 0.0 && value <= 744.0 => {}
+            _ => return Some("Expected hours must be between 0 and 744.".to_owned()),
+        }
+        if self.components.len() > 50 {
+            return Some("At most 50 components can be added.".to_owned());
+        }
+        let mut seen: Vec<String> = Vec::new();
+        for component in &self.components {
+            if let Some(message) = component.error() {
+                return Some(message);
+            }
+            let code = component.code.trim().to_owned();
+            if seen.contains(&code) {
+                return Some("Each compensation component needs a distinct code.".to_owned());
+            }
+            seen.push(code);
+        }
+        None
+    }
+
+    pub fn ok(&self, now: &EngagementNow) -> bool {
+        self.error(now).is_none()
+    }
+
+    pub fn request(&self, now: &EngagementNow) -> Option<CompensationCreate> {
+        if !self.ok(now) {
+            return None;
+        }
+        let to = self.effective_to.trim();
+        let mut components = Vec::new();
+        for component in &self.components {
+            components.push(component.request()?);
+        }
+        Some(CompensationCreate {
+            engagement_id: now.id.clone(),
+            effective_from: self.effective_from.trim().to_owned(),
+            effective_to: if to.is_empty() {
+                None
+            } else {
+                Some(to.to_owned())
+            },
+            pay_frequency: self.pay_frequency.trim().to_owned(),
+            base_amount: self.base_amount.trim().to_owned(),
+            hourly_rate: self.hourly_rate.trim().to_owned(),
+            daily_rate: self.daily_rate.trim().to_owned(),
+            standard_daily_hours: self.standard_daily_hours.trim().parse::<f64>().ok()?,
+            expected_hours: self.expected_hours.trim().parse::<f64>().ok()?,
+            currency: self.currency.trim().to_ascii_uppercase(),
+            components,
+        })
+    }
+}
+
+impl Default for CompensationCreateForm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompensationCreateDraft {
+    pub req: CompensationCreate,
+    pub key: String,
+}
+
+pub fn plan_compensation_create(
+    current: &Option<CompensationCreateDraft>,
+    now: &EngagementNow,
+    form: &CompensationCreateForm,
+) -> Option<CompensationCreateDraft> {
+    let req = form.request(now)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-compensation-create")?;
+    Some(CompensationCreateDraft { req, key })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompensationTransitionForm {
+    pub status: String,
+}
+
+impl CompensationTransitionForm {
+    pub fn error(&self, now: &CompensationNow) -> Option<String> {
+        if !can_transition_compensation(&now.status, &self.status) {
+            return Some("This compensation revision cannot move through that transition.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self, now: &CompensationNow) -> bool {
+        self.error(now).is_none()
+    }
+
+    pub fn request(&self, now: &CompensationNow) -> Option<CompensationTransition> {
+        if !self.ok(now) {
+            return None;
+        }
+        Some(CompensationTransition {
+            id: now.id.clone(),
+            status: self.status.trim().to_owned(),
+            expected_version: now.version,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompensationTransitionDraft {
+    pub req: CompensationTransition,
+    pub key: String,
+}
+
+pub fn plan_compensation_transition(
+    current: &Option<CompensationTransitionDraft>,
+    now: &CompensationNow,
+    form: &CompensationTransitionForm,
+) -> Option<CompensationTransitionDraft> {
+    let req = form.request(now)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-compensation-transition")?;
+    Some(CompensationTransitionDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayGroupCreateForm {
+    pub name: String,
+    pub country_code: String,
+    pub currency: String,
+    pub frequency: String,
+    pub timezone: String,
+    pub overtime_multiplier_bps: String,
+    pub proration_method: String,
+}
+
+impl PayGroupCreateForm {
+    pub fn new() -> Self {
+        Self {
+            name: String::new(),
+            country_code: String::new(),
+            currency: String::new(),
+            frequency: "monthly".to_owned(),
+            timezone: String::new(),
+            overtime_multiplier_bps: String::new(),
+            proration_method: "calendar_days".to_owned(),
+        }
+    }
+
+    pub fn error(&self) -> Option<String> {
+        let name = self.name.trim();
+        if name.is_empty() || name.chars().count() > 120 {
+            return Some("Pay-group name must contain between 1 and 120 characters.".to_owned());
+        }
+        let country = self.country_code.trim().to_ascii_uppercase();
+        if country.len() != 2 || !country.bytes().all(|byte| byte.is_ascii_uppercase()) {
+            return Some("Country code must contain exactly 2 letters.".to_owned());
+        }
+        if !core_currency_text_ok(&self.currency) {
+            return Some("Currency must contain exactly 3 letters.".to_owned());
+        }
+        if !CORE_PAY_GROUP_FREQUENCIES.contains(&self.frequency.trim()) {
+            return Some("Choose a pay frequency.".to_owned());
+        }
+        let timezone = self.timezone.trim();
+        if !timezone.is_empty() && timezone.chars().count() > 80 {
+            return Some("Timezone must contain at most 80 characters.".to_owned());
+        }
+        let bps = self.overtime_multiplier_bps.trim();
+        if !bps.is_empty() {
+            match bps.parse::<i64>() {
+                Ok(value) if (10_000..=50_000).contains(&value) => {}
+                _ => {
+                    return Some(
+                        "Overtime multiplier must be an integer between 10000 and 50000."
+                            .to_owned(),
+                    )
+                }
+            }
+        }
+        if !CORE_PAY_GROUP_PRORATIONS.contains(&self.proration_method.trim()) {
+            return Some("Choose a proration method.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self) -> bool {
+        self.error().is_none()
+    }
+
+    pub fn request(&self) -> Option<PayGroupCreate> {
+        if !self.ok() {
+            return None;
+        }
+        let timezone = self.timezone.trim();
+        let bps = self.overtime_multiplier_bps.trim();
+        Some(PayGroupCreate {
+            name: self.name.trim().to_owned(),
+            country_code: self.country_code.trim().to_ascii_uppercase(),
+            currency: self.currency.trim().to_ascii_uppercase(),
+            frequency: self.frequency.trim().to_owned(),
+            timezone: if timezone.is_empty() {
+                "UTC".to_owned()
+            } else {
+                timezone.to_owned()
+            },
+            overtime_multiplier_bps: if bps.is_empty() {
+                15_000
+            } else {
+                bps.parse::<i64>().ok()?
+            },
+            proration_method: self.proration_method.trim().to_owned(),
+        })
+    }
+}
+
+impl Default for PayGroupCreateForm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayGroupCreateDraft {
+    pub req: PayGroupCreate,
+    pub key: String,
+}
+
+pub fn plan_pay_group_create(
+    current: &Option<PayGroupCreateDraft>,
+    form: &PayGroupCreateForm,
+) -> Option<PayGroupCreateDraft> {
+    let req = form.request()?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-pay-group-create")?;
+    Some(PayGroupCreateDraft { req, key })
+}
+
+#[allow(non_snake_case)]
+pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let people_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_people().await }
+    });
+    let second = port.clone();
+    let groups_res = use_resource(move || {
+        let p = second.clone();
+        async move { p.get_posting_options().await }
+    });
+    let mut person_text = use_signal(String::new);
+    let mut facts_asked = use_signal(|| None::<String>);
+    let third = port.clone();
+    let facts_res = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match facts_asked.read().clone() {
+                Some(id) => {
+                    let result = p.get_person_directory(&id).await;
+                    Some((id, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut eng_held = use_signal(|| None::<EngagementCreateDraft>);
+    let mut eng_error = use_signal(String::new);
+    let fourth = port.clone();
+    let eng_res = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match eng_held.read().clone() {
+                Some(draft) => {
+                    let result = p.create_engagement(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut assign_held = use_signal(|| None::<EngagementAssignDraft>);
+    let mut assign_error = use_signal(String::new);
+    let mut assign_text = use_signal(String::new);
+    let fifth = port.clone();
+    let assign_res = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            match assign_held.read().clone() {
+                Some(draft) => {
+                    let result = p.assign_engagement_pay_group(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut eng_trans_held = use_signal(|| None::<EngagementTransitionDraft>);
+    let mut eng_trans_error = use_signal(String::new);
+    let mut eng_trans_status = use_signal(String::new);
+    let mut eng_trans_end = use_signal(String::new);
+    let sixth = port.clone();
+    let eng_trans_res = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            match eng_trans_held.read().clone() {
+                Some(draft) => {
+                    let result = p.transition_engagement(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut comp_held = use_signal(|| None::<CompensationCreateDraft>);
+    let mut comp_error = use_signal(String::new);
+    let mut comp_components = use_signal(Vec::<CompensationComponentForm>::new);
+    let seventh = port.clone();
+    let comp_res = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            match comp_held.read().clone() {
+                Some(draft) => {
+                    let result = p.create_compensation(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut comp_trans_held = use_signal(|| None::<CompensationTransitionDraft>);
+    let mut comp_trans_error = use_signal(String::new);
+    let mut comp_trans_status = use_signal(String::new);
+    let eighth = port.clone();
+    let comp_trans_res = use_resource(move || {
+        let p = eighth.clone();
+        async move {
+            match comp_trans_held.read().clone() {
+                Some(draft) => {
+                    let result = p.transition_compensation(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut pg_held = use_signal(|| None::<PayGroupCreateDraft>);
+    let mut pg_error = use_signal(String::new);
+    let ninth = port.clone();
+    let pg_res = use_resource(move || {
+        let p = ninth.clone();
+        async move {
+            match pg_held.read().clone() {
+                Some(draft) => {
+                    let result = p.create_pay_group(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut branch_text = use_signal(String::new);
+    let mut dept_text = use_signal(String::new);
+    let mut worker_text = use_signal(|| "employee".to_owned());
+    let mut employment_text = use_signal(|| "salaried".to_owned());
+    let mut start_text = use_signal(String::new);
+    let mut end_text = use_signal(String::new);
+    let mut manager_text = use_signal(String::new);
+    let mut job_text = use_signal(String::new);
+    let mut currency_text = use_signal(String::new);
+    let mut eng_paygroup_text = use_signal(String::new);
+    let mut comp_from_text = use_signal(String::new);
+    let mut comp_to_text = use_signal(String::new);
+    let mut comp_freq_text = use_signal(|| "monthly".to_owned());
+    let mut comp_base_text = use_signal(|| "0".to_owned());
+    let mut comp_hourly_text = use_signal(|| "0".to_owned());
+    let mut comp_daily_text = use_signal(|| "0".to_owned());
+    let mut comp_std_text = use_signal(|| "8".to_owned());
+    let mut comp_expected_text = use_signal(|| "0".to_owned());
+    let mut comp_currency_text = use_signal(String::new);
+    let mut pg_name_text = use_signal(String::new);
+    let mut pg_country_text = use_signal(String::new);
+    let mut pg_currency_text = use_signal(String::new);
+    let mut pg_freq_text = use_signal(|| "monthly".to_owned());
+    let mut pg_tz_text = use_signal(String::new);
+    let mut pg_bps_text = use_signal(String::new);
+    let mut pg_pror_text = use_signal(|| "calendar_days".to_owned());
+
+    let people_now: Option<PersonPage> = match &*people_res.read() {
+        Some(Ok(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let people_error: Option<PeopleError> = match &*people_res.read() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let groups_now: Option<Vec<NamedRow>> = match &*groups_res.read() {
+        Some(Ok(options)) => Some(options.groups.clone()),
+        _ => None,
+    };
+    let groups_error: Option<PeopleError> = match &*groups_res.read() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let load_error = people_error.clone().or_else(|| groups_error.clone());
+    let load_waiting = people_now.is_none() && people_error.is_none()
+        || groups_now.is_none() && groups_error.is_none();
+
+    let facts_asked_now = facts_asked.read().clone();
+    let facts_paired = (*facts_res.read()).clone().flatten();
+    let facts_result = match (&facts_paired, &facts_asked_now) {
+        (Some((id, result)), Some(asked)) if id == asked => Some(result.clone()),
+        _ => None,
+    };
+    let facts_now: Option<PersonDirectoryFacts> = match &facts_result {
+        Some(Ok(facts)) => Some(facts.clone()),
+        _ => None,
+    };
+    let facts_call_error = match &facts_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+
+    let eng_held_now = eng_held.read().clone();
+    let eng_paired = (*eng_res.read()).clone().flatten();
+    let eng_result = match (&eng_paired, &eng_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let eng_busy = eng_held_now.is_some() && eng_result.is_none();
+    let eng_done = match &eng_result {
+        Some(Ok(done)) => Some(format!(
+            "Engagement created · {} · {} · record v{}",
+            done.id, done.status, done.version
+        )),
+        _ => None,
+    };
+    let eng_call_error = match &eng_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+
+    let assign_held_now = assign_held.read().clone();
+    let assign_paired = (*assign_res.read()).clone().flatten();
+    let assign_result = match (&assign_paired, &assign_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let assign_busy = assign_held_now.is_some() && assign_result.is_none();
+    let assign_done = match &assign_result {
+        Some(Ok(done)) => Some(format!(
+            "Pay group assigned · {} · record v{}",
+            done.id, done.version
+        )),
+        _ => None,
+    };
+    let assign_call_error = match &assign_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+
+    let eng_trans_held_now = eng_trans_held.read().clone();
+    let eng_trans_paired = (*eng_trans_res.read()).clone().flatten();
+    let eng_trans_result = match (&eng_trans_paired, &eng_trans_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let eng_trans_busy = eng_trans_held_now.is_some() && eng_trans_result.is_none();
+    let eng_trans_done = match &eng_trans_result {
+        Some(Ok(done)) => Some(format!(
+            "Engagement is now {} · {} · record v{}",
+            done.status, done.id, done.version
+        )),
+        _ => None,
+    };
+    let eng_trans_call_error = match &eng_trans_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+
+    let comp_held_now = comp_held.read().clone();
+    let comp_paired = (*comp_res.read()).clone().flatten();
+    let comp_result = match (&comp_paired, &comp_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let comp_busy = comp_held_now.is_some() && comp_result.is_none();
+    let comp_done = match &comp_result {
+        Some(Ok(done)) => Some(format!(
+            "Compensation draft created · {} · {} · record v{}",
+            done.id, done.status, done.version
+        )),
+        _ => None,
+    };
+    let comp_call_error = match &comp_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+
+    let comp_trans_held_now = comp_trans_held.read().clone();
+    let comp_trans_paired = (*comp_trans_res.read()).clone().flatten();
+    let comp_trans_result = match (&comp_trans_paired, &comp_trans_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let comp_trans_busy = comp_trans_held_now.is_some() && comp_trans_result.is_none();
+    let comp_trans_done = match &comp_trans_result {
+        Some(Ok(done)) => Some(format!(
+            "Compensation is now {} · {} · record v{}",
+            done.status, done.id, done.version
+        )),
+        _ => None,
+    };
+    let comp_trans_call_error = match &comp_trans_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+
+    let pg_held_now = pg_held.read().clone();
+    let pg_paired = (*pg_res.read()).clone().flatten();
+    let pg_result = match (&pg_paired, &pg_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let pg_busy = pg_held_now.is_some() && pg_result.is_none();
+    let pg_done = match &pg_result {
+        Some(Ok(done)) => Some(format!(
+            "Pay group created · {} · {} · {} · {}",
+            done.id, done.name, done.currency, done.status
+        )),
+        _ => None,
+    };
+    let pg_call_error = match &pg_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+
+    let mut now_cur = facts_now.as_ref().and_then(engagement_now_from_facts);
+    if let (Some((draft, Ok(done))), Some(held)) = (&eng_paired, &eng_held_now) {
+        if draft == held {
+            now_cur = Some(EngagementNow {
+                id: done.id.clone(),
+                person_id: done.person_id.clone(),
+                status: done.status.clone(),
+                version: done.version,
+                currency: draft.req.currency.clone(),
+                start_date: draft.req.start_date.clone(),
+                pay_group_id: draft.req.pay_group_id.clone(),
+            });
+        }
+    }
+    if let (Some((draft, Ok(done))), Some(held)) = (&assign_paired, &assign_held_now) {
+        if draft == held {
+            if let Some(cur) = now_cur.as_mut() {
+                if cur.id == done.id {
+                    cur.version = done.version;
+                    cur.pay_group_id = draft.req.pay_group_id.clone();
+                }
+            }
+        }
+    }
+    if let (Some((draft, Ok(done))), Some(held)) = (&eng_trans_paired, &eng_trans_held_now) {
+        if draft == held {
+            if let Some(cur) = now_cur.as_mut() {
+                if cur.id == done.id {
+                    cur.status = done.status.clone();
+                    cur.version = done.version;
+                }
+            }
+        }
+    }
+    let mut comp_now_cur: Option<CompensationNow> = None;
+    if let (Some((draft, Ok(done))), Some(held)) = (&comp_paired, &comp_held_now) {
+        if draft == held {
+            comp_now_cur = Some(CompensationNow {
+                id: done.id.clone(),
+                status: done.status.clone(),
+                version: done.version,
+            });
+        }
+    }
+    if let (Some((draft, Ok(done))), Some(held)) = (&comp_trans_paired, &comp_trans_held_now) {
+        if draft == held {
+            if let Some(cur) = comp_now_cur.as_mut() {
+                if cur.id == done.id {
+                    cur.status = done.status.clone();
+                    cur.version = done.version;
+                }
+            }
+        }
+    }
+
+    let facts_currency = facts_now
+        .as_ref()
+        .map(|facts| facts.currency.clone())
+        .unwrap_or_default();
+    let facts_job = facts_now
+        .as_ref()
+        .map(|facts| facts.job_title.clone())
+        .unwrap_or_default();
+    let currency_now = {
+        let typed = currency_text.read().clone();
+        if typed.trim().is_empty() {
+            facts_currency.clone()
+        } else {
+            typed
+        }
+    };
+    let job_now = {
+        let typed = job_text.read().clone();
+        if typed.trim().is_empty() {
+            facts_job.clone()
+        } else {
+            typed
+        }
+    };
+    let eng_form_now = EngagementCreateForm {
+        person_id: person_text.read().clone(),
+        branch_id: branch_text.read().clone(),
+        department_id: dept_text.read().clone(),
+        worker_type: worker_text.read().clone(),
+        employment_type: employment_text.read().clone(),
+        start_date: start_text.read().clone(),
+        end_date: end_text.read().clone(),
+        manager_person_id: manager_text.read().clone(),
+        job_title: job_now.clone(),
+        currency: currency_now.clone(),
+        pay_group_id: eng_paygroup_text.read().clone(),
+    };
+    let comp_currency_now = {
+        let typed = comp_currency_text.read().clone();
+        if typed.trim().is_empty() {
+            now_cur
+                .as_ref()
+                .map(|now| now.currency.clone())
+                .unwrap_or_default()
+        } else {
+            typed
+        }
+    };
+    let comp_form_now = CompensationCreateForm {
+        effective_from: comp_from_text.read().clone(),
+        effective_to: comp_to_text.read().clone(),
+        pay_frequency: comp_freq_text.read().clone(),
+        base_amount: comp_base_text.read().clone(),
+        hourly_rate: comp_hourly_text.read().clone(),
+        daily_rate: comp_daily_text.read().clone(),
+        standard_daily_hours: comp_std_text.read().clone(),
+        expected_hours: comp_expected_text.read().clone(),
+        currency: comp_currency_now.clone(),
+        components: comp_components.read().clone(),
+    };
+    let assign_form_now = EngagementAssignForm {
+        pay_group_id: assign_text.read().clone(),
+    };
+    let eng_trans_form_now = EngagementTransitionForm {
+        status: eng_trans_status.read().clone(),
+        end_date: eng_trans_end.read().clone(),
+    };
+    let comp_trans_form_now = CompensationTransitionForm {
+        status: comp_trans_status.read().clone(),
+    };
+    let pg_form_now = PayGroupCreateForm {
+        name: pg_name_text.read().clone(),
+        country_code: pg_country_text.read().clone(),
+        currency: pg_currency_text.read().clone(),
+        frequency: pg_freq_text.read().clone(),
+        timezone: pg_tz_text.read().clone(),
+        overtime_multiplier_bps: pg_bps_text.read().clone(),
+        proration_method: pg_pror_text.read().clone(),
+    };
+
+    let retry_load = {
+        let people_r = people_res;
+        let groups_r = groups_res;
+        Callback::new(move |_: ()| {
+            let mut p = people_r;
+            p.restart();
+            let mut g = groups_r;
+            g.restart();
+        })
+    };
+    let submit_eng_create = {
+        let people_snap = people_now
+            .as_ref()
+            .map(|page| page.items.clone())
+            .unwrap_or_default();
+        let groups_snap = groups_now.clone().unwrap_or_default();
+        let facts_snap = facts_now.clone();
+        let sent_res = eng_res;
+        Callback::new(move |_: ()| {
+            if eng_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            eng_error.set(String::new());
+            let typed_currency = currency_text.read().clone();
+            let currency = if typed_currency.trim().is_empty() {
+                facts_snap
+                    .as_ref()
+                    .map(|facts| facts.currency.clone())
+                    .unwrap_or_default()
+            } else {
+                typed_currency
+            };
+            let typed_job = job_text.read().clone();
+            let job = if typed_job.trim().is_empty() {
+                facts_snap
+                    .as_ref()
+                    .map(|facts| facts.job_title.clone())
+                    .unwrap_or_default()
+            } else {
+                typed_job
+            };
+            let form = EngagementCreateForm {
+                person_id: person_text.read().clone(),
+                branch_id: branch_text.read().clone(),
+                department_id: dept_text.read().clone(),
+                worker_type: worker_text.read().clone(),
+                employment_type: employment_text.read().clone(),
+                start_date: start_text.read().clone(),
+                end_date: end_text.read().clone(),
+                manager_person_id: manager_text.read().clone(),
+                job_title: job,
+                currency,
+                pay_group_id: eng_paygroup_text.read().clone(),
+            };
+            let held_now = eng_held.read().clone();
+            match plan_engagement_create(&held_now, &form, &people_snap, &groups_snap) {
+                Some(draft) => {
+                    eng_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    eng_error.set(
+                        form.error(&people_snap, &groups_snap)
+                            .unwrap_or_else(|| "Review this engagement and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let submit_assign = {
+        let now_snap = now_cur.clone();
+        let groups_snap = groups_now.clone().unwrap_or_default();
+        let sent_res = assign_res;
+        Callback::new(move |_: ()| {
+            if assign_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            assign_error.set(String::new());
+            let Some(now) = now_snap.clone() else {
+                return;
+            };
+            let form = EngagementAssignForm {
+                pay_group_id: assign_text.read().clone(),
+            };
+            let held_now = assign_held.read().clone();
+            match plan_engagement_assign(&held_now, &now, &form, &groups_snap) {
+                Some(draft) => {
+                    assign_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    assign_error.set(
+                        form.error(&now, &groups_snap)
+                            .unwrap_or_else(|| "Review this pay group and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let submit_eng_trans = {
+        let now_snap = now_cur.clone();
+        let sent_res = eng_trans_res;
+        Callback::new(move |_: ()| {
+            if eng_trans_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            eng_trans_error.set(String::new());
+            let Some(now) = now_snap.clone() else {
+                return;
+            };
+            let form = EngagementTransitionForm {
+                status: eng_trans_status.read().clone(),
+                end_date: eng_trans_end.read().clone(),
+            };
+            let held_now = eng_trans_held.read().clone();
+            match plan_engagement_transition(&held_now, &now, &form) {
+                Some(draft) => {
+                    eng_trans_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    eng_trans_error.set(
+                        form.error(&now)
+                            .unwrap_or_else(|| "Review this transition and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let submit_comp_create = {
+        let now_snap = now_cur.clone();
+        let sent_res = comp_res;
+        Callback::new(move |_: ()| {
+            if comp_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            comp_error.set(String::new());
+            let Some(now) = now_snap.clone() else {
+                return;
+            };
+            let typed_currency = comp_currency_text.read().clone();
+            let currency = if typed_currency.trim().is_empty() {
+                now.currency.clone()
+            } else {
+                typed_currency
+            };
+            let form = CompensationCreateForm {
+                effective_from: comp_from_text.read().clone(),
+                effective_to: comp_to_text.read().clone(),
+                pay_frequency: comp_freq_text.read().clone(),
+                base_amount: comp_base_text.read().clone(),
+                hourly_rate: comp_hourly_text.read().clone(),
+                daily_rate: comp_daily_text.read().clone(),
+                standard_daily_hours: comp_std_text.read().clone(),
+                expected_hours: comp_expected_text.read().clone(),
+                currency,
+                components: comp_components.read().clone(),
+            };
+            let held_now = comp_held.read().clone();
+            match plan_compensation_create(&held_now, &now, &form) {
+                Some(draft) => {
+                    comp_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    comp_error.set(
+                        form.error(&now)
+                            .unwrap_or_else(|| "Review this compensation and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let submit_comp_trans = {
+        let comp_snap = comp_now_cur.clone();
+        let sent_res = comp_trans_res;
+        Callback::new(move |_: ()| {
+            if comp_trans_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            comp_trans_error.set(String::new());
+            let Some(now) = comp_snap.clone() else {
+                return;
+            };
+            let form = CompensationTransitionForm {
+                status: comp_trans_status.read().clone(),
+            };
+            let held_now = comp_trans_held.read().clone();
+            match plan_compensation_transition(&held_now, &now, &form) {
+                Some(draft) => {
+                    comp_trans_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    comp_trans_error.set(
+                        form.error(&now).unwrap_or_else(|| {
+                            "Review this compensation decision and try again.".to_owned()
+                        }),
+                    );
+                }
+            }
+        })
+    };
+    let submit_pg = {
+        let sent_res = pg_res;
+        Callback::new(move |_: ()| {
+            if pg_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            pg_error.set(String::new());
+            let form = PayGroupCreateForm {
+                name: pg_name_text.read().clone(),
+                country_code: pg_country_text.read().clone(),
+                currency: pg_currency_text.read().clone(),
+                frequency: pg_freq_text.read().clone(),
+                timezone: pg_tz_text.read().clone(),
+                overtime_multiplier_bps: pg_bps_text.read().clone(),
+                proration_method: pg_pror_text.read().clone(),
+            };
+            let held_now = pg_held.read().clone();
+            match plan_pay_group_create(&held_now, &form) {
+                Some(draft) => {
+                    pg_held.set(Some(draft));
+                    let mut r = sent_res;
+                    r.restart();
+                }
+                None => {
+                    pg_error.set(
+                        form.error()
+                            .unwrap_or_else(|| "Review this pay group and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
+    let add_component = Callback::new(move |_: ()| {
+        let mut rows = comp_components.read().clone();
+        if rows.len() < 50 {
+            rows.push(CompensationComponentForm::new());
+        }
+        comp_components.set(rows);
+    });
+    let remove_component = {
+        let mut comps = comp_components;
+        Callback::new(move |index: usize| {
+            let mut rows = comps.read().clone();
+            if index < rows.len() {
+                rows.remove(index);
+            }
+            comps.set(rows);
+        })
+    };
+
+    let person_now = person_text.read().clone();
+    let branch_now = branch_text.read().clone();
+    let dept_now = dept_text.read().clone();
+    let worker_now = worker_text.read().clone();
+    let employment_now = employment_text.read().clone();
+    let start_now = start_text.read().clone();
+    let end_now = end_text.read().clone();
+    let manager_now = manager_text.read().clone();
+    let eng_paygroup_now = eng_paygroup_text.read().clone();
+    let assign_now = assign_text.read().clone();
+    let eng_trans_status_now = eng_trans_status.read().clone();
+    let eng_trans_end_now = eng_trans_end.read().clone();
+    let comp_from_now = comp_from_text.read().clone();
+    let comp_to_now = comp_to_text.read().clone();
+    let comp_freq_now = comp_freq_text.read().clone();
+    let comp_base_now = comp_base_text.read().clone();
+    let comp_hourly_now = comp_hourly_text.read().clone();
+    let comp_daily_now = comp_daily_text.read().clone();
+    let comp_std_now = comp_std_text.read().clone();
+    let comp_expected_now = comp_expected_text.read().clone();
+    let comp_components_now = comp_components.read().clone();
+    let comp_trans_status_now = comp_trans_status.read().clone();
+    let pg_name_now = pg_name_text.read().clone();
+    let pg_country_now = pg_country_text.read().clone();
+    let pg_currency_now = pg_currency_text.read().clone();
+    let pg_freq_now = pg_freq_text.read().clone();
+    let pg_tz_now = pg_tz_text.read().clone();
+    let pg_bps_now = pg_bps_text.read().clone();
+    let pg_pror_now = pg_pror_text.read().clone();
+    let eng_error_now = eng_error.read().clone();
+    let assign_error_now = assign_error.read().clone();
+    let eng_trans_error_now = eng_trans_error.read().clone();
+    let comp_error_now = comp_error.read().clone();
+    let comp_trans_error_now = comp_trans_error.read().clone();
+    let pg_error_now = pg_error.read().clone();
+
+    let people_options: Vec<(String, String)> = people_now
+        .as_ref()
+        .map(|page| {
+            page.items
+                .iter()
+                .map(|person| (person.id.clone(), join_bits(&[&person.name, &person.email])))
+                .collect()
+        })
+        .unwrap_or_default();
+    let group_options: Vec<(String, String)> = groups_now
+        .as_ref()
+        .map(|groups| {
+            groups
+                .iter()
+                .map(|group| {
+                    let label = if group.label.trim().is_empty() {
+                        group.id.clone()
+                    } else {
+                        group.label.clone()
+                    };
+                    (group.id.clone(), label)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let people_items: Vec<Person> = people_now
+        .as_ref()
+        .map(|page| page.items.clone())
+        .unwrap_or_default();
+    let group_rows: Vec<NamedRow> = groups_now.clone().unwrap_or_default();
+    let facts_summary = facts_now.as_ref().map(|facts| {
+        let engagement = match &facts.engagement_id {
+            Some(id) => format!(
+                "{} · {} · record v{}",
+                id,
+                facts.engagement_status.clone().unwrap_or_default(),
+                facts.engagement_version.unwrap_or_default()
+            ),
+            None => "No engagement yet".to_owned(),
+        };
+        format!(
+            "{} · {} · {} · {}",
+            facts.legal_name, engagement, facts.currency, facts.job_title
+        )
+    });
+
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Engagement setup", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Engagement setup",
+                h2 { class: "ppl-h2", "Engagement setup" }
+                p { class: "ppl-muted", "Create a person engagement, assign its pay group, move it between onboarding, active, suspended and ended, then draft compensation and approve it with a different approver. Creating engagements and compensation needs People manage access; compensation approval needs compensation-approve access; creating a pay group needs Payroll prepare access." }
+                if load_waiting {
+                    p { class: "ppl-muted", "Loading people and pay groups…" }
+                }
+                if let Some(error) = &load_error {
+                    {fail_block(error, retry_load)}
+                }
+                if people_now.is_some() && groups_now.is_some() {
+                    div { class: "ppl-form-actions",
+                        button {
+                            class: "ppl-btn ppl-btn-ghost",
+                            onclick: move |_| retry_load.call(()),
+                            "Reload people and pay groups"
+                        }
+                    }
+                    h3 { class: "ppl-h2", "Person" }
+                    div { class: "ppl-filters",
+                        div { class: "ppl-filter",
+                            label { class: "ppl-label", r#for: "ppl-eng-person", "Person" }
+                            select {
+                                id: "ppl-eng-person",
+                                class: "ppl-input",
+                                value: "{person_now}",
+                                onchange: move |event| {
+                                    let value = event.value();
+                                    person_text.set(value.clone());
+                                    if value.trim().is_empty() {
+                                        facts_asked.set(None);
+                                    } else {
+                                        facts_asked.set(Some(value));
+                                    }
+                                },
+                                option { value: "", "Choose a person" }
+                                for (value, label) in people_options.clone() {
+                                    option { key: "{value}", value: "{value}", "{label}" }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(summary) = &facts_summary {
+                        p { class: "ppl-muted", aria_live: "polite", "{summary}" }
+                    }
+                    if let Some(message) = &facts_call_error {
+                        p { class: "ppl-muted", aria_live: "polite", "{message}" }
+                    }
+                    h3 { class: "ppl-h2", "Create engagement" }
+                    if people_items.is_empty() {
+                        p { class: "ppl-muted", "No people are available to engage yet." }
+                    } else {
+                        div { class: "ppl-filters",
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-eng-branch", "Branch (optional)" }
+                                input {
+                                    id: "ppl-eng-branch",
+                                    class: "ppl-input",
+                                    value: "{branch_now}",
+                                    oninput: move |event| branch_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-eng-department", "Department (optional)" }
+                                input {
+                                    id: "ppl-eng-department",
+                                    class: "ppl-input",
+                                    value: "{dept_now}",
+                                    oninput: move |event| dept_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-eng-worker", "Worker type" }
+                                select {
+                                    id: "ppl-eng-worker",
+                                    class: "ppl-input",
+                                    value: "{worker_now}",
+                                    onchange: move |event| worker_text.set(event.value()),
+                                    for worker in ENGAGEMENT_WORKER_TYPES {
+                                        option { key: "{worker}", value: "{worker}", "{worker}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-eng-employment", "Employment type" }
+                                select {
+                                    id: "ppl-eng-employment",
+                                    class: "ppl-input",
+                                    value: "{employment_now}",
+                                    onchange: move |event| employment_text.set(event.value()),
+                                    for employment in ENGAGEMENT_EMPLOYMENT_TYPES {
+                                        option { key: "{employment}", value: "{employment}", "{employment}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-eng-start", "Start date" }
+                                input {
+                                    id: "ppl-eng-start",
+                                    class: "ppl-input",
+                                    value: "{start_now}",
+                                    oninput: move |event| start_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-eng-end", "End date (optional)" }
+                                input {
+                                    id: "ppl-eng-end",
+                                    class: "ppl-input",
+                                    value: "{end_now}",
+                                    oninput: move |event| end_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-eng-manager", "Manager (optional)" }
+                                select {
+                                    id: "ppl-eng-manager",
+                                    class: "ppl-input",
+                                    value: "{manager_now}",
+                                    onchange: move |event| manager_text.set(event.value()),
+                                    option { value: "", "No manager" }
+                                    for (value, label) in people_options.clone() {
+                                        option { key: "{value}", value: "{value}", "{label}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-eng-job", "Job title" }
+                                input {
+                                    id: "ppl-eng-job",
+                                    class: "ppl-input",
+                                    value: "{job_now}",
+                                    oninput: move |event| job_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-eng-currency", "Currency" }
+                                input {
+                                    id: "ppl-eng-currency",
+                                    class: "ppl-input",
+                                    value: "{currency_now}",
+                                    oninput: move |event| currency_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-eng-paygroup", "Pay group (optional)" }
+                                select {
+                                    id: "ppl-eng-paygroup",
+                                    class: "ppl-input",
+                                    value: "{eng_paygroup_now}",
+                                    onchange: move |event| eng_paygroup_text.set(event.value()),
+                                    option { value: "", "No pay group yet" }
+                                    for (value, label) in group_options.clone() {
+                                        option { key: "{value}", value: "{value}", "{label}" }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "ppl-form-actions",
+                            button {
+                                class: "ppl-btn",
+                                disabled: eng_busy || !eng_form_now.ok(&people_items, &group_rows),
+                                onclick: move |_| submit_eng_create.call(()),
+                                if eng_busy { "Creating…" } else { "Create engagement" }
+                            }
+                        }
+                        if !eng_error_now.is_empty() {
+                            p { class: "ppl-error", role: "alert", "{eng_error_now}" }
+                        }
+                        if let Some(done) = &eng_done {
+                            p { class: "ppl-muted", aria_live: "polite", "{done}" }
+                        }
+                        if let Some(message) = &eng_call_error {
+                            p { class: "ppl-error", role: "alert", "{message}" }
+                        }
+                    }
+                    if let Some(now) = &now_cur {
+                        h3 { class: "ppl-h2", "Current engagement" }
+                        dl { class: "ppl-fields",
+                            div { class: "ppl-field", dt { "Engagement" } dd { "{now.id}" } }
+                            div { class: "ppl-field", dt { "Person" } dd { "{now.person_id}" } }
+                            div { class: "ppl-field", dt { "Status" } dd { "{now.status} · record v{now.version}" } }
+                            div { class: "ppl-field", dt { "Currency" } dd { "{now.currency}" } }
+                            div { class: "ppl-field", dt { "Start date" } dd { "{now.start_date}" } }
+                            div { class: "ppl-field", dt { "Pay group" } dd { "{now.pay_group_id.clone().unwrap_or_else(|| \"Not recorded here\".to_owned())}" } }
+                        }
+                        h3 { class: "ppl-h2", "Assign pay group" }
+                        div { class: "ppl-filters",
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-eng-assign-paygroup", "Pay group" }
+                                select {
+                                    id: "ppl-eng-assign-paygroup",
+                                    class: "ppl-input",
+                                    value: "{assign_now}",
+                                    onchange: move |event| assign_text.set(event.value()),
+                                    option { value: "", "Clear pay group" }
+                                    for (value, label) in group_options.clone() {
+                                        option { key: "{value}", value: "{value}", "{label}" }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "ppl-form-actions",
+                            button {
+                                class: "ppl-btn",
+                                disabled: assign_busy || !assign_form_now.ok(now, &group_rows),
+                                onclick: move |_| submit_assign.call(()),
+                                if assign_busy { "Assigning…" } else { "Assign pay group" }
+                            }
+                        }
+                        if !assign_error_now.is_empty() {
+                            p { class: "ppl-error", role: "alert", "{assign_error_now}" }
+                        }
+                        if let Some(done) = &assign_done {
+                            p { class: "ppl-muted", aria_live: "polite", "{done}" }
+                        }
+                        if let Some(message) = &assign_call_error {
+                            p { class: "ppl-error", role: "alert", "{message}" }
+                        }
+                        h3 { class: "ppl-h2", "Engagement status" }
+                        p { class: "ppl-muted", "Activating, suspending or ending an engagement uses the lifecycle workflow and needs People manage access. Ending needs the final engagement date." }
+                        if engagement_transition_actions(now).is_empty() {
+                            p { class: "ppl-muted", "This engagement cannot move to another status." }
+                        } else {
+                            div { class: "ppl-filters",
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-eng-trans-status", "New status" }
+                                    select {
+                                        id: "ppl-eng-trans-status",
+                                        class: "ppl-input",
+                                        value: "{eng_trans_status_now}",
+                                        onchange: move |event| eng_trans_status.set(event.value()),
+                                        option { value: "", "Choose a status" }
+                                        for action in engagement_transition_actions(now) {
+                                            option { key: "{action}", value: "{action}", "{action}" }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-eng-trans-end", "Final date (when ending)" }
+                                    input {
+                                        id: "ppl-eng-trans-end",
+                                        class: "ppl-input",
+                                        value: "{eng_trans_end_now}",
+                                        oninput: move |event| eng_trans_end.set(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: eng_trans_busy || !eng_trans_form_now.ok(now),
+                                    onclick: move |_| submit_eng_trans.call(()),
+                                    if eng_trans_busy { "Updating…" } else { "Update engagement status" }
+                                }
+                            }
+                            if !eng_trans_error_now.is_empty() {
+                                p { class: "ppl-error", role: "alert", "{eng_trans_error_now}" }
+                            }
+                            if let Some(done) = &eng_trans_done {
+                                p { class: "ppl-muted", aria_live: "polite", "{done}" }
+                            }
+                            if let Some(message) = &eng_trans_call_error {
+                                p { class: "ppl-error", role: "alert", "{message}" }
+                            }
+                        }
+                        h3 { class: "ppl-h2", "Compensation" }
+                        div { class: "ppl-filters",
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-from", "Effective from" }
+                                input {
+                                    id: "ppl-comp-from",
+                                    class: "ppl-input",
+                                    value: "{comp_from_now}",
+                                    oninput: move |event| comp_from_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-to", "Effective to (optional)" }
+                                input {
+                                    id: "ppl-comp-to",
+                                    class: "ppl-input",
+                                    value: "{comp_to_now}",
+                                    oninput: move |event| comp_to_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-freq", "Pay frequency" }
+                                select {
+                                    id: "ppl-comp-freq",
+                                    class: "ppl-input",
+                                    value: "{comp_freq_now}",
+                                    onchange: move |event| comp_freq_text.set(event.value()),
+                                    for frequency in COMPENSATION_PAY_FREQUENCIES {
+                                        option { key: "{frequency}", value: "{frequency}", "{frequency}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-base", "Base amount" }
+                                input {
+                                    id: "ppl-comp-base",
+                                    class: "ppl-input",
+                                    value: "{comp_base_now}",
+                                    oninput: move |event| comp_base_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-hourly", "Hourly rate" }
+                                input {
+                                    id: "ppl-comp-hourly",
+                                    class: "ppl-input",
+                                    value: "{comp_hourly_now}",
+                                    oninput: move |event| comp_hourly_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-daily", "Daily rate" }
+                                input {
+                                    id: "ppl-comp-daily",
+                                    class: "ppl-input",
+                                    value: "{comp_daily_now}",
+                                    oninput: move |event| comp_daily_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-std", "Standard daily hours" }
+                                input {
+                                    id: "ppl-comp-std",
+                                    class: "ppl-input",
+                                    value: "{comp_std_now}",
+                                    oninput: move |event| comp_std_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-expected", "Expected hours" }
+                                input {
+                                    id: "ppl-comp-expected",
+                                    class: "ppl-input",
+                                    value: "{comp_expected_now}",
+                                    oninput: move |event| comp_expected_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-currency", "Currency" }
+                                input {
+                                    id: "ppl-comp-currency",
+                                    class: "ppl-input",
+                                    value: "{comp_currency_now}",
+                                    oninput: move |event| comp_currency_text.set(event.value()),
+                                }
+                            }
+                        }
+                        for (index, component) in comp_components_now.iter().enumerate() {
+                            div { class: "ppl-filters", key: "{index}",
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-comp-code-{index}", "Component code" }
+                                    input {
+                                        id: "ppl-comp-code-{index}",
+                                        class: "ppl-input",
+                                        value: "{component.code}",
+                                        oninput: move |event| {
+                                            let mut rows = comp_components.read().clone();
+                                            if let Some(slot) = rows.get_mut(index) {
+                                                slot.code = event.value();
+                                            }
+                                            comp_components.set(rows);
+                                        },
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-comp-label-{index}", "Component label" }
+                                    input {
+                                        id: "ppl-comp-label-{index}",
+                                        class: "ppl-input",
+                                        value: "{component.label}",
+                                        oninput: move |event| {
+                                            let mut rows = comp_components.read().clone();
+                                            if let Some(slot) = rows.get_mut(index) {
+                                                slot.label = event.value();
+                                            }
+                                            comp_components.set(rows);
+                                        },
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-comp-kind-{index}", "Component kind" }
+                                    select {
+                                        id: "ppl-comp-kind-{index}",
+                                        class: "ppl-input",
+                                        value: "{component.kind}",
+                                        onchange: move |event| {
+                                            let mut rows = comp_components.read().clone();
+                                            if let Some(slot) = rows.get_mut(index) {
+                                                slot.kind = event.value();
+                                            }
+                                            comp_components.set(rows);
+                                        },
+                                        for kind in COMPENSATION_COMPONENT_KINDS {
+                                            option { key: "{kind}", value: "{kind}", "{kind}" }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-comp-amount-{index}", "Component amount" }
+                                    input {
+                                        id: "ppl-comp-amount-{index}",
+                                        class: "ppl-input",
+                                        value: "{component.amount}",
+                                        oninput: move |event| {
+                                            let mut rows = comp_components.read().clone();
+                                            if let Some(slot) = rows.get_mut(index) {
+                                                slot.amount = event.value();
+                                            }
+                                            comp_components.set(rows);
+                                        },
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-check",
+                                        input {
+                                            r#type: "checkbox",
+                                            checked: component.taxable,
+                                            onchange: move |event| {
+                                                let mut rows = comp_components.read().clone();
+                                                if let Some(slot) = rows.get_mut(index) {
+                                                    slot.taxable = event.checked();
+                                                }
+                                                comp_components.set(rows);
+                                            },
+                                        }
+                                        "Taxable"
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-comp-timing-{index}", "Income timing" }
+                                    select {
+                                        id: "ppl-comp-timing-{index}",
+                                        class: "ppl-input",
+                                        value: "{component.income_timing}",
+                                        onchange: move |event| {
+                                            let mut rows = comp_components.read().clone();
+                                            if let Some(slot) = rows.get_mut(index) {
+                                                slot.income_timing = event.value();
+                                            }
+                                            comp_components.set(rows);
+                                        },
+                                        option { value: "", "Not set" }
+                                        option { value: "regular", "regular" }
+                                        option { value: "irregular", "irregular" }
+                                        option { value: "non_taxable", "non_taxable" }
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-comp-wage-{index}", "Social security wage" }
+                                    select {
+                                        id: "ppl-comp-wage-{index}",
+                                        class: "ppl-input",
+                                        value: "{component.social_security_wage}",
+                                        onchange: move |event| {
+                                            let mut rows = comp_components.read().clone();
+                                            if let Some(slot) = rows.get_mut(index) {
+                                                slot.social_security_wage = event.value();
+                                            }
+                                            comp_components.set(rows);
+                                        },
+                                        option { value: "", "Not set" }
+                                        option { value: "true", "Social security wage" }
+                                        option { value: "false", "Not a social security wage" }
+                                    }
+                                }
+                                div { class: "ppl-form-actions",
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        onclick: move |_| remove_component.call(index),
+                                        "Remove component"
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "ppl-form-actions",
+                            button {
+                                class: "ppl-btn ppl-btn-ghost",
+                                disabled: comp_components_now.len() >= 50,
+                                onclick: move |_| add_component.call(()),
+                                "Add component"
+                            }
+                            button {
+                                class: "ppl-btn",
+                                disabled: comp_busy || !comp_form_now.ok(now),
+                                onclick: move |_| submit_comp_create.call(()),
+                                if comp_busy { "Creating…" } else { "Create compensation draft" }
+                            }
+                        }
+                        if !comp_error_now.is_empty() {
+                            p { class: "ppl-error", role: "alert", "{comp_error_now}" }
+                        }
+                        if let Some(done) = &comp_done {
+                            p { class: "ppl-muted", aria_live: "polite", "{done}" }
+                        }
+                        if let Some(message) = &comp_call_error {
+                            p { class: "ppl-error", role: "alert", "{message}" }
+                        }
+                        if let Some(comp) = &comp_now_cur {
+                            dl { class: "ppl-fields",
+                                div { class: "ppl-field", dt { "Compensation" } dd { "{comp.id}" } }
+                                div { class: "ppl-field", dt { "Status" } dd { "{comp.status} · record v{comp.version}" } }
+                            }
+                            p { class: "ppl-muted", "A different approver with compensation-approve access must approve this draft; the creator cannot approve their own compensation." }
+                            if compensation_transition_actions(&comp.status).is_empty() {
+                                p { class: "ppl-muted", "This compensation revision cannot move to another status." }
+                            } else {
+                                div { class: "ppl-filters",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-comp-trans-status", "Decision" }
+                                        select {
+                                            id: "ppl-comp-trans-status",
+                                            class: "ppl-input",
+                                            value: "{comp_trans_status_now}",
+                                            onchange: move |event| comp_trans_status.set(event.value()),
+                                            option { value: "", "Choose a decision" }
+                                            for action in compensation_transition_actions(&comp.status) {
+                                                option { key: "{action}", value: "{action}", "{action}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-form-actions",
+                                    button {
+                                        class: "ppl-btn",
+                                        disabled: comp_trans_busy || !comp_trans_form_now.ok(comp),
+                                        onclick: move |_| submit_comp_trans.call(()),
+                                        if comp_trans_busy { "Deciding…" } else { "Decide compensation" }
+                                    }
+                                }
+                                if !comp_trans_error_now.is_empty() {
+                                    p { class: "ppl-error", role: "alert", "{comp_trans_error_now}" }
+                                }
+                                if let Some(done) = &comp_trans_done {
+                                    p { class: "ppl-muted", aria_live: "polite", "{done}" }
+                                }
+                                if let Some(message) = &comp_trans_call_error {
+                                    p { class: "ppl-error", role: "alert", "{message}" }
+                                }
+                            }
+                        }
+                    } else {
+                        p { class: "ppl-muted", "Choose a person with an engagement, or create one above, to assign a pay group and draft compensation." }
+                    }
+                    h3 { class: "ppl-h2", "Create a pay group" }
+                    p { class: "ppl-muted", "New pay groups start active. Reload people and pay groups after creating one to use it above." }
+                    div { class: "ppl-filters",
+                        div { class: "ppl-filter",
+                            label { class: "ppl-label", r#for: "ppl-pg-name", "Name" }
+                            input {
+                                id: "ppl-pg-name",
+                                class: "ppl-input",
+                                value: "{pg_name_now}",
+                                oninput: move |event| pg_name_text.set(event.value()),
+                            }
+                        }
+                        div { class: "ppl-filter",
+                            label { class: "ppl-label", r#for: "ppl-pg-country", "Country code" }
+                            input {
+                                id: "ppl-pg-country",
+                                class: "ppl-input",
+                                value: "{pg_country_now}",
+                                oninput: move |event| pg_country_text.set(event.value()),
+                            }
+                        }
+                        div { class: "ppl-filter",
+                            label { class: "ppl-label", r#for: "ppl-pg-currency", "Currency" }
+                            input {
+                                id: "ppl-pg-currency",
+                                class: "ppl-input",
+                                value: "{pg_currency_now}",
+                                oninput: move |event| pg_currency_text.set(event.value()),
+                            }
+                        }
+                        div { class: "ppl-filter",
+                            label { class: "ppl-label", r#for: "ppl-pg-freq", "Frequency" }
+                            select {
+                                id: "ppl-pg-freq",
+                                class: "ppl-input",
+                                value: "{pg_freq_now}",
+                                onchange: move |event| pg_freq_text.set(event.value()),
+                                for frequency in CORE_PAY_GROUP_FREQUENCIES {
+                                    option { key: "{frequency}", value: "{frequency}", "{frequency}" }
+                                }
+                            }
+                        }
+                        div { class: "ppl-filter",
+                            label { class: "ppl-label", r#for: "ppl-pg-tz", "Timezone (optional)" }
+                            input {
+                                id: "ppl-pg-tz",
+                                class: "ppl-input",
+                                value: "{pg_tz_now}",
+                                oninput: move |event| pg_tz_text.set(event.value()),
+                            }
+                        }
+                        div { class: "ppl-filter",
+                            label { class: "ppl-label", r#for: "ppl-pg-bps", "Overtime multiplier bps (optional)" }
+                            input {
+                                id: "ppl-pg-bps",
+                                class: "ppl-input",
+                                value: "{pg_bps_now}",
+                                oninput: move |event| pg_bps_text.set(event.value()),
+                            }
+                        }
+                        div { class: "ppl-filter",
+                            label { class: "ppl-label", r#for: "ppl-pg-pror", "Proration method" }
+                            select {
+                                id: "ppl-pg-pror",
+                                class: "ppl-input",
+                                value: "{pg_pror_now}",
+                                onchange: move |event| pg_pror_text.set(event.value()),
+                                for method in CORE_PAY_GROUP_PRORATIONS {
+                                    option { key: "{method}", value: "{method}", "{method}" }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "ppl-form-actions",
+                        button {
+                            class: "ppl-btn",
+                            disabled: pg_busy || !pg_form_now.ok(),
+                            onclick: move |_| submit_pg.call(()),
+                            if pg_busy { "Creating…" } else { "Create pay group" }
+                        }
+                    }
+                    if !pg_error_now.is_empty() {
+                        p { class: "ppl-error", role: "alert", "{pg_error_now}" }
+                    }
+                    if let Some(done) = &pg_done {
+                        p { class: "ppl-muted", aria_live: "polite", "{done}" }
+                    }
+                    if let Some(message) = &pg_call_error {
+                        p { class: "ppl-error", role: "alert", "{message}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod mapping_tests {
     use super::*;
@@ -23489,5 +25712,345 @@ mod mapping_tests {
         let save_third = plan_mapping_save(&Some(save_first.clone()), &changed, &ws)
             .expect("changed valid plan");
         assert_ne!(save_third.key, save_first.key);
+    }
+}
+
+#[cfg(test)]
+mod core_setup_tests {
+    use super::*;
+
+    fn people() -> Vec<Person> {
+        vec![
+            Person {
+                id: "person-1".to_owned(),
+                name: "Ada Lovelace".to_owned(),
+                email: "ada@example.com".to_owned(),
+                job_title: "Engineer".to_owned(),
+                branch: "Bangkok".to_owned(),
+                state: "active".to_owned(),
+            },
+            Person {
+                id: "person-2".to_owned(),
+                name: "Grace Hopper".to_owned(),
+                email: "grace@example.com".to_owned(),
+                job_title: "Manager".to_owned(),
+                branch: "Bangkok".to_owned(),
+                state: "active".to_owned(),
+            },
+        ]
+    }
+
+    fn groups() -> Vec<NamedRow> {
+        vec![NamedRow {
+            id: "group-1".to_owned(),
+            label: "Monthly salaries".to_owned(),
+        }]
+    }
+
+    fn eng_form() -> EngagementCreateForm {
+        EngagementCreateForm {
+            person_id: "person-1".to_owned(),
+            branch_id: String::new(),
+            department_id: "dept-1".to_owned(),
+            worker_type: "employee".to_owned(),
+            employment_type: "salaried".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: String::new(),
+            manager_person_id: "person-2".to_owned(),
+            job_title: "Engineer".to_owned(),
+            currency: "thb".to_owned(),
+            pay_group_id: "group-1".to_owned(),
+        }
+    }
+
+    fn now(status: &str, version: i64) -> EngagementNow {
+        EngagementNow {
+            id: "eng-1".to_owned(),
+            person_id: "person-1".to_owned(),
+            status: status.to_owned(),
+            version,
+            currency: "THB".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            pay_group_id: Some("group-1".to_owned()),
+        }
+    }
+
+    fn facts(engagement_id: Option<&str>) -> PersonDirectoryFacts {
+        PersonDirectoryFacts {
+            person_id: "person-1".to_owned(),
+            version: 2,
+            status: "active".to_owned(),
+            engagement_id: engagement_id.map(str::to_owned),
+            engagement_version: engagement_id.map(|_| 3),
+            engagement_status: engagement_id.map(|_| "active".to_owned()),
+            legal_name: "Ada Lovelace".to_owned(),
+            preferred_name: None,
+            email: "ada@example.com".to_owned(),
+            phone: None,
+            work_email: None,
+            work_phone: None,
+            country_code: "TH".to_owned(),
+            branch_id: "branch-1".to_owned(),
+            department_id: Some("dept-1".to_owned()),
+            job_title: "Engineer".to_owned(),
+            worker_type: "employee".to_owned(),
+            employment_type: "salaried".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            currency: "THB".to_owned(),
+            manager_person_id: Some("person-2".to_owned()),
+            level_id: Some("level-1".to_owned()),
+            position_id: None,
+        }
+    }
+
+    #[test]
+    fn facts_map_to_current_engagement() {
+        let found = engagement_now_from_facts(&facts(Some("eng-9"))).expect("engagement now");
+        assert_eq!(found.id, "eng-9");
+        assert_eq!(found.person_id, "person-1");
+        assert_eq!(found.status, "active");
+        assert_eq!(found.version, 3);
+        assert_eq!(found.currency, "THB");
+        assert_eq!(found.start_date, "2026-01-01");
+        assert!(found.pay_group_id.is_none());
+        assert!(engagement_now_from_facts(&facts(None)).is_none());
+    }
+
+    #[test]
+    fn engagement_create_gates_and_plan() {
+        let people = people();
+        let groups = groups();
+        let form = eng_form();
+        assert!(form.error(&people, &groups).is_none());
+        assert!(form.ok(&people, &groups));
+        let req = form.request(&people, &groups).expect("create request");
+        assert_eq!(req.person_id, "person-1");
+        assert_eq!(req.department_id.as_deref(), Some("dept-1"));
+        assert!(req.branch_id.is_none());
+        assert_eq!(req.currency, "THB");
+        assert_eq!(req.pay_group_id.as_deref(), Some("group-1"));
+
+        let mut contractor = eng_form();
+        contractor.employment_type = "contractor".to_owned();
+        assert!(contractor.error(&people, &groups).is_some());
+        assert!(!contractor.ok(&people, &groups));
+
+        let mut bad_dates = eng_form();
+        bad_dates.end_date = "2025-12-31".to_owned();
+        assert!(bad_dates.error(&people, &groups).is_some());
+
+        let mut unknown_person = eng_form();
+        unknown_person.person_id = "person-9".to_owned();
+        assert!(unknown_person.error(&people, &groups).is_some());
+
+        let mut unknown_group = eng_form();
+        unknown_group.pay_group_id = "group-9".to_owned();
+        assert!(unknown_group.error(&people, &groups).is_some());
+
+        let first = plan_engagement_create(&None, &form, &people, &groups).expect("first plan");
+        let second =
+            plan_engagement_create(&Some(first.clone()), &form, &people, &groups).expect("second");
+        assert_eq!(first.key, second.key);
+        assert!(key_ok(&first.key));
+        let mut changed = eng_form();
+        changed.job_title = "Senior Engineer".to_owned();
+        let third = plan_engagement_create(&Some(first.clone()), &changed, &people, &groups)
+            .expect("changed plan");
+        assert_ne!(third.key, first.key);
+    }
+
+    #[test]
+    fn assign_and_transition_gates_and_plans() {
+        let groups = groups();
+        let onboarding = now("onboarding", 1);
+        assert!(can_assign_engagement_pay_group(&onboarding));
+        assert!(!can_assign_engagement_pay_group(&now("ended", 4)));
+
+        let form = EngagementAssignForm {
+            pay_group_id: "group-1".to_owned(),
+        };
+        assert!(form.ok(&onboarding, &groups));
+        let req = form.request(&onboarding, &groups).expect("assign request");
+        assert_eq!(req.id, "eng-1");
+        assert_eq!(req.pay_group_id.as_deref(), Some("group-1"));
+        assert_eq!(req.expected_version, 1);
+
+        let clear = EngagementAssignForm::default();
+        assert!(clear.ok(&onboarding, &groups));
+        assert!(clear.request(&onboarding, &groups).expect("clear").pay_group_id.is_none());
+
+        let unknown = EngagementAssignForm {
+            pay_group_id: "group-9".to_owned(),
+        };
+        assert!(unknown.error(&onboarding, &groups).is_some());
+
+        let first = plan_engagement_assign(&None, &onboarding, &form, &groups).expect("assign plan");
+        let second = plan_engagement_assign(&Some(first.clone()), &onboarding, &form, &groups)
+            .expect("assign plan 2");
+        assert_eq!(first.key, second.key);
+
+        assert_eq!(engagement_transition_actions(&onboarding), vec!["active"]);
+        assert_eq!(
+            engagement_transition_actions(&now("active", 2)),
+            vec!["suspended", "ended"]
+        );
+        assert_eq!(
+            engagement_transition_actions(&now("suspended", 2)),
+            vec!["active", "ended"]
+        );
+        assert!(engagement_transition_actions(&now("ended", 2)).is_empty());
+        assert!(!can_transition_engagement(&onboarding, "ended"));
+        assert!(!can_transition_engagement(&onboarding, "suspended"));
+
+        let active = now("active", 2);
+        let mut ended_form = EngagementTransitionForm {
+            status: "ended".to_owned(),
+            end_date: String::new(),
+        };
+        assert!(ended_form.error(&active).is_some());
+        ended_form.end_date = "2025-12-31".to_owned();
+        assert!(ended_form.error(&active).is_some());
+        ended_form.end_date = "2026-06-30".to_owned();
+        assert!(ended_form.ok(&active));
+        let req = ended_form.request(&active).expect("end request");
+        assert_eq!(req.status, "ended");
+        assert_eq!(req.expected_version, 2);
+        assert_eq!(req.end_date.as_deref(), Some("2026-06-30"));
+
+        let first =
+            plan_engagement_transition(&None, &active, &ended_form).expect("transition plan");
+        let second = plan_engagement_transition(&Some(first.clone()), &active, &ended_form)
+            .expect("transition plan 2");
+        assert_eq!(first.key, second.key);
+        assert!(key_ok(&first.key));
+    }
+
+    fn comp_form() -> CompensationCreateForm {
+        let mut form = CompensationCreateForm::new();
+        form.effective_from = "2026-01-01".to_owned();
+        form.base_amount = "30000.00".to_owned();
+        form.currency = "THB".to_owned();
+        let mut component = CompensationComponentForm::new();
+        component.code = "housing".to_owned();
+        component.label = "Housing".to_owned();
+        component.amount = "5000".to_owned();
+        component.taxable = true;
+        component.income_timing = "regular".to_owned();
+        component.social_security_wage = "true".to_owned();
+        form.components = vec![component];
+        form
+    }
+
+    #[test]
+    fn compensation_gates_and_plan() {
+        let current = now("active", 2);
+        let form = comp_form();
+        assert!(form.error(&current).is_none());
+        assert!(form.ok(&current));
+        let req = form.request(&current).expect("compensation request");
+        assert_eq!(req.engagement_id, "eng-1");
+        assert_eq!(req.base_amount, "30000.00");
+        assert_eq!(req.standard_daily_hours, 8.0);
+        assert_eq!(req.components.len(), 1);
+        assert_eq!(req.components[0].code, "housing");
+        assert!(req.components[0].taxable);
+        assert_eq!(req.components[0].income_timing.as_deref(), Some("regular"));
+        assert_eq!(req.components[0].social_security_wage, Some(true));
+
+        let mut wrong_currency = comp_form();
+        wrong_currency.currency = "USD".to_owned();
+        assert!(wrong_currency.error(&current).is_some());
+
+        let mut duplicate = comp_form();
+        let mut second = CompensationComponentForm::new();
+        second.label = "Other housing".to_owned();
+        duplicate.components.push(second);
+        assert!(duplicate.error(&current).is_some());
+
+        let mut precise = comp_form();
+        precise.base_amount = "1.234".to_owned();
+        assert!(precise.error(&current).is_some());
+
+        let mut bad_kind = comp_form();
+        bad_kind.components[0].kind = "bonus".to_owned();
+        assert!(bad_kind.error(&current).is_some());
+
+        let mut bad_dates = comp_form();
+        bad_dates.effective_to = "2025-12-31".to_owned();
+        assert!(bad_dates.error(&current).is_some());
+
+        let mut bad_hours = comp_form();
+        bad_hours.standard_daily_hours = "25".to_owned();
+        assert!(bad_hours.error(&current).is_some());
+
+        let first = plan_compensation_create(&None, &current, &form).expect("comp plan");
+        let second =
+            plan_compensation_create(&Some(first.clone()), &current, &form).expect("comp plan 2");
+        assert_eq!(first.key, second.key);
+        assert!(key_ok(&first.key));
+        let mut changed = comp_form();
+        changed.base_amount = "31000".to_owned();
+        let third =
+            plan_compensation_create(&Some(first.clone()), &current, &changed).expect("changed");
+        assert_ne!(third.key, first.key);
+    }
+
+    #[test]
+    fn compensation_transition_and_pay_group_gates() {
+        assert!(can_transition_compensation("draft", "approved"));
+        assert!(!can_transition_compensation("draft", "superseded"));
+        assert!(can_transition_compensation("approved", "superseded"));
+        assert!(!can_transition_compensation("superseded", "approved"));
+        assert_eq!(compensation_transition_actions("draft"), vec!["approved"]);
+        assert_eq!(
+            compensation_transition_actions("approved"),
+            vec!["superseded"]
+        );
+        assert!(compensation_transition_actions("superseded").is_empty());
+
+        let draft = CompensationNow {
+            id: "comp-1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+        };
+        let form = CompensationTransitionForm {
+            status: "approved".to_owned(),
+        };
+        assert!(form.ok(&draft));
+        let req = form.request(&draft).expect("approve request");
+        assert_eq!(req.id, "comp-1");
+        assert_eq!(req.expected_version, 1);
+        let supersede = CompensationTransitionForm {
+            status: "superseded".to_owned(),
+        };
+        assert!(supersede.error(&draft).is_some());
+        let first = plan_compensation_transition(&None, &draft, &form).expect("trans plan");
+        let second =
+            plan_compensation_transition(&Some(first.clone()), &draft, &form).expect("trans 2");
+        assert_eq!(first.key, second.key);
+
+        let mut pg = PayGroupCreateForm::new();
+        pg.name = "Monthly salaries".to_owned();
+        pg.country_code = "th".to_owned();
+        pg.currency = "thb".to_owned();
+        assert!(pg.error().is_none());
+        let req = pg.request().expect("pay group request");
+        assert_eq!(req.country_code, "TH");
+        assert_eq!(req.currency, "THB");
+        assert_eq!(req.timezone, "UTC");
+        assert_eq!(req.overtime_multiplier_bps, 15_000);
+        assert_eq!(req.proration_method, "calendar_days");
+
+        let mut bad_bps = pg.clone();
+        bad_bps.overtime_multiplier_bps = "9999".to_owned();
+        assert!(bad_bps.error().is_some());
+        let mut bad_country = pg.clone();
+        bad_country.country_code = "THA".to_owned();
+        assert!(bad_country.error().is_some());
+
+        let first = plan_pay_group_create(&None, &pg).expect("pg plan");
+        let second = plan_pay_group_create(&Some(first.clone()), &pg).expect("pg plan 2");
+        assert_eq!(first.key, second.key);
+        assert!(key_ok(&first.key));
     }
 }
