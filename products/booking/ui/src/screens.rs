@@ -70,6 +70,8 @@ pub fn error_line(error: &BookingError) -> String {
         BookingError::Unavailable(message) => message.clone(),
         BookingError::Invalid(message) => message.clone(),
         BookingError::Conflict(message) => message.clone(),
+        BookingError::QuoteRejected(message) => message.clone(),
+        BookingError::ProposalStale(message) => message.clone(),
     }
 }
 
@@ -78,6 +80,14 @@ pub fn retryable(error: &BookingError) -> bool {
         error,
         BookingError::Unauthorized | BookingError::Unavailable(_)
     )
+}
+
+pub fn quote_refresh(error: &BookingError, replayed: bool) -> bool {
+    !replayed && matches!(error, BookingError::QuoteRejected(_))
+}
+
+pub fn confirm_refresh(error: &BookingError, replayed: bool) -> bool {
+    !replayed && matches!(error, BookingError::ProposalStale(_))
 }
 
 fn join_bits(parts: &[&str]) -> String {
@@ -917,6 +927,7 @@ struct ConfirmCall {
     booking_id: String,
     booking_number: String,
     refund: i64,
+    replayed: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1162,7 +1173,12 @@ fn ManageDetail(
         refresh.call(());
     });
     let busy = quote_waiting || confirm_waiting || pending_waiting || cancel_waiting;
-    let confirm_conflict = matches!(confirm_error, Some(BookingError::Conflict(_)));
+    let stale_refresh = confirm_error.as_ref().is_some_and(|error| {
+        confirm_refresh(
+            error,
+            pending_call.as_ref().is_some_and(|call| call.replayed),
+        )
+    });
     let cancel_conflict = matches!(cancel_error, Some(BookingError::Conflict(_)));
     let proposal_is_expired = proposal
         .as_ref()
@@ -1273,7 +1289,7 @@ fn ManageDetail(
             return;
         }
         let call = match confirm_pending.read().clone() {
-            Some(existing) => {
+            Some(mut existing) => {
                 if existing.kind != quoted.kind
                     || existing.proposal_token != quoted.token
                     || existing.version != quoted.version
@@ -1286,6 +1302,7 @@ fn ManageDetail(
                     ));
                     return;
                 }
+                existing.replayed = true;
                 existing
             }
             None => match new_intent_nonce().and_then(|nonce| uuid_key(&nonce)) {
@@ -1297,6 +1314,7 @@ fn ManageDetail(
                     booking_id: booking_for_confirm.id.clone(),
                     booking_number: booking_for_confirm.number.clone(),
                     refund: quoted.refund,
+                    replayed: false,
                 },
                 None => {
                     local_error.set(Some(
@@ -1314,10 +1332,12 @@ fn ManageDetail(
         r.restart();
     });
     let on_recover_confirm = Callback::new(move |_: ()| {
-        let Some(call) = confirm_pending.read().clone() else {
+        let Some(mut call) = confirm_pending.read().clone() else {
             return;
         };
+        call.replayed = true;
         local_error.set(None);
+        confirm_pending.set(Some(call.clone()));
         confirm_intent.set(Some(call));
         let mut r = confirm_res;
         r.restart();
@@ -1541,7 +1561,7 @@ fn ManageDetail(
             }
             if pending_call.is_some() && receipt.is_none() {
                 div { class: "bk-notice", role: "alert",
-                    if confirm_conflict {
+                    if stale_refresh {
                         p { "The booking changed since this proposal. Refresh the booking and review a new proposal before confirming again." }
                         button {
                             class: "bk-btn bk-btn-ghost",
@@ -1621,7 +1641,7 @@ fn ManageDetail(
                             "Discard and start over"
                         }
                     }
-                    if confirm_conflict {
+                    if stale_refresh {
                         button {
                             class: "bk-btn bk-btn-ghost",
                             onclick: move |_| on_refresh_close.call(()),
@@ -2253,7 +2273,7 @@ fn SelForm(
             quote_token: grant.token.clone(),
         };
         let call = match reserve_pending.read().clone() {
-            Some(existing) => {
+            Some(mut existing) => {
                 if existing.input != want {
                     local_error.set(Some(
                         "Recover the original reservation first. Your newer details are retained."
@@ -2261,10 +2281,15 @@ fn SelForm(
                     ));
                     return;
                 }
+                existing.replayed = true;
                 existing
             }
             None => match new_intent_nonce().and_then(|nonce| uuid_key(&nonce)) {
-                Some(key) => ReserveCall { input: want, key },
+                Some(key) => ReserveCall {
+                    input: want,
+                    key,
+                    replayed: false,
+                },
                 None => {
                     local_error.set(Some(
                         "Secure request key is unavailable. Reload the page, then try again."
@@ -2282,10 +2307,12 @@ fn SelForm(
         r.restart();
     });
     let on_recover = Callback::new(move |_: ()| {
-        let Some(call) = reserve_pending.read().clone() else {
+        let Some(mut call) = reserve_pending.read().clone() else {
             return;
         };
+        call.replayed = true;
         local_error.set(None);
+        reserve_pending.set(Some(call.clone()));
         pend.set(true);
         reserve_intent.set(Some(call));
         let mut r = reserve_res;
@@ -2385,7 +2412,7 @@ fn SelForm(
                 }
                 if pending.is_some() {
                     div { class: "bk-notice", role: "alert",
-                        if matches!(&reserve_error, Some(BookingError::Conflict(_))) {
+                        if reserve_error.as_ref().is_some_and(|error| quote_refresh(error, pending.as_ref().is_some_and(|call| call.replayed))) {
                             p { "The price changed since this quote. Refresh the quote and review the new price before continuing." }
                             button {
                                 class: "bk-btn bk-btn-ghost",
@@ -2416,7 +2443,7 @@ fn SelForm(
                                 "Discard and start over"
                             }
                         }
-                        if matches!(error, BookingError::Conflict(_)) {
+                        if quote_refresh(error, pending.as_ref().is_some_and(|call| call.replayed)) {
                             button {
                                 class: "bk-btn bk-btn-ghost",
                                 onclick: move |_| on_refresh_quote.call(()),
@@ -2550,6 +2577,7 @@ fn SelForm(
 struct ReserveCall {
     input: ReserveIn,
     key: String,
+    replayed: bool,
 }
 
 #[component]
@@ -2703,15 +2731,16 @@ fn OfferForm(
             quote_token: grant.token.clone(),
         };
         let call = match reserve_pending.read().clone() {
-            Some(existing) => {
+            Some(mut existing) => {
                 if existing.input != want {
                     local_error.set(Some("Recover the original reservation first. Your newer details are retained.".to_owned()));
                     return;
                 }
+                existing.replayed = true;
                 existing
             }
             None => match new_intent_nonce().and_then(|nonce| uuid_key(&nonce)) {
-                Some(key) => ReserveCall { input: want, key },
+                Some(key) => ReserveCall { input: want, key, replayed: false },
                 None => {
                     local_error.set(Some("Secure request key is unavailable. Reload the page, then try again.".to_owned()));
                     return;
@@ -2726,10 +2755,12 @@ fn OfferForm(
         r.restart();
     });
     let on_recover = Callback::new(move |_: ()| {
-        let Some(call) = reserve_pending.read().clone() else {
+        let Some(mut call) = reserve_pending.read().clone() else {
             return;
         };
+        call.replayed = true;
         local_error.set(None);
+        reserve_pending.set(Some(call.clone()));
         pend.set(true);
         reserve_intent.set(Some(call));
         let mut r = reserve_res;
@@ -2854,7 +2885,7 @@ fn OfferForm(
             } else {
                 if pending.is_some() {
                     div { class: "bk-notice", role: "alert",
-                        if matches!(&reserve_error, Some(BookingError::Conflict(_))) {
+                        if reserve_error.as_ref().is_some_and(|error| quote_refresh(error, pending.as_ref().is_some_and(|call| call.replayed))) {
                             p { "The price changed since this quote. Refresh the quote and review the new price before continuing." }
                             button {
                                 class: "bk-btn bk-btn-ghost",
@@ -2885,7 +2916,7 @@ fn OfferForm(
                                 "Discard and start over"
                             }
                         }
-                        if matches!(error, BookingError::Conflict(_)) {
+                        if quote_refresh(error, pending.as_ref().is_some_and(|call| call.replayed)) {
                             button {
                                 class: "bk-btn bk-btn-ghost",
                                 onclick: move |_| on_refresh_quote.call(()),
@@ -4372,6 +4403,26 @@ mod tests {
         let mut wrong_number = receipt(Some("attempt-1"), Some(url));
         wrong_number.number = "BKG-2".to_owned();
         assert_eq!(checkout_continuation(&wrong_number, &pending), None);
+    }
+
+    #[test]
+    fn refresh_gates_follow_proven_rejection_and_first_invocation() {
+        let quoted = BookingError::QuoteRejected("quote changed".to_owned());
+        let stale = BookingError::ProposalStale("proposal stale".to_owned());
+        assert!(quote_refresh(&quoted, false));
+        assert!(!quote_refresh(&quoted, true));
+        assert!(!quote_refresh(&stale, false));
+        assert!(!quote_refresh(&BookingError::Conflict("changed".to_owned()), false));
+        assert!(!quote_refresh(&BookingError::Invalid("bad".to_owned()), false));
+        assert!(!quote_refresh(&BookingError::Unavailable("down".to_owned()), false));
+        assert!(confirm_refresh(&stale, false));
+        assert!(!confirm_refresh(&stale, true));
+        assert!(!confirm_refresh(&quoted, false));
+        assert!(!confirm_refresh(&BookingError::Conflict("changed".to_owned()), false));
+        assert_eq!(error_line(&quoted), "quote changed");
+        assert_eq!(error_line(&stale), "proposal stale");
+        assert!(!retryable(&quoted));
+        assert!(!retryable(&stale));
     }
 
     #[test]

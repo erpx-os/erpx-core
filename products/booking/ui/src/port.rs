@@ -435,6 +435,8 @@ pub enum BookingError {
     Unavailable(String),
     Invalid(String),
     Conflict(String),
+    QuoteRejected(String),
+    ProposalStale(String),
 }
 
 impl fmt::Display for BookingError {
@@ -445,6 +447,8 @@ impl fmt::Display for BookingError {
             BookingError::Unavailable(message) => write!(f, "unavailable: {message}"),
             BookingError::Invalid(message) => write!(f, "invalid request: {message}"),
             BookingError::Conflict(message) => write!(f, "conflict: {message}"),
+            BookingError::QuoteRejected(message) => write!(f, "quote rejected: {message}"),
+            BookingError::ProposalStale(message) => write!(f, "proposal stale: {message}"),
         }
     }
 }
@@ -1574,6 +1578,32 @@ const BLOCKED_HEADERS: [&str; 11] = [
 fn map_status(status: u16, body: &str) -> BookingError {
     let (code, message) = error_fields(body);
     let text = message.unwrap_or_default();
+    if status == 409
+        && matches!(
+            code.as_deref(),
+            Some("PMS_QUOTE_EXPIRED" | "PMS_QUOTE_CHANGED")
+        )
+    {
+        return BookingError::QuoteRejected(if text.is_empty() {
+            code.unwrap_or_else(|| format!("http {status}"))
+        } else {
+            text
+        });
+    }
+    if status == 422 && code.as_deref() == Some("PMS_QUOTE_INVALID") {
+        return BookingError::QuoteRejected(if text.is_empty() {
+            code.unwrap_or_else(|| format!("http {status}"))
+        } else {
+            text
+        });
+    }
+    if status == 409 && code.as_deref() == Some("PMS_PROPOSAL_STALE") {
+        return BookingError::ProposalStale(if text.is_empty() {
+            code.unwrap_or_else(|| format!("http {status}"))
+        } else {
+            text
+        });
+    }
     match status {
         401 | 403 => BookingError::Unauthorized,
         404 => BookingError::NotFound,
@@ -2303,6 +2333,123 @@ mod tests {
         assert_eq!(
             run(port(missing).offers(&search())),
             Err(BookingError::NotFound)
+        );
+    }
+
+    fn err(status: u16, code: &str, message: &str) -> Rec {
+        Rec::new(
+            status,
+            &serde_json::json!({"error": {"code": code, "message": message}}).to_string(),
+        )
+    }
+
+    fn reserve_in() -> ReserveIn {
+        ReserveIn {
+            property_id: "hotel-1".to_owned(),
+            guest: Guest {
+                name: "Ada".to_owned(),
+                email: "ada@example.com".to_owned(),
+                phone: "+66 2 000 0000".to_owned(),
+            },
+            notes: String::new(),
+            quote_token: "qt-1.sig".to_owned(),
+        }
+    }
+
+    #[test]
+    fn quote_rejection_codes_map_to_quote_rejected() {
+        for (status, code, message) in [
+            (409, "PMS_QUOTE_EXPIRED", "Your quote expired. Review a fresh quote"),
+            (
+                409,
+                "PMS_QUOTE_CHANGED",
+                "Price or policy changed. Review a fresh quote",
+            ),
+            (422, "PMS_QUOTE_INVALID", "Search again for a fresh quote"),
+        ] {
+            assert_eq!(
+                run(port(err(status, code, message)).reserve(&reserve_in(), "res-key-1")),
+                Err(BookingError::QuoteRejected(message.to_owned()))
+            );
+        }
+        assert_eq!(
+            run(port(err(409, "PMS_QUOTE_INVALID", "Search again for a fresh quote"))
+                .reserve(&reserve_in(), "res-key-1")),
+            Err(BookingError::Conflict(
+                "Search again for a fresh quote".to_owned()
+            ))
+        );
+        assert_eq!(
+            run(port(err(
+                409,
+                "PMS_VERSION_CONFLICT",
+                "Booking changed since this proposal"
+            ))
+            .reserve(&reserve_in(), "res-key-1")),
+            Err(BookingError::Conflict(
+                "Booking changed since this proposal".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn proposal_stale_code_maps_to_proposal_stale_only() {
+        assert_eq!(
+            run(port(err(
+                409,
+                "PMS_PROPOSAL_STALE",
+                "Booking or quote changed. Review a new proposal"
+            ))
+            .change_confirm(
+                "mgmt-1",
+                ChangeKind::Change,
+                "prop-1.sig",
+                2,
+                "key-1",
+                "res-1",
+                "BKG-1"
+            )),
+            Err(BookingError::ProposalStale(
+                "Booking or quote changed. Review a new proposal".to_owned()
+            ))
+        );
+        assert_eq!(
+            run(port(err(
+                409,
+                "PMS_QUOTE_CHANGED",
+                "Price or terms changed. Review again"
+            ))
+            .change_confirm(
+                "mgmt-1",
+                ChangeKind::Cancel,
+                "prop-1.sig",
+                2,
+                "key-1",
+                "res-1",
+                "BKG-1"
+            )),
+            Err(BookingError::QuoteRejected(
+                "Price or terms changed. Review again".to_owned()
+            ))
+        );
+        assert_eq!(
+            run(port(err(
+                409,
+                "PMS_CHANGE_PENDING",
+                "Complete the pending change first"
+            ))
+            .change_confirm(
+                "mgmt-1",
+                ChangeKind::Change,
+                "prop-1.sig",
+                2,
+                "key-1",
+                "res-1",
+                "BKG-1"
+            )),
+            Err(BookingError::Conflict(
+                "Complete the pending change first".to_owned()
+            ))
         );
     }
 }
