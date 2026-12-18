@@ -337,18 +337,23 @@ mod tests {
     fn scope() -> NativeReadPlanScope {
         NativeReadPlanScope {
             asset_id: Some("asset-1".into()),
-            company_id: Some("company-1".into()),
             is_base: Some(true),
             target_id: Some("target-1".into()),
+            finance_asset_id: Some("finance-1".into()),
+            witness: Some("witness-1".into()),
+            from_ms: Some(1_704_067_200_000),
+            to_ms: Some(1_735_689_600_000),
+        }
+    }
+
+    fn actor() -> ValidatedActor {
+        ValidatedActor {
+            company_id: "company-1".into(),
             assignment_id: Some("assignment-1".into()),
             user_id: Some("user-1".into()),
             role: Some("owner".into()),
             branch_id: None,
             department_id: Some("department-1".into()),
-            finance_asset_id: Some("finance-1".into()),
-            witness: Some("witness-1".into()),
-            from_ms: Some(1_704_067_200_000),
-            to_ms: Some(1_735_689_600_000),
             assignment_version: Some(7),
             role_revision: Some(3),
             session_id: Some("session-1".into()),
@@ -425,6 +430,7 @@ mod tests {
     async fn plan_backend_still_returns_exact_statements() {
         let headers = HeaderMap::new();
         let scope = scope();
+        let actor = actor();
         let backend = AssetsReadPlanBackend;
         let read = backend
             .plan(NativeReadPlanRequest {
@@ -433,6 +439,7 @@ mod tests {
                 headers: &headers,
                 kind: RD_ATTACHMENT_DESCRIPTOR,
                 scope: &scope,
+                actor: &actor,
             })
             .await
             .unwrap();
@@ -452,6 +459,7 @@ mod tests {
                 headers: &headers,
                 kind: LK_ASSIGNMENT,
                 scope: &scope,
+                actor: &actor,
             })
             .await
             .unwrap();
@@ -466,6 +474,7 @@ mod tests {
                 headers: &headers,
                 kind: "bogus.read",
                 scope: &scope,
+                actor: &actor,
             })
             .await
             .unwrap_err();
