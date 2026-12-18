@@ -37,7 +37,7 @@ export async function withAssetAttachmentContentRead<Result extends {object:Stor
   const source=await attachmentReadSource(database,actor.companyId,linkId);assertAttachmentReadRoute(selected,source);if(!source)throw changed();
   const before=await image(database,actor,source),iam=actor.iam,authority=actor.authority,hasHr=iam?.hrAppointmentVersion!==undefined;
   const actorKind=authority?(hasHr?'asset-attachment-actor-current-authority-hr':'asset-attachment-actor-current-authority'):(hasHr?'asset-attachment-actor-current-hr':'asset-attachment-actor-current-base');
-  const initiallyCurrent=!!await nativeAssetsReadFirst(actorKind,{companyId:actor.companyId,branchId:actor.branchId??undefined,departmentId:actor.departmentId??undefined,assignmentId:actor.assignmentId,userId:actor.userId,role:actor.role,assignmentVersion:authority?.assignmentVersion??iam?.queuedAssignmentVersion??undefined,roleRevision:iam?.roleRevision??undefined,sessionId:authority?.sessionId??undefined,identityVersion:iam?.identityVersion??undefined,emergencyUntil:iam?.emergencyUntil??undefined,...(authority?{revision:authority.revision}:{}),...(hasHr?{hrAppointmentVersion:iam?.hrAppointmentVersion}:{})},database);
+  const initiallyCurrent=!!await nativeAssetsReadFirst(actorKind,{},database);
   const deniedAuthority=initiallyCurrent?null:await privateFileDenialAuthorityWitness(database,actor),checkpoint=new Set((await attachmentDeniedReadAudits(database,actor,linkId)).map(event=>event.id));
   const check=async(authorizeSource:boolean,denial=false)=>{
    if(identity(actor)!==context)throw changed();

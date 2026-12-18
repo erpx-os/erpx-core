@@ -6,7 +6,7 @@ use crate::adapters::native_read_http::{
 use crate::adapters::plan_execute::{
     PgAssetsPlanExecutor, execute_plan_statement, resolve_plan, unavailable,
 };
-use crate::public::native_read::{invalid, is_owner_guard, is_owner_lock, is_owner_read};
+use crate::public::native_read::{invalid, is_owner_guard, is_owner_lock, is_owner_read, plan as registry_plan};
 use erpx_platform_runtime_server::public::http_support::Router;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -35,10 +35,13 @@ impl PgAssetsReadBackend {
 impl NativeReadPlanBackend for PgAssetsReadBackend {
     fn plan<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a> {
         Box::pin(async move {
-            let planned = plan(request.kind, request.scope, request.actor)?;
+            if registry_plan(request.kind).is_none() {
+                return Err(invalid());
+            }
             if !Self::executes_read(request.kind) {
                 return Err(unavailable());
             }
+            let planned = plan(request.kind, request.scope, request.actor)?;
             let caller = planned
                 .get("caller")
                 .and_then(serde_json::Value::as_str)
@@ -269,6 +272,14 @@ mod tests {
         ] {
             let error = backend
                 .plan(request(&headers, &scope, &actor, kind))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "ASSETS_READ_PLAN_UNAVAILABLE", "{kind}");
+        }
+        let empty = NativeReadPlanScope::default();
+        for kind in [kinds::GD_FILE_AUTHORITY, kinds::LK_ASSIGNMENT, kinds::PD_S_OPEN] {
+            let error = backend
+                .plan(request(&headers, &empty, &actor, kind))
                 .await
                 .unwrap_err();
             assert_eq!(error.code, "ASSETS_READ_PLAN_UNAVAILABLE", "{kind}");

@@ -952,6 +952,17 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
                     .into());
                 }
             }
+            let scale = self
+                .currency_scale(asset.currency.as_str())
+                .await?
+                .unwrap_or(2);
+            if scale > 12 {
+                return Err(invalid_source().into());
+            }
+            let scale = u8::try_from(scale).map_err(|_| invalid_source())?;
+            let cost = DecimalAmount::from_units(i128::from(asset.cost_minor), scale)
+                .map_err(|_| invalid_source())?
+                .decimal_string();
             sqlx::query(
                 "INSERT INTO operational_assets(id,company_id,branch_id,department_id,code,name,category,currency,cost_minor,acquired_date,warranty_end,created_by,created_at,updated_at) \
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13)",
@@ -1024,13 +1035,6 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
                 transaction: transaction(&mut *self.connection).await?,
             };
             receipt.require_current(&mut *self.connection).await?;
-            let scale = self
-                .currency_scale(asset.currency.as_str())
-                .await?
-                .unwrap_or(2);
-            let scale = u8::try_from(scale).map_err(|_| invalid_source())?;
-            let cost =
-                DecimalAmount::from_units(i128::from(asset.cost_minor), scale)?.decimal_string();
             Ok((
                 AssetChangeResult {
                     id: id.to_owned(),

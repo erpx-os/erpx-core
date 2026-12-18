@@ -86,6 +86,10 @@ fn read_scope<'a>(
     }
 }
 
+fn bounded(sql: String) -> String {
+    format!("{sql} LIMIT {}", crate::adapters::plan_execute::MAX_ROWS + 1)
+}
+
 async fn fetch_bound(
     pool: &DatabasePool,
     bound: &BoundPlan,
@@ -94,7 +98,7 @@ async fn fetch_bound(
     if plan.binds.len() != bound.binds.len() || plan.sql != bound.sql {
         return Err(unavailable());
     }
-    let sql = positional(bound.sql, plan.binds)?;
+    let sql = bounded(positional(bound.sql, plan.binds)?);
     // The statement text is a registered plan renumbered by
     // `positional`; no caller text reaches it.
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
@@ -251,6 +255,17 @@ mod tests {
         assert!(positional("SELECT ?", &fields).is_err());
         assert!(positional("SELECT ?,?,?,?", &fields).is_err());
         assert!(positional("SELECT 'open", &[]).is_err());
+    }
+
+    #[test]
+    fn bounded_appends_limit_one_past_max_rows() {
+        assert_eq!(
+            bounded("SELECT * FROM operational_assets WHERE company_id=$1".into()),
+            format!(
+                "SELECT * FROM operational_assets WHERE company_id=$1 LIMIT {}",
+                crate::adapters::plan_execute::MAX_ROWS + 1
+            )
+        );
     }
 
     #[test]
