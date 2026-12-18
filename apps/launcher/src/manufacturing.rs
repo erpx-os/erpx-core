@@ -146,8 +146,8 @@ fn OrderView(port: Port, slug: String, id: String) -> Element {
 }
 
 #[component]
-fn OrdersView(port: Port, id: String) -> Element {
-    OrderPanel(port.0, Some(id), None, false, Access::none())
+fn OrdersView(port: Port) -> Element {
+    OrderPanel(port.0, None, None, true, Access::none())
 }
 
 #[component]
@@ -171,13 +171,10 @@ pub fn ManufacturingStandalone() -> Element {
     let scenario_id = use_signal(|| None::<String>);
     let order_text = use_signal(String::new);
     let order_id = use_signal(|| None::<String>);
-    let orders_text = use_signal(String::new);
-    let orders_id = use_signal(|| None::<String>);
     let active = *screen.read();
     let open_spec = spec_id.read().clone();
     let open_scenario = scenario_id.read().clone();
     let open_order = order_id.read().clone();
-    let open_orders = orders_id.read().clone();
     let view = Port(port.clone());
     let body = match active {
         Screen::Home => rsx! {
@@ -220,11 +217,8 @@ pub fn ManufacturingStandalone() -> Element {
             }
         },
         Screen::Orders => rsx! {
-            { lookup("Work orders", "Open work orders", orders_text, orders_id) }
-            if let Some(id) = &open_orders {
-                div { key: "mfg-orders-{id}",
-                    OrdersView { port: view.clone(), id: id.clone() }
-                }
+            div { key: "{active.key()}",
+                OrdersView { port: view.clone() }
             }
         },
     };
