@@ -203,6 +203,56 @@ pub const ASSERTION_CONDITION_IDENTIFIERS: &[&str] = &[
     "organization.staff_settings_guard_department",
     "organization.staff_settings_guard_head_version",
     "agent.ag_guard_private_session",
+    "commerce.commerce_rd_guard_attachment_file_scope_inventory_prepare",
+    "commerce.commerce_rd_guard_attachment_file_scope_inventory_prepare_purchase",
+    "commerce.commerce_rd_guard_attachment_file_scope_purchase",
+    "commerce.commerce_rd_guard_attachment_file_scope_sales",
+    "commerce.commerce_rd_guard_attachment_order_version",
+    "commerce.commerce_rd_guard_attachment_product_version",
+    "commerce.commerce_rd_guard_attachment_purchase_order_version",
+    "commerce.commerce_rd_guard_attachment_return_version",
+    "commerce.commerce_rd_guard_fulfillment_order_version",
+    "commerce.commerce_rd_guard_attachment_source_fulfillment",
+    "commerce.commerce_rd_guard_attachment_source_order",
+    "commerce.commerce_rd_guard_attachment_source_return",
+    "commerce.commerce_rd_transit_active_location",
+    "commerce.commerce_rd_transit_product_version",
+    "commerce.commerce_rd_guard_fulfillment_invoice_absent",
+    "commerce.commerce_rd_guard_invoice_goods_carrying",
+    "commerce.commerce_rd_guard_mfg_functional_currency",
+    "commerce.commerce_rd_guard_mfg_inventory_mapping",
+    "commerce.commerce_rd_guard_order_confirmed_version",
+    "commerce.commerce_rd_guard_order_line_fulfillable",
+    "commerce.commerce_rd_guard_order_state",
+    "commerce.commerce_rd_guard_order_states",
+    "commerce.commerce_rd_guard_posting_absent",
+    "commerce.commerce_rd_guard_product_active_version",
+    "commerce.commerce_rd_guard_product_company_active",
+    "commerce.commerce_rd_guard_product_company_version",
+    "commerce.commerce_rd_guard_record_source_order",
+    "commerce.commerce_rd_guard_refund_cash_account",
+    "commerce.commerce_rd_guard_refund_foreign_credit",
+    "commerce.commerce_rd_guard_return_credit_capacity",
+    "commerce.commerce_rd_guard_return_invoice_unrejected",
+    "commerce.commerce_rd_guard_return_line_remaining",
+    "commerce.commerce_rd_guard_return_pending_approved",
+    "commerce.commerce_rd_guard_return_requested_version",
+    "commerce.commerce_rd_guard_return_version",
+    "commerce.commerce_rd_guard_sales_source_order",
+    "commerce.commerce_rd_guard_service_refund_cash_source",
+    "commerce.commerce_rd_guard_stock_absent",
+    "commerce.commerce_rd_guard_stock_available",
+    "commerce.commerce_rd_guard_stock_issue",
+    "commerce.commerce_rd_guard_stock_reserve_availability",
+    "commerce.commerce_rd_guard_stock_snapshot",
+    "commerce.commerce_rd_guard_stock_version",
+    "commerce.commerce_rd_guard_stock_warehouse_empty",
+    "commerce.commerce_rd_guard_transfer_stock_snapshot",
+    "commerce.commerce_rd_guard_warehouse_branch_version_active",
+    "commerce.commerce_rd_guard_warehouse_company_active",
+    "commerce.commerce_rd_guard_warehouse_company_branch_version",
+    "commerce.commerce_rd_guard_warehouse_product_active",
+    "commerce.commerce_rd_guard_warehouse_version_active",
 ];
 pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static str> {
     match identifier {
@@ -314,6 +364,56 @@ pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static st
         "organization.staff_settings_guard_department" => Some(ORGANIZATION_STAFF_SETTINGS_GUARD_DEPARTMENT_CONDITION),
         "organization.staff_settings_guard_head_version" => Some(ORGANIZATION_STAFF_SETTINGS_GUARD_HEAD_VERSION_CONDITION),
         "agent.ag_guard_private_session" => Some(AGENT_AG_GUARD_PRIVATE_SESSION_CONDITION),
+        "commerce.commerce_rd_guard_attachment_file_scope_inventory_prepare" => Some(COMMERCE_RD_GUARD_ATTACHMENT_FILE_SCOPE_INVENTORY_PREPARE_CONDITION),
+        "commerce.commerce_rd_guard_attachment_file_scope_inventory_prepare_purchase" => Some(COMMERCE_RD_GUARD_ATTACHMENT_FILE_SCOPE_INVENTORY_PREPARE_PURCHASE_CONDITION),
+        "commerce.commerce_rd_guard_attachment_file_scope_purchase" => Some(COMMERCE_RD_GUARD_ATTACHMENT_FILE_SCOPE_PURCHASE_CONDITION),
+        "commerce.commerce_rd_guard_attachment_file_scope_sales" => Some(COMMERCE_RD_GUARD_ATTACHMENT_FILE_SCOPE_SALES_CONDITION),
+        "commerce.commerce_rd_guard_attachment_order_version" => Some(COMMERCE_RD_GUARD_ATTACHMENT_ORDER_VERSION_CONDITION),
+        "commerce.commerce_rd_guard_attachment_product_version" => Some(COMMERCE_RD_GUARD_ATTACHMENT_PRODUCT_VERSION_CONDITION),
+        "commerce.commerce_rd_guard_attachment_purchase_order_version" => Some(COMMERCE_RD_GUARD_ATTACHMENT_PURCHASE_ORDER_VERSION_CONDITION),
+        "commerce.commerce_rd_guard_attachment_return_version" => Some(COMMERCE_RD_GUARD_ATTACHMENT_RETURN_VERSION_CONDITION),
+        "commerce.commerce_rd_guard_fulfillment_order_version" => Some(COMMERCE_RD_GUARD_FULFILLMENT_ORDER_VERSION_CONDITION),
+        "commerce.commerce_rd_guard_attachment_source_fulfillment" => Some(COMMERCE_RD_GUARD_ATTACHMENT_SOURCE_FULFILLMENT_CONDITION),
+        "commerce.commerce_rd_guard_attachment_source_order" => Some(COMMERCE_RD_GUARD_ATTACHMENT_SOURCE_ORDER_CONDITION),
+        "commerce.commerce_rd_guard_attachment_source_return" => Some(COMMERCE_RD_GUARD_ATTACHMENT_SOURCE_RETURN_CONDITION),
+        "commerce.commerce_rd_transit_active_location" => Some(COMMERCE_RD_TRANSIT_ACTIVE_LOCATION_CONDITION),
+        "commerce.commerce_rd_transit_product_version" => Some(COMMERCE_RD_TRANSIT_PRODUCT_VERSION_CONDITION),
+        "commerce.commerce_rd_guard_fulfillment_invoice_absent" => Some(COMMERCE_RD_GUARD_FULFILLMENT_INVOICE_ABSENT_CONDITION),
+        "commerce.commerce_rd_guard_invoice_goods_carrying" => Some(COMMERCE_RD_GUARD_INVOICE_GOODS_CARRYING_CONDITION),
+        "commerce.commerce_rd_guard_mfg_functional_currency" => Some(COMMERCE_RD_GUARD_MFG_FUNCTIONAL_CURRENCY_CONDITION),
+        "commerce.commerce_rd_guard_mfg_inventory_mapping" => Some(COMMERCE_RD_GUARD_MFG_INVENTORY_MAPPING_CONDITION),
+        "commerce.commerce_rd_guard_order_confirmed_version" => Some(COMMERCE_RD_GUARD_ORDER_CONFIRMED_VERSION_CONDITION),
+        "commerce.commerce_rd_guard_order_line_fulfillable" => Some(COMMERCE_RD_GUARD_ORDER_LINE_FULFILLABLE_CONDITION),
+        "commerce.commerce_rd_guard_order_state" => Some(COMMERCE_RD_GUARD_ORDER_STATE_CONDITION),
+        "commerce.commerce_rd_guard_order_states" => Some(COMMERCE_RD_GUARD_ORDER_STATES_CONDITION),
+        "commerce.commerce_rd_guard_posting_absent" => Some(COMMERCE_RD_GUARD_POSTING_ABSENT_CONDITION),
+        "commerce.commerce_rd_guard_product_active_version" => Some(COMMERCE_RD_GUARD_PRODUCT_ACTIVE_VERSION_CONDITION),
+        "commerce.commerce_rd_guard_product_company_active" => Some(COMMERCE_RD_GUARD_PRODUCT_COMPANY_ACTIVE_CONDITION),
+        "commerce.commerce_rd_guard_product_company_version" => Some(COMMERCE_RD_GUARD_PRODUCT_COMPANY_VERSION_CONDITION),
+        "commerce.commerce_rd_guard_record_source_order" => Some(COMMERCE_RD_GUARD_RECORD_SOURCE_ORDER_CONDITION),
+        "commerce.commerce_rd_guard_refund_cash_account" => Some(COMMERCE_RD_GUARD_REFUND_CASH_ACCOUNT_CONDITION),
+        "commerce.commerce_rd_guard_refund_foreign_credit" => Some(COMMERCE_RD_GUARD_REFUND_FOREIGN_CREDIT_CONDITION),
+        "commerce.commerce_rd_guard_return_credit_capacity" => Some(COMMERCE_RD_GUARD_RETURN_CREDIT_CAPACITY_CONDITION),
+        "commerce.commerce_rd_guard_return_invoice_unrejected" => Some(COMMERCE_RD_GUARD_RETURN_INVOICE_UNREJECTED_CONDITION),
+        "commerce.commerce_rd_guard_return_line_remaining" => Some(COMMERCE_RD_GUARD_RETURN_LINE_REMAINING_CONDITION),
+        "commerce.commerce_rd_guard_return_pending_approved" => Some(COMMERCE_RD_GUARD_RETURN_PENDING_APPROVED_CONDITION),
+        "commerce.commerce_rd_guard_return_requested_version" => Some(COMMERCE_RD_GUARD_RETURN_REQUESTED_VERSION_CONDITION),
+        "commerce.commerce_rd_guard_return_version" => Some(COMMERCE_RD_GUARD_RETURN_VERSION_CONDITION),
+        "commerce.commerce_rd_guard_sales_source_order" => Some(COMMERCE_RD_GUARD_SALES_SOURCE_ORDER_CONDITION),
+        "commerce.commerce_rd_guard_service_refund_cash_source" => Some(COMMERCE_RD_GUARD_SERVICE_REFUND_CASH_SOURCE_CONDITION),
+        "commerce.commerce_rd_guard_stock_absent" => Some(COMMERCE_RD_GUARD_STOCK_ABSENT_CONDITION),
+        "commerce.commerce_rd_guard_stock_available" => Some(COMMERCE_RD_GUARD_STOCK_AVAILABLE_CONDITION),
+        "commerce.commerce_rd_guard_stock_issue" => Some(COMMERCE_RD_GUARD_STOCK_ISSUE_CONDITION),
+        "commerce.commerce_rd_guard_stock_reserve_availability" => Some(COMMERCE_RD_GUARD_STOCK_RESERVE_AVAILABILITY_CONDITION),
+        "commerce.commerce_rd_guard_stock_snapshot" => Some(COMMERCE_RD_GUARD_STOCK_SNAPSHOT_CONDITION),
+        "commerce.commerce_rd_guard_stock_version" => Some(COMMERCE_RD_GUARD_STOCK_VERSION_CONDITION),
+        "commerce.commerce_rd_guard_stock_warehouse_empty" => Some(COMMERCE_RD_GUARD_STOCK_WAREHOUSE_EMPTY_CONDITION),
+        "commerce.commerce_rd_guard_transfer_stock_snapshot" => Some(COMMERCE_RD_GUARD_TRANSFER_STOCK_SNAPSHOT_CONDITION),
+        "commerce.commerce_rd_guard_warehouse_branch_version_active" => Some(COMMERCE_RD_GUARD_WAREHOUSE_BRANCH_VERSION_ACTIVE_CONDITION),
+        "commerce.commerce_rd_guard_warehouse_company_active" => Some(COMMERCE_RD_GUARD_WAREHOUSE_COMPANY_ACTIVE_CONDITION),
+        "commerce.commerce_rd_guard_warehouse_company_branch_version" => Some(COMMERCE_RD_GUARD_WAREHOUSE_COMPANY_BRANCH_VERSION_CONDITION),
+        "commerce.commerce_rd_guard_warehouse_product_active" => Some(COMMERCE_RD_GUARD_WAREHOUSE_PRODUCT_ACTIVE_CONDITION),
+        "commerce.commerce_rd_guard_warehouse_version_active" => Some(COMMERCE_RD_GUARD_WAREHOUSE_VERSION_ACTIVE_CONDITION),
         _ => None,
     }
 }
@@ -1100,6 +1200,128 @@ pub const ORGANIZATION_STAFF_SETTINGS_GUARD_LEVEL_ACTIVE_CONDITION: &str = "EXIS
 pub const ORGANIZATION_STAFF_SETTINGS_GUARD_DEPARTMENT_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND kind='department' AND status='active')";
 pub const ORGANIZATION_STAFF_SETTINGS_GUARD_HEAD_VERSION_CONDITION: &str = "(?=0 AND NOT EXISTS(SELECT 1 FROM department_heads WHERE department_id=?)) OR EXISTS(SELECT 1 FROM department_heads WHERE department_id=? AND version=?)";
 pub const AGENT_AG_GUARD_PRIVATE_SESSION_CONDITION: &str = "EXISTS(SELECT 1 FROM ai_private_sessions s JOIN ai_private_session_controls c ON c.session_id=s.id WHERE s.id=? AND s.company_id=? AND s.user_id=? AND s.assignment_id=? AND c.status='active' AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
+pub const COMMERCE_RD_GUARD_ATTACHMENT_FILE_SCOPE_INVENTORY_PREPARE_CONDITION: &str = r#"(SELECT (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=commerce_file_scope.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'inventory.prepare')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=commerce_file_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=commerce_file_scope.department_id))) FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) commerce_file_scope)"#;
+pub const COMMERCE_RD_GUARD_ATTACHMENT_FILE_SCOPE_INVENTORY_PREPARE_PURCHASE_CONDITION: &str = r#"(SELECT (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=commerce_file_scope.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'inventory.prepare')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=commerce_file_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=commerce_file_scope.department_id)) OR EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=commerce_file_scope.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.purchase')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=commerce_file_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=commerce_file_scope.department_id))) FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) commerce_file_scope)"#;
+pub const COMMERCE_RD_GUARD_ATTACHMENT_FILE_SCOPE_PURCHASE_CONDITION: &str = r#"(SELECT (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=commerce_file_scope.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.purchase')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=commerce_file_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=commerce_file_scope.department_id))) FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) commerce_file_scope)"#;
+pub const COMMERCE_RD_GUARD_ATTACHMENT_FILE_SCOPE_SALES_CONDITION: &str = r#"(SELECT (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=commerce_file_scope.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.sales')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=commerce_file_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=commerce_file_scope.department_id))) FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) commerce_file_scope)"#;
+pub const COMMERCE_RD_GUARD_ATTACHMENT_ORDER_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_orders WHERE id=? AND company_id=? AND version=?)"#;
+pub const COMMERCE_RD_GUARD_ATTACHMENT_PRODUCT_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_products WHERE id=? AND company_id=? AND version=?)"#;
+pub const COMMERCE_RD_GUARD_ATTACHMENT_PURCHASE_ORDER_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_orders WHERE id=? AND company_id=? AND version=? AND kind='purchase')"#;
+pub const COMMERCE_RD_GUARD_ATTACHMENT_RETURN_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_returns WHERE id=? AND company_id=? AND version=?)"#;
+pub const COMMERCE_RD_GUARD_FULFILLMENT_ORDER_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE f.id=? AND o.company_id=? AND f.version=?)"#;
+pub const COMMERCE_RD_GUARD_ATTACHMENT_SOURCE_FULFILLMENT_CONDITION: &str = r#"(SELECT to_jsonb(commerce_file_target)-'version'-'updated_at' FROM commerce_fulfillments commerce_file_target WHERE commerce_file_target.id=?)=?::jsonb AND EXISTS(SELECT 1 FROM commerce_orders WHERE id=? AND company_id=? AND kind=? AND branch_id IS NOT DISTINCT FROM ?::text AND department_id IS NOT DISTINCT FROM ?::text)"#;
+pub const COMMERCE_RD_GUARD_ATTACHMENT_SOURCE_ORDER_CONDITION: &str = r#"(SELECT to_jsonb(commerce_file_target)-'version'-'updated_at' FROM commerce_orders commerce_file_target WHERE commerce_file_target.id=?)=?::jsonb AND EXISTS(SELECT 1 FROM commerce_orders WHERE id=? AND company_id=? AND kind=? AND branch_id IS NOT DISTINCT FROM ?::text AND department_id IS NOT DISTINCT FROM ?::text)"#;
+pub const COMMERCE_RD_GUARD_ATTACHMENT_SOURCE_RETURN_CONDITION: &str = r#"(SELECT to_jsonb(commerce_file_target)-'version'-'updated_at' FROM commerce_returns commerce_file_target WHERE commerce_file_target.id=?)=?::jsonb AND EXISTS(SELECT 1 FROM commerce_orders WHERE id=? AND company_id=? AND kind=? AND branch_id IS NOT DISTINCT FROM ?::text AND department_id IS NOT DISTINCT FROM ?::text)"#;
+pub const COMMERCE_RD_TRANSIT_ACTIVE_LOCATION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_warehouses WHERE id=? AND company_id=? AND branch_id=? AND status='active')"#;
+pub const COMMERCE_RD_TRANSIT_PRODUCT_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_products WHERE id=? AND company_id=? AND status='active' AND version=?)"#;
+pub const COMMERCE_RD_GUARD_FULFILLMENT_INVOICE_ABSENT_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_fulfillments WHERE id=? AND version=? AND invoice_id IS NULL)"#;
+pub const COMMERCE_RD_GUARD_INVOICE_GOODS_CARRYING_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_fulfillments f
+      JOIN commerce_fulfillment_lines l ON l.fulfillment_id=f.id JOIN (SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals) j ON j.id=f.journal_id
+      WHERE f.id=? AND f.invoice_id=? AND f.version=? AND j.id=? AND j.version=? AND j.status='posted'
+      AND l.id=? AND l.quantity_milli=? AND l.value_minor=? AND l.subtotal_minor=? AND l.tax_minor=?
+      AND l.stock_currency IS NOT DISTINCT FROM ?::text)"#;
+pub const COMMERCE_RD_GUARD_MFG_FUNCTIONAL_CURRENCY_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_settings s JOIN finance_charts c ON c.id=s.chart_id WHERE s.company_id=? AND s.chart_id=? AND c.base_currency='THB' AND s.inventory_account_id=?)"#;
+pub const COMMERCE_RD_GUARD_MFG_INVENTORY_MAPPING_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_settings WHERE company_id=? AND chart_id=? AND inventory_account_id=?)"#;
+pub const COMMERCE_RD_GUARD_ORDER_CONFIRMED_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_orders WHERE id=? AND company_id=? AND version=? AND state IN ('confirmed','partially_fulfilled'))"#;
+pub const COMMERCE_RD_GUARD_ORDER_LINE_FULFILLABLE_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_order_lines WHERE id=? AND fulfilled_milli=? AND quantity_milli-fulfilled_milli>=?)"#;
+pub const COMMERCE_RD_GUARD_ORDER_STATE_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_orders WHERE id=? AND version=? AND state IN (?))"#;
+pub const COMMERCE_RD_GUARD_ORDER_STATES_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_orders WHERE id=? AND version=? AND state IN (?,?))"#;
+pub const COMMERCE_RD_GUARD_POSTING_ABSENT_CONDITION: &str = r#"NOT EXISTS(SELECT 1 FROM commerce_settings WHERE company_id=?)"#;
+pub const COMMERCE_RD_GUARD_PRODUCT_ACTIVE_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_products WHERE id=? AND version=? AND status='active')"#;
+pub const COMMERCE_RD_GUARD_PRODUCT_COMPANY_ACTIVE_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_products WHERE id=? AND company_id=? AND status='active')"#;
+pub const COMMERCE_RD_GUARD_PRODUCT_COMPANY_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_products WHERE id=? AND company_id=? AND version=?)"#;
+pub const COMMERCE_RD_GUARD_RECORD_SOURCE_ORDER_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_orders s WHERE s.id=? AND s.company_id=? AND s.version=? AND (?::text IS NULL OR s.branch_id=?) AND (?::text IS NULL OR s.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=s.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=s.branch_id OR g.scope_kind='department' AND g.scope_node_id=s.department_id)))"#;
+pub const COMMERCE_RD_GUARD_REFUND_CASH_ACCOUNT_CONDITION: &str = r#"EXISTS(SELECT 1 FROM (SELECT "id","chart_id","company_id","code","name","category","parent_id","currency","is_control","status","version","created_at","updated_at","control_kind" FROM finance_accounts) finance_accounts WHERE id=? AND company_id=? AND chart_id=? AND category='asset' AND status='active' AND id<>? AND (id=(SELECT cash_account_id FROM commerce_settings WHERE company_id=finance_accounts.company_id) OR (?::text IS NOT NULL AND control_kind='bank')))"#;
+pub const COMMERCE_RD_GUARD_REFUND_FOREIGN_CREDIT_CONDITION: &str = r#"EXISTS(SELECT 1 FROM (SELECT "id","company_id","branch_id","department_id","return_id","invoice_id","party_id","direction","currency","chart_id","balance_account_id","amount_minor","outstanding_minor","status","beneficiary_name","beneficiary_account","approval_reason","created_by","approved_by","approved_at","version","created_at","updated_at","base_amount_minor","base_outstanding_minor","source_credit_journal_id","billing_correction_id" FROM finance_refund_obligations) o JOIN commerce_returns r ON r.id=o.return_id JOIN (SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals) j ON j.id=o.source_credit_journal_id AND j.id=r.credit_journal_id AND j.company_id=o.company_id AND j.chart_id=o.chart_id WHERE o.id=? AND o.base_outstanding_minor=? AND j.status IN ('posted','reversed'))"#;
+pub const COMMERCE_RD_GUARD_RETURN_CREDIT_CAPACITY_CONDITION: &str = r#"COALESCE((SELECT SUM(r.total_minor) FROM commerce_returns r WHERE r.invoice_id=? AND r.id<>? AND r.status IN ('approved','posted')),0)=?"#;
+pub const COMMERCE_RD_GUARD_RETURN_INVOICE_UNREJECTED_CONDITION: &str = r#"NOT EXISTS(SELECT 1 FROM commerce_returns WHERE invoice_id=? AND status!='rejected')"#;
+pub const COMMERCE_RD_GUARD_RETURN_LINE_REMAINING_CONDITION: &str = r#"(SELECT quantity_milli-COALESCE((SELECT SUM(rl.quantity_milli) FROM commerce_return_lines rl JOIN commerce_returns r ON r.id=rl.return_id WHERE rl.fulfillment_line_id=? AND r.status!='rejected'),0)>=? FROM commerce_fulfillment_lines WHERE id=? AND fulfillment_id=?)"#;
+pub const COMMERCE_RD_GUARD_RETURN_PENDING_APPROVED_CONDITION: &str = r#"NOT EXISTS(SELECT 1 FROM commerce_returns WHERE company_id=? AND status='approved' AND return_date<=?)"#;
+pub const COMMERCE_RD_GUARD_RETURN_REQUESTED_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_returns WHERE id=? AND company_id=? AND status='requested' AND version=?)"#;
+pub const COMMERCE_RD_GUARD_RETURN_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_returns WHERE id=? AND company_id=? AND version=?)"#;
+pub const COMMERCE_RD_GUARD_SALES_SOURCE_ORDER_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_orders WHERE id=? AND company_id=? AND source_id=? AND kind='sales')"#;
+pub const COMMERCE_RD_GUARD_SERVICE_REFUND_CASH_SOURCE_CONDITION: &str = r#"(SELECT image FROM (SELECT refund.id obligation_id,refund.company_id,account.id account_id,account.code,account.name,
+ jsonb_agg(jsonb_build_array(receipt.image,to_jsonb(account),to_jsonb(chart),to_jsonb(returned),to_jsonb(sale),to_jsonb(fulfilled),to_jsonb(primary_completion),to_jsonb(invoiced),
+ jsonb_build_array(refund.id,refund.company_id,refund.return_id,refund.invoice_id,refund.party_id,refund.direction,refund.currency,refund.chart_id,refund.balance_account_id,refund.amount_minor,refund.base_amount_minor,refund.source_credit_journal_id),
+ (SELECT jsonb_agg(to_jsonb(line) ORDER BY line.ordinal) FROM (SELECT "id","journal_id","account_id","description","debit_minor","credit_minor","base_debit_minor","base_credit_minor","dimension_json","ordinal" FROM finance_journal_lines) line WHERE line.journal_id=receipt.journal_id)) ORDER BY receipt.id)::text image
+ FROM (SELECT "id","company_id","branch_id","department_id","return_id","invoice_id","party_id","direction","currency","chart_id","balance_account_id","amount_minor","outstanding_minor","status","beneficiary_name","beneficiary_account","approval_reason","created_by","approved_by","approved_at","version","created_at","updated_at","base_amount_minor","base_outstanding_minor","source_credit_journal_id","billing_correction_id" FROM finance_refund_obligations) refund
+ JOIN commerce_returns returned ON returned.id=refund.return_id AND returned.company_id=refund.company_id AND returned.invoice_id=refund.invoice_id AND returned.credit_journal_id=refund.source_credit_journal_id
+ JOIN commerce_orders sale ON sale.id=returned.order_id AND sale.company_id=refund.company_id AND sale.kind='sales' AND sale.party_id=refund.party_id AND sale.currency=refund.currency
+ JOIN commerce_fulfillments fulfilled ON fulfilled.id=returned.fulfillment_id AND fulfilled.order_id=sale.id AND fulfilled.invoice_id=refund.invoice_id
+ JOIN (SELECT "id","company_id","party_id","kind","invoice_number","invoice_date","due_date","currency","subtotal_minor","tax_minor","total_minor","outstanding_minor","tax_code","debit_account_id","credit_account_id","source_type","source_id","status","journal_id","version","created_by","approved_by","posted_at","created_at","updated_at","tax_account_id","fx_rate_micros","base_total_minor","base_outstanding_minor","line_mode","line_revision" FROM finance_invoices) invoice ON invoice.id=refund.invoice_id AND invoice.company_id=refund.company_id AND invoice.party_id=refund.party_id AND invoice.kind='receivable' AND invoice.currency=refund.currency AND invoice.debit_account_id=refund.balance_account_id AND invoice.source_type='commerce_fulfillment'
+ JOIN commerce_fulfillments primary_completion ON primary_completion.id=invoice.source_id AND primary_completion.order_id=sale.id AND primary_completion.invoice_id=invoice.id AND primary_completion.completion_kind='service' AND primary_completion.journal_id IS NULL
+ JOIN (SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals) invoiced ON invoiced.id=invoice.journal_id AND invoiced.company_id=refund.company_id AND invoiced.chart_id=refund.chart_id AND invoiced.currency=refund.currency AND invoiced.status='posted' AND invoiced.source_type='invoice' AND invoiced.source_id=invoice.id
+ JOIN (SELECT "id","company_id","kind","code","name","currency","tax_registration","payment_terms_days","credit_limit_minor","status","version","created_at","updated_at","person_id","notification_email","notification_consent","merged_into_id","merged_at","merged_by","phone","address_json" FROM finance_parties) customer ON customer.id=refund.party_id AND customer.company_id=refund.company_id AND customer.kind='customer' AND customer.person_id IS NULL
+ JOIN (SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals) credit ON credit.id=refund.source_credit_journal_id AND credit.company_id=refund.company_id AND credit.chart_id=refund.chart_id AND credit.currency=refund.currency AND credit.status='posted' AND credit.source_type='credit_note' AND credit.source_id=returned.id
+ JOIN (SELECT p.id,p.company_id,p.party_id,p.currency,p.amount_minor,p.bank_account,p.journal_id,p.created_by,p.status,invoice.id invoice_id,
+ jsonb_build_array(to_jsonb(receipt),to_jsonb(created),to_jsonb(allocation),
+ jsonb_build_array(p.id,p.company_id,p.party_id,p.kind,p.currency,p.amount_minor,p.bank_account,p.journal_id,p.created_by,p.created_at),
+ jsonb_build_array(invoice.id,invoice.company_id,invoice.party_id,invoice.kind,invoice.currency,invoice.total_minor,invoice.source_type,invoice.source_id))::text image
+ FROM finance_payments p JOIN finance_customer_receipts receipt ON receipt.payment_id=p.id AND receipt.company_id=p.company_id AND receipt.currency=p.currency AND receipt.amount_minor=p.amount_minor AND receipt.issued_by=p.created_by
+ JOIN finance_allocations allocation ON allocation.payment_id=p.id AND allocation.company_id=p.company_id AND allocation.amount_minor=p.amount_minor
+ JOIN finance_invoices invoice ON invoice.id=allocation.invoice_id AND invoice.company_id=p.company_id AND invoice.party_id=p.party_id AND invoice.currency=p.currency AND invoice.kind='receivable'
+ JOIN command_receipts created ON created.record_id=invoice.id AND created.operation='commerce.invoice.settle' AND created.actor_id=p.created_by AND created.authority_json::jsonb->>'companyId'=p.company_id AND created.result_json::jsonb->>'paymentId'=p.id
+ JOIN finance_journals journal ON journal.id=p.journal_id AND journal.company_id=p.company_id AND journal.source_type='commerce_payment' AND journal.source_id=p.id AND journal.currency=p.currency AND journal.status IN ('posted','reversed')
+ JOIN finance_financial_events captured ON captured.journal_id=journal.id AND captured.company_id=p.company_id AND captured.source_type='commerce_payment' AND captured.source_id=p.id AND captured.legacy_snapshot=0
+ JOIN money_transaction_snapshots money ON money.company_id=p.company_id AND money.source_type='finance_payment' AND money.source_id=p.id AND money.amount_kind='settled' AND money.currency=p.currency AND money.currency_scale=2 AND money.amount_units=p.amount_minor
+ WHERE p.kind='receipt' AND p.amount_minor>0 AND ((p.status='settled' AND journal.status='posted') OR (p.status='voided' AND journal.status='reversed'))
+ AND receipt.snapshot_json::jsonb->>'paymentId'=p.id AND receipt.snapshot_json::jsonb->>'journalId'=p.journal_id
+ AND jsonb_array_length(receipt.snapshot_json::jsonb->'allocations')=1
+ AND receipt.snapshot_json::jsonb->'allocations' @> jsonb_build_array(jsonb_build_object('invoiceId',invoice.id,'amountMinor',allocation.amount_minor::text))
+ AND captured.evidence_json::jsonb->'lines'=(SELECT jsonb_agg(to_jsonb(line) ORDER BY line.ordinal) FROM finance_journal_lines line WHERE line.journal_id=journal.id)
+ AND NOT EXISTS(SELECT 1 FROM finance_allocations other WHERE other.payment_id=p.id AND other.id<>allocation.id)) receipt ON receipt.company_id=refund.company_id AND receipt.invoice_id=invoice.id AND receipt.party_id=refund.party_id AND receipt.currency=refund.currency AND receipt.status='settled'
+ JOIN (SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals) received ON received.id=receipt.journal_id AND received.company_id=refund.company_id AND received.chart_id=refund.chart_id AND received.currency=refund.currency AND received.status='posted'
+ JOIN (SELECT "id","chart_id","company_id","code","name","category","parent_id","currency","is_control","status","version","created_at","updated_at","control_kind" FROM finance_accounts) account ON account.id=receipt.bank_account AND account.company_id=refund.company_id AND account.chart_id=refund.chart_id AND account.currency=refund.currency AND account.category='asset' AND account.control_kind='bank' AND account.status='active' AND account.id<>refund.balance_account_id
+ JOIN (SELECT "id","company_id","name","base_currency","accounting_basis","status","version","created_by","created_at","updated_at" FROM finance_charts) chart ON chart.id=refund.chart_id AND chart.company_id=refund.company_id AND chart.status='active'
+ WHERE refund.billing_correction_id IS NULL AND refund.direction='outgoing' AND refund.branch_id IS NULL AND refund.department_id IS NULL
+ AND returned.kind='customer_return' AND returned.status='posted' AND returned.branch_id IS NULL AND returned.stock_journal_id IS NULL AND returned.goods_fx_journal_id IS NULL AND returned.refund_minor=refund.amount_minor AND returned.base_refund_minor=refund.base_amount_minor
+ AND sale.branch_id IS NULL AND sale.department_id IS NULL AND sale.warehouse_id IS NULL AND fulfilled.completion_kind='service' AND fulfilled.journal_id IS NULL
+ AND NOT EXISTS(SELECT 1 FROM commerce_settings configured WHERE configured.company_id=refund.company_id)
+ AND EXISTS(SELECT 1 FROM commerce_fulfillment_lines actual JOIN commerce_order_lines line ON line.id=actual.order_line_id AND line.order_id=sale.id WHERE actual.fulfillment_id=fulfilled.id AND line.item_type='service')
+ AND NOT EXISTS(SELECT 1 FROM commerce_fulfillment_lines actual LEFT JOIN commerce_order_lines line ON line.id=actual.order_line_id AND line.order_id=sale.id WHERE actual.fulfillment_id=fulfilled.id AND line.item_type IS DISTINCT FROM 'service')
+ AND (SELECT count(*) FROM (SELECT "id","journal_id","account_id","description","debit_minor","credit_minor","base_debit_minor","base_credit_minor","dimension_json","ordinal" FROM finance_journal_lines) line WHERE line.journal_id=received.id)=2
+ AND EXISTS(SELECT 1 FROM (SELECT "id","journal_id","account_id","description","debit_minor","credit_minor","base_debit_minor","base_credit_minor","dimension_json","ordinal" FROM finance_journal_lines) line WHERE line.journal_id=received.id AND line.account_id=account.id AND line.debit_minor=receipt.amount_minor AND line.credit_minor=0)
+ AND EXISTS(SELECT 1 FROM (SELECT "id","journal_id","account_id","description","debit_minor","credit_minor","base_debit_minor","base_credit_minor","dimension_json","ordinal" FROM finance_journal_lines) line WHERE line.journal_id=received.id AND line.account_id=refund.balance_account_id AND line.credit_minor=receipt.amount_minor AND line.debit_minor=0)
+ GROUP BY refund.id,refund.company_id,account.id,account.code,account.name) original WHERE original.company_id=? AND original.obligation_id=? AND original.account_id=?)=?"#;
+pub const COMMERCE_RD_GUARD_STOCK_ABSENT_CONDITION: &str = r#"NOT EXISTS(SELECT 1 FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) commerce_stock WHERE warehouse_id=? AND product_id=?)"#;
+pub const COMMERCE_RD_GUARD_STOCK_AVAILABLE_CONDITION: &str = r#"EXISTS(SELECT 1 FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) s WHERE s.warehouse_id=? AND s.product_id=? AND s.quantity_milli-
+    COALESCE((SELECT SUM(r.quantity_milli) FROM inventory_active_reservations r WHERE r.warehouse_id=s.warehouse_id AND r.product_id=s.product_id),0)
+    -inventory_quarantined_quantity(s.warehouse_id,s.product_id)+?>=?)"#;
+pub const COMMERCE_RD_GUARD_STOCK_ISSUE_CONDITION: &str = r#"EXISTS(SELECT 1 FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) commerce_stock WHERE warehouse_id=? AND product_id=? AND version=? AND quantity_milli>=? AND value_minor>=?)"#;
+pub const COMMERCE_RD_GUARD_STOCK_RESERVE_AVAILABILITY_CONDITION: &str = r#"COALESCE((SELECT quantity_milli FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) commerce_stock WHERE warehouse_id=? AND product_id=?),0)-COALESCE((SELECT sum(quantity_milli) FROM inventory_active_reservations WHERE warehouse_id=? AND product_id=?),0)>=?"#;
+pub const COMMERCE_RD_GUARD_STOCK_SNAPSHOT_CONDITION: &str = r#"EXISTS(SELECT 1 FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) commerce_stock WHERE warehouse_id=? AND product_id=? AND version=? AND quantity_milli=? AND value_minor=?)"#;
+pub const COMMERCE_RD_GUARD_STOCK_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) commerce_stock WHERE warehouse_id=? AND product_id=? AND version=?)"#;
+pub const COMMERCE_RD_GUARD_STOCK_WAREHOUSE_EMPTY_CONDITION: &str = r#"NOT EXISTS(SELECT 1 FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) commerce_stock WHERE warehouse_id=? AND quantity_milli>0)"#;
+pub const COMMERCE_RD_GUARD_TRANSFER_STOCK_SNAPSHOT_CONDITION: &str = r#"EXISTS(SELECT 1 FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) commerce_stock WHERE warehouse_id=? AND product_id=? AND quantity_milli=? AND value_minor=? AND version=?)"#;
+pub const COMMERCE_RD_GUARD_WAREHOUSE_BRANCH_VERSION_ACTIVE_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_warehouses WHERE id=? AND company_id=? AND branch_id=? AND version=? AND status='active')"#;
+pub const COMMERCE_RD_GUARD_WAREHOUSE_COMPANY_ACTIVE_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_warehouses WHERE id=? AND company_id=? AND status='active')"#;
+pub const COMMERCE_RD_GUARD_WAREHOUSE_COMPANY_BRANCH_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_warehouses WHERE id=? AND company_id=? AND branch_id=? AND version=?)"#;
+pub const COMMERCE_RD_GUARD_WAREHOUSE_PRODUCT_ACTIVE_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_warehouses w JOIN commerce_products p ON p.company_id=w.company_id WHERE w.id=? AND p.id=? AND w.company_id=? AND w.status='active' AND p.status='active')"#;
+pub const COMMERCE_RD_GUARD_WAREHOUSE_VERSION_ACTIVE_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_warehouses WHERE id=? AND version=? AND status='active')"#;
 /// Byte-exact caller-unit statements for the retired asset caller-unit
 /// JSON contract values, named so the arms below never duplicate literals.
 pub const ASSET_ATTACHMENT_VERSION_STEP_SQL: &str =
