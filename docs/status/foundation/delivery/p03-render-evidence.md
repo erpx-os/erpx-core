@@ -145,6 +145,18 @@ Context leg FAILS in the Dioxus client: Shell renders the finance panel and inbo
 
 Keyboard (DOM, headless Chrome via repo Playwright): Tab focuses and cycles all 12 finance tabs and the home tiles; ArrowDown/Up/Right/Home/End did not move focus on finance tabs or home tiles (roving-focus fix lane 177); Enter opened no drawer (no data under the 409); Escape was a no-op with focus unchanged. Screenshots and full per-key assertions: `.scratch/dev/ember-native/lane173/screenshots/`, logs `drive-run6..10.log`. Long-session variant not run (context blocker). Pre-existing PDA/gateway/PostgreSQL were reused and left running.
 
+## 2026-12-19 — Lane 179: re-drive with lane 176/177 fixes (HEAD 9cc014ce69)
+
+Topology identical to lane 173 (workspace A dx builds, static :3320, edge :3310, scratch TLS proxy :3321; pre-existing PDA/gateway/PostgreSQL reused untouched, same PIDs before/after).
+
+Authenticated chain passes again (sign-in 200, SSO 303 chain, PDA company/assignment selects 200 for `beacon-co` auditor; the Shell home has no company picker, so selects used the PDA endpoints as in lane 173).
+
+WorkContext now holds — with one seeding caveat. Without any stored selector, the WASM context request still carries no `x-erpx-requested-company` and returns 409 `COMPANY_REQUIRED` (the selector is only written to sessionStorage after a first hold, `apply_company_selector`, so PDA-endpoint selects alone never seed it). After seeding `sessionStorage["erpx:standalone-company"]` with exactly the value the client flow stores post-hold, the WASM request carries `x-erpx-requested-company: beacon-co` pre-context and returns 200 on its own; post-hold requests carry `x-erpx-context-company`/`-assignment` and no requested-company header (wire-proven). Home then renders held-context data (area and permission tiles with counts, "Beacon Labs · auditor").
+
+Two lane-176 gaps remain: (1) first-hold seeding — no picker stores the selector before first hold, so a fresh browser still cannot hold context through the UI alone (fix lane 181); (2) the finance port (`live_finance_port`) was not wired after hold, so finance tiles still return 409 `WORK_CONTEXT_CHANGED` (refunds/payments 403, bank 404) with no `x-erpx-*` headers, identical to lane 173 (fix lane 182; lane 178 proved the PDA finance resolver ignores requested-company, so the port needs held-context stamping, not the selector).
+
+Keyboard: lane 177 roving PASS on home tiles (`fx-tile-ctx-0` → arrows/Home/End → `fx-tile-ctx-15`). Finance product tabs FAIL: rendered `fin-tab` buttons (`products/finance/ui`) carry no ids or roving handler, Arrow/Home/End leave focus unchanged (Tab still cycles) (fix lane 183). Drawer legs (Enter/trap/Escape/complete) BLOCKED by data: with context held, `GET inbox/notifications` returns 200 with `items: []` for beacon-co auditor, so no task rows render and counts stay 0 open / 0 read. Long-session variant skipped (preconditions unmet). Screenshots/logs: `.scratch/dev/ember-native/lane179/`.
+
 ## Renderer build re-run
 
 (Pending `dx` re-run in container; verdicts appended when landed.)
